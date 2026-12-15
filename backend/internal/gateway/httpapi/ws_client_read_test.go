@@ -144,11 +144,18 @@ func TestReadClientFirstMessage_ControlClosureStillJoinsRead(t *testing.T) {
 	}
 }
 
+// TestReadClientFirstMessage_PreservesMessageLimit sends a frame one byte beyond
+// the configured message limit. It verifies the client close status and server
+// size error so the first-message controller cannot silently relax that limit.
 func TestReadClientFirstMessage_PreservesMessageLimit(t *testing.T) {
-	client, done := firstMessagePair(t, context.Background(), time.Second, 1024)
+	// Keep the test limit below the client's 4 KiB write buffer.
+	const messageLimit = 1024
+	client, done := firstMessagePair(t, context.Background(), time.Second, messageLimit)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(strings.Repeat("x", 8192))))
+	// A one-byte excess fits one socket write. Larger payloads allow the server's
+	// rejection to close the socket during the client's remaining writes.
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(strings.Repeat("x", messageLimit+1))))
 	_, _, err := client.Read(ctx)
 	require.Equal(t, coderws.StatusMessageTooBig, coderws.CloseStatus(err))
 	result := awaitFirstMessage(t, done)
