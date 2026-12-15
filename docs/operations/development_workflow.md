@@ -18,7 +18,7 @@
 
 | 工具 | 版本来源 | 当前要求 |
 | --- | --- | --- |
-| Go | `backend/go.mod`、CI | `1.27.4` |
+| Go | `backend/go.mod`、CI | `1.27.5` |
 | Node.js | `.node-version` | `26.12.1` |
 | pnpm | `frontend/package.json` 的 `packageManager` | `12.9.1`；本地 pnpm 按该字段自动切换 |
 | golangci-lint | `.golangci-version` | 本地和 CI 使用同一完整版本，配置在 `backend/.golangci.yml` |
@@ -338,7 +338,9 @@ Axios 的 Node 重定向依赖 `follow-redirects` 通过 workspace override 将�
 
 Vue I18n 使用 `11.4.14` 或更高的 11.x 版本，消息编译器与运行库同步升级，以修复 [GHSA-83rm-6c8r-g728](https://github.com/advisories/GHSA-83rm-6c8r-g728) 中的翻译参数 HTML 转义问题。应用使用 `legacy: false` 的组合式 API；升级时验证语言切换、占位符和全部语言消息编译，并重新构建前端。
 
-后端 `golang.org/x/net` 的最低版本为 `v0.62.0`，修复 [GO-2026-6860](https://pkg.go.dev/vuln/GO-2026-6860) 中 HTML 文本节点合并的平方级复杂度问题。Ollama 用量解析会调用该 HTML 解析器，依赖升级后需要重新编译后端并运行解析测试与安全扫描。
+后端和独立 Go 插件 SDK 的 `golang.org/x/net` 最低版本为 `v0.64.0`，包含 HTML 文本节点合并、IDNA 处理和 HTTP/2 trailer 处理的资源消耗修复（[GO-2026-6860](https://pkg.go.dev/vuln/GO-2026-6860)、[GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051)、[GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052)）。Go 工具链最低为 `1.27.5`，覆盖对应标准库修复及 HTTPS 代理连接池、multipart、JSON 和媒体类型解析修复。依赖升级后需要重新编译后端，验证传输、正文解析和身份流程，并运行安全扫描。
+
+MCP OAuth 使用 Fosite 的 Atlassian 维护分支，通过 `backend/go.mod` 的 `replace` 固定到 `3d51b7845c19f44401fa29161dc5d10ab2aff47b`。该版本使用 `go-jose/v4 v4.1.9`，替换缺少修复版本的 `go-jose/v3` 调用，覆盖 [GO-2026-6810](https://pkg.go.dev/vuln/GO-2026-6810)、[GO-2026-6812](https://pkg.go.dev/vuln/GO-2026-6812) 和 [GO-2026-6813](https://pkg.go.dev/vuln/GO-2026-6813)。应用继续显式装配授权码、刷新、PKCE、撤销和内省处理器；升级此分支须验证现有令牌格式、PostgreSQL 事务、刷新重放撤销和客户端认证，设备授权等未装配流程不会启用。
 
 HTTP 响应解压使用的 `github.com/andybalholm/brotli` 最低版本为 `v1.2.7`，修复 [GO-2026-6888](https://pkg.go.dev/vuln/GO-2026-6888) 中恶意压缩流导致的过量内存分配。请求和响应的 Zstandard 解压使用 `github.com/klauspost/compress`，最低版本为 `v1.20.2`，修复 [GO-2026-6865](https://pkg.go.dev/vuln/GO-2026-6865) 中双块帧导致的 panic。升级这两个库时，运行 `internal/infra/httpclient`、`internal/server/httpx` 的测试及后端安全扫描。
 

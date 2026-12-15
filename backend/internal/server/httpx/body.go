@@ -125,13 +125,6 @@ func ReadRequestBodyWithBudget(req *http.Request, maxInitCap int, reserve func(i
 	return decoded, true, nil
 }
 
-// decompressRequestBody decodes an already available compressed body using
-// the shared streaming decoder. It returns MaxBytesError on decoded overflow,
-// and callers receive no successful prefix when the limit is exceeded.
-func decompressRequestBody(encoding string, raw []byte) ([]byte, error) {
-	return decompressRequestBodyReader(encoding, bytes.NewReader(raw), nil)
-}
-
 // decompressRequestBodyReader consumes supported compression formats directly
 // from source and owns decoder cleanup. It reads one byte beyond the decoded
 // limit to distinguish an exact-sized complete stream from an oversized body.
