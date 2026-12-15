@@ -1,4 +1,13 @@
+# .golangci.yml configures backend analysis and Go formatting for local checks
+# and CI. The enabled analyzers check declaration layout, API use, error handling,
+# and code correctness, while formatter settings keep source layout consistent
+# with repository conventions.
 version: "2"
+
+run:
+  # decorder v0.4.2 writes shared declaration maps during package analysis.
+  # A single worker prevents overlapping map reads and writes in that analyzer.
+  concurrency: 1
 
 # 架构依赖由 make test-architecture 单独检查。
 

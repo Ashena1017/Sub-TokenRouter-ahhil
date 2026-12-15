@@ -304,6 +304,7 @@ SQLite 认证夹具通过 `identity/postgres.NewUserStoreWithSQL` 构造用户�
 `go-lint`、`go-test`、`go-integration` 和 `build` 共用 Go 准备步骤。在 GitHub 托管的 Linux 运行器上，该步骤先清理这些作业不使用的预装 Android SDK 和 .NET SDK，再安装 Go 并恢复缓存，为缓存解压、临时编译文件和保存缓存时生成的压缩包腾出空间。清理前后输出 `df`，供日志核对；项目文件、Go 缓存和 Docker 资源保留，自托管运行器跳过清理。复用这个 action 的作业需确认不依赖上述 SDK。
 
 - CI 缓存：`.github/actions/setup-go` 分 `lint`、`test`、`build` 三组缓存（键含组名、`go.sum` 与 `.golangci-version` 哈希、SHA），`main` push 成功保存，`go-integration` 与 `protocol-lab` 复用 `test` 组；pnpm 和 npm 缓存由 `actions/setup-node` 管理。
+- 后端静态检查：`backend/.golangci.yml` 将分析并发设为 1。固定版本中的 `decorder v0.4.2` 在多包并行分析时读写共享 map，可能导致检查进程崩溃；串行分析继续执行全部已配置规则。
 - 协议实验室 CI：`protocol-lab.yml` 在 `protocol`、`gateway`、`upstream`、`app/*lab*` 或 `tools/clientlab` 改动的 PR、每晚定时和手动触发时运行：`pinned` 跑锁文件版本，`latest` 仅在定时与手动时跑最新或指定版本且不阻塞合并。
 - 本地全量：`make verify` 依次执行 lint、test-tools、test、test-integration、build、test-embed、test-scripts 和 test-installer（遇错即停），需 Docker、PG 18 客户端、`golangci-lint` 和 Python 3.10+（macOS 用 Ubuntu 24.04 容器跑安装器测试）。
 
