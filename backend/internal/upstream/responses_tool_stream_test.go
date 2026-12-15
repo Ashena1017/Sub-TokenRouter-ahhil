@@ -178,9 +178,9 @@ func TestNewResponsesToolStreamBody_RestoresToolsHeartbeatsMultilineAndHostedEve
 	require.Contains(t, out, `"namespace":"git"`)
 	require.Contains(t, out, `"name":"status"`)
 	// Sequence numbers: 0 (created), 1..3 (web_search), 4 (custom added),
-	// 5 (custom delta), 6 (custom done), 7 (custom item done), 8 (search added),
-	// 9 (search item done), 10 (git item done), 11 (completed).
-	require.Contains(t, out, `"type":"response.completed","sequence_number":11`)
+	// 5..6 (custom deltas), 7 (custom done), 8 (custom item done), 9 (search added),
+	// 10 (search item done), 11 (git item done), 12 (completed).
+	require.Contains(t, out, `"type":"response.completed","sequence_number":12`)
 	require.Contains(t, out, "data: [DONE]\n\n")
 }
 

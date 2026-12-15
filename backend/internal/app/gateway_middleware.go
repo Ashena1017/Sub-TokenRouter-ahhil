@@ -52,7 +52,13 @@ func provideGatewayRouteMiddleware(
 	if settings != nil {
 		ttftMode = settings.GetTTFTMode
 	}
+	resources := cfg.Gateway.Resources
 	return gatewayhttp.RouteMiddleware{
+		Resources: gatewayhttp.NewRequestResources(gatewayhttp.RequestResourceOptions{
+			MaxConcurrent: resources.MaxConcurrent, MaxPerTenant: resources.MaxPerTenant,
+			WorkingSetBytes: resources.WorkingSetBytes, LargeConcurrent: resources.LargeConcurrent,
+			HugeConcurrent: resources.HugeConcurrent, ParseConcurrent: resources.ParseConcurrent,
+		}),
 		RequestCapture: func(c *gin.Context) {
 			if archive != nil && settings.IsRequestCaptureEnabled() {
 				request, finish := archive.Begin(c.Request, settings.IsRequestCaptureEnabled)

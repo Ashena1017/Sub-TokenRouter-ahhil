@@ -389,3 +389,18 @@ func TestPerformanceTPSRejectsUnmeasuredAttempts(t *testing.T) {
 	var missing *Performance
 	require.Nil(t, missing.TPS(10))
 }
+
+// TestSchedulingTTFTIgnoresDisplayMode compares acknowledgement and useful output.
+// Provider scoring must use useful content even when administrators display first-event timing in historical request views.
+func TestSchedulingTTFTIgnoresDisplayMode(t *testing.T) {
+	p := NewPerformance(FirstEvent, 100)
+	p.Stream = true
+	p.Values["upstream_first_event_ms"] = 110
+	p.Values["upstream_first_output_ms"] = 600
+	if got := p.SchedulingTTFTMs(); got == nil || *got != 500 {
+		t.Fatalf("scheduling TTFT = %v", got)
+	}
+	if got := p.TTFTMs(); got == nil || *got != 10 {
+		t.Fatalf("display TTFT = %v", got)
+	}
+}

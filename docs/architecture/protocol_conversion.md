@@ -199,6 +199,8 @@ Responses 客户端支持自由语法 `custom` 工具、`namespace` 作用域工
 
 同协议 Responses 发往仅支持普通函数的 Responses 上游时，走 `NeedsResponsesToolAdaptation`、`AdaptResponsesTools`、`RestoreResponsesTools` 和 `NewResponsesToolStream` 轻量入口。
 
+同协议 Responses 自定义工具的标准 `{"input":"..."}` 参数包装按增量解码。完整 UTF-8 字符、JSON 转义和代理项对到达后立即发送 `custom_tool_call_input.delta`；只跨片段保留未完成的转义，已解码正文用于协议要求的完整 `input.done`。结束事件只补发未发送的后缀，冲突的结束值导致转换失败。未识别的包装形状仍使用结束时兼容转换，`tool_search` 的结构化结果在条目完成时还原；具备原生工具能力的渠道继续直接透传。
+
 该入口复用 `lowerTools` 与 `raiseTools` 规则，只改写工具声明与调用输出条目，其余请求字段、缓存断点、`compaction` 条目、裸推理令牌和托管工具中间流事件原样透传。网关与 WebSocket 的四个同协议接入点共用该入口：
 
 | 同协议接入点 | 请求侧降级与状态登记 | 响应侧还原与协同规则 |

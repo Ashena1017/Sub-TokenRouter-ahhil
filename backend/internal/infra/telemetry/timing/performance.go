@@ -157,6 +157,17 @@ func (p *Performance) TTFTMs() *int {
 	return p.elapsed("upstream_started_ms", key)
 }
 
+// SchedulingTTFTMs measures upstream time to useful content for provider scoring.
+// It is independent of the display mode, because lifecycle acknowledgements
+// do not establish that a provider can deliver text or tool input promptly.
+// Missing useful output leaves the sample absent instead of recording zero.
+func (p *Performance) SchedulingTTFTMs() *int {
+	if p == nil || !p.Stream {
+		return nil
+	}
+	return p.elapsed("upstream_started_ms", "upstream_first_output_ms")
+}
+
 // DurationMs derives the completed or failed exchange's observed execution duration.
 // A missing endpoint leaves duration absent rather than substituting request lifetime.
 // Callers keep that absence when the exchange was never dispatched or observed.

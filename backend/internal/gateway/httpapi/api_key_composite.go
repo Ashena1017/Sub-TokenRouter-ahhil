@@ -446,61 +446,28 @@ func RewriteCompositeAdditionalModels(request *http.Request, apiKey *apikey.APIK
 	return nil
 }
 
-// ReadAndRestoreRequestBody reads a request body and leaves bytes for later handlers.
-// Missing input returns the composite-prefix-required error. After a successful
-// raw read, the request is reset before content decoding is attempted.
+// ReadAndRestoreRequestBody consumes a body and reinstalls its decoded bytes.
+// Missing input returns the composite-prefix-required error. Successful reads
+// share immutable storage with later handlers and record transport decoding
+// once; compressed input streams through the decoder under the request budget.
 //
-// Encoded bodies are decoded using a cloned request so a decoding failure leaves
-// the raw bytes and their encoding available to the caller. Successful decoding
-// records decoded payload telemetry, removes Content-Encoding, and installs
-// decoded bytes with matching length metadata. An error during the initial raw
-// read is returned immediately, so callers cannot assume the partially consumed
-// body was restored on that path.
-//
-// Decoding delegates to httpx, which can truncate decoded data at 64 MiB without
-// a size error; callers still validate completeness. Reads reuse restored immutable
-// bytes and install a new cursor over that body. Callers leave the returned
-// bytes unchanged during downstream reads and retain cleanup responsibility
-// for the replaced original body.
+// A failed read can leave the original reader consumed. Its headers retain the
+// original encoding for error diagnostics, but callers must not replay failed
+// input. Successful decoding installs matching length metadata and an independent
+// cursor. The caller keeps returned bytes immutable until all downstream users
+// finish, and retains ownership of the replaced original body closer.
 func ReadAndRestoreRequestBody(request *http.Request) ([]byte, error) {
 	if request == nil || request.Body == nil {
 		return nil, apikey.ErrCompositeKeyPrefixRequired
 	}
 	startedAt := time.Now()
-	encoding := strings.ToLower(strings.TrimSpace(request.Header.Get("Content-Encoding")))
-	if encoding == "" || encoding == "identity" {
-		body, _, err := readGatewayRequestBodyWithMaxPrealloc(request, gatewayRequestBodyMaxInitCap)
-		if err != nil {
-			return nil, err
-		}
-		// Reinstall an independent cursor after consuming the current handle so
-		// later middleware can reread immutable bytes without another allocation.
-		SetRequestBody(request, body)
-		timing.ObserveBodyDecode(request.Context(), int64(len(body)), false, time.Since(startedAt))
-		return body, nil
-	}
-	rawBody, err := io.ReadAll(request.Body)
+	body, compressed, err := readGatewayRequestBodyWithMaxPrealloc(request, gatewayRequestBodyMaxInitCap)
 	if err != nil {
 		return nil, err
 	}
-
-	SetRequestBody(request, rawBody)
-
-	// Reset the original before decoding a clone. A decode error then leaves
-	// downstream error handling the complete compressed bytes and their original encoding.
-	decodeRequest := request.Clone(request.Context())
-	decodeRequest.Body = io.NopCloser(bytes.NewReader(rawBody))
-	decodeRequest.ContentLength = int64(len(rawBody))
-	decodedBody, compressed, err := httpx.ReadRequestBodyWithMaxPrealloc(decodeRequest, gatewayRequestBodyMaxInitCap)
-	if err != nil {
-		return nil, err
-	}
-	// Record decompression before clearing Content-Encoding so a later handler
-	// reread of restored bytes retains request_compressed=1 and decompression CPU time.
-	timing.ObserveBodyDecode(request.Context(), int64(len(decodedBody)), compressed, time.Since(startedAt))
-	request.Header.Del("Content-Encoding")
-	SetRequestBody(request, decodedBody)
-	return decodedBody, nil
+	SetRequestBody(request, body)
+	timing.ObserveBodyDecode(request.Context(), int64(len(body)), compressed, time.Since(startedAt))
+	return body, nil
 }
 
 // SetRequestBody installs readable bytes and their length on an existing request.
@@ -635,9 +602,13 @@ func RewriteMultipartModel(request *http.Request, actualModel string) error {
 // AbortCompositeKeyError writes a structured composite key error in the endpoint's protocol.
 // SystemOne and OpenAI-family endpoints receive model-specific error fields;
 // other paths receive the Messages shape. Each branch aborts Gin processing after
-// writing the status and reason carried by err. Canceled requests abort without
+// writing the status and reason carried by err. Capacity errors receive 503
+// with Retry-After. Canceled requests abort without
 // an error body and use 499 when their response is uncommitted.
 func AbortCompositeKeyError(c *gin.Context, err error) {
+	if abortRequestCapacity(c, err) {
+		return
+	}
 	if httpx.AbortCanceledRequest(c, err) {
 		return
 	}
@@ -678,9 +649,12 @@ func IsOpenAICompositeEndpoint(path string) bool {
 // AbortCompositeKeyGoogleError writes a composite key error in Google format.
 // It combines the structured reason and message for Google's status envelope,
 // then delegates to the API-key HTTP writer to abort further processing.
-// Cancellation ends the request without an error body, using 499 for an
+// Capacity errors receive 503 with Retry-After. Cancellation ends the request without an error body, using 499 for an
 // uncommitted response and retaining any committed status.
 func AbortCompositeKeyGoogleError(c *gin.Context, err error) {
+	if abortRequestCapacity(c, err) {
+		return
+	}
 	if httpx.AbortCanceledRequest(c, err) {
 		return
 	}

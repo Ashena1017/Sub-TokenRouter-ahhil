@@ -58,6 +58,7 @@ const (
 // GatewayConfig supplies process defaults for forwarding limits, provider
 // selection, and completion work.
 type GatewayConfig struct {
+	Resources GatewayResourcesConfig `yaml:"resources"` // process request working-set limits
 	// CodexClientNotifications converts recognized client events for every
 	// authenticated acting user. False permits the narrower user list below.
 	CodexClientNotifications bool `yaml:"codex_client_notifications"`
@@ -86,6 +87,18 @@ type GatewayConfig struct {
 	ResponseHeaders         ResponseHeaderConfig       `yaml:"upstream_response_headers"` // gateway upstream response headers settings
 	// Non-streaming upstream response limit in bytes, bounding memory used by body reads.
 	UpstreamResponseMaxBytes int64 `yaml:"upstream_response_max_bytes"`
+}
+
+// GatewayResourcesConfig bounds HTTP concurrency and decoded body working sets.
+// Zero MaxConcurrent disables process admission; positive configurations require
+// every other limit to be positive so individual queues remain bounded.
+type GatewayResourcesConfig struct {
+	MaxConcurrent   int   `yaml:"max_concurrent"`    // active gateway HTTP requests
+	MaxPerTenant    int   `yaml:"max_per_tenant"`    // active requests per user
+	WorkingSetBytes int64 `yaml:"working_set_bytes"` // body and conversion allowance
+	LargeConcurrent int   `yaml:"large_concurrent"`  // bodies above eight MiB
+	HugeConcurrent  int   `yaml:"huge_concurrent"`   // bodies above thirty-two MiB
+	ParseConcurrent int   `yaml:"parse_concurrent"`  // large JSON parsing concurrency
 }
 
 // GatewayAnthropicConfig supplies Anthropic beta-header and user-message-queue process defaults.
@@ -824,6 +837,12 @@ func (c *Config) validateGeminiOAuthPair() error {
 // and enabled autoscaling constraints are checked together so their consumers
 // receive consistent limits.
 func (c *Config) validateGateway() error {
+	r := c.Gateway.Resources
+	if r.MaxConcurrent < 0 || (r.MaxConcurrent > 0 && (r.MaxPerTenant <= 0 || r.MaxPerTenant > r.MaxConcurrent ||
+		r.WorkingSetBytes < 3*(32<<20) || r.LargeConcurrent <= 0 || r.LargeConcurrent > r.MaxConcurrent ||
+		r.HugeConcurrent <= 0 || r.HugeConcurrent > r.LargeConcurrent || r.ParseConcurrent <= 0 || r.ParseConcurrent > r.LargeConcurrent)) {
+		return fmt.Errorf("gateway.resources requires positive, ordered concurrency limits and at least 96 MiB of working-set capacity")
+	}
 	for _, userID := range c.Gateway.CodexClientNotificationUserIDs {
 		if userID <= 0 {
 			return fmt.Errorf("gateway.codex_client_notification_user_ids must contain positive integers")

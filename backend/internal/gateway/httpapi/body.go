@@ -31,7 +31,7 @@ import (
 // gatewayRequestBodyMaxInitCap bounds initial buffer preallocation for
 // authenticated gateway JSON uploads. Larger uploads grow the buffer as bytes
 // arrive so an untrusted Content-Length cannot force a large initial allocation.
-const gatewayRequestBodyMaxInitCap = 1 << 20
+const gatewayRequestBodyMaxInitCap = 8 << 20
 
 // utf8ByteOrderMark is the optional leading U+FEFF byte sequence removed by
 // lenient JSON readers before inspecting object members.
@@ -79,7 +79,12 @@ func readGatewayRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([
 			}
 		}
 	}
-	return httpx.ReadRequestBodyWithMaxPrealloc(req, maxInitCap)
+	if req == nil {
+		return nil, false, nil
+	}
+	return httpx.ReadRequestBodyWithBudget(req, maxInitCap, func(size int64) error {
+		return reserveRequestBody(req.Context(), size)
+	})
 }
 
 // ReadLenientJSONRequestBodyWithPrealloc reads and decodes the body before
@@ -87,13 +92,24 @@ func readGatewayRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([
 // normalized result; read, size, and field-ambiguity failures stop processing,
 // while successful reads record decoded payload bytes and decode CPU time.
 func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedBytes int64) ([]byte, error) {
+	if req == nil {
+		return nil, nil
+	}
 	startedAt := time.Now()
 	body, compressed, err := readGatewayRequestBodyWithMaxPrealloc(req, gatewayRequestBodyMaxInitCap)
 	if err != nil {
 		return nil, err
 	}
+	release, err := acquireBodyParser(req.Context(), len(body))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	normalized, err := NormalizeLenientJSONRequestBody(body, maxNormalizedBytes)
 	if err != nil {
+		return nil, err
+	}
+	if err := reserveRequestBody(req.Context(), int64(len(normalized))); err != nil {
 		return nil, err
 	}
 	if err := rejectAmbiguousJSONObject(normalized); err != nil {
@@ -125,16 +141,24 @@ func NormalizeLenientJSONRequestBody(body []byte, limit int64) ([]byte, error) {
 // the body; successful decoding updates encoding and length metadata, while callers
 // that need to reread input install a replacement body themselves.
 //
-// httpx can truncate decoded bytes at 64 MiB without a size error. Decoded JSON
+// httpx rejects decoded bytes exceeding 64 MiB. Decoded JSON
 // objects with duplicate or case-ambiguous fields fail with
 // wirejson.RequestFieldError, while multipart and non-JSON payloads pass
 // through unchanged for the endpoint's own parser.
 func ReadRequestBodyWithPrealloc(req *http.Request) ([]byte, error) {
+	if req == nil {
+		return nil, nil
+	}
 	startedAt := time.Now()
 	body, compressed, err := readGatewayRequestBodyWithMaxPrealloc(req, gatewayRequestBodyMaxInitCap)
 	if err != nil {
 		return nil, err
 	}
+	release, err := acquireBodyParser(req.Context(), len(body))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := rejectAmbiguousJSONObject(body); err != nil {
 		return nil, err
 	}

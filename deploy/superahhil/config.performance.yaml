@@ -1,0 +1,31 @@
+# config.performance.yaml is a fragment to merge into an installed version 2
+# config.yaml, retaining its database, authentication and site settings. These
+# limits are initial dedicated-host settings, not a measured throughput claim.
+gateway:
+  resources:
+    max_concurrent: 3750
+    max_per_tenant: 3000
+    # Median observed bodies near 1.1 MiB require about 12 GiB at 3750 requests
+    # with the threefold allowance; large requests also share a 4 GiB sublimit.
+    working_set_bytes: 15032385536
+    large_concurrent: 32
+    huge_concurrent: 8
+    parse_concurrent: 4
+  transport:
+    max_conns_per_host: 4096
+    max_idle_conns: 4096
+    max_idle_conns_per_host: 256
+  openai:
+    first_output_timeout_seconds: 90
+    high_effort_first_output_timeout_seconds: 180
+  streaming:
+    data_idle_timeout_seconds: 180
+    keepalive_interval_seconds: 10
+log:
+  memory_max_bytes: 4294967296
+  output:
+    to_stdout: true
+    to_file: false
+server:
+  h2c:
+    max_concurrent_streams: 512

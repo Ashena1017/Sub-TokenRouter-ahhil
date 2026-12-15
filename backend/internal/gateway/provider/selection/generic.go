@@ -104,7 +104,7 @@ func (s *Generic) SelectProviderWithLoadAwareness(ctx context.Context, groupID *
 	return scope.restore(result), err
 }
 
-// ReportAdvancedProviderScheduleResult records success and optional TTFT
+// ReportAdvancedProviderScheduleResult records success and useful-output TTFT
 // latency for an advanced result with a positive provider ID. Captured alpha
 // settings take precedence so feedback follows the policy used during that
 // request's selection.
@@ -116,7 +116,7 @@ func (s *Generic) ReportAdvancedProviderScheduleResult(selection *gatewayprovide
 	primaryModel := ""
 	resultModel := ""
 	if result != nil {
-		ttftMs = result.Timings.TTFTMs()
+		ttftMs = result.Timings.SchedulingTTFTMs()
 		primaryModel = strings.TrimSpace(result.UpstreamModel)
 		resultModel = strings.TrimSpace(result.Model)
 		if primaryModel == "" {

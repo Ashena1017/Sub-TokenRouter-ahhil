@@ -291,7 +291,7 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	keyReader := provideUsageKeys(apiKeyService)
 	opsRepository := provideOpsRepository(db)
 	opsOptions := provideOpsOptions(cfg)
-	opsSystemLogSink := provideSystemLogSink(opsRepository)
+	opsSystemLogSink := provideSystemLogSink(opsRepository, cfg)
 	authCacheInvalidationOutboxRepository := postgres9.NewAuthCacheInvalidationOutboxRepository(db)
 	authCacheInvalidationWorker := apikey.ProvideAuthCacheInvalidationWorker(authCacheInvalidationOutboxRepository, apiKeyCache, apiKeyService)
 	opsService := provideOpsService(opsRepository, store, opsOptions, providerStore, userStore, concurrencyService, opsSystemLogSink, quotaSettingsCache, authCacheInvalidationWorker, apiKeyService, preAggregationSettingsService)

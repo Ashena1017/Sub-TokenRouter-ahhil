@@ -105,6 +105,9 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 
 	body, err := ReadLenientJSONRequestBodyWithPrealloc(c.Request, h.options.MaxBodyBytes)
 	if err != nil {
+		if abortRequestCapacity(c, err) {
+			return
+		}
 		if maxErr, ok := openAITextMaxBytesError(err); ok {
 			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", BodyTooLargeMessage(maxErr.Limit))
 			return
@@ -113,7 +116,6 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 		if httpx.AbortCanceledRequest(c, err) {
 			return
 		}
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyReadErrorMessage(err))
 		return
 	}

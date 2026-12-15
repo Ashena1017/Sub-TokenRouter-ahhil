@@ -135,8 +135,8 @@ type PassthroughPorts interface {
 	// passthrough exchange.
 	UpstreamModelObserved(model string)
 	// BuildPass constructs an authenticated passthrough request using this
-	// selected provider and body. Callers release the returned upstream context
-	// handle after construction and retain request state until sending finishes.
+	// selected provider and body. ExchangeHTTP owns the upstream context handle;
+	// when a header deadline is enabled, response-body closure releases that handle.
 	BuildPass(ctx context.Context, body []byte, token string) (*http.Request, error)
 	// SendPass exchanges a prepared request through the selected provider
 	// transport. Successful response bodies stay owned by the runner through

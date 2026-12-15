@@ -28,7 +28,7 @@ import (
 // tool_choice, and lowered tool call or output items while preserving exact
 // numeric tokens and unknown fields, carries LoweredTools across WebSocket
 // warmup and continuation turns that omit tools[] or model, and resequences
-// native SSE streams when proxy argument deltas are buffered or expanded.
+// native SSE streams when proxy argument deltas are decoded or expanded.
 
 // ResponsesToolStream restores lowered custom, search, and namespaced tool
 // calls across native OpenAI Responses SSE frames while maintaining contiguous
@@ -45,21 +45,25 @@ type ResponsesToolStream struct {
 	semByItemID map[string]bool                      // item IDs that already emitted Semantic=true
 }
 
-// responsesActiveProxyCall tracks buffered arguments and client identity for
+// responsesActiveProxyCall tracks argument decoding and client identity for
 // one open custom or tool_search proxy output item.
 type responsesActiveProxyCall struct {
-	kind             string          // "custom" or "tool_search"
-	upstreamName     string          // upstream proxy function name
-	clientName       string          // restored client custom tool name
-	clientNamespace  string          // restored client namespace when scoped
-	callID           string          // correlation call identifier string
-	itemID           string          // upstream output item ID
-	clientItemID     string          // retyped ctc_ or tsc_ client item ID
-	outputIdx        int             // output_index inside response.output
-	hasOutputIdx     bool            // whether output_index was explicitly present
-	sawAdded         bool            // whether response.output_item.added was emitted
-	emittedInputDone bool            // whether custom_tool_call_input.done was emitted
-	argBuf           strings.Builder // accumulated function argument fragments
+	kind             string            // "custom" or "tool_search"
+	upstreamName     string            // upstream proxy function name
+	clientName       string            // restored client custom tool name
+	clientNamespace  string            // restored client namespace when scoped
+	callID           string            // correlation call identifier string
+	itemID           string            // upstream output item ID
+	clientItemID     string            // retyped ctc_ or tsc_ client item ID
+	outputIdx        int               // output_index inside response.output
+	hasOutputIdx     bool              // whether output_index was explicitly present
+	sawAdded         bool              // whether response.output_item.added was emitted
+	emittedInputDone bool              // whether custom_tool_call_input.done was emitted
+	argBuf           strings.Builder   // search or terminal argument text
+	input            customInputStream // incremental custom input decoder
+	finalText        string            // completed client input value
+	finalized        bool              // terminal input already emitted
+	delivered        int               // decoded input bytes already emitted
 }
 
 // rawTopToolEntry records one top-level tools[] JSON element and, when it is a
@@ -99,7 +103,7 @@ func NewResponsesToolStream(tools *ToolMap) *ResponsesToolStream {
 // Blank lines return nil, while non-object keepalive or sentinel frames pass
 // through as independent byte clones without failing stream translation.
 //
-// Proxy function_call_arguments deltas stay buffered until item closure, while
+// Custom function_call_arguments deltas are decoded as they arrive, while
 // unrelated output items, one-shot output_item.done payloads, and hosted-tool
 // intermediate events retain exact Semantic flags and sequence_number values.
 func (s *ResponsesToolStream) Write(frame sse.Frame) ([]sse.Frame, error) {
@@ -218,7 +222,7 @@ func (s *ResponsesToolStream) RestorePayload(payload []byte) ([][]byte, bool, er
 // restorations return a detached clone without re-encoding untouched members.
 //
 // Initial sequence_number state anchors on the first parsed event so downstream
-// frames stay contiguous after proxy argument deltas are buffered or expanded.
+// frames stay contiguous after proxy argument deltas are decoded or expanded.
 func (s *ResponsesToolStream) restorePayloadWithEvent(
 	payload []byte,
 	fallbackEvent string,
@@ -281,8 +285,11 @@ func (s *ResponsesToolStream) restorePayloadWithEvent(
 
 // handleOutputItemAdded restores custom_tool_call, tool_search_call, or
 // namespaced function_call headers on response.output_item.added and registers
-// active proxy calls for downstream delta buffering. Non-function or unmapped
-// items pass through unchanged aside from optional sequence renumbering.
+// active proxy calls for downstream incremental input decoding. Non-function or
+// unmapped items pass through unchanged aside from optional sequence renumbering.
+// Arguments already present on a custom item enter the same decoder as later
+// deltas. The restored identity event precedes any decoded text, so clients can
+// attach an early fragment to its call before receiving more argument events.
 func (s *ResponsesToolStream) handleOutputItemAdded(
 	origPayload []byte,
 	members []rawMember,
@@ -314,6 +321,11 @@ func (s *ResponsesToolStream) handleOutputItemAdded(
 	case isCustom:
 		call := s.registerProxyCall("custom", name, origCustom.Name, origCustom.Namespace, itemID, callID, outIdx, hasOutIdx, iMembers)
 		call.sawAdded = true
+		initial, err := call.input.Write(call.argBuf.String())
+		if err != nil {
+			return nil, false, err
+		}
+		call.argBuf.Reset()
 		iMembers = setStringMember(iMembers, "type", "custom_tool_call")
 		if call.clientItemID != "" {
 			iMembers = setStringMember(iMembers, "id", call.clientItemID)
@@ -331,7 +343,21 @@ func (s *ResponsesToolStream) handleOutputItemAdded(
 			return nil, false, err
 		}
 		members = setRawMember(members, "item", encItem)
-		return s.emitModifiedEvent(members, hasInSeq)
+		batch, _, err := s.emitModifiedEvent(members, hasInSeq)
+		if err != nil {
+			return nil, false, err
+		}
+		if initial != "" {
+			// Some providers include the first argument fragment in item.added.
+			// Publish identity first, then its decoded input under the same call.
+			raw, err := encodeOrderedObject(buildCustomInputDeltaMembers(call, initial, s.claimSeq(hasInSeq)))
+			if err != nil {
+				return nil, false, err
+			}
+			call.delivered += len(initial)
+			batch = append(batch, raw)
+		}
+		return batch, true, nil
 
 	case s.tools.IsToolSearchProxyCall(ns, name):
 		call := s.registerProxyCall("tool_search", name, "", "", itemID, callID, outIdx, hasOutIdx, iMembers)
@@ -370,9 +396,12 @@ func (s *ResponsesToolStream) handleOutputItemAdded(
 	}
 }
 
-// handleFunctionArgsDelta buffers incoming JSON wrapper fragments for active
-// custom or tool_search proxy calls without advancing sequence_number, or
-// restores bare function names on namespaced calls. Unmapped calls pass through.
+// handleFunctionArgsDelta emits custom input as soon as complete string bytes
+// arrive and retains structured search arguments for their terminal item. Each
+// active call owns an independent decoder, so interleaved tools retain their
+// identity and partial escapes. A custom delta advances the output sequence
+// only when it contains decoded text. Ordinary function deltas pass through
+// with the required name mapping and no argument pre-processing.
 func (s *ResponsesToolStream) handleFunctionArgsDelta(
 	origPayload []byte,
 	members []rawMember,
@@ -381,10 +410,22 @@ func (s *ResponsesToolStream) handleFunctionArgsDelta(
 ) ([][]byte, bool, error) {
 	if call := s.lookupActiveProxyCall(members); call != nil {
 		delta, _ := readMemberString(members, "delta")
-		_, _ = call.argBuf.WriteString(delta)
-		// Suppress proxy function argument deltas without advancing nextSeq so
-		// custom JSON wrappers can be unwrapped atomically once complete.
-		return nil, true, nil
+		if call.kind != "custom" {
+			// Search arguments become a structured object at item completion, so
+			// their fragments remain associated with this call until that event.
+			_, _ = call.argBuf.WriteString(delta)
+			return nil, true, nil
+		}
+		decoded, err := call.input.Write(delta)
+		if err != nil || decoded == "" {
+			return nil, true, err
+		}
+		call.delivered += len(decoded)
+		raw, err := encodeOrderedObject(buildCustomInputDeltaMembers(call, decoded, s.claimSeq(hasInSeq)))
+		if err != nil {
+			return nil, false, err
+		}
+		return [][]byte{raw}, true, nil
 	}
 	if name, ok := readMemberString(members, "name"); ok {
 		if pair, found := s.tools.LookupNamespaceTool(name); found && name != pair.Name {
@@ -395,10 +436,14 @@ func (s *ResponsesToolStream) handleFunctionArgsDelta(
 	return s.emitRawOrResequence(origPayload, members, inSeq, hasInSeq, false)
 }
 
-// handleFunctionArgsDone unwraps buffered JSON wrappers for custom proxy calls
-// into response.custom_tool_call_input.delta and done frames, and suppresses
+// handleFunctionArgsDone completes incremental custom input, emits any missing
+// suffix and the full input.done frame, and suppresses
 // function_call_arguments.done on tool_search proxy calls. Namespaced and
 // unmapped function calls emit their restored or original completion event.
+// An explicit final argument takes precedence over accumulated fragments and
+// must agree with text already delivered. Repeated completion events are
+// suppressed for the active call, preventing duplicate input.done frames while
+// its output item remains open for the later item.done event.
 func (s *ResponsesToolStream) handleFunctionArgsDone(
 	origPayload []byte,
 	members []rawMember,
@@ -410,11 +455,18 @@ func (s *ResponsesToolStream) handleFunctionArgsDone(
 			call.argBuf.Reset()
 			_, _ = call.argBuf.WriteString(args)
 		}
+		if call.emittedInputDone {
+			return nil, true, nil
+		}
 		call.emittedInputDone = true
 		if call.kind != "custom" {
 			return nil, true, nil
 		}
-		batch, err := s.emitCustomInputEvents(call, unwrapCustomToolInput(call.argBuf.String()), hasInSeq)
+		input, err := call.finalInput()
+		if err != nil {
+			return nil, false, err
+		}
+		batch, err := s.emitCustomInputEvents(call, input, hasInSeq)
 		if err != nil {
 			return nil, false, err
 		}
@@ -478,7 +530,10 @@ func (s *ResponsesToolStream) handleOutputItemDone(
 
 		var outBatch [][]byte
 		if kind == "custom" {
-			unwrapped := unwrapCustomToolInput(call.argBuf.String())
+			unwrapped, err := call.finalInput()
+			if err != nil {
+				return nil, false, err
+			}
 			if call.sawAdded && !call.emittedInputDone {
 				// Compatible upstreams may close a function_call item without sending
 				// function_call_arguments.done; flush custom input events before item.done.
@@ -540,23 +595,31 @@ func (s *ResponsesToolStream) handleOutputItemDone(
 	return s.emitRawOrResequence(origPayload, members, inSeq, hasInSeq, false)
 }
 
-// emitCustomInputEvents constructs and encodes incremental custom tool input
-// payloads (response.custom_tool_call_input.delta followed by
-// response.custom_tool_call_input.done) for an open proxy call. Empty
-// unwrapped input strings skip the delta event and emit only the terminal done payload.
+// emitCustomInputEvents completes custom input with any undelivered suffix and
+// the full terminal value. Callers invoke it once per open tool call, after
+// extracting the final argument. Already emitted text must be a prefix of that
+// value; conflicting upstream data fails because client output is irreversible.
+// Sequence numbers are allocated for actual emitted events, including the
+// terminal event when the complete input was already delivered incrementally.
 func (s *ResponsesToolStream) emitCustomInputEvents(
 	call *responsesActiveProxyCall,
 	unwrapped string,
 	hasInSeq bool,
 ) ([][]byte, error) {
 	var batch [][]byte
-	if unwrapped != "" {
-		deltaMembers := buildCustomInputDeltaMembers(call, unwrapped, s.claimSeq(hasInSeq))
+	// Completion can supply a missing suffix, but cannot replace bytes already
+	// delivered. Reject contradictory upstream terminal data before emitting it.
+	if !strings.HasPrefix(unwrapped, call.input.text.String()) {
+		return nil, fmt.Errorf("custom tool terminal input differs from streamed input")
+	}
+	if len(unwrapped) > call.delivered {
+		deltaMembers := buildCustomInputDeltaMembers(call, unwrapped[call.delivered:], s.claimSeq(hasInSeq))
 		rawDelta, err := encodeOrderedObject(deltaMembers)
 		if err != nil {
 			return nil, err
 		}
 		batch = append(batch, rawDelta)
+		call.delivered = len(unwrapped)
 	}
 	doneMembers := buildCustomInputDoneMembers(call, unwrapped, s.claimSeq(hasInSeq))
 	rawDone, err := encodeOrderedObject(doneMembers)
@@ -564,7 +627,31 @@ func (s *ResponsesToolStream) emitCustomInputEvents(
 		return nil, err
 	}
 	batch = append(batch, rawDone)
+	call.finalText = unwrapped
+	call.finalized = true
+	call.argBuf.Reset()
 	return batch, nil
+}
+
+// finalInput selects authoritative terminal arguments when supplied, otherwise
+// completing the incremental decoder. Terminal input is checked against emitted
+// text by the caller before any completion frames reach the client.
+// Once input.done has been emitted, a later item.done may repeat the same final
+// value but cannot extend or replace it. When a provider omits final arguments,
+// the decoder must have observed a complete wrapper; an unfinished string is
+// an error rather than a successful partial tool invocation.
+func (call *responsesActiveProxyCall) finalInput() (string, error) {
+	if call.argBuf.Len() > 0 {
+		input := unwrapCustomToolInput(call.argBuf.String())
+		if !strings.HasPrefix(input, call.input.text.String()) || (call.finalized && input != call.finalText) {
+			return "", fmt.Errorf("custom tool terminal input differs from streamed input")
+		}
+		return input, nil
+	}
+	if call.finalized {
+		return call.finalText, nil
+	}
+	return call.input.Input()
 }
 
 // registerProxyCall finds an open responsesActiveProxyCall by item_id, call_id,

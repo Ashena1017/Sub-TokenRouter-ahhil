@@ -30,5 +30,5 @@
 //   - live*.go, openai_live*.go, and ws*.go manage realtime connections, frames, and closure.
 //   - ops*.go, moderation.go, and cyber*.go handle observation, moderation, and policy blocking.
 //   - models*.go, search*.go, and runtime_settings.go expose model catalogs, search responses, and gateway settings.
-//   - wait.go, selected_provider_slot.go, and completion_submission.go manage concurrency waits, release, and completion submission.
+//   - request_resources.go, wait.go, selected_provider_slot.go, and completion_submission.go manage process capacity, concurrency waits, release, and completion submission.
 package httpapi

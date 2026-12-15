@@ -24,8 +24,8 @@ import (
 // the request. The original body is consumed but stays installed, so owners
 // that need replay replace that reader with their returned data.
 //
-// Decoding reads through a fixed sixty-four-MiB limit that can return a
-// successful prefix. Completeness and raw-body size remain caller decisions;
+// Decoding streams directly from the request through a sixty-four-MiB limit.
+// Excess decoded bytes fail with MaxBytesError; raw-body size remains a caller decision;
 // the initial allocation hint bounds preallocation rather than total reading.
 // Strict binding separately decodes one JSON value, rejects unknown struct
 // fields, requires the trailing stream to end, and invokes Gin validation while
@@ -38,9 +38,13 @@ const (
 	requestBodyReadMaxInitCap = 1 << 20
 
 	// maxDecompressedBodySize bounds decoded bytes from compression readers;
-	// reaching the cap can return a successful prefix for later consumer validation.
+	// excess output returns a size error before any partial body is accepted.
 	maxDecompressedBodySize = 64 << 20
 )
+
+// bodyScratch retains at most eight MiB of transfer buffers across completed
+// body reads; each active reader owns one buffer until its copy loop returns.
+var bodyScratch = make(chan []byte, 128)
 
 // ReadRequestBodyWithPrealloc returns consumed body bytes, decoding supported encodings.
 // Nil requests or bodies return nil without error. Empty and identity encodings
@@ -48,8 +52,7 @@ const (
 // Owners supply any raw-body limit, close the original body, and reinstall a
 // reader if another consumer needs to read the returned data.
 //
-// Compressed output may be truncated at sixty-four MiB with no size error, so
-// callers validate completeness. After successful decoding, encoding and length
+// Compressed output above sixty-four MiB returns http.MaxBytesError. After successful decoding, encoding and length
 // headers are removed and ContentLength describes the returned decoded bytes.
 // Read or decode failure leaves those metadata fields as supplied, although the
 // original body may already have been consumed.
@@ -65,9 +68,17 @@ func ReadRequestBodyWithPrealloc(req *http.Request) ([]byte, error) {
 //
 // Authenticated gateway routes pass a larger bounded hint for multi-megabyte
 // JSON uploads while public routes keep the conservative default. Header
-// cleanup, sixty-four-MiB decompression truncation, and error semantics match
+// cleanup, sixty-four-MiB decompression limits, and errors match
 // ReadRequestBodyWithPrealloc.
 func ReadRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([]byte, bool, error) {
+	return ReadRequestBodyWithBudget(req, maxInitCap, nil)
+}
+
+// ReadRequestBodyWithBudget reads a body while reserving decoded storage through
+// reserve before each buffer write. A nil callback disables accounting; errors
+// stop the read before more data is retained. Callers release reservations after
+// all consumers of the returned body finish, including downstream forwarding.
+func ReadRequestBodyWithBudget(req *http.Request, maxInitCap int, reserve func(int64) error) ([]byte, bool, error) {
 	if req == nil || req.Body == nil {
 		return nil, false, nil
 	}
@@ -79,7 +90,7 @@ func ReadRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([]byte, 
 	}
 
 	// Treat ContentLength as an allocation hint within caller-supplied initial bounds.
-	// Large declared lengths grow storage only as io.Copy actually consumes bytes.
+	// Large declared lengths grow storage only as the read loop consumes bytes.
 	capHint := requestBodyReadInitCap
 	if req.ContentLength > 0 {
 		switch {
@@ -92,18 +103,15 @@ func ReadRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([]byte, 
 		}
 	}
 
-	buf := bytes.NewBuffer(make([]byte, 0, capHint))
-	if _, err := io.Copy(buf, req.Body); err != nil {
-		return nil, false, err
-	}
-	raw := buf.Bytes()
-
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
 	if enc == "" || enc == "identity" {
-		return raw, false, nil
+		body, err := readBodyBudgeted(req.Body, capHint, reserve)
+		return body, false, err
 	}
 
-	decoded, err := decompressRequestBody(enc, raw)
+	// Consume compressed input directly so large uploads do not retain both a
+	// complete compressed body and its decoded representation during validation.
+	decoded, err := decompressRequestBodyReader(enc, req.Body, reserve)
 	if err != nil {
 		return nil, true, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
 	}
@@ -117,46 +125,96 @@ func ReadRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([]byte, 
 	return decoded, true, nil
 }
 
-// decompressRequestBody decodes buffered bytes in the named supported compression format.
-// Its readers are owned and closed here; gzip and zlib close errors are discarded
-// after the read result is chosen. Unsupported names return an error, and
-// decoded output can stop successfully at maxDecompressedBodySize without proving
-// the whole compressed stream was consumed.
+// decompressRequestBody decodes an already available compressed body using
+// the shared streaming decoder. It returns MaxBytesError on decoded overflow,
+// and callers receive no successful prefix when the limit is exceeded.
 func decompressRequestBody(encoding string, raw []byte) ([]byte, error) {
-	// LimitReader supplies EOF at the cap without reading an extra byte to
-	// detect overflow. Every compression branch therefore exposes the same prefix behavior.
+	return decompressRequestBodyReader(encoding, bytes.NewReader(raw), nil)
+}
+
+// decompressRequestBodyReader consumes supported compression formats directly
+// from source and owns decoder cleanup. It reads one byte beyond the decoded
+// limit to distinguish an exact-sized complete stream from an oversized body.
+// Decoder errors propagate before request metadata is updated by the caller.
+func decompressRequestBodyReader(encoding string, source io.Reader, reserve func(int64) error) ([]byte, error) {
+	var decoded io.Reader
 	switch encoding {
 	case "zstd":
-		dec, err := zstd.NewReader(bytes.NewReader(raw))
+		dec, err := zstd.NewReader(source, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecompressedBodySize))
 		if err != nil {
 			return nil, err
 		}
 		defer dec.Close()
-		return io.ReadAll(io.LimitReader(dec, maxDecompressedBodySize))
+		decoded = dec
 	case "gzip", "x-gzip":
-		gr, err := gzip.NewReader(bytes.NewReader(raw))
+		gr, err := gzip.NewReader(source)
 		if err != nil {
 			return nil, err
 		}
-		// The buffered read result determines decoding success. Close releases
-		// decoder state afterward, and its error is discarded instead of replacing that result.
-		defer func() {
-			_ = gr.Close()
-		}()
-		return io.ReadAll(io.LimitReader(gr, maxDecompressedBodySize))
+		// Closing the decoder releases its state; the HTTP server retains ownership
+		// of source, and the completed read determines checksum and body validity.
+		defer func() { _ = gr.Close() }()
+		decoded = gr
 	case "deflate":
-		zr, err := zlib.NewReader(bytes.NewReader(raw))
+		zr, err := zlib.NewReader(source)
 		if err != nil {
 			return nil, err
 		}
-		// Retain ReadAll's returned data and error as the decoding outcome.
-		// Deferred zlib closure cleans up the reader with its own error discarded.
-		defer func() {
-			_ = zr.Close()
-		}()
-		return io.ReadAll(io.LimitReader(zr, maxDecompressedBodySize))
+		defer func() { _ = zr.Close() }()
+		decoded = zr
 	default:
 		return nil, errors.New("unsupported Content-Encoding")
+	}
+	body, err := readBodyBudgeted(io.LimitReader(decoded, maxDecompressedBodySize+1), requestBodyReadInitCap, reserve)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxDecompressedBodySize {
+		return nil, &http.MaxBytesError{Limit: maxDecompressedBodySize}
+	}
+	return body, nil
+}
+
+// readBodyBudgeted copies decoded bytes in bounded chunks after reserving their
+// storage. Scratch buffers are returned to a bounded pool; the result belongs
+// to the caller and is never pooled while forwarding can still reference it.
+func readBodyBudgeted(source io.Reader, capacity int, reserve func(int64) error) ([]byte, error) {
+	if reserve != nil {
+		if err := reserve(int64(capacity)); err != nil {
+			return nil, err
+		}
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, capacity))
+	var scratch []byte
+	select {
+	case scratch = <-bodyScratch:
+	default:
+		scratch = make([]byte, 64<<10)
+	}
+	// Retain a bounded number of scratch buffers between requests. Overflow
+	// buffers become collectible instead of growing a pool with peak concurrency.
+	defer func() {
+		select {
+		case bodyScratch <- scratch:
+		default:
+		}
+	}()
+	for {
+		n, err := source.Read(scratch)
+		if n > 0 {
+			if reserve != nil {
+				if budgetErr := reserve(int64(buf.Len() + n)); budgetErr != nil {
+					return nil, budgetErr
+				}
+			}
+			_, _ = buf.Write(scratch[:n])
+		}
+		if err == io.EOF {
+			return buf.Bytes(), nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 }
 

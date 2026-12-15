@@ -7,6 +7,7 @@
 - [入口族与处理器](#入口族与处理器)：请求由哪个协议分支处理。
 - [共同处理管线](#gateway_pipeline)：阶段顺序、计时观测边界与模块不变量。
 - [认证与准入](#apikey_authentication)：API Key 认证、协议门禁、WS 复核与分组回退。
+- [请求内存与 CPU 准入](#request_resource_admission)：请求数、正文工作集和大正文解析的限制。
 - [模型名称链](#模型名称链)：模型映射、范围过滤、协议回退与响应模型恢复。
 - [提供商选择与故障转移](#account_selection_and_failover)：调度输入、辅助入口、会话哈希与重试退避。
 - [转发与流式输出](#protocol_conversion_boundary)：平台转发、流式不可逆点与错误分类。
@@ -384,5 +385,16 @@ Qoder 提供商参与普通文本入口的提供商循环，在尚未写出业�
 2. 拒绝新的请求和平台尝试进入，等待请求尾部的完成快照入队以及在途尝试结束（`HTTPRequests` 完成时间与停止监听时间独立）。
 3. 关闭完成队列和共享存储。
 4. 停止提供商授权会话和底层配额服务。按需创建的 Live 和 WS 资源在应用启动时不提前打开。
+
+<a id="request_resource_admission"></a>
+## 请求内存与 CPU 准入
+
+`gateway.resources` 在网关路由入口限制 HTTP 请求数，在认证后限制同一用户的请求数，多个 Key 共用用户额度。默认总计 3750 个、每用户 3000 个；这提供了 3000 并发目标之外的 20% 容量空间，但实际可接纳数量还受正文预算、提供商槽位和系统资源影响。
+
+正文以 64 KiB 分块读取，压缩输入直接解码到输出缓冲，认证与处理阶段复用不可变正文。`working_set_bytes` 默认 1 GiB，按最大正文大小的 3 倍计入存储、扩容和转换预留。超过 8 MiB 的正文最多 32 个，超过 32 MiB 的最多 8 个；大正文还共享最多 4 GiB 的工作集子额度。容量不足返回 503、`gateway_capacity_exhausted` 和 `Retry-After: 1`，请求结束或取消后的处理退出释放额度。WebSocket 连接计入 HTTP 槽位；帧内正文继续受各协议自身限制，此处 HTTP 正文预算不代表 WebSocket 帧预算。
+
+大于 8 MiB 的 JSON 归一化和字段校验最多同时执行 4 个，排队支持请求取消，并记录 `body_parse_queue` 分段耗时。CPU 槽位在正文上传完成后取得、解析后释放，上游网络等待不占用这个槽位。后续各协议的专门转换继续由现有 Go 调度器调度，这个限制不覆盖全部协议转换 CPU 工作。
+
+专用主机参数见 `deploy/superahhil/config.performance.yaml` 与 `compose.performance.yaml`。配置片段需要合并进现有配置，保留数据库和密钥字段。30 GiB 容器配 24 GiB Go 软限，正文工作集 14 GiB、诊断日志最高 4 GiB；正文额度依据约 1.1 MiB 中位请求大小与三倍预留推算。它们是上线前压测初值，验收需同时记录实际接受率、小请求延迟、大请求吞吐、GC 与 RSS，不能仅以连接数确认容量。
 
 相关文档：[系统架构](system_architecture.md)、[提供商调度与缓存一致性](provider_scheduling_and_cache.md)、[网关策略控制](../domains/gateway_policy_controls.md)、[上游提供商能力矩阵](../interfaces/upstream_provider_matrix.md)、[网关错误响应策略](../interfaces/gateway_error_policy.md)、[领域目录](../domains/index.md)、[接口目录](../interfaces/index.md)。

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -47,8 +48,8 @@ type PassthroughOptions struct {
 	// their NonStream observation callbacks.
 	ObserveModel func([]byte, string)
 	// StreamOptions supplies selected observation/restoration/failure hooks;
-	// passthrough uses NativeOpenAI for terminal mode and retains its separate
-	// preamble staging instead of the standard reader's timeout execution.
+	// passthrough uses NativeOpenAI for terminal mode and maintains its own
+	// cancellable first-output and source-read idle deadlines.
 	StreamOptions
 	// NonStream supplies buffered body reading, terminal failure, restoration, and
 	// Compact delivery policy; the passthrough reader keeps the executor's
@@ -143,7 +144,8 @@ func ReadPassthroughStreaming(ctx context.Context, resp *http.Response, c *upstr
 
 	// Hold preamble lines before content, so caller output policy can classify
 	// empty terminal failure while semantic delivery remains eligible for request recovery.
-	pendingLines := make([]string, 0, 8)
+	pendingLines := NewDefaultOpenAIFirstOutputStage()
+	defer func() { _ = pendingLines.Close() }()
 
 	// Retain the pending flush decision across lines until an event separator
 	// or return; disconnected sinks skip that delivery while usage observations remain available.
@@ -157,19 +159,18 @@ func ReadPassthroughStreaming(ctx context.Context, resp *http.Response, c *upstr
 	}
 	defer flushPendingOutput()
 	writePendingLines := func() bool {
-		if len(pendingLines) > 0 {
+		if pendingLines.Buffered() > 0 {
 			// Publish response identity before releasing buffered preamble lines to w
 			// so immediate downstream continuations see stored ownership and affinity.
 			publishResponseID()
 		}
-		for _, pending := range pendingLines {
-			if _, err := fmt.Fprintln(w, pending); err != nil {
+		if pendingLines.Buffered() > 0 {
+			if err := pendingLines.CommitTo(w); err != nil {
 				clientDisconnected = true
-				options.Logf("[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: provider=%d", options.ProviderID)
+				options.Logf("[OpenAI passthrough] Client disconnected during streaming: provider=%d", options.ProviderID)
 				return false
 			}
 		}
-		pendingLines = pendingLines[:0]
 		return true
 	}
 	// A retained bare error can end without response.failed; settle pending
@@ -196,7 +197,12 @@ func ReadPassthroughStreaming(ctx context.Context, resp *http.Response, c *upstr
 		flushPendingOutput()
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
+	wait := newPassthroughWait(ctx, resp.Body, startTime, options.FirstOutputTimeout, options.StreamInterval)
+	defer func() { _ = wait.Close() }()
+	scanner := bufio.NewScanner(wait)
+	var preludeGuard atomic.Bool
+	preludeGuard.Store(true)
+	scanner.Split(OpenAIFirstOutputDynamicScanLines(&preludeGuard))
 	maxLineSize := options.MaxLineSize
 	scanBuf := httpclient.GetSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
@@ -396,6 +402,8 @@ func ReadPassthroughStreaming(ctx context.Context, resp *http.Response, c *upstr
 				lineStartsClientOutput = forceFlushFailedEvent || OpenAIStreamDataStartsClientOutput(trimmedData, eventType)
 				if lineStartsClientOutput && trimmedData != "[DONE]" && !wire.OpenAIStreamEventTypeIsTerminal(eventType) {
 					semanticOutputSeen = true
+					wait.Output()
+					preludeGuard.Store(false)
 				}
 				// This emptiness check applies to passthrough providers generally, before
 				// content commitment, so a lifecycle-only empty completion cannot settle as
@@ -414,10 +422,12 @@ func ReadPassthroughStreaming(ctx context.Context, resp *http.Response, c *upstr
 
 			if !clientDisconnected && !failureDelivered && !lifecycle.suppressCurrentEvent {
 				if !clientOutputStarted && !lineStartsClientOutput {
-					pendingLines = append(pendingLines, line)
+					if _, err := pendingLines.WriteString(line + "\n"); err != nil {
+						return resultWithUsage(), options.Failover(upstreamRequestID, nil, "upstream preamble capacity exceeded")
+					}
 					continue
 				}
-				if !clientOutputStarted && len(pendingLines) > 0 {
+				if !clientOutputStarted && pendingLines.Buffered() > 0 {
 					if !writePendingLines() {
 						continue
 					}

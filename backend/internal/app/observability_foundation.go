@@ -59,12 +59,12 @@ func providePreAggregationSettings(repo *settings.Store, cfg *config.Config) *p.
 	return p.NewPreAggregationSettingsService(repo, &p.Options{Usage: p.UsageOptions{Enabled: cfg.Usage.Aggregation.Enabled, IntervalSeconds: cfg.Usage.Aggregation.IntervalSeconds, BackfillEnabled: cfg.Usage.Aggregation.BackfillEnabled, BackfillMaxDays: cfg.Usage.Aggregation.BackfillMaxDays}, OpsEnabled: cfg.Ops.Enabled, OpsAggregationEnabled: cfg.Ops.Aggregation.Enabled})
 }
 
-// provideSystemLogSink constructs persisted system logs with host lookup
+// provideSystemLogSink constructs classified system logs with host lookup
 // diagnostics. Hostname errors are passed into the sink, and write failures
 // report batch count, failure count, and backoff directly to stderr.
-func provideSystemLogSink(repo ops.OpsRepository) *ops.OpsSystemLogSink {
+func provideSystemLogSink(repo ops.OpsRepository, cfg *config.Config) *ops.OpsSystemLogSink {
 	host, e := os.Hostname()
-	return ops.NewOpsSystemLogSink(repo, ops.SystemLogSinkOptions{Host: host, HostError: e, OnWriteFailure: func(err error, batch, failures int, backoff time.Duration) {
+	return ops.NewOpsSystemLogSink(repo, ops.SystemLogSinkOptions{MemoryBytes: cfg.Log.MemoryMaxBytes, Host: host, HostError: e, OnWriteFailure: func(err error, batch, failures int, backoff time.Duration) {
 		// Persistence failure is already being reported by this callback. Write
 		// its diagnostic to stderr and discard output errors because the sink has no reporting result channel here.
 		_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"ops system log sink flush failed\" err=%v batch=%d failures=%d backoff=%s\n", time.Now().Format(time.RFC3339Nano), err, batch, failures, backoff)

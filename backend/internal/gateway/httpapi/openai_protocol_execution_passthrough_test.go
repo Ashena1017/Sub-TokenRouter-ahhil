@@ -26,6 +26,7 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	upstreamopenai "github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // cancelledPassthroughPorts injects cancellation during request preparation and
@@ -40,6 +41,62 @@ type cancelledPassthroughPorts struct {
 	sendCalls  int // attempted upstream dispatch count
 
 	body *testkit.CloseTrackingReader // unsent request cleanup observer
+}
+
+// headerTimeoutPassthroughPorts models a transport that waits indefinitely for headers.
+type headerTimeoutPassthroughPorts struct {
+	*cancelledPassthroughPorts // real policy and observable request construction
+}
+
+// ResponseOptions uses a short first-output deadline and a distinguishable error.
+// The surrounding runner must apply this budget before headers arrive, while
+// retaining the real adapter's request preparation and response policy hooks.
+func (p *headerTimeoutPassthroughPorts) ResponseOptions(ctx context.Context) upstreamopenai.PassthroughOptions {
+	options := p.openAIPassthroughExecutionAdapter.ResponseOptions(ctx)
+	options.FirstOutputTimeout = 20 * time.Millisecond
+	options.Failover = func(string, []byte, string) error { return context.DeadlineExceeded }
+	return options
+}
+
+// SendPass waits for request cancellation and closes the body like HTTP transport.
+// A one-second test bound returns a different error if the runner fails to
+// attach its first-output deadline before entering the header wait.
+func (p *headerTimeoutPassthroughPorts) SendPass(request *http.Request) (*http.Response, error) {
+	p.sendCalls++
+	defer func() { _ = request.Body.Close() }()
+	select {
+	case <-request.Context().Done():
+		return nil, request.Context().Err()
+	case <-time.After(time.Second):
+		return nil, errors.New("header wait reached test bound")
+	}
+}
+
+// TestOpenAIPassthroughFirstOutputBudgetIncludesHeaders models an upstream that never returns headers.
+// The configured first-output deadline must cancel transport, close its request body, and return the timeout policy's error before any client output.
+func TestOpenAIPassthroughFirstOutputBudgetIncludesHeaders(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","input":"hello","stream":true}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	svc := openAIClientToolsTestService(&auxiliaryHTTPRecorder{})
+	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
+		LoadLocation: time.LoadLocation, ID: 7401, Platform: capability.PlatformOpenAI,
+		Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"},
+	}}
+	ports := &headerTimeoutPassthroughPorts{cancelledPassthroughPorts: &cancelledPassthroughPorts{
+		openAIPassthroughExecutionAdapter: &openAIPassthroughExecutionAdapter{
+			openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: svc.Text, c: c, provider: provider},
+		},
+		body: &testkit.CloseTrackingReader{Reader: bytes.NewReader(body)},
+	}}
+	result, err := openaiforward.RunPassthrough(t.Context(), openaiforward.PassthroughInput{
+		Body: body, CanonicalImageIntentBody: body, Model: "gpt-5.4", Stream: true, StartedAt: time.Now(),
+	}, ports)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, result)
+	require.Equal(t, 1, ports.sendCalls)
+	require.True(t, ports.body.Closed)
+	require.False(t, c.Writer.Written())
 }
 
 // TestOpenAIPassthroughCancellationBeforeDispatch cancels before detachment,

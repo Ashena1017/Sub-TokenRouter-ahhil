@@ -501,6 +501,13 @@ func TestUpgradeV2WeChatLegacyModes(t *testing.T) {
 // preventing accidental orphan fields.
 func TestUpgradeV2CurrentKeysHaveSources(t *testing.T) {
 	sources := map[string]bool{
+		"gateway.resources.max_concurrent":           true,
+		"gateway.resources.max_per_tenant":           true,
+		"gateway.resources.working_set_bytes":        true,
+		"gateway.resources.large_concurrent":         true,
+		"gateway.resources.huge_concurrent":          true,
+		"gateway.resources.parse_concurrent":         true,
+		"log.memory_max_bytes":                       true,
 		"config_version":                             true,
 		"usage.export_tasks.enabled":                 true,
 		"usage.export_tasks.dir":                     true,

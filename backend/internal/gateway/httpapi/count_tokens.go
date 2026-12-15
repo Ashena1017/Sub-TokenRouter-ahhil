@@ -132,6 +132,9 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 
 	body, err := ReadLenientJSONRequestBodyWithPrealloc(c.Request, h.maxBodyBytes)
 	if err != nil {
+		if abortRequestCapacity(c, err) {
+			return
+		}
 		if maxErr, ok := countMaxBytesError(err); ok {
 			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", BodyTooLargeMessage(maxErr.Limit))
 			return

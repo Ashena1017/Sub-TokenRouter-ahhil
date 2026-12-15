@@ -42,6 +42,10 @@ example.com {
 	handle {
 		reverse_proxy 127.0.0.1:18080 {
 			transport http {
+				# Match the application's bounded request admission while retaining a
+				# smaller idle pool between bursts of long-lived streaming requests.
+				max_conns_per_host 4096
+				keepalive_idle_conns_per_host 256
 				dial_timeout 30s
 				# Wait for headers after the complete request has been sent.
 				response_header_timeout 300s

@@ -3,12 +3,14 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewaytelemetry "github.com/TokenFlux/TokenRouter/internal/gateway/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
@@ -88,6 +90,12 @@ func (p *OpenAIResponseOutput) PassthroughOptions(ctx context.Context, c *gin.Co
 		TruncateString:                   logredact.TruncateUTF8,
 
 		OpenAIStreamEventIsTerminalWithType: openai.OpenAIStreamEventIsTerminalWithType,
+	}
+	if stream.NativeOpenAI {
+		stream.FirstOutputTimeout = p.FirstOutputTimeout(requeststate.RoutingReasoningEffortFromContext(ctx))
+	}
+	if p.Options.Configured && p.Options.StreamDataIntervalTimeout > 0 {
+		stream.StreamInterval = time.Duration(p.Options.StreamDataIntervalTimeout) * time.Second
 	}
 	if provider != nil {
 		stream.ProviderID = provider.Record.ID

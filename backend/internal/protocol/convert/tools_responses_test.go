@@ -1817,3 +1817,47 @@ func BenchmarkNeedsResponsesToolAdaptation8MB(b *testing.B) {
 		}
 	}
 }
+
+// TestCustomInputArrivesBeforeDone feeds split input before any terminal event.
+// It protects prompt delivery, independent call identity, and completion without repeated deltas.
+func TestCustomInputArrivesBeforeDone(t *testing.T) {
+	_, tools, _, err := AdaptResponsesTools([]byte(`{"model":"m","tools":[{"type":"custom","name":"run"}]}`), Dialect{Tools: ToolSupportFunction}, nil)
+	require.NoError(t, err)
+	stream := NewResponsesToolStream(tools)
+	_, err = stream.Write(sse.Frame{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"run","arguments":""}}`)})
+	require.NoError(t, err)
+	frames, err := stream.Write(sse.Frame{Data: []byte(`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"input\":\"hello"}`)})
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	require.Contains(t, string(frames[0].Data), `"delta":"hello"`)
+	frames, err = stream.Write(sse.Frame{Data: []byte(`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":" world\"}"}`)})
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	require.Contains(t, string(frames[0].Data), `"delta":" world"`)
+	frames, err = stream.Write(sse.Frame{Data: []byte(`{"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"input\":\"hello world\"}"}`)})
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	require.Contains(t, string(frames[0].Data), `"type":"response.custom_tool_call_input.done"`)
+	require.Contains(t, string(frames[0].Data), `"input":"hello world"`)
+}
+
+// TestCustomInputStartsInsideAdded retains arguments supplied with the item identity.
+// The initial text must arrive before completion, and contradictory terminal text must fail after the client has received it.
+func TestCustomInputStartsInsideAdded(t *testing.T) {
+	_, tools, _, err := AdaptResponsesTools([]byte(`{"model":"m","tools":[{"type":"custom","name":"run"}]}`), Dialect{Tools: ToolSupportFunction}, nil)
+	require.NoError(t, err)
+	stream := NewResponsesToolStream(tools)
+	frames, err := stream.Write(sse.Frame{Data: []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"run","arguments":"{\"input\":\"hello"}}`)})
+	require.NoError(t, err)
+	require.Len(t, frames, 2)
+	require.Contains(t, string(frames[0].Data), `"type":"custom_tool_call"`)
+	require.Contains(t, string(frames[1].Data), `"delta":"hello"`)
+	require.Contains(t, string(frames[1].Data), `"sequence_number":1`)
+	frames, err = stream.Write(sse.Frame{Data: []byte(`{"type":"response.function_call_arguments.done","sequence_number":1,"item_id":"fc_1","arguments":"{\"input\":\"hello world\"}"}`)})
+	require.NoError(t, err)
+	require.Len(t, frames, 2)
+	require.Contains(t, string(frames[0].Data), `"delta":" world"`)
+	require.Contains(t, string(frames[1].Data), `"input":"hello world"`)
+	_, err = stream.Write(sse.Frame{Data: []byte(`{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"run","arguments":"{\"input\":\"hello changed\"}"}}`)})
+	require.ErrorContains(t, err, "differs from streamed input")
+}

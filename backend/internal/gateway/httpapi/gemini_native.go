@@ -245,6 +245,9 @@ func (h *GeminiNativeHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	body, err := ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
+		if abortRequestCapacity(c, err) {
+			return
+		}
 		if maxErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			WriteGoogleError(c, http.StatusRequestEntityTooLarge, BodyTooLargeMessage(maxErr.Limit))
 			return

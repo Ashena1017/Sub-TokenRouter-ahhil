@@ -159,3 +159,18 @@ func TestOpenAIFirstOutputStageUnlinkFailurePermanentlyFallsBackToMemoryAndRetri
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, stage.Close())
 }
+
+// TestDefaultFirstOutputStageUsesBoundedMemory verifies the production constructor's storage policy.
+// Large preambles remain in memory and release their shared process reservation on completion.
+func TestDefaultFirstOutputStageUsesBoundedMemory(t *testing.T) {
+	before := firstOutputMemory.Load()
+	stage := NewDefaultOpenAIFirstOutputStage()
+	defer func() { _ = stage.Close() }()
+	_, err := stage.Write(bytes.Repeat([]byte("x"), 128<<10))
+	require.NoError(t, err)
+	require.Nil(t, stage.tempFile)
+	require.Empty(t, stage.tempPath)
+	require.Equal(t, before+(256<<10), firstOutputMemory.Load())
+	require.NoError(t, stage.Close())
+	require.Equal(t, before, firstOutputMemory.Load())
+}

@@ -11,6 +11,9 @@ package config
 func defaultConfig() Config {
 	var cfg Config
 	cfg.ConfigVersion = CurrentConfigVersion
+	// Body accounting starts conservatively for small installations. Dedicated
+	// hosts can raise this allowance alongside their process memory limit.
+	cfg.Gateway.Resources = GatewayResourcesConfig{MaxConcurrent: 3750, MaxPerTenant: 3000, WorkingSetBytes: 1 << 30, LargeConcurrent: 32, HugeConcurrent: 8, ParseConcurrent: 4}
 	cfg.Gateway.CodexClientNotificationUserIDs = []int64{}
 	cfg.Auth.JWT.AccessTokenTTLMinutes = 1440
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.Enabled = true
@@ -50,6 +53,7 @@ func defaultConfig() Config {
 	cfg.Egress.TLSFingerprintCollector.MaxRecordsPerSession = 20
 
 	// Log
+	cfg.Log.MemoryMaxBytes = 0
 	cfg.Log.Level = "info"
 	cfg.Log.Format = "console"
 	cfg.Log.ServiceName = "tokenrouter"
@@ -487,8 +491,8 @@ func defaultConfig() Config {
 	cfg.Gateway.Transport.ConnectionPoolIsolation = ConnectionPoolIsolationProviderProxy
 	// Upstream HTTP connection-pool defaults.
 	cfg.Gateway.Transport.MaxIdleConns = 2560         // Total idle connection limit.
-	cfg.Gateway.Transport.MaxIdleConnsPerHost = 120   // Idle connection limit per host.
-	cfg.Gateway.Transport.MaxConnsPerHost = 1024      // Active and idle connection limit per host.
+	cfg.Gateway.Transport.MaxIdleConnsPerHost = 256   // Idle connection limit per host.
+	cfg.Gateway.Transport.MaxConnsPerHost = 4096      // Active and idle connection limit per host.
 	cfg.Gateway.Transport.IdleConnTimeoutSeconds = 90 // Idle timeout, in seconds.
 	cfg.Gateway.Transport.ClientCache.MaxClients = 5000
 	cfg.Gateway.Transport.ClientCache.IdleTTLSeconds = 900

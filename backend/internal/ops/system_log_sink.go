@@ -15,8 +15,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
-// system_log_sink.go queues accepted log events and batches them into the
-// system-log repository.
+// system_log_sink.go queues accepted log events and batches them into configured
+// diagnostic storage. Memory mode retains classified segments and persists
+// audit components; repository mode writes every accepted system observation.
 // Indexed system logs retain accepted event pointers until one worker prepares
 // their stored representation. Admission selects warning/error levels plus
 // access/audit components, with an explicit boolean skip marker taking
@@ -25,7 +26,9 @@ import (
 //
 // The worker owns batching and failure state. A failed write discards that
 // attempted batch and delays future attempts; batches during the delay are
-// dropped rather than retried. Success clears suppression and the error string.
+// dropped rather than retried in repository mode. Memory mode continues
+// publishing diagnostics while audit-copy writes back off. Successful attempted
+// persistence clears suppression and the error string.
 // Stop seals admission and cancels active work, then drains through independent
 // write budgets, but suppression still drops drained batches. Joining therefore
 // establishes worker completion rather than guaranteed delivery. Health samples
@@ -48,6 +51,10 @@ const (
 // OpsSystemLogSinkHealth reports separately sampled queue, attempt, and
 // persistence observations.
 type OpsSystemLogSinkHealth struct {
+	MemoryBytes     int64  `json:"memory_bytes"`           // estimated retained diagnostic bytes
+	MemoryLimit     int64  `json:"memory_limit_bytes"`     // configured diagnostic byte limit
+	MemoryEntries   int    `json:"memory_entries"`         // retained diagnostic row count
+	MemoryReclaimed uint64 `json:"memory_reclaimed_count"` // reclaimed diagnostic row total
 	// QueueDepth, QueueCapacity, DroppedCount, WriteFailed, WrittenCount,
 	// AvgWriteDelayMs, and LastError are sampled independently. Worker updates can
 	// occur between loads, so health is not one atomic run snapshot.
@@ -55,7 +62,7 @@ type OpsSystemLogSinkHealth struct {
 	QueueCapacity int64  `json:"queue_capacity"`     // configured event channel capacity
 	DroppedCount  uint64 `json:"dropped_count"`      // queue-full or suppressed events
 	WriteFailed   uint64 `json:"write_failed_count"` // entries in failed attempted batches
-	WrittenCount  uint64 `json:"written_count"`      // repository-reported successfully written rows
+	WrittenCount  uint64 `json:"written_count"`      // successful flush row count
 	// AvgWriteDelayMs divides accumulated successful flush durations by reported
 	// written rows, then truncates to milliseconds. It excludes queue waiting and
 	// is not an average per-batch or per-event end-to-end delay.
@@ -70,8 +77,9 @@ type OpsSystemLogSinkHealth struct {
 // writer lifecycle. Use NewOpsSystemLogSink for stop coordination, and complete
 // startup before installing the sink when accepted events must reach a worker.
 type OpsSystemLogSink struct {
-	opsRepo SystemLogWriter // assembled system-log batch writer
-	host    string          // normalized process hostname value
+	memory  *SystemLogMemory // optional classified diagnostic storage
+	opsRepo SystemLogWriter  // assembled system-log batch writer
+	host    string           // normalized process hostname value
 
 	// lifecycleMu protects started, stopped, queue admission, and wg registration.
 	// Start registers one writer before releasing the lock; Stop seals future
@@ -141,6 +149,9 @@ type SystemLogWriter interface {
 // SystemLogSinkOptions supplies captured process metadata and one
 // failed-attempt callback at construction.
 type SystemLogSinkOptions struct {
+	// MemoryBytes enables in-memory diagnostic storage when positive. Audit
+	// components still reach the persistent repository after memory publication.
+	MemoryBytes int64
 	// Host and HostError represent one hostname lookup. Any error selects unknown
 	// even when Host is nonempty; otherwise normalization trims and rune-bounds
 	// the supplied name.
@@ -175,6 +186,9 @@ func NewOpsSystemLogSink(opsRepo SystemLogWriter, options ...SystemLogSinkOption
 		flushBackoffMax: defaultOpsSystemLogFlushBackoffMax,
 		ctx:             ctx,
 		cancel:          cancel,
+	}
+	if option.MemoryBytes > 0 {
+		s.memory = NewSystemLogMemory(option.MemoryBytes)
 	}
 	s.lastError.Store("")
 	return s
@@ -381,7 +395,8 @@ func (s *OpsSystemLogSink) shouldIndex(event *logevent.LogEvent) bool {
 //
 // Attempt failure increments failed-entry health, stores error text, reports
 // synchronously, and discards the batch. Suppressed batches increment dropped
-// without touching storage or failure streak; successful attempts clear
+// without touching persistent storage or failure streak; memory mode retains
+// their diagnostic rows. Successful persistence attempts clear
 // suppression/error and add reported rows plus one attempt duration.
 // Cancellation switches draining to background contexts but does not bypass
 // suppression, so joining can finish after dropped drain entries. The queue
@@ -389,6 +404,8 @@ func (s *OpsSystemLogSink) shouldIndex(event *logevent.LogEvent) bool {
 func (s *OpsSystemLogSink) run() {
 	defer s.wg.Done()
 
+	cleanup := time.NewTicker(30 * time.Second)
+	defer cleanup.Stop()
 	ticker := time.NewTicker(s.flushInterval)
 	// Stop the flush ticker when this registered writer exits. Tick delivery can
 	// coalesce while preparation, repository work, or failure reporting blocks the
@@ -406,10 +423,20 @@ func (s *OpsSystemLogSink) run() {
 			return
 		}
 		now := time.Now()
+		if now.Before(suppressedUntil) && s.memory != nil {
+			// Keep memory diagnostics available while persistent audit-copy writes
+			// back off. This does not reset the active database failure interval.
+			inserted, _ := s.flushBatch(baseCtx, batch, false)
+			atomic.AddUint64(&s.writtenCount, uint64(inserted))
+			clear(batch)
+			batch = batch[:0]
+			return
+		}
 		if now.Before(suppressedUntil) {
 			// Drop batches during backoff to bound memory and avoid repeated database
 			// attempts consuming pool connections during an outage.
 			atomic.AddUint64(&s.droppedCount, uint64(len(batch)))
+			clear(batch)
 			batch = batch[:0]
 			return
 		}
@@ -435,6 +462,7 @@ func (s *OpsSystemLogSink) run() {
 			atomic.AddUint64(&s.totalDelayNs, uint64(delay.Nanoseconds()))
 			s.lastError.Store("")
 		}
+		clear(batch)
 		batch = batch[:0]
 	}
 	// Drain after producers are sealed, using independent background write
@@ -471,6 +499,10 @@ func (s *OpsSystemLogSink) run() {
 			if len(batch) >= s.batchSize {
 				flush(s.ctx)
 			}
+		case <-cleanup.C:
+			if s.memory != nil {
+				s.memory.Reclaim(time.Now())
+			}
 		case <-ticker.C:
 			flush(s.ctx)
 		}
@@ -489,8 +521,11 @@ func (s *OpsSystemLogSink) run() {
 // selects background; otherwise the five-second child inherits active
 // cancellation. Repository error returns zero here even if storage reports
 // partial attempts, while success narrows its reported count unchecked to int.
-// This method adds no replay and does not freeze original input events.
-func (s *OpsSystemLogSink) flushBatch(baseCtx context.Context, batch []*logevent.LogEvent) (int, error) {
+// Memory mode appends every prepared row before selecting audit copies for
+// persistence. An optional false persistence argument suppresses that copy
+// during backoff while keeping live diagnostics available. This method adds
+// no replay and does not freeze original input events.
+func (s *OpsSystemLogSink) flushBatch(baseCtx context.Context, batch []*logevent.LogEvent, persistence ...bool) (int, error) {
 	inputs := make([]*OpsInsertSystemLogInput, 0, len(batch))
 	for _, event := range batch {
 		if event == nil {
@@ -549,8 +584,24 @@ func (s *OpsSystemLogSink) flushBatch(baseCtx context.Context, batch []*logevent
 		})
 	}
 
+	accepted := len(inputs)
+	if s.memory != nil {
+		// Publish diagnostics before the optional audit write. Database pressure
+		// therefore does not prevent current request observations becoming queryable.
+		s.memory.Append(inputs, time.Now())
+		audits := make([]*OpsInsertSystemLogInput, 0)
+		for _, input := range inputs {
+			if strings.Contains(strings.ToLower(input.Component), "audit") {
+				audits = append(audits, input)
+			}
+		}
+		inputs = audits
+		if len(persistence) > 0 && !persistence[0] {
+			return accepted, nil
+		}
+	}
 	if len(inputs) == 0 {
-		return 0, nil
+		return accepted, nil
 	}
 	// A canceled active context cannot serve drain work, so replace it with
 	// background before creating this write budget. Already created active
@@ -564,13 +615,17 @@ func (s *OpsSystemLogSink) flushBatch(baseCtx context.Context, batch []*logevent
 	if err != nil {
 		return 0, err
 	}
+	if s.memory != nil {
+		return accepted, nil
+	}
 	return int(inserted), nil
 }
 
 // Health returns separately sampled queue and attempt counters, with zero
 // output for nil service. Average delay divides successful flush nanoseconds by
-// reported written rows and then truncates milliseconds; no rows yields zero,
-// and queue waiting is excluded.
+// reported flush rows and then truncates milliseconds; no rows yields zero,
+// and queue waiting is excluded. In memory mode, successful flush rows count
+// prepared diagnostics, including rows later removed by retention policy.
 //
 // Counters and last error can change between loads, so the result does not
 // establish an atomic complete run. Failed attempted batches count under
@@ -592,7 +647,7 @@ func (s *OpsSystemLogSink) Health() OpsSystemLogSinkHealth {
 	}
 
 	lastErr, _ := s.lastError.Load().(string)
-	return OpsSystemLogSinkHealth{
+	health := OpsSystemLogSinkHealth{
 		QueueDepth:      int64(len(s.queue)),
 		QueueCapacity:   int64(cap(s.queue)),
 		DroppedCount:    atomic.LoadUint64(&s.droppedCount),
@@ -601,6 +656,10 @@ func (s *OpsSystemLogSink) Health() OpsSystemLogSinkHealth {
 		AvgWriteDelayMs: avgDelay,
 		LastError:       strings.TrimSpace(lastErr),
 	}
+	if s.memory != nil {
+		health.MemoryBytes, health.MemoryLimit, health.MemoryEntries, health.MemoryReclaimed = s.memory.Usage()
+	}
+	return health
 }
 
 // CopyMap allocates a new top-level attribute map, with empty output for nil or

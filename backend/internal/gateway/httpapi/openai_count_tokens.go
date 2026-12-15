@@ -71,6 +71,9 @@ func (h *OpenAITokensHandler) GrokCountTokens(c *gin.Context) {
 
 	body, err := ReadLenientJSONRequestBodyWithPrealloc(c.Request, h.options.MaxBodyBytes)
 	if err != nil {
+		if abortRequestCapacity(c, err) {
+			return
+		}
 		if maxErr, ok := openAITextMaxBytesError(err); ok {
 			h.anthropicErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", BodyTooLargeMessage(maxErr.Limit))
 			return
@@ -163,6 +166,9 @@ func (h *OpenAITokensHandler) CountTokens(c *gin.Context) {
 
 	body, err := ReadLenientJSONRequestBodyWithPrealloc(c.Request, h.options.MaxBodyBytes)
 	if err != nil {
+		if abortRequestCapacity(c, err) {
+			return
+		}
 		if maxErr, ok := openAITextMaxBytesError(err); ok {
 			h.anthropicErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", BodyTooLargeMessage(maxErr.Limit))
 			return

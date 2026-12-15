@@ -43,7 +43,9 @@ import (
 // failures close the response before final presentation. The HTTP output sink
 // owns turn-state header provenance, response ownership publishes once before
 // client output exposes response.id, and usage snapshots follow completed
-// reading. Image observations attach image billing identity to the final result.
+// reading. Streaming header waits share the reader's first-output budget through
+// ExchangeHTTP, whose context remains alive until the response body closes.
+// Image observations attach image billing identity to the final result.
 
 // PassthroughInput carries prepared bytes, retained image intent, and response observations for one attempt.
 type PassthroughInput struct {
@@ -355,36 +357,36 @@ func RunPassthrough(ctx context.Context, in PassthroughInput, p PassthroughPorts
 			actualModel = reqModel
 		}
 		p.UpstreamModelObserved(actualModel)
-		// The detached context permits collecting usage from dispatched work.
-		// Check the client first so cancellation cannot start another recovery exchange.
-		if ctx != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
+		responseOpts := p.ResponseOptions(ctx)
+		firstOutputTimeout := time.Duration(0)
+		if reqStream {
+			firstOutputTimeout = responseOpts.FirstOutputTimeout
 		}
-		upstreamCtx, releaseUpstreamCtx := gatewayprovider.DetachUpstreamContext(ctx)
-		upstreamReq, buildErr := p.BuildPass(upstreamCtx, body, token)
-		releaseUpstreamCtx()
-		if buildErr != nil {
-			return nil, buildErr
-		}
-		// Request construction can outlast the client. Release the unsent body
-		// here because transport will never take ownership after this cancellation.
-		if ctx != nil && ctx.Err() != nil {
-			if upstreamReq.Body != nil {
-				_ = upstreamReq.Body.Close()
-			}
-			return nil, ctx.Err()
-		}
-
-		if !prepareRecorded && !startTime.IsZero() {
-			prepareRecorded = true
-			timing.ObserveProviderPrepare(ctx, time.Since(startTime))
-		}
-		upstreamStart := time.Now()
-		resp, err = p.SendPass(upstreamReq)
-		p.Latency(time.Since(upstreamStart))
+		// Header arrival and stream output consume one deadline. The shared
+		// exchange keeps its cancellable context alive until response-body cleanup,
+		// and checks client cancellation before preparing or sending a recovery.
+		resp, err = openai.ExchangeHTTP(ctx, body, openai.HTTPExchangeOptions{
+			StartedAt: startTime, FirstOutputTimeout: firstOutputTimeout,
+			RequestContext: gatewayprovider.DetachUpstreamContext,
+			Build: func(requestCtx context.Context, requestBody []byte) (*http.Request, error) {
+				return p.BuildPass(requestCtx, requestBody, token)
+			},
+			ApplyHeaders: func(http.Header) {},
+			Do: func(request *http.Request) (*http.Response, error) {
+				if !prepareRecorded && !startTime.IsZero() {
+					prepareRecorded = true
+					timing.ObserveProviderPrepare(ctx, time.Since(startTime))
+				}
+				return p.SendPass(request)
+			},
+			Latency: p.Latency,
+			HeaderTimeout: func() error {
+				return responseOpts.Failover("", nil, "upstream first useful output timeout while waiting for headers")
+			},
+			TransportError: func(sendErr error) error { return p.TransportErrorPass(ctx, sendErr) },
+		})
 		if err != nil {
-			// Transport failures request outer failover; the shared handler also unschedules persistent faults.
-			return nil, p.TransportErrorPass(ctx, err)
+			return nil, err
 		}
 		if resp.StatusCode >= 400 {
 			// Capture failure evidence and close its network body before recovery; a
@@ -453,7 +455,6 @@ func RunPassthrough(ctx context.Context, in PassthroughInput, p PassthroughPorts
 			p.BindOwner(ctx, trimmed)
 		}
 		bindAcceptedResponseOnce = bindResponseOnce
-		responseOpts := p.ResponseOptions(ctx)
 		priorStreamOnResponseID := responseOpts.OnResponseID
 		responseOpts.OnResponseID = func(id string) {
 			if priorStreamOnResponseID != nil {

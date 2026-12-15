@@ -23,6 +23,7 @@ import (
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -956,4 +957,20 @@ func TestResponsesReadersFinalizeUpstreamFailures(t *testing.T) {
 			require.Len(t, events, 1)
 		})
 	}
+}
+
+// TestPassthroughOptionsApplyEffortAndIdleBudgets checks the live adapter's timeout wiring.
+// High-effort routing receives its longer configured first-output window while
+// network idle detection keeps its independent configured duration.
+func TestPassthroughOptionsApplyEffortAndIdleBudgets(t *testing.T) {
+	svc := newResponsesFixture(responsesFixtureInputs{options: &responsesFixtureOptions{Response: OpenAIResponseOptions{
+		OpenAIFirstOutputTimeoutSeconds: 90, OpenAIHighEffortFirstOutputTimeoutSeconds: 180, StreamDataIntervalTimeout: 120,
+	}}})
+	ctx := requeststate.WithRoutingReasoningEffort(context.Background(), "high")
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+	provider := gatewayprovider.NewExecutionProvider(&providercore.Record{Platform: capability.PlatformOpenAI})
+	options := svc.Output.PassthroughOptions(ctx, c, provider)
+	require.Equal(t, 180*time.Second, options.FirstOutputTimeout)
+	require.Equal(t, 120*time.Second, options.StreamInterval)
 }

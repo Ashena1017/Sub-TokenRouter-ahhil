@@ -51,6 +51,9 @@ type RouteAccess struct {
 
 // RouteMiddleware contains authentication, settings, and observation callbacks assembled by app.
 type RouteMiddleware struct {
+	// Resources applies process and authenticated-user limits across all aliases.
+	// Nil leaves admission to the embedding application's existing controls.
+	Resources      *RequestResources
 	RequestCapture gin.HandlerFunc
 	// DownstreamKeepalive installs text SSE liveness after request timing. Nil
 	// disables this optional middleware for route fixtures and alternate assembly.

@@ -143,7 +143,10 @@ type StorageConfig struct {
 // LogConfig holds process logging thresholds, labels, sinks, rotation, and
 // sampling controls.
 type LogConfig struct {
-	Caller bool `yaml:"caller"` // caller location inclusion flag
+	// MemoryMaxBytes enables classified in-memory system logs when positive.
+	// Zero selects the PostgreSQL system-log index; audit records remain persistent.
+	MemoryMaxBytes int64 `yaml:"memory_max_bytes"`
+	Caller         bool  `yaml:"caller"` // caller location inclusion flag
 	// console or JSON encoding selection
 	Format   string            `yaml:"format"`
 	Level    string            `yaml:"level"`    // minimum process log severity
@@ -509,6 +512,9 @@ func (c *Config) validateCSP() error {
 // configured values unchanged, including sampling values while sampling is
 // disabled.
 func (c *Config) validateLog() error {
+	if c.Log.MemoryMaxBytes < 0 || c.Log.MemoryMaxBytes > 4<<30 {
+		return fmt.Errorf("log.memory_max_bytes must be between zero and 4 GiB")
+	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
 	case "":

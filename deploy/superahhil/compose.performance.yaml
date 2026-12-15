@@ -1,0 +1,15 @@
+# compose.performance.yaml supplies the dedicated-host process memory allowance.
+# Apply alongside compose.yaml after merging the performance configuration into
+# the installed config.yaml. The runtime keeps one fifth of the hard limit
+# outside Go's soft memory target for transient and operating-system overhead.
+services:
+  tokenrouter:
+    mem_limit: 30g
+    memswap_limit: 30g
+    environment:
+      GOMEMLIMIT: 24GiB
+      GOGC: "100"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536

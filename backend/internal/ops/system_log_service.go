@@ -10,23 +10,23 @@ import (
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
-// system_log_service.go lists indexed system logs and coordinates filtered
+// system_log_service.go lists configured system logs and coordinates filtered
 // cleanup with a subsequent audit write.
-// System-log cleanup deletes matching indexed rows before attempting a separate
-// audit write with the same caller context. Audit failure is logged while the
+// System-log cleanup deletes matching memory or indexed rows before attempting
+// a separate audit write with the same caller context. Audit failure is logged while the
 // completed deletion count is returned, so successful cleanup does not
 // establish that its audit row exists. A classified missing-row deletion error
 // returns successful zero before audit insertion.
 //
 // Monitoring gates listing and cleanup, but repository absence produces an
 // empty fixed page for listing and an unavailable error for deletion. Cleanup
-// requires a positive operator and ordered supplied endpoints; PostgreSQL
-// additionally requires at least one effective filter. Audit conditions
+// requires a positive operator, ordered supplied endpoints, and at least one
+// effective filter in either storage mode. Audit conditions
 // serialize the requested filter, including optional IDs that storage may
 // ignore when nonpositive, rather than reproducing the exact generated SQL
 // predicates.
 
-// ListSystemLogs returns indexed rows after monitoring checks, creating an
+// ListSystemLogs returns configured diagnostic rows after monitoring checks, creating an
 // empty filter when nil and normalizing pagination in a supplied filter when
 // storage is available. Nonpositive values become page one and size fifty,
 // capped at two hundred; absent storage returns a fixed empty page, and read
@@ -59,14 +59,20 @@ func (s *OpsService) ListSystemLogs(ctx context.Context, filter *OpsSystemLogFil
 		filter.PageSize = 200
 	}
 
-	result, err := s.opsRepo.ListSystemLogs(ctx, filter)
+	var result *OpsSystemLogList
+	var err error
+	if s.systemLogSink != nil && s.systemLogSink.memory != nil {
+		result, err = s.systemLogSink.memory.List(ctx, filter)
+	} else {
+		result, err = s.opsRepo.ListSystemLogs(ctx, filter)
+	}
 	if err != nil {
 		return nil, infraerrors.InternalServer("OPS_SYSTEM_LOG_LIST_FAILED", "Failed to list system logs").WithCause(err)
 	}
 	return result, nil
 }
 
-// CleanupSystemLogs deletes indexed rows for a positive operator identity
+// CleanupSystemLogs deletes configured diagnostic rows for a positive operator identity
 // after monitoring, repository, and supplied range checks. Nil filters become
 // empty filters, whose effective-constraint requirement belongs to the
 // repository.
@@ -97,7 +103,13 @@ func (s *OpsService) CleanupSystemLogs(ctx context.Context, filter *OpsSystemLog
 
 	// Finish the deletion before creating audit metadata; the subsequent audit is
 	// an independent write and cannot roll that deletion back.
-	deletedRows, err := s.opsRepo.DeleteSystemLogs(ctx, filter)
+	var deletedRows int64
+	var err error
+	if s.systemLogSink != nil && s.systemLogSink.memory != nil {
+		deletedRows, err = s.systemLogSink.memory.Delete(ctx, filter)
+	} else {
+		deletedRows, err = s.opsRepo.DeleteSystemLogs(ctx, filter)
+	}
 	if err != nil {
 		// Treat a recognized missing-row failure as successful zero before auditing,
 		// matching the service's empty-result behavior for that repository condition.

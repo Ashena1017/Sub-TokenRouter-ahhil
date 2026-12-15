@@ -18,7 +18,8 @@ import (
 // post-commit scanner budget, and guarded streams use a smaller event queue so
 // a fast producer cannot build a large backlog.
 //
-// Small staged bodies remain in memory; a larger write can move existing bytes
+// Default stages use memory with a shared process cap. Explicit legacy stages
+// keep small bodies in memory; a larger write can move existing bytes
 // to a temporary descriptor. On Unix the path is unlinked before request data
 // is written, allowing descriptor access while reducing named plaintext left
 // after a crash. A failed unlink selects memory for future writes and retains
@@ -29,6 +30,7 @@ import (
 // Staging constants bound retained pre-output bytes, scanner framing overhead,
 // and event queues so guarded attempts cannot accumulate an unbounded producer backlog.
 const (
+	OpenAIFirstOutputStageProcessBytes       = 512 * 1024 * 1024
 	OpenAIFirstOutputStageMemoryLimit        = 64 * 1024
 	OpenAIFirstOutputStageMaxBytes           = 8 * 1024 * 1024
 	OpenAIFirstOutputScannerFramingAllowance = 64
@@ -39,6 +41,7 @@ const (
 // Staging sentinel errors identify byte-buffer overflow and pre-output line overflow
 // for response readers deciding whether an uncommitted attempt can be abandoned.
 var (
+	firstOutputMemory                atomic.Int64 // shared default-stage memory reservations
 	ErrOpenAIFirstOutputStageLimit   = errors.New("openai first-output staging limit exceeded")
 	ErrOpenAIFirstOutputScannerLimit = errors.New("openai pre-output scanner token limit exceeded")
 )
@@ -46,6 +49,10 @@ var (
 // OpenAIFirstOutputStage owns bounded pre-commit bytes for one serialized
 // attempt.
 type OpenAIFirstOutputStage struct {
+	// processBound selects the shared budget used by production default stages.
+	// reserved tracks a twofold buffer allowance and is returned once by Close.
+	processBound bool  // shared memory admission enabled
+	reserved     int64 // process memory reservation bytes
 	// size records bytes in memory or tempFile under the same limit. Callers
 	// serialize writes, commit, and cleanup so storage movement and accounting
 	// remain consistent throughout the stage lifetime.
@@ -82,11 +89,14 @@ func NewOpenAIFirstOutputStage(limit int64) *OpenAIFirstOutputStage {
 	}
 }
 
-// NewDefaultOpenAIFirstOutputStage creates staging with the standard eight-MiB
-// byte budget. Callers own the stage, serialize writes and commit, and close it
-// when the attempt completes or is abandoned.
+// NewDefaultOpenAIFirstOutputStage creates memory staging with an eight-MiB
+// per-attempt budget and a shared 512-MiB buffer allowance. Callers own the stage,
+// serialize writes and commit, and close it when the attempt completes or is abandoned.
 func NewDefaultOpenAIFirstOutputStage() *OpenAIFirstOutputStage {
-	return NewOpenAIFirstOutputStage(OpenAIFirstOutputStageMaxBytes)
+	stage := NewOpenAIFirstOutputStage(OpenAIFirstOutputStageMaxBytes)
+	stage.memoryOnly = true
+	stage.processBound = true
+	return stage
 }
 
 // OpenAIFirstOutputEventQueueSize selects the queue capacity for guarded or
@@ -206,6 +216,21 @@ func (s *OpenAIFirstOutputStage) prepareWrite(incoming int) error {
 	if int64(incoming) > s.limit-s.size {
 		return fmt.Errorf("%w: buffered=%d incoming=%d limit=%d", ErrOpenAIFirstOutputStageLimit, s.size, incoming, s.limit)
 	}
+	if s.processBound {
+		// Reserve buffer growth before accepting bytes; a process-wide cap prevents
+		// many individually bounded preambles from exhausting the gateway heap.
+		charge := int64(incoming) * 2
+		for {
+			used := firstOutputMemory.Load()
+			if charge > OpenAIFirstOutputStageProcessBytes-used {
+				return ErrOpenAIFirstOutputStageLimit
+			}
+			if firstOutputMemory.CompareAndSwap(used, used+charge) {
+				break
+			}
+		}
+		s.reserved += charge
+	}
 	// Spill only when accepted and incoming bytes exceed memory storage.
 	if s.tempFile != nil || s.memoryOnly || s.size+int64(incoming) <= OpenAIFirstOutputStageMemoryLimit {
 		return nil
@@ -304,8 +329,14 @@ func (s *OpenAIFirstOutputStage) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.reserved > 0 {
+		// Return the process allowance once after writes have ended. Repeated
+		// cleanup can retry file removal without releasing another stage's reservation.
+		firstOutputMemory.Add(-s.reserved)
+		s.reserved = 0
+	}
 	s.size = 0
-	s.memory.Reset()
+	s.memory = bytes.Buffer{}
 	closeErr := s.cleanupErr
 	s.cleanupErr = nil
 	// End descriptor ownership before removing any retained path, and clear the

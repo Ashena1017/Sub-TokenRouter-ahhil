@@ -116,6 +116,9 @@ database:
 ### 网关、时区与流保活
 
 - 静态参数与策略边界：网关请求体上限、等待、切换上限和完成执行器参数在启动时加载。用户提示词替换由 `gateway/promptpolicy` 持有，错误规则由 `gateway/errorpolicy` 持有；错误规则写入、回源和发布在进程内有序协调，缓存一致性见[网关错误响应策略](gateway_error_policy.md#缓存一致性)。
+- 进程容量：`gateway.resources` 默认限制 3750 个在途 HTTP 请求、每用户 3000 个，正文工作集默认 1 GiB。`max_concurrent=0` 关闭该组准入限制；启用时各项并发值须为正数，工作集至少 96 MiB。大正文分级和解析限制见[请求内存与 CPU 准入](../architecture/gateway_request_lifecycle.md#request_resource_admission)，专用主机可合并 `deploy/superahhil/config.performance.yaml` 的初始配置后压测。
+- HTTP 连接池：`gateway.transport.max_conns_per_host` 默认 4096，`max_idle_conns_per_host` 默认 256，`max_idle_conns` 默认 2560。已写入配置文件的值优先于默认值；连接池上限与进程请求数、正文额度分别执行。
+- 诊断日志：`log.memory_max_bytes` 默认 0，使用 PostgreSQL 系统日志索引；设为正数启用进程内分类存储，上限 4 GiB。重启丢失内存诊断，历史 SQL 日志不合并到当前内存查询，分类回收和审计副本规则见[进程内诊断日志](../operations/observability_and_data_lifecycle.md#memory_diagnostics)。
 - 时区：应用时区由 `timezone` 决定（默认 `Asia/Shanghai`），无效 IANA 名称导致启动失败。`TZ` 仅作为首次自动安装输入和标准运行时变量，v2 文件加载不隐式覆盖 `timezone`。
 - 文本 SSE 保活：
 
