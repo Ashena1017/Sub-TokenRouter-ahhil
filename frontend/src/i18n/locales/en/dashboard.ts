@@ -510,6 +510,7 @@ export default {
     costPartial: '(partial)',
     incompleteCosts: '{count} requests have incomplete costs',
     providerCost: 'Cost',
+    profit: 'Profit',
     actualDescription:
       'The amount actually charged to the user. Calculated with the group multiplier and any user-specific multiplier, and used to deduct user balance or subscription quota.',
     providerCostDescription:

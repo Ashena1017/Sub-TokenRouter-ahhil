@@ -486,6 +486,7 @@ export default {
     costPartial: '（部分成本）',
     incompleteCosts: '{count} 个请求的费用不完整',
     providerCost: '成本',
+    profit: '利润',
     actualDescription:
       '用户实际消耗的费用。按分组倍率和用户专属倍率计算，用于扣减用户余额或订阅配额。',
     providerCostDescription:

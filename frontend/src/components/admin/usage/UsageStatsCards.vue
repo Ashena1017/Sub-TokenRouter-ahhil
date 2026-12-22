@@ -113,18 +113,14 @@
             class="mt-1 max-w-full"
           />
           <div
-            v-else-if="
-              stats && (showStandardCost || (showProviderCost && totalProviderCost != null))
-            "
+            v-else-if="stats && (showStandardCost || providerTotals)"
             class="mt-0.5 flex flex-wrap items-center gap-x-1 text-xs text-gray-400"
           >
-            <span
-              v-if="showProviderCost && totalProviderCost != null"
-              class="whitespace-nowrap text-orange-500"
-              >{{ t('usage.providerCost') }}
-              {{ formatUsdAmount(totalProviderCost, { fractionDigits: 4 }) }}</span
-            >
-            <span v-if="showProviderCost && totalProviderCost != null && showStandardCost">·</span>
+            <span v-if="providerTotals" class="whitespace-nowrap text-orange-500">
+              {{ t('usage.providerCost') }}
+              {{ formatUsdAmount(providerTotals.cost, { fractionDigits: 4 }) }}
+            </span>
+            <span v-if="providerTotals && showStandardCost">·</span>
             <span v-if="showStandardCost" class="whitespace-nowrap">
               {{ t('usage.standardCost') }}
               <span :class="{ 'line-through': strikeStandardCost }">{{
@@ -132,6 +128,18 @@
               }}</span>
             </span>
           </div>
+          <p
+            v-if="providerTotals"
+            class="mt-0.5 text-xs font-medium tabular-nums"
+            :class="
+              providerTotals.profit < 0
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-green-600 dark:text-green-400'
+            "
+          >
+            {{ t('usage.profit') }}
+            {{ formatUsdAmount(providerTotals.profit, { fractionDigits: 4 }) }}
+          </p>
           <p
             v-if="showProviderCost && stats?.incomplete_cost_requests"
             class="mt-1 text-xs text-amber-600 dark:text-amber-400"
@@ -172,9 +180,9 @@ import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { formatTokens } from '@/utils/format'
 
 // UsageStatsCards.vue renders usage totals and cache details for administrator and user
-// pages. Provider cost, standard cost visibility, and strike-through styling are caller
-// choices, while actual charges use the configured balance formatter and provider charges
-// use USD. A summary that is still being requested reserves the numeric fields
+// pages. Callers choose whether to show provider costs and profit together and whether
+// to show or strike through standard charges. Actual charges use the configured balance
+// formatter, while provider costs and profit use USD. Pending summaries reserve numeric fields
 // within the cards. An unavailable initial summary displays its own status. The independent performance
 // slot remains visible when its request succeeded and the totals request failed.
 
@@ -186,7 +194,7 @@ const props = withDefaults(
     // Null leaves numeric fields pending or unavailable according to loading.
     stats: (AdminUsageStatsResponse | UsageStatsResponse) | null
     loading?: boolean // Summary request in progress.
-    showProviderCost?: boolean // provider charge visibility flag
+    showProviderCost?: boolean // provider cost and profit visibility
     strikeStandardCost?: boolean // standard cost strike-through flag
     showStandardCost?: boolean // standard cost visibility flag
   }>(),
@@ -202,16 +210,16 @@ const props = withDefaults(
 const { t } = useI18n()
 const { formatBalanceAmount, formatUsdAmount } = useBalanceDisplay()
 
-// totalProviderCost reads the optional provider charge while retaining null when the
-// supplied summary has no such observation.
-const totalProviderCost = computed(() => {
-  const stats = props.stats as
-    | (AdminUsageStatsResponse & {
-        total_provider_cost?: number // optional aggregate provider charge
-      })
-    | null
-  return stats?.total_provider_cost ?? null
+// Profit uses actual charges rather than standard prices. Both figures stay hidden
+// when the caller hides provider costs or the summary omits them.
+const providerTotals = computed(() => {
+  const stats = props.stats
+  if (!props.showProviderCost || !stats || !('total_provider_cost' in stats)) return null
+  const cost = stats.total_provider_cost
+  if (cost == null) return null
+  return { cost, profit: stats.total_actual_cost - cost }
 })
+
 // The visibility computeds follow parent prop changes so each summary card updates its cost
 // presentation reactively.
 const showProviderCost = computed(() => props.showProviderCost)

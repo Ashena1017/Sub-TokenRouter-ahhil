@@ -3,9 +3,9 @@ import { mount } from '@vue/test-utils'
 
 import UsageStatsCards from '../UsageStatsCards.vue'
 
-// UsageStatsCards.spec.ts tests cache totals and hidden-tooltip layout behavior on
-// summary cards. Fixed usage totals and translation substitutes keep assertions focused
-// on rendered counts and visibility classes rather than network retrieval.
+// UsageStatsCards.spec.ts tests profit, cost visibility, cache totals and tooltip layout
+// on summary cards. Fixed usage totals and translation substitutes keep assertions
+// focused on displayed values rather than network retrieval.
 
 // messages supplies cache-total and cache-breakdown labels used to locate the actual
 // summary counts and tooltip content.
@@ -21,6 +21,7 @@ const messages: Record<string, string> = {
   'usage.cacheReadTokensLabel': 'Cache Read',
   'usage.totalCost': 'Total Cost',
   'usage.providerCost': 'Cost',
+  'usage.profit': 'Profit',
   'usage.standardCost': 'Standard',
   'usage.avgDuration': 'Avg Duration',
   'usage.incompleteCosts': '{count} requests have incomplete costs',
@@ -71,6 +72,7 @@ describe('UsageStatsCards', () => {
 
     expect(wrapper.get('[aria-busy="true"]').find('.skeleton').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('$0.0000')
+    expect(wrapper.text()).not.toContain('Profit')
 
     await wrapper.setProps({ loading: false })
     expect(wrapper.get('[role="status"]').text()).toBe('usage.summaryUnavailable')
@@ -81,8 +83,30 @@ describe('UsageStatsCards', () => {
     wrapper.unmount()
   })
 
-  // Some system requests have unknown or partial costs alongside a known total.
-  // The count must be visible with provider expenses and disappear when those expenses are hidden.
+  // Actual charges can differ from standard rates. Refreshed summaries must show the
+  // signed difference from provider costs, including zero costs and break-even totals.
+  it('subtracts provider cost from actual charges for the selected range', async () => {
+    const wrapper = mount(UsageStatsCards, {
+      props: {
+        stats: { ...stats, total_cost: 20, total_actual_cost: 8.75, total_provider_cost: 3.5 },
+      },
+      global: { stubs: { BalanceIcon: true, Icon: true } },
+    })
+    expect(wrapper.text()).toContain('Profit $5.2500')
+
+    await wrapper.setProps({ stats: { ...stats, total_actual_cost: 0, total_provider_cost: 2 } })
+    expect(wrapper.text()).toContain('Profit $-2.0000')
+
+    await wrapper.setProps({ stats: { ...stats, total_provider_cost: 0 } })
+    expect(wrapper.text()).toContain('Profit $0.0010')
+
+    await wrapper.setProps({ stats })
+    expect(wrapper.text()).toContain('Profit $0.0000')
+    wrapper.unmount()
+  })
+
+  // Partial costs retain their warning. Hidden or missing provider costs must not
+  // expose a profit amount or let users infer the administrator's expenses.
   it('marks an incomplete provider cost total', async () => {
     const wrapper = mount(UsageStatsCards, {
       props: { stats: { ...stats, incomplete_cost_requests: 2 } },
@@ -91,8 +115,12 @@ describe('UsageStatsCards', () => {
     expect(wrapper.text()).toContain('2 requests have incomplete costs')
     await wrapper.setProps({ showProviderCost: false })
     expect(wrapper.text()).not.toContain('requests have incomplete costs')
+    expect(wrapper.text()).not.toContain('Profit')
     await wrapper.setProps({ showProviderCost: true, stats })
     expect(wrapper.text()).not.toContain('requests have incomplete costs')
+    await wrapper.setProps({ stats: { ...stats, total_provider_cost: undefined } })
+    expect(wrapper.text()).not.toContain('Profit')
+    wrapper.unmount()
   })
 
   // A summary contains separate cache creation and read counts. The test protects the
