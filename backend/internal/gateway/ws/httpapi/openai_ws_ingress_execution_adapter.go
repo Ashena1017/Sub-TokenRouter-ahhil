@@ -163,7 +163,7 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		State: state,
 		Options: gatewayws.NormalizeOptions{
 			NormalizeClientNotifications: func(body []byte) ([]byte, error) {
-				return s.NormalizeClientNotifications(c, body, ResolveOpenAIWSClientReadLimitBytes(s.Options))
+				return s.NormalizeClientNotifications(c, body)
 			},
 			ProviderID: provider.Record.ID, OAuth: provider.View().IsOpenAIOAuth(),
 			ForceHTTPBridge: forceHTTPBridge, Codex: isCodexCLI,

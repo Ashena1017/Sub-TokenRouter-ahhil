@@ -25,7 +25,7 @@
 - 响应模型恢复：直连与管理员测试展示上游具体版本；配置别名时响应恢复客户端请求名（复合 Key 含分组前缀），`upstream_response_model` 存恢复前型号，计费按配置选用请求、分组映射或出站型号。
 - 图片引用与 JSON 编码：图片放在顶层 `assets`，以唯一引用字符串关联 `state`/`instructions`/`criteria` 中的字符串值（不替换对象键）。JSON 图片用 `format=png/jpg/jpeg` 与带填充 `data_base64`（无 data URL 前缀或空白）。
 - Multipart 图片：首个分段须命名为 `request`（`application/json`），`assets[引用].part` 指向唯一文件分段（每文件恰被一处引用，与 `data_base64` 并存时 `part` 优先）。
-- 大小上限：网关限制解压后请求 ≤`32 MiB`，单张原始或 base64 解码图片 ≤`16 MiB`；实际格式、尺寸与展开总量由上游校验。
+- 网关校验非空引用、图片内容与编码，不按请求、引用或单张图片的字节数拒绝输入。实际格式、尺寸与展开总量由上游校验。
 - 实验能力头：图片（Jev 1.13/1.14）与 Box（需 Jev 1.14）为 TypeSafe 实验功能，公开请求须显式带 `TypeSafe-Danger-Zone-Images: true`（网关原样转发、不自动补写，保留提供商头覆写优先级）。
 - Box 约束：Box 无 `criteria`，返回归一化 `top`/`bottom`/`left`/`right`（在 `0` 到 `1` 间且 `top < bottom`、`left < right`）与必填 `confidence`（数值或 `null`）；Box 无「未找到」状态，需判存在性时配合 Noul。
 

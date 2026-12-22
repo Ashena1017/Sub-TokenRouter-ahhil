@@ -63,7 +63,6 @@ export default {
         max_ingress_connections_per_api_key: 'Max connections per API key',
         client_first_message_timeout_seconds: 'First message timeout',
         ingress_inter_turn_idle_timeout_seconds: 'Max idle time between turns',
-        client_read_limit_bytes: 'Max message size',
         http_bridge_threshold_bytes: 'HTTP fallback size',
         dial_timeout_seconds: 'Connect',
         read_timeout_seconds: 'Wait for upstream message',
@@ -88,7 +87,6 @@ export default {
         client_first_message_timeout_seconds:
           'Close the connection if the client takes longer than this to send its first request.',
         ingress_inter_turn_idle_timeout_seconds: '0 means unlimited.',
-        client_read_limit_bytes: 'Reject larger client messages. Changes apply to new connections.',
         http_bridge_threshold_bytes:
           'Larger requests go to the upstream over HTTP. The group must allow this conversion.',
         dial_timeout_seconds:

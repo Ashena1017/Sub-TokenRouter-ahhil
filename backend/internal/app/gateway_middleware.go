@@ -28,7 +28,7 @@ import (
 // final group into request context, while protocol-specific guards record
 // group-assignment rejection before platform handlers begin execution.
 
-// provideGatewayRouteMiddleware binds authentication, body limits, diagnostics,
+// provideGatewayRouteMiddleware binds authentication, admission, diagnostics,
 // and request context installation. cfg is required; optional client bindings
 // supply group fallback, and each route later chooses the protocol-specific
 // guards and middleware from this assembled value.
@@ -51,10 +51,8 @@ func provideGatewayRouteMiddleware(
 	resources := cfg.Gateway.Resources
 	return gatewayhttp.RouteMiddleware{
 		Resources: gatewayhttp.NewRequestResources(gatewayhttp.RequestResourceOptions{
-			MaxConcurrent:   resources.MaxConcurrent,
-			MaxPerTenant:    resources.MaxPerTenant,
-			WorkingSetBytes: resources.WorkingSetBytes,
-			HugeConcurrent:  resources.HugeConcurrent,
+			MaxConcurrent: resources.MaxConcurrent,
+			MaxPerTenant:  resources.MaxPerTenant,
 		}),
 		RequestCapture: func(c *gin.Context) {
 			if archive != nil && settings.IsRequestCaptureEnabled() {
@@ -83,8 +81,6 @@ func provideGatewayRouteMiddleware(
 		ClientGroupFallback:   clientFallback,
 		APIKeyAuth:            gin.HandlerFunc(apiKeyAuth),
 		GoogleAPIKeyAuth:      newGatewayAuthorization(apiKeyService, subscriptionService, cfg, true),
-		BodyLimit:             middleware.RequestBodyLimit(cfg.Gateway.MaxRequestBodyBytes),
-		TextBodyLimit:         middleware.RequestBodyLimit(cfg.Gateway.TextMaxRequestBodyBytes),
 		ClientRequestID:       middleware.ClientRequestID(),
 		OpsErrorLogger:        gatewayhttp.OpsErrorLoggerMiddleware(opsService, queue, provideOpsObservationAccess()),
 		EndpointNormalization: gatewayhttp.InboundEndpointMiddleware(),

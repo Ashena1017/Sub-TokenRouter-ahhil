@@ -5431,7 +5431,6 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	// Leave MaxIngressConnectionsPerAPIKey at zero because fakeConcurrencyCache
 	// does not emulate Redis WebSocket ingress connection lease scripts.
 	cfg.Gateway.OpenAI.ResponsesWS.MaxIngressConnectionsPerAPIKey = 0
-	cfg.Gateway.OpenAI.ResponsesWS.ClientReadLimitBytes = wsDefaults.ClientReadLimitBytes
 	cfg.Gateway.OpenAI.ResponsesWS.HTTPBridgeThresholdBytes = wsDefaults.HTTPBridgeThresholdBytes
 	cfg.Gateway.OpenAI.ResponsesWS.DialTimeoutSeconds = wsDefaults.DialTimeoutSeconds
 	cfg.Gateway.OpenAI.ResponsesWS.ReadTimeoutSeconds = wsDefaults.ReadTimeoutSeconds

@@ -1,9 +1,12 @@
 package openai
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // lenient_json.go removes a leading BOM and escapes control bytes inside
-// request strings under a normalized-size limit.
+// request strings under an optional normalized-size limit.
 // Some request bodies include a leading UTF-8 BOM or raw control bytes inside
 // quoted strings. Compatibility normalization removes the BOM and escapes those
 // bytes while retaining the surrounding request spelling; the pass does not
@@ -20,9 +23,9 @@ const (
 	// jsonUTF8BOMLen is the length used to recognize and remove the UTF-8
 	// byte-order marker before normalized JSON size accounting begins.
 	jsonUTF8BOMLen = 3
-	// DefaultMaxNormalizedBodySize supplies the normalized-body byte limit when
-	// callers configure a nonpositive bound for a JSON compatibility conversion.
-	DefaultMaxNormalizedBodySize = 64 << 20
+	// DefaultMaxNormalizedBodySize is the largest representable slice length,
+	// not a policy limit on incoming requests or notification expansion.
+	DefaultMaxNormalizedBodySize = math.MaxInt
 )
 
 // BodyLimitError reports a normalized body size limit violation for the HTTP
@@ -38,7 +41,7 @@ func (e *BodyLimitError) Error() string {
 
 // NormalizeLenientJSONRequestBody removes a leading BOM and escapes control
 // bytes encountered inside quoted strings, including DEL. A nonpositive limit
-// selects 64 MiB; an oversized input or expanding output returns BodyLimitError.
+// allows any representable length. Explicit limits return BodyLimitError on overflow.
 //
 // Quote and escape state are tracked while the bytes are scanned, but overall
 // JSON validity remains the caller's responsibility. Repaired output uses a

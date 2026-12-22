@@ -28,7 +28,7 @@ Antigravity 平台标识为 `antigravity`，仅支持 `oauth` 提供商：
 
 ### 专用端点
 
-专用路由在 API Key 鉴权前写入 `ForcePlatform=antigravity`，仅选择 Antigravity 提供商，同时完整执行请求体限制、client request ID、Ops 错误日志、endpoint 归一化、分组/团队/模型/协议权限及订阅与余额准入：
+专用路由在 API Key 鉴权前写入 `ForcePlatform=antigravity`，仅选择 Antigravity 提供商，同时完整执行并发准入、client request ID、Ops 错误日志、endpoint 归一化、分组/团队/模型/协议权限及订阅与余额准入：
 
 | 入口 | 客户端协议 | 说明 |
 | --- | --- | --- |

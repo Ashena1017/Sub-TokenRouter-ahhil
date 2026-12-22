@@ -80,13 +80,9 @@ var grokImagineAspectRatioValues = []struct {
 	{"5:2", 5.0 / 2.0},
 }
 
-// MediaNormalization supplies gateway upload limits and image/video billing
+// MediaNormalization supplies image/video billing
 // normalization callbacks.
 type MediaNormalization struct {
-	// MaxUploadPartSize caps retained bytes per multipart part; nonpositive values
-	// retain no part payload. Parsing does not report overflow when the retained
-	// prefix is shorter than the source.
-	MaxUploadPartSize                        int64               // multipart read bytes
 	ImageTier1K                              string              // 1k billing tier label
 	NormalizeVideoBillingResolutionOrDefault func(string) string // video billing resolution
 	// NormalizeVideoBillingDurationSecondsOrDefault supplies the duration kept by
@@ -409,8 +405,7 @@ func (m MediaCodec) GrokMediaImageObject(imageURL string) map[string]string {
 
 // ParseGrokMediaMultipartRequest fills info from recognized form fields and
 // image or mask uploads. Nil info, invalid MIME type or missing boundary stops
-// parsing. Each part read is capped and closed; errors retain prior values, and
-// oversized parts retain a prefix rather than reporting overflow.
+// parsing. Each part is read in full and closed. Read errors retain prior values.
 func (m MediaCodec) ParseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokMediaRequestInfo) {
 	if info == nil {
 		return
@@ -440,9 +435,7 @@ func (m MediaCodec) ParseGrokMediaMultipartRequest(contentType string, body []by
 			_ = part.Close()
 			continue
 		}
-		// Retain at most the configured byte prefix for each part. Closing then
-		// advances parsing, so oversized uploads do not receive an overflow error.
-		data, err := io.ReadAll(io.LimitReader(part, m.Options.MaxUploadPartSize))
+		data, err := io.ReadAll(part)
 		_ = part.Close()
 		if err != nil {
 			return

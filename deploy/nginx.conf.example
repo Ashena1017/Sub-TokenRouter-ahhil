@@ -1,0 +1,28 @@
+map $http_upgrade $tokenrouter_connection {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 80;
+    server_name api.example.com;
+
+    client_header_timeout 10s;
+    client_max_body_size 100M;
+
+    location / {
+        proxy_pass http://127.0.0.1:18080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $tokenrouter_connection;
+        proxy_request_buffering on;
+        proxy_buffering off;
+        gzip off;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+    }
+}

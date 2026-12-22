@@ -56,13 +56,12 @@ func provideResponsesWSHTTP(
 	return result
 }
 
-// responsesWSOptions supplies default reads, first-message budget, and three
+// responsesWSOptions supplies a first-message budget and three
 // provider switches. Positive configured switches replace the default, and the
 // per-Key ingress limit is copied directly when configuration exists.
 func responsesWSOptions(cfg *config.Config) wshttp.ResponsesWSOptions {
 	options := wshttp.ResponsesWSOptions{
 		MaxProviderSwitches: 3,
-		ReadLimit:           wshttp.ResolveOpenAIWSClientReadLimitBytes(openAIWSExecutionOptions(cfg)),
 		FirstMessageTimeout: wshttp.ResolveOpenAIWSClientFirstMessageTimeout(openAIWSExecutionOptions(cfg)),
 	}
 	if cfg != nil {

@@ -1441,7 +1441,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnLargePreamble(t *testing.T) {
 // TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataBeforeCapacityFailover supplies
 // more than eight MiB of metadata before an overload terminal. The first
 // attempt must reach the retryable capacity decision, expose no partial frames
-// and return the shared reservation for the next attempt.
+// and discard the failed attempt before retry.
 func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataBeforeCapacityFailover(t *testing.T) {
 	body := strings.Join([]string{
 		`data: {"type":"response.created","response":{"id":"resp_shed"}}`,
@@ -1475,9 +1475,6 @@ func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataBeforeCapacityFailover(t *test
 	require.True(t, failoverErr.RetryableOnSameProvider)
 	require.True(t, failoverErr.RequestScopedTransient)
 	require.Empty(t, writes)
-	var nextAttempt openai.FirstOutputReservation
-	defer nextAttempt.Release()
-	require.True(t, nextAttempt.Reserve(openai.OpenAIFirstOutputStageProcessBytes/2))
 }
 
 // TestProxyOpenAIWSHTTPBridgeTurnDoesNotReplayCapacityAfterSemanticOutput
@@ -2090,7 +2087,7 @@ func TestProxyResponsesWebSocketFromClientForGrokUsesXAIHTTPBridge(t *testing.T)
 }
 
 // TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB sends a padded
-// seventeen-MiB input below the client read limit and above the bridge
+// seventeen-MiB input above the bridge
 // threshold. The client receives completion and AfterTurn records usage; the
 // captured HTTP body remains above sixteen MiB but below the bridge threshold,
 // loses WS controls and uses the configured provider endpoint.
@@ -2109,7 +2106,7 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 		},
 		Body: io.NopCloser(strings.NewReader(sseBody)),
 	}}
-	options := &wsFixtureOptions{WS: ws.Parameters{ClientReadLimitBytes: 64 * 1024 * 1024, HTTPBridgeThresholdBytes: 17*1024*1024 + 512}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
+	options := &wsFixtureOptions{WS: ws.Parameters{HTTPBridgeThresholdBytes: 17*1024*1024 + 512}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
 	svc := newWSFixture(wsFixtureInputs{options: options, transport: upstream, corrector: openai.NewCodexToolCorrector()})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
@@ -2137,7 +2134,6 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 	payload := []byte(strings.Repeat(" ", 1024) + `{"type":"response.create","generate":true,"model":"gpt-5","stream":true,"input":"` + strings.Repeat("x", 17*1024*1024) + `"}`)
 	require.Greater(t, len(payload), 16*1024*1024)
 	require.GreaterOrEqual(t, int64(len(payload)), options.WS.HTTPBridgeThresholdBytes)
-	require.Less(t, int64(len(payload)), ResolveOpenAIWSClientReadLimitBytes(wsFixtureRuntimeOptions(options)))
 
 	// turnOutcome retains the logical turn and result reported by AfterTurn.
 	type turnOutcome struct {
@@ -2167,9 +2163,7 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.CloseNow() }()
-		// Apply the fixture client limit before reading so the padded large frame
-		// reaches ingress transport selection rather than failing WebSocket admission.
-		conn.SetReadLimit(ResolveOpenAIWSClientReadLimitBytes(wsFixtureRuntimeOptions(options)))
+		conn.SetReadLimit(-1)
 
 		readCtx, cancelRead := context.WithTimeout(r.Context(), 10*time.Second)
 		msgType, firstMessage, err := conn.Read(readCtx)

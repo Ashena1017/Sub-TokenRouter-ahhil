@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -18,7 +17,7 @@ import (
 
 // ingressTestConfig returns small listener limits for concrete HTTP rejection fixtures.
 func ingressTestConfig() Options {
-	return Options{Address: "127.0.0.1:0", ReadHeaderTimeout: 1, IdleTimeout: 5, MaxHeaderBytes: 8 * 1024, MaxRequestBodySize: 1024}
+	return Options{Address: "127.0.0.1:0", ReadHeaderTimeout: 1, IdleTimeout: 5, MaxHeaderBytes: 8 * 1024}
 }
 
 // TestProvideHTTPServerAppliesIngressLimits
@@ -164,29 +163,27 @@ func TestHTTPServerClosesSlowIncompleteHeader(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestHTTPServerGlobalBodyLimit consumes a body one byte larger than the listener cap.
-// Its handler recognizes MaxBytesError from the wrapped request reader and must
-// return HTTP 413 for that oversized input.
-func TestHTTPServerGlobalBodyLimit(t *testing.T) {
-	r := gin.New()
-	// The handler observes the wrapper's read error; only MaxBytesError selects
-	// HTTP 413, isolating byte-cap classification during actual body consumption.
-	r.POST("/", func(c *gin.Context) {
-		_, err := io.ReadAll(c.Request.Body)
-		if err != nil {
-			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-				c.Status(http.StatusRequestEntityTooLarge)
-				return
-			}
-		}
-		c.Status(http.StatusOK)
+// TestHTTPServerStreamsLargeBody checks the listener passes an entire body
+// beyond the former global cap without requiring the test to buffer it.
+func TestHTTPServerStreamsLargeBody(t *testing.T) {
+	const size = (256 << 20) + 1
+	router := gin.New()
+	router.POST("/", func(ctx *gin.Context) {
+		count, err := io.Copy(io.Discard, ctx.Request.Body)
+		require.NoError(t, err)
+		require.EqualValues(t, size, count)
+		ctx.Status(http.StatusNoContent)
 	})
-	srv := ProvideHTTPServer(ingressTestConfig(), r)
-	req, err := http.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 1025)))
-	require.NoError(t, err)
-	rec := httptest.NewRecorder()
-	srv.Handler.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	server := ProvideHTTPServer(ingressTestConfig(), router)
+	chunk := strings.NewReader(strings.Repeat("x", 1<<20))
+	readers := make([]io.Reader, 0, 257)
+	for range 257 {
+		readers = append(readers, io.NewSectionReader(chunk, 0, chunk.Size()))
+	}
+	request := httptest.NewRequest(http.MethodPost, "/", io.LimitReader(io.MultiReader(readers...), size))
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusNoContent, recorder.Code)
 }
 
 // serveIngressTestServer returns a bound address and graceful-shutdown callback.

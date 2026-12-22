@@ -15,7 +15,7 @@ import (
 // aliases and rejection of retired /openai/v1 route branches.
 
 // TestAntigravityModelsMountsStandardMiddleware verifies GET /antigravity/models
-// executes body limit, request ID, Ops error logger, and endpoint normalization
+// executes request ID, Ops error logger, and endpoint normalization
 // before ForceAntigravity and authentication.
 func TestAntigravityModelsMountsStandardMiddleware(t *testing.T) {
 	var order []string
@@ -32,8 +32,6 @@ func TestAntigravityModelsMountsStandardMiddleware(t *testing.T) {
 		Text:   &TextHandler{},
 		Models: &ModelsHandler{},
 	}, RouteMiddleware{
-		BodyLimit:             record("bodyLimit"),
-		TextBodyLimit:         noop,
 		ClientRequestID:       record("clientRequestID"),
 		OpsErrorLogger:        record("opsErrorLogger"),
 		EndpointNormalization: record("endpointNorm"),
@@ -53,7 +51,7 @@ func TestAntigravityModelsMountsStandardMiddleware(t *testing.T) {
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/antigravity/models", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, []string{"bodyLimit", "clientRequestID", "opsErrorLogger", "endpointNorm", "forceAntigravity"}, order)
+	require.Equal(t, []string{"clientRequestID", "opsErrorLogger", "endpointNorm", "forceAntigravity"}, order)
 }
 
 // TestIsOpenAICompatibleAPIKeyRequestExcludesRetiredPrefix verifies the retired

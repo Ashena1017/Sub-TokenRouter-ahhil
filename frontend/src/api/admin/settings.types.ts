@@ -188,7 +188,6 @@ export interface ResponsesWSParameters {
   client_first_message_timeout_seconds: number // Client first message timeout seconds.
   ingress_inter_turn_idle_timeout_seconds: number // Ingress inter turn idle timeout seconds.
   max_ingress_connections_per_api_key: number // Max ingress connections per API key.
-  client_read_limit_bytes: number // Client read limit bytes.
   http_bridge_threshold_bytes: number // Http bridge threshold bytes.
   dial_timeout_seconds: number // Dial timeout seconds.
   read_timeout_seconds: number // Read timeout seconds.

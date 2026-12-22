@@ -39,7 +39,7 @@ const (
 // directly.
 type TextOptions struct {
 	// MaxBodyBytes bounds normalized lenient JSON bytes after reading and
-	// decoding. A nonpositive value uses the normalizer's 64 MiB default.
+	// decoding. Nonpositive values disable the application limit.
 	MaxBodyBytes int64
 	MaxSwitches  int // assembly provider-switch budget
 	// CompactKeepaliveInterval selects the heartbeat duration for admitted

@@ -105,7 +105,7 @@ OpenAI HTTP Responses 标准流和透传流的 `gateway.openai.first_output_time
 
 标准流、透传流和 WebSocket 转 HTTP 桥接从第一行起使用 `gateway.max_sse_line_bytes`。首输出保护期间，网关暂存 `response.created`、`response.in_progress` 等前导事件，等到可以向客户端交付内容时再按顺序发出。桥接首轮保留每条消息的边界。
 
-这三条路径共享进程内 512 MiB 暂存额度，按暂存字节数的两倍预留，交付或放弃本次尝试时释放。单次尝试不再另设 8 MiB 的单行或累计上限。客户端[请求并发与内存准入](../architecture/gateway_request_lifecycle.md#request_resource_admission)独立计算。
+三条路径独立暂存，不共享进程字节预算。标准流与透传流在支持的系统上将较大的前导数据转存到已解除目录链接的临时文件，交付或放弃时关闭文件。WebSocket 桥接按消息顺序在内存中暂存。上游 SSE 行限制仍然生效，和客户端[请求并发与正文读取](../architecture/gateway_request_lifecycle.md#request_resource_admission)无关。
 
 <a id="openai_account_configuration"></a>
 ### 原生协议配置与工具约束
@@ -138,7 +138,7 @@ HTTP Responses（标准流与透传流）额外兼容以下第三方事件形态
 | --- | --- |
 | [公开 API 持续推理](https://developers.openai.com/api/docs/guides/persistent-reasoning) | `reasoning.experimental.persistent.deadline` 为 `"24h"`，声明托管 `clock` 工具，省略固定 effort 或传 `null`。截止时间按回合管理，网关沿用既有超时和续接归属期限 |
 | Codex 持续推理 | `reasoning.effort="disabled"` 配合 Codex 客户端身份或带时间函数的 `clock` 命名空间。按输入顺序读取 `configuration_update`，最后一个明确的推理选择生效。用户文本不作为模式证据 |
-| [音频理解](https://developers.openai.com/api/docs/guides/audio-understanding) | `input_audio.audio_url` 使用内联 Base64 data URL，每段含前缀至多 50 MiB。接受 WAV、MP3、M4A、WebM、OGG 和单声道 16 位小端 PCM，PCM 须附 `format.type=audio/pcm` 和 8000 到 48000 的整数采样率。解码后的时长和总大小限制由上游复核 |
+| [音频理解](https://developers.openai.com/api/docs/guides/audio-understanding) | `input_audio.audio_url` 使用内联 Base64 data URL。接受 WAV、MP3、M4A、WebM、OGG 和单声道 16 位小端 PCM，PCM 须附 `format.type=audio/pcm` 和 8000 到 48000 的整数采样率。解码后的时长和总大小限制由上游复核 |
 | [视频理解](https://developers.openai.com/api/docs/guides/tools-video-understanding) | `video_read` 和 `input_video_reference` 使用 `execution="client"`。客户端用 `video_id` 识别录像，按调用顺序回传元数据、带时间戳的帧和音轨。网关不托管文件 |
 
 1. 入口按实际输入检查权限、文件来源和工具要求。缺少 `input` 或值为 `null` 时，OAuth 兼容的数组型 `prompt` 与 `input` 受同样约束。非空值（包括 `[]`）优先，模板对象不按历史数组解析。
@@ -167,7 +167,7 @@ OpenAI API Key 的图片生成与编辑分别由 `credentials.images_generations
 图片处理的核心不变量：
 
 - Images 生成入口拒绝参考图和蒙版，编辑入口要求有效源图。JSON 与 multipart 共用操作限制。
-- Images multipart 单个具名分段最多 20 MiB。文件或字段超限返回 HTTP 413，解析器不得用截断的前缀执行审核或生成。
+- Images multipart 完整读取具名分段，文件和字段不设独立字节上限，审核和生成使用完整内容。
 
 - 每次尝试从原始请求重建载荷；JSON 顶层重复键先收拢去重再改写，嵌套字段与大整数保留原值。
 - 客户端断开脱钩：Images 流式与非流式请求均与客户端取消信号脱钩，由上游响应超时回收，避免中途断开丢弃已产生成本的结算。
@@ -277,7 +277,7 @@ TokenRouter 同时支持原生 Remote Compaction V2 与旧版 `/responses/compac
 - 快照刷新与错误回报：运行时保存不可变快照并每 5 秒后台刷新（代次防覆盖）；持久化成功但运行时应用失败返回 `SETTINGS_APPLY_FAILED`（`persisted=true`）。
 - 连接池生命周期：按需扩容、仅回收空闲连接（关闭握手在锁外执行），后台持续读控制帧标记对端关闭。零轮次预热连接限 20 秒空闲，租约另受 60 分钟总寿命约束（普通请求重拨，强制续接报错）；空闲上限为 0 时归还连接优先唤醒等待者。
 - 未提交前连接池重拨：仅在未产出下游事件且遇明确排空/首帧超时关闭码（`1000`/`1001`/`1012`/`1013` 或首帧超时 `1008`）或空闲复用断连时新建连接重放；新拨连接未知异常直接报错以防重复执行。
-- 参数生效时机：连接数与消息大小上限作用于新连接；超时、恢复与排队截止时间按每轮进入时的快照固定；会话 TTL 仅影响新写入与续期；正在生成的轮次不受中途调参影响。
+- 参数生效时机：连接数上限作用于新连接；消息大小仅参与 HTTP 桥接选路，不作为准入条件；超时、恢复与排队截止时间按每轮进入时的快照固定；会话 TTL 仅影响新写入与续期；正在生成的轮次不受中途调参影响。
 
 只有支持在没有业务读循环时检查空闲连接的传输，才按空闲目标提前拨号。需要读循环处理 ping 和关闭帧的传输按需建连，避免预建连接在首个业务请求到来之前已经被上游关闭。拨号结果入池前也检查这一能力；不满足时关闭该连接并释放名额。已完成业务请求的连接仍按普通复用规则处理。
 
@@ -395,7 +395,7 @@ HTTP Responses（包括 `/responses/compact`、`/responses/input_tokens`）和 W
 
 对启用兼容的操作者，HTTP 入口跳过旧的 automation bootstrap 规则，所有自动任务事件都按上述字段格式判断。带空 `call_id`、额外字段或不符合 ID 格式的旧事件不会再被宽泛的心跳规则转换为用户消息；工具委派 bootstrap 继续按自身规则处理。
 
-HTTP 和 WebSocket 共用同一转换器。WebSocket 处理首轮和后续轮次的 `response.create`，覆盖原生上游、专用透传和 HTTP 桥接；其他控制帧沿用自己的处理。转换前按入口限额检查所有通知转义后的累计大小，HTTP 在工具委派 bootstrap 重编码后再次检查大小，超限返回 413；WebSocket 超限以 1009 关闭连接。
+HTTP 和 WebSocket 共用同一转换器。WebSocket 处理首轮和后续轮次的 `response.create`，覆盖原生上游、专用透传和 HTTP 桥接；其他控制帧沿用自己的处理。转换器先计算通知转义后的累计大小再分配空间，不使用旧的消息或请求体限额。
 
 HTTP 生成与压缩请求的会话哈希使用转换前的输入；WebSocket 转换保留参与会话哈希的内容。输入计数接口将通知文字计入请求，并使用其经过模型映射的计数正文计算会话哈希。
 

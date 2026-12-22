@@ -31,7 +31,7 @@ type ServerConfig struct {
 	Host                string               `yaml:"host"`                   // listener host address text
 	IdleTimeoutSeconds  int                  `yaml:"idle_timeout_seconds"`   // Idle connection timeout, in seconds.
 	MaxHeaderBytes      int                  `yaml:"max_header_bytes"`       // Header size limit in bytes; maps to the HTTP/2 header-list limit.
-	MaxRequestBodyBytes int64                `yaml:"max_request_body_bytes"` // Global request-body size limit, in bytes.
+	MaxRequestBodyBytes int64                `yaml:"max_request_body_bytes"` // Ignored legacy request-body limit.
 	// Gin debug or release mode
 	Mode                     string `yaml:"mode"`
 	Port                     int    `yaml:"port"`                        // listener TCP port number
@@ -405,9 +405,6 @@ func (c *Config) validateServerIngress() error {
 	}
 	if c.Server.IdleTimeoutSeconds <= 0 {
 		return fmt.Errorf("server.idle_timeout_seconds must be positive")
-	}
-	if c.Server.MaxRequestBodyBytes < 0 {
-		return fmt.Errorf("server.max_request_body_bytes must be non-negative")
 	}
 	// HTTP/2 frame payload lengths use a 24-bit value, and connection receive
 	// windows start at 65535 bytes. Check enabled cleartext settings against those

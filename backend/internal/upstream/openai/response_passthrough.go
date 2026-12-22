@@ -76,8 +76,8 @@ type PassthroughOptions struct {
 // observing usage and completed images. Supply a nonnil ctx, response,
 // output context, and callbacks used by this reader; the executor owns body
 // closure. NativeOpenAI selects bare-error terminal handling. MaxLineSize
-// applies to every SSE line, including the first. Preamble bytes share the
-// process staging budget until delivery or abandonment of this attempt.
+// applies to every SSE line, including the first. The attempt owns its
+// preamble storage until delivery or abandonment.
 //
 // Raw model observation precedes lifecycle normalization and client
 // restoration. Preamble remains buffered until output policy permits delivery,

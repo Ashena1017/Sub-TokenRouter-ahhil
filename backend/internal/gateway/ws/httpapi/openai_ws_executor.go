@@ -43,9 +43,6 @@ type OpenAIWSDependencies struct {
 	// CodexClientNotificationUserIDs selects acting users when site-wide
 	// compatibility is disabled. Construction copies the caller-owned slice.
 	CodexClientNotificationUserIDs []int64
-	// MaxBodyBytes bounds notification expansion together with the connection's
-	// positive frame limit, including requests subsequently sent through HTTP.
-	MaxBodyBytes int64
 	// Options supplies static turn settings when Runtime is absent. Adapter
 	// accessors choose their own defaults for a nil pointer or unsupported values.
 	Options *gatewayws.Parameters

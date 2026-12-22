@@ -27,10 +27,7 @@ type Options struct {
 	// MaxHeaderBytes bounds the HTTP request line and headers. Zero selects the
 	// standard library's DefaultMaxHeaderBytes when the server parses requests.
 	MaxHeaderBytes int
-	// MaxRequestBodySize wraps the router with an absolute byte limit when
-	// positive. Nonpositive values leave body limits to handlers and middleware.
-	MaxRequestBodySize int64
-	H2C                H2COptions // cleartext HTTP/2 connection settings
+	H2C            H2COptions // cleartext HTTP/2 connection settings
 }
 
 // H2COptions configures cleartext HTTP/2 limits passed to x/net/http2.

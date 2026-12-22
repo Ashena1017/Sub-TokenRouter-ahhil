@@ -91,7 +91,7 @@ func provideTextHTTP(
 	return result
 }
 
-// textOptions captures body limits and the shared switch limit.
+// textOptions captures text protocol options and the shared switch limit.
 // Positive configured switches replace the default, positive keepalive seconds
 // become a Compact duration, and ForceCodexCLI is copied from startup
 // configuration.
@@ -101,7 +101,6 @@ func textOptions(cfg *config.Config) gatewayhttp.TextOptions {
 		options.ForceCodexCLI = cfg.Gateway.OpenAI.Codex.ForceCLI
 		options.CodexClientNotifications = cfg.Gateway.CodexClientNotifications
 		options.CodexClientNotificationUserIDs = slices.Clone(cfg.Gateway.CodexClientNotificationUserIDs)
-		options.MaxBodyBytes = cfg.Gateway.MaxRequestBodyBytes
 		if cfg.Gateway.Failover.MaxProviderSwitches > 0 {
 			options.MaxSwitches = cfg.Gateway.Failover.MaxProviderSwitches
 		}

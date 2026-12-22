@@ -21,10 +21,6 @@ import (
 // ASR multipart uploads, run content moderation on extracted text, and present
 // terminal errors when no upstream response was committed.
 
-// deepSeekUploadBodyLimit includes 100 MiB of media plus multipart framing
-// overhead for DeepSeek OCR and ASR uploads.
-const deepSeekUploadBodyLimit = 104 << 20
-
 // DeepSeekToolsHTTPExecution runs one DeepSeek standalone tool failover loop
 // and presents its terminal error when no output has been written.
 type DeepSeekToolsHTTPExecution interface {
@@ -133,11 +129,6 @@ func (h *AuxiliaryHandler) handleDeepSeekTool(c *gin.Context, kind deepseek.Tool
 		return
 	}
 	multipart := deepSeekToolIsMultipart(kind.ProtocolID())
-	// Cap OCR and ASR multipart bodies below the general gateway limit so oversized
-	// uploads fail with 413 before PrepareToolRequest parses multipart parts.
-	if multipart && c.Request != nil && c.Request.Body != nil {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, deepSeekUploadBodyLimit)
-	}
 	body, ok := h.base.readBody(c)
 	if !ok {
 		return

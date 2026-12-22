@@ -7,7 +7,7 @@
 - [入口族与处理器](#入口族与处理器)：请求由哪个协议分支处理。
 - [共同处理管线](#gateway_pipeline)：阶段顺序、计时观测边界与模块不变量。
 - [认证与准入](#apikey_authentication)：API Key 认证、协议门禁、WS 复核与分组回退。
-- [请求并发与内存准入](#request_resource_admission)：请求数、正文工作集和超大正文并发限制。
+- [请求并发与正文读取](#request_resource_admission)：进程与用户并发、正文读取和取消处理。
 - [模型名称链](#模型名称链)：模型映射、范围过滤、协议回退与响应模型恢复。
 - [提供商选择与故障转移](#account_selection_and_failover)：调度输入、辅助入口、会话哈希与重试退避。
 - [转发与流式输出](#protocol_conversion_boundary)：平台转发、流式不可逆点与错误分类。
@@ -40,10 +40,10 @@
 <a id="gateway_pipeline"></a>
 ## 共同处理管线
 
-网关路由在请求体限制和鉴权之前固定英文响应语言，内置错误返回英文；网站语言由面板路由和 HTML 请求处理。
+网关路由在并发准入和鉴权之前固定英文响应语言，内置错误返回英文；网站语言由面板路由和 HTML 请求处理。
 
 ```text
-请求体/连接限制、request ID、Ops 采集
+并发准入、request ID、Ops 采集
                  |
              API Key 认证
                  |
@@ -148,7 +148,7 @@ HTTP 文本请求在鉴权之前安装请求级计时，覆盖复合 Key 提前�
 
 进入协议 handler 后的预处理顺序：
 
-- 按端点限额读取请求体并宽容解析 JSON/Multipart，依次执行用户提示词替换（HTTP 与 WS 共用同一套策略引擎，调用点回源规则并替换）、协议解析、客户端识别、内容审查和 Ops 元数据设置。
+- 读取完整请求体并宽容解析 JSON/Multipart，依次执行用户提示词替换（HTTP 与 WS 共用同一套策略引擎，调用点回源规则并替换）、协议解析、客户端识别、内容审查和 Ops 元数据设置。
 - 用户并发槽在选号前获取；Key 并发和 RPM 在认证与资金检查后预占，规则见 [API Key 请求上限](../domains/routing_and_billing.md#api_key_request_limits)。
 
 ## 模型名称链
@@ -416,17 +416,15 @@ Qoder 提供商参与普通文本入口的提供商循环，在尚未写出业�
 4. 停止提供商授权会话和底层配额服务。按需创建的 WS 资源在应用启动时不提前打开。
 
 <a id="request_resource_admission"></a>
-## 请求并发与内存准入
+## 请求并发与正文读取
 
-`gateway.resources` 在网关路由入口限制 HTTP 请求数，在认证后限制同一用户的请求数，多个 Key 共用用户额度。默认总计 3750 个、每用户 3000 个；这提供了 3000 并发目标之外的 20% 容量空间，但实际可接纳数量还受正文预算、提供商槽位和系统资源影响。
+`gateway.resources` 在网关路由入口统计 HTTP 请求数，认证后再统计同一用户的请求数。不同 Key 共用用户额度，默认进程最多 3750 个请求、每用户最多 3000 个。WebSocket 连接也占用 HTTP 槽位。达到数量上限时返回 503、`gateway_capacity_exhausted` 和 `Retry-After: 1`。请求结束或取消后，处理器退出时释放槽位。
 
-正文以 64 KiB 分块读取，压缩输入直接解码到输出缓冲，认证与处理阶段复用不可变正文。所有请求共享 `working_set_bytes`（默认 1 GiB），按每个请求的最大正文大小的 3 倍预留存储、扩容和转换空间。只有超过 32 MiB 的正文另受 `huge_concurrent` 限制，默认最多同时处理 8 个。
+所有正文使用同一套并发规则。网关不按大小分级、不预留正文内存额度，也不为 JSON 解析单独排队。读取器按 64 KiB 分块复制，直接解压到输出缓冲。认证和处理阶段复用不可变正文。初始分配大小不影响最终可读取的长度。上传完成后，网关先检查请求是否已取消，再执行 JSON 归一化和字段校验。
 
-容量不足返回 503、`gateway_capacity_exhausted` 和 `Retry-After: 1`，请求结束或取消后的处理退出释放额度。WebSocket 连接计入 HTTP 槽位；帧内正文继续受各协议自身限制，此处 HTTP 正文预算不代表 WebSocket 帧预算。
+[反向代理](../operations/edge_security.md#http_ingress_limits)限制传输中的 HTTP 正文。压缩内容展开后和 WebSocket 升级后的消息不受该限制，实际内存需求可能远高于传输大小。
 
-正文读取完成后，网关先检查请求是否已取消，再进行 JSON 归一化或字段校验。解析不按正文大小排队，也不占用独立的并发槽位。
-
-专用主机参数见 `deploy/superahhil/config.performance.yaml` 与 `compose.performance.yaml`。配置片段需要合并进现有配置，保留数据库和密钥字段。30 GiB 容器配 24 GiB Go 软限，正文工作集 14 GiB、诊断日志最高 4 GiB；正文额度依据约 1.1 MiB 中位请求大小与三倍预留推算。它们是上线前压测初值，验收需同时记录实际接受率、小请求延迟、大请求吞吐、GC 与 RSS，不能仅以连接数确认容量。
+专用主机示例 `deploy/superahhil/config.performance.yaml` 与 `compose.performance.yaml` 保留进程和容器资源设置。合并配置时保留数据库和密钥字段，按实际峰值监测 RSS、GC、临时存储和延迟。
 
 相关文档：
 

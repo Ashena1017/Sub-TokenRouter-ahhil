@@ -4,9 +4,6 @@
 # response concurrently, so upload stalls must not use that response-read timer.
 example.com {
 	encode zstd gzip
-	request_body {
-		max_size 100MiB
-	}
 
 	@auth_pages path /login /register
 	header @auth_pages Cache-Control "no-store, max-age=0"

@@ -91,7 +91,6 @@ func openAIWSExecutionOptions(cfg *config.Config) *ws.Parameters {
 		ClientFirstMessageTimeoutSeconds:            v.ClientFirstMessageTimeoutSeconds,
 		IngressInterTurnIdleTimeoutSeconds:          v.IngressInterTurnIdleTimeoutSeconds,
 		MaxIngressConnectionsPerAPIKey:              v.MaxIngressConnectionsPerAPIKey,
-		ClientReadLimitBytes:                        v.ClientReadLimitBytes,
 		HTTPBridgeThresholdBytes:                    v.HTTPBridgeThresholdBytes,
 		DialTimeoutSeconds:                          v.DialTimeoutSeconds,
 		ReadTimeoutSeconds:                          v.ReadTimeoutSeconds,
@@ -122,7 +121,6 @@ func provideResponsesWSRuntime(cfg *config.Config, store *settings.Store, manage
 		defaults.ClientFirstMessageTimeoutSeconds = v.ClientFirstMessageTimeoutSeconds
 		defaults.IngressInterTurnIdleTimeoutSeconds = v.IngressInterTurnIdleTimeoutSeconds
 		defaults.MaxIngressConnectionsPerAPIKey = v.MaxIngressConnectionsPerAPIKey
-		defaults.ClientReadLimitBytes = v.ClientReadLimitBytes
 		defaults.HTTPBridgeThresholdBytes = v.HTTPBridgeThresholdBytes
 		defaults.DialTimeoutSeconds = v.DialTimeoutSeconds
 		defaults.ReadTimeoutSeconds = v.ReadTimeoutSeconds

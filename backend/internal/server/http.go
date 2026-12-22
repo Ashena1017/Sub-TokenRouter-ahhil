@@ -17,7 +17,7 @@ import (
 // Generation streams and large uploads can outlive short HTTP calls. Server
 // construction therefore limits header reads and idle connections while leaving
 // whole-body and response deadlines to request owners. App's resolved options
-// also supply an absolute body cap and optional cleartext HTTP/2 connection limits.
+// also supply optional cleartext HTTP/2 connection limits.
 
 // ProviderSet supplies Wire with router construction and the HTTP listener
 // configuration, using app's shared middleware runtime and resolved process options.
@@ -70,16 +70,15 @@ func configureTrustedProxies(r *gin.Engine, cfg Options) {
 	}
 }
 
-// ProvideHTTPServer returns a server with header, idle, body, and H2C limits.
+// ProvideHTTPServer returns a server with header, idle, and H2C limits.
 // Construct it before serving and supply H2C sizes that fit the adapter's uint32
-// frame and int32 window fields. A positive body limit wraps the router; H2C
-// configuration errors are logged before returning the server.
+// frame and int32 window fields. H2C configuration errors are logged before
+// returning the server.
 // @project-doc docs/operations/edge_security.md#http_ingress_limits
 func ProvideHTTPServer(cfg Options, router *gin.Engine) *http.Server {
-	httpHandler := http.Handler(router)
 	server := &http.Server{
 		Addr:           cfg.Address,
-		Handler:        httpHandler,
+		Handler:        router,
 		MaxHeaderBytes: cfg.MaxHeaderBytes,
 		// Convert configured seconds into the header-read budget, which leaves
 		// handler body consumption free to use its own deadline.
@@ -90,15 +89,6 @@ func ProvideHTTPServer(cfg Options, router *gin.Engine) *http.Server {
 		// Whole-body and response deadlines would apply to large uploads and
 		// long generation streams. Their owners choose request-specific limits,
 		// so ReadTimeout and WriteTimeout remain zero on the shared listener.
-	}
-
-	globalMaxSize := cfg.MaxRequestBodySize
-	if globalMaxSize > 0 {
-		// Wrap the complete router so body consumers inherit the absolute cap
-		// even when their route also applies a narrower request-body limit.
-		httpHandler = http.MaxBytesHandler(httpHandler, globalMaxSize)
-		// Express the byte cap as MiB in this diagnostic.
-		logging.LegacyPrintf("server.http", "Global max request body size: %d bytes (%.2f MB)", globalMaxSize, float64(globalMaxSize)/(1<<20))
 	}
 
 	// The adapter accepts a separate H2C idle timeout while http.Server holds
@@ -131,6 +121,5 @@ func ProvideHTTPServer(cfg Options, router *gin.Engine) *http.Server {
 		}
 	}
 
-	server.Handler = httpHandler
 	return server
 }

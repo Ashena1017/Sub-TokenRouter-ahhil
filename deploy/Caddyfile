@@ -1,6 +1,6 @@
 # Caddyfile defines the public reverse proxy baseline for TokenRouter.
-# It forwards application routes to the backend, restricts request sizes and
-# connection headers, and compresses ordinary responses while leaving SSE
+# It forwards application routes to the backend, restricts request headers,
+# and compresses ordinary responses while leaving SSE
 # streams outside the compression matcher.
 
 {
@@ -91,13 +91,6 @@ api.tokenrouter.com {
 			header Content-Type application/rss+xml*
 			header Content-Type image/svg+xml*
 		}
-	}
-
-	# =========================================================================
-	# Request Body Size Limit
-	# =========================================================================
-	request_body {
-		max_size 256MB
 	}
 
 	# =========================================================================

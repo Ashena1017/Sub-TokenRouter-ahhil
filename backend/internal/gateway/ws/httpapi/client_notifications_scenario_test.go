@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
@@ -221,18 +219,14 @@ func TestClientNotifications_ConsecutiveTransportTurns(t *testing.T) {
 	}
 }
 
-// TestClientNotifications_DedicatedRuntimeLimit reduces the frame budget after
-// a successful dedicated turn. A later notification fits the raw frame but
-// exceeds the new budget after conversion, closes with 1009, and never reaches
-// the upstream transport. The socket's initially larger limit cannot override
-// the current runtime limit for conversion.
-func TestClientNotifications_DedicatedRuntimeLimit(t *testing.T) {
+// TestClientNotifications_LegacyRuntimeLimit refreshes a dedicated session
+// with an old message limit. The next expanded turn must reach the upstream.
+func TestClientNotifications_LegacyRuntimeLimit(t *testing.T) {
 	options := passthroughLifecycleConfig()
 	upstream := newStagedPassthroughConn()
 	svc := newPassthroughLifecycleService(options, upstream)
 	svc.CodexClientNotifications = true
 	parameters := gatewayws.DefaultParameters()
-	parameters.ClientReadLimitBytes = 4096
 	parameters.ReadTimeoutSeconds = 3
 	parameters.WriteTimeoutSeconds = 3
 	svc.Runtime = gatewayws.NewRuntime(parameters, nil, nil)
@@ -240,18 +234,17 @@ func TestClientNotifications_DedicatedRuntimeLimit(t *testing.T) {
 	defer cancelControl()
 	server, serverErr := startPassthroughLifecycleServerWithHooks(t, controlCtx, svc, passthroughLifecycleProvider(), func(c *gin.Context) *gatewayws.OpenAIIngressHooks {
 		authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 8, CredentialKind: "api_key"})
-		c.Set(responsesWSReadLimitContextKey, int64(4096))
 		return nil
 	})
 	defer server.Close()
 	client := dialPassthroughLifecycleClient(t, server)
 	defer func() { _ = client.CloseNow() }()
-	requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+	requirePassthroughUpstreamWrite(t, upstream, 15*time.Second)
 	upstream.Send(`{"type":"response.completed","response":{"id":"resp_limit_1","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
 	_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
 	require.NoError(t, err)
 	frame := []byte(`{"type":"response.create","previous_response_id":"resp_limit_1","input":[` + wsNotificationEvent + `]}`)
-	converted, err := svc.NormalizeClientNotifications(notificationWSContext(&identity.Principal{UserID: 8, CredentialKind: "api_key"}), frame, 4096)
+	converted, err := svc.NormalizeClientNotifications(notificationWSContext(&identity.Principal{UserID: 8, CredentialKind: "api_key"}), frame)
 	require.NoError(t, err)
 	require.Greater(t, len(converted), len(frame))
 	require.NoError(t, svc.Runtime.Publish(fmt.Sprintf(`{"client_read_limit_bytes":%d}`, len(converted)-1)))
@@ -259,15 +252,18 @@ func TestClientNotifications_DedicatedRuntimeLimit(t *testing.T) {
 	err = client.Write(ctx, coderws.MessageText, frame)
 	cancel()
 	require.NoError(t, err)
+	forwarded := requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+	require.Contains(t, gjson.GetBytes(forwarded, "input.0.content").String(), "Receipt GOAL-fixture")
+	upstream.Send(`{"type":"response.completed","response":{"id":"resp_limit_2","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
 	_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
-	require.Equal(t, coderws.StatusMessageTooBig, coderws.CloseStatus(err))
+	require.NoError(t, err)
+	require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
 	select {
 	case err := <-serverErr:
-		closeErr, ok := errors.AsType[*gatewayhttp.OpenAIWSClientCloseError](err)
-		require.True(t, ok)
-		require.Equal(t, coderws.StatusMessageTooBig, closeErr.StatusCode())
+		if err != nil {
+			require.Contains(t, err.Error(), "StatusNormalClosure")
+		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("notification size rejection did not end the session")
+		t.Fatal("dedicated session did not close")
 	}
-	require.Empty(t, upstream.writes)
 }

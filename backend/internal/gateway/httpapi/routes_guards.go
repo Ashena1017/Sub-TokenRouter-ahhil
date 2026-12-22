@@ -68,12 +68,11 @@ type RouteMiddleware struct {
 	// client restriction fallback is requested.
 	ClientGroupFallback ClientGroupFallbackResolver
 	// APIKeyAuth and GoogleAPIKeyAuth perform their respective credential
-	// admission. BodyLimit bounds general requests; TextBodyLimit bounds text
-	// payloads. ClientRequestID installs request correlation, OpsErrorLogger
+	// admission. ClientRequestID installs request correlation, OpsErrorLogger
 	// records request errors, and EndpointNormalization installs observed
 	// endpoints. These handlers are assembled before route registration and reused
 	// in the specified order for protocol aliases.
-	APIKeyAuth, GoogleAPIKeyAuth, BodyLimit, TextBodyLimit, ClientRequestID, OpsErrorLogger, EndpointNormalization gin.HandlerFunc
+	APIKeyAuth, GoogleAPIKeyAuth, ClientRequestID, OpsErrorLogger, EndpointNormalization gin.HandlerFunc
 	// RequireGroupAnthropic and RequireGroupGoogle check group assignment using
 	// their client error envelopes. ForceAntigravity installs the dedicated route
 	// platform constraint before authentication and provider selection.

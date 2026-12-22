@@ -69,10 +69,9 @@ import (
 // start fresh performance observations, while total turn duration retains the
 // original turn start for lifecycle reporting.
 
-// These byte limits bound client frames, select first-turn HTTP conversion, and
+// These byte settings select first-turn HTTP conversion and
 // restrict error-body diagnostics; group conversion permission is checked separately.
 const (
-	openAIWSClientReadLimitBytesDefault     int64 = 64 * 1024 * 1024 // default client frame byte limit
 	openAIWSHTTPBridgeThresholdBytesDefault int64 = 15 * 1024 * 1024 // default first-frame bridge byte threshold
 	openAIWSHTTPBridgeErrorBodyLimitBytes         = 64 * 1024        // maximum captured HTTP error bytes
 )
@@ -143,16 +142,6 @@ func ResolveOpenAIWSClientFirstMessageTimeout(cfg *ws.Parameters) time.Duration 
 	}
 	// Convert configured seconds for the first-frame context timer.
 	return time.Duration(seconds) * time.Second
-}
-
-// ResolveOpenAIWSClientReadLimitBytes returns the configured positive client
-// frame byte limit. Nil configuration or a nonpositive value selects 64 MiB,
-// providing the entry adapter's bounded read default before upgrade.
-func ResolveOpenAIWSClientReadLimitBytes(cfg *ws.Parameters) int64 {
-	if cfg == nil || cfg.ClientReadLimitBytes <= 0 {
-		return openAIWSClientReadLimitBytesDefault
-	}
-	return cfg.ClientReadLimitBytes
 }
 
 // openAIWSHTTPBridgeEnabled reports whether an executor is present for
@@ -937,8 +926,6 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 	sawDone := false
 	wroteDownstream := false
 	pendingClientMessages := make([][]byte, 0, 4)
-	var pendingReservation upstreamopenai.FirstOutputReservation
-	defer pendingReservation.Release()
 	capacityFailoverSuppressedLogged := false
 	clientDisconnected := false
 	officialOpenAIResponses := provider != nil && provider.Record.Platform == capability.PlatformOpenAI
@@ -1031,7 +1018,6 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 			wroteDownstream = true
 			publishSessionToolMap()
 		}
-		pendingReservation.Release()
 		markOpenAIWSClientVisibleFailure(c, "response.failed", clientMessage, resp.StatusCode)
 		return nil
 	}
@@ -1284,19 +1270,6 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 			commitStagedMessages := !stageBeforeSemanticOutput ||
 				upstreamopenai.OpenAIStreamDataStartsClientOutput(string(clientMessage), eventType) || openai.IsWSTerminalEvent(eventType)
 			if stageBeforeSemanticOutput && !commitStagedMessages {
-				// Keep pre-output memory bounded before committing this attempt; exceeding the
-				// shared staging cap returns a policy failure with no buffered client delivery.
-				if !pendingReservation.Reserve(len(clientMessage)) {
-					return nil, s.Output.NewStreamPolicyFailure(
-						c,
-						provider,
-						true,
-						resp.Header.Get("x-request-id"),
-						resp.Header,
-						nil,
-						"OpenAI WS HTTP bridge first-output staging limit exceeded",
-					)
-				}
 				// Copy staged bytes before the scanner advances; a later commit flushes
 				// them in order ahead of its output event under the same writer.
 				pendingClientMessages = append(pendingClientMessages, append([]byte(nil), clientMessage...))
@@ -1328,7 +1301,6 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 					wroteDownstream = true
 					publishSessionToolMap()
 				}
-				pendingReservation.Release()
 			}
 		}
 		if !clientDisconnected && !suppressClientMessage {

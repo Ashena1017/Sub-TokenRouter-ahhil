@@ -35,7 +35,7 @@ func TestLoadServerTimingConfig(t *testing.T) {
 }
 
 // TestLoadHTTPIngressSafetyDefaults inspects default header budgets, proxy
-// presence, forwarding trust, text-body size, and invalid-auth limits. The
+// presence, forwarding trust, retired body settings, and invalid-auth limits. The
 // decoded values must match those defaults and keep an absent trusted list
 // distinguishable.
 func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
@@ -47,7 +47,11 @@ func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
 	require.Empty(t, cfg.Server.ClientIP.TrustedProxies)
 	require.False(t, cfg.Server.ClientIP.TrustedProxiesConfigured)
 	require.True(t, cfg.TrustForwardedHeaders())
-	require.Equal(t, int64(32*1024*1024), cfg.Gateway.TextMaxRequestBodyBytes)
+	require.Zero(t, cfg.Server.MaxRequestBodyBytes)
+	require.Zero(t, cfg.Gateway.MaxRequestBodyBytes)
+	require.Zero(t, cfg.Gateway.TextMaxRequestBodyBytes)
+	require.Zero(t, cfg.Gateway.Resources.HugeConcurrent)
+	require.Zero(t, cfg.Gateway.Resources.WorkingSetBytes)
 	require.True(t, cfg.APIKey.InvalidKeyAbuse.Enabled)
 	require.Equal(t, 120, cfg.APIKey.InvalidKeyAbuse.Threshold)
 	require.Equal(t, 16384, cfg.APIKey.InvalidKeyAbuse.Capacity)

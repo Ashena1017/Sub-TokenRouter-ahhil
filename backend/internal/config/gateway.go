@@ -58,7 +58,7 @@ const (
 // GatewayConfig supplies process defaults for forwarding limits, provider
 // selection, and completion work.
 type GatewayConfig struct {
-	Resources GatewayResourcesConfig `yaml:"resources"` // process request working-set limits
+	Resources GatewayResourcesConfig `yaml:"resources"` // process and per-user request counts
 	// CodexClientNotifications converts recognized client events for every
 	// authenticated acting user. False permits the narrower user list below.
 	CodexClientNotifications bool `yaml:"codex_client_notifications"`
@@ -71,7 +71,7 @@ type GatewayConfig struct {
 	Gemini    GatewayGeminiConfig    `yaml:"gemini"`    // gateway provider.gemini settings
 	Grok      GatewayGrokConfig      `yaml:"grok"`      // gateway grok settings
 	Images    GatewayImagesConfig    `yaml:"images"`    // gateway images settings
-	// Maximum gateway request-body size, in bytes.
+	// MaxRequestBodyBytes accepts legacy YAML without affecting gateway admission.
 	MaxRequestBodyBytes int64 `yaml:"max_request_body_bytes"`
 	// MaxSSELineBytes limits an upstream SSE line in bytes; zero uses the default.
 	MaxSSELineBytes int `yaml:"max_sse_line_bytes"`
@@ -79,8 +79,7 @@ type GatewayConfig struct {
 	ModelsListResponseMaxBytes int64                  `yaml:"models_list_response_max_bytes"`
 	OpenAI                     GatewayOpenAIConfig    `yaml:"openai"`    // gateway openai settings
 	Streaming                  GatewayStreamingConfig `yaml:"streaming"` // gateway streaming settings
-	// TextMaxRequestBodyBytes limits bodies on endpoints that disallow inline image or
-	// video payloads.
+	// TextMaxRequestBodyBytes accepts legacy endpoint limits without enforcing them.
 	TextMaxRequestBodyBytes int64                      `yaml:"text_max_request_body_bytes"`
 	Transport               GatewayTransportConfig     `yaml:"transport"`                 // gateway transport settings
 	UpstreamErrorBodyLog    UpstreamErrorBodyLogConfig `yaml:"upstream_error_body_log"`   // gateway upstream error body log settings
@@ -89,14 +88,14 @@ type GatewayConfig struct {
 	UpstreamResponseMaxBytes int64 `yaml:"upstream_response_max_bytes"`
 }
 
-// GatewayResourcesConfig bounds HTTP concurrency and decoded body working sets.
+// GatewayResourcesConfig bounds process and per-user HTTP concurrency.
 // Zero MaxConcurrent disables process admission. Legacy keys remain decodable
 // for installed configurations but do not affect validation or admission.
 type GatewayResourcesConfig struct {
 	MaxConcurrent   int   `yaml:"max_concurrent"`    // active gateway HTTP requests
 	MaxPerTenant    int   `yaml:"max_per_tenant"`    // active requests per user
-	WorkingSetBytes int64 `yaml:"working_set_bytes"` // body and conversion allowance
-	HugeConcurrent  int   `yaml:"huge_concurrent"`   // bodies above thirty-two MiB
+	WorkingSetBytes int64 `yaml:"working_set_bytes"` // ignored legacy body budget
+	HugeConcurrent  int   `yaml:"huge_concurrent"`   // ignored legacy size class
 
 	LegacyLargeConcurrent int `yaml:"large_concurrent,omitempty"` // ignored request-count setting
 	LegacyParseConcurrent int `yaml:"parse_concurrent,omitempty"` // ignored parser-count setting
@@ -296,7 +295,7 @@ type GatewayOpenAIWSConfig struct {
 	APIKeyMaxConnsFactor float64 `yaml:"api_key_max_conns_factor"`
 	// ingress first-message wait seconds
 	ClientFirstMessageTimeoutSeconds int `yaml:"client_first_message_timeout_seconds"`
-	// client message read-limit bytes
+	// ClientReadLimitBytes accepts old startup settings without limiting messages.
 	ClientReadLimitBytes int64 `yaml:"client_read_limit_bytes"`
 	// upstream connection dialing seconds
 	DialTimeoutSeconds int `yaml:"dial_timeout_seconds"`
@@ -818,9 +817,8 @@ func (c *Config) validateGeminiOAuthPair() error {
 // receive consistent limits.
 func (c *Config) validateGateway() error {
 	r := c.Gateway.Resources
-	if r.MaxConcurrent < 0 || (r.MaxConcurrent > 0 && (r.MaxPerTenant <= 0 || r.MaxPerTenant > r.MaxConcurrent ||
-		r.WorkingSetBytes < 3*(32<<20) || r.HugeConcurrent <= 0 || r.HugeConcurrent > r.MaxConcurrent)) {
-		return fmt.Errorf("gateway.resources requires positive, ordered concurrency limits and at least 96 MiB of working-set capacity")
+	if r.MaxConcurrent < 0 || (r.MaxConcurrent > 0 && (r.MaxPerTenant <= 0 || r.MaxPerTenant > r.MaxConcurrent)) {
+		return fmt.Errorf("gateway.resources requires positive, ordered concurrency limits when enabled")
 	}
 	for _, userID := range c.Gateway.CodexClientNotificationUserIDs {
 		if userID <= 0 {
@@ -828,12 +826,6 @@ func (c *Config) validateGateway() error {
 		}
 	}
 
-	if c.Gateway.MaxRequestBodyBytes <= 0 {
-		return fmt.Errorf("gateway.max_request_body_bytes must be positive")
-	}
-	if c.Gateway.TextMaxRequestBodyBytes <= 0 || c.Gateway.TextMaxRequestBodyBytes > c.Gateway.MaxRequestBodyBytes {
-		return fmt.Errorf("gateway.text_max_request_body_bytes must be positive and no greater than gateway.max_request_body_bytes")
-	}
 	if c.Gateway.UpstreamResponseMaxBytes <= 0 {
 		return fmt.Errorf("gateway.upstream_response_max_bytes must be positive")
 	}
@@ -1024,9 +1016,6 @@ func (c *Config) validateGateway() error {
 	}
 	if c.Gateway.OpenAI.ResponsesWS.PrewarmCooldownMS < 0 {
 		return fmt.Errorf("gateway.openai.responses_ws.prewarm_cooldown_ms must be non-negative")
-	}
-	if c.Gateway.OpenAI.ResponsesWS.ClientReadLimitBytes <= 0 {
-		return fmt.Errorf("gateway.openai.responses_ws.client_read_limit_bytes must be positive")
 	}
 	if c.Gateway.OpenAI.ResponsesWS.HTTPBridgeThresholdBytes <= 0 {
 		return fmt.Errorf("gateway.openai.responses_ws.http_bridge_threshold_bytes must be positive")

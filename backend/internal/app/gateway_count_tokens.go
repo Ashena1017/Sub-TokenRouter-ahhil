@@ -84,17 +84,13 @@ func (t countTarget) ForwardCountTokens(ctx context.Context, c *gin.Context, par
 }
 
 // provideCountTokensHTTP binds counting preparation to shared admission and
-// execution services. With nil cfg it supplies a zero body-limit input and ten
-// provider switches; optional availability, client fallback, error rules, and
+// execution services. With nil cfg it supplies ten provider switches.
+// Optional availability, client fallback, error rules, and
 // activity tracking are bound when present.
 func provideCountTokensHTTP(planner *gatewayprovider.RoutePlanner, messages *gatewayhttp.MessagesExecutor, funding *admission.FundingAdmission, rules *errorpolicy.ErrorPassthroughService, cfg *config.Config, activity *gatewayRequestActivity, prompts *promptpolicy.Service, availability *gatewayModelAvailability, choices *selection.Generic, cooldown *provider.RetryCooldown, auxiliary *gatewayhttp.OpenAIAuxiliary, gemini *gatewayhttp.GeminiExecutor, clientFallback gatewayhttp.ClientGroupFallbackResolver) *gatewayhttp.CountTokensHandler {
-	limit := int64(0)
 	switches := 10
-	if cfg != nil {
-		limit = cfg.Gateway.MaxRequestBodyBytes
-		if cfg.Gateway.Failover.MaxProviderSwitches > 0 {
-			switches = cfg.Gateway.Failover.MaxProviderSwitches
-		}
+	if cfg != nil && cfg.Gateway.Failover.MaxProviderSwitches > 0 {
+		switches = cfg.Gateway.Failover.MaxProviderSwitches
 	}
 	ports := gatewayhttp.CountHTTPPorts{
 		Executor: countExecution{planner: planner, choices: choices, messages: messages, auxiliary: auxiliary, gemini: gemini, cooldown: messageRetryCooldown(cooldown)}, Funding: funding, ReadAccess: keyhttp.GetAPIKeyFromContext,
@@ -109,7 +105,7 @@ func provideCountTokensHTTP(planner *gatewayprovider.RoutePlanner, messages *gat
 	if availability != nil {
 		ports.Diagnoser = availability.Messages
 	}
-	result := gatewayhttp.NewCountTokensHandler(limit, switches, ports, prompts)
+	result := gatewayhttp.NewCountTokensHandler(0, switches, ports, prompts)
 	if activity != nil {
 		result.BindRequestActivity(activity.Enter)
 	}

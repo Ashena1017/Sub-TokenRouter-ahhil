@@ -109,7 +109,9 @@ database:
 
 ### 网关、时区与流保活
 
-- 静态参数与策略边界：网关请求体上限、等待、切换上限和完成执行器参数在启动时加载。提示词替换与错误规则各自独立维护；错误规则的写入、回源和发布在进程内有序协调，缓存一致性见[网关错误响应策略](gateway_error_policy.md#缓存一致性)。
+- 网关正文：`server.max_request_body_bytes`、`gateway.max_request_body_bytes`、`gateway.text_max_request_body_bytes` 和 `gateway.openai.responses_ws.client_read_limit_bytes` 仅兼容旧配置。
+- `gateway.resources` 下的 `working_set_bytes`、`large_concurrent`、`huge_concurrent`、`parse_concurrent` 不再参与准入。传输上限见[反向代理配置](../operations/edge_security.md#http_ingress_limits)。
+- 静态参数与策略边界：网关等待、切换上限和完成执行器参数在启动时加载。提示词替换与错误规则各自独立维护；错误规则的写入、回源和发布在进程内有序协调，缓存一致性见[网关错误响应策略](gateway_error_policy.md#缓存一致性)。
 - `gateway.resources` 的旧键 `large_concurrent` 和 `parse_concurrent` 仅为兼容已有配置而读取，设置后不生效，可以删除。现行限制见[请求并发与内存准入](../architecture/gateway_request_lifecycle.md#request_resource_admission)。
 - 时区：应用时区由 `timezone` 决定（默认 `Asia/Shanghai`），无效 IANA 名称导致启动失败。`TZ` 仅作为首次自动安装输入和标准运行时变量，当前文件加载不隐式覆盖 `timezone`。
 - 文本 SSE 保活：
@@ -394,9 +396,9 @@ Turnstile、腾讯天御和阿里云验证码 2.0 三者互斥，同时只能启
 
 ### Responses 长连接参数
 
-数据库 `responses_ws` 保存连接数、超时、消息大小与会话记录期限的在线覆盖对象，未覆盖字段回退进程配置 `gateway.openai.responses_ws`，来源和热更新时机见 [Responses 长连接与在线参数](openai_upstream.md#responses_ws_runtime)。
+数据库 `responses_ws` 保存连接数、超时、HTTP 桥接阈值与会话记录期限的在线覆盖对象，未覆盖字段回退进程配置 `gateway.openai.responses_ws`，来源和热更新时机见 [Responses 长连接与在线参数](openai_upstream.md#responses_ws_runtime)。
 
-客户端 WS 准入由分组协议统一控制，连接池自身的预热与逐轮恢复继续按在线参数执行。
+旧的 `client_read_limit_bytes` 覆盖值不再生效，保存参数时清除该字段。客户端 WS 准入由分组协议统一控制，连接池自身的预热与逐轮恢复继续按在线参数执行。
 
 ### 对话费用保护参数
 

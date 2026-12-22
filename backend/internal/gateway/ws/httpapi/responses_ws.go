@@ -27,7 +27,7 @@ import (
 // before upgrading to Responses WebSocket. The allowance can renew
 // independently of the client transport and cancel the control context when
 // ownership is lost. Runtime settings are captured at entry so connection
-// limits, read limits, and the first-message budget remain fixed for that
+// limits and the first-message budget remain fixed for that
 // connection.
 //
 // The original client context is retained separately from the lease context
@@ -42,13 +42,12 @@ type ResponsesWSOptions struct {
 	ForceCodexCLI bool // configured Codex client preparation
 	// NormalizeClientNotifications converts first-frame event data before entry
 	// evaluates continuation and routing. Nil leaves notification representation unchanged.
-	NormalizeClientNotifications func(*gin.Context, []byte, int64) ([]byte, error)
-	// Runtime is optional; its snapshot overrides MaxIngressConnectionsPerAPIKey,
-	// ReadLimit, and FirstMessageTimeout before capacity acquisition. The static
+	NormalizeClientNotifications func(*gin.Context, []byte) ([]byte, error)
+	// Runtime is optional; its snapshot overrides MaxIngressConnectionsPerAPIKey
+	// and FirstMessageTimeout before capacity acquisition. The static
 	// MaxProviderSwitches value continues into RunEntry independently of Runtime.
 	Runtime                        *gatewayws.Runtime // entry parameter snapshot source
 	MaxIngressConnectionsPerAPIKey int                // maximum accepted connections per Key
-	ReadLimit                      int64              // bytes
 	FirstMessageTimeout            time.Duration      // budget for each initial message wait/read phase
 	MaxProviderSwitches            int                // entry provider switch budget
 }
@@ -166,7 +165,6 @@ func (h *ResponsesWSHandler) ResponsesWebSocket(c *gin.Context) {
 	if options.Runtime != nil {
 		value := options.Runtime.Snapshot()
 		options.MaxIngressConnectionsPerAPIKey = value.MaxIngressConnectionsPerAPIKey
-		options.ReadLimit = value.ClientReadLimitBytes
 		// Freeze the configured seconds as this connection's wait and read budgets,
 		// before upgrade so later runtime updates apply to newly accepted connections.
 		options.FirstMessageTimeout = time.Duration(value.ClientFirstMessageTimeoutSeconds) * time.Second
@@ -213,8 +211,7 @@ func (h *ResponsesWSHandler) ResponsesWebSocket(c *gin.Context) {
 	defer func() {
 		_ = wsConn.CloseNow()
 	}()
-	wsConn.SetReadLimit(options.ReadLimit)
-	c.Set(responsesWSReadLimitContextKey, options.ReadLimit)
+	wsConn.SetReadLimit(-1)
 
 	firstMessageTimeout := options.FirstMessageTimeout
 	msgType, firstMessage, readStats, err := gatewayws.ReadClientFirstMessage(
@@ -244,7 +241,7 @@ func (h *ResponsesWSHandler) ResponsesWebSocket(c *gin.Context) {
 	if options.NormalizeClientNotifications != nil {
 		// Convert first-frame notifications before entry measures tool context,
 		// so an independent event cannot create a false unresolved-tool dependency.
-		firstMessage, err = options.NormalizeClientNotifications(c, firstMessage, options.ReadLimit)
+		firstMessage, err = options.NormalizeClientNotifications(c, firstMessage)
 		if err != nil {
 			if closeErr, ok := errors.AsType[*gatewayhttp.OpenAIWSClientCloseError](err); ok {
 				gatewayhttp.CloseResponsesWS(wsConn, closeErr.StatusCode(), closeErr.Reason())

@@ -239,16 +239,13 @@ type MediaHandler struct {
 // endpoints.
 func NewMediaHandler(ports MediaHTTPPorts) *MediaHandler { return &MediaHandler{ports: ports} }
 
-// readBody reads a nonempty media request through the shared bounded body
+// readBody reads a nonempty media request through the shared body
 // reader. Oversized input receives status 413; canceled reads end with 499 when
-// output is uncommitted. Temporary process capacity pressure receives 503.
+// output is uncommitted.
 // Other read failures and empty input receive 400, and false tells the entry to return.
 func (h *MediaHandler) readBody(c *gin.Context) ([]byte, bool) {
 	body, err := ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
-		if abortRequestCapacity(c, err) {
-			return nil, false
-		}
 		if exceeded, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			h.ports.Error(c, 413, "invalid_request_error", BodyTooLargeMessage(exceeded.Limit))
 		} else {
@@ -309,11 +306,7 @@ func (h *MediaHandler) Images(c *gin.Context) {
 	h.ports.ObserveRequest(c, "", false, false)
 	parsed, err := upstream.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, upstream.ErrImagePartTooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
-		h.ports.Error(c, status, "invalid_request_error", err.Error())
+		h.ports.Error(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	if parsed.Model == "" {

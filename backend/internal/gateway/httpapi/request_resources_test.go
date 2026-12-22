@@ -9,68 +9,62 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
 
-// TestRequestResourcesReleaseAndPromotion exhausts the huge-body allowance.
-// Failed promotions must retain their previous charge, and repeated cleanup must return every reserved resource exactly once.
-func TestRequestResourcesReleaseAndPromotion(t *testing.T) {
-	resources := NewRequestResources(RequestResourceOptions{MaxConcurrent: 2, MaxPerTenant: 2, WorkingSetBytes: 1 << 30, HugeConcurrent: 1})
-	first := &resourceLease{owner: resources}
-	second := &resourceLease{owner: resources}
-	resources.active = 2
-	require.NoError(t, first.reserveBody(40<<20))
-	require.NoError(t, second.reserveBody(32<<20))
-	require.Error(t, second.reserveBody((32<<20)+1))
-	require.Equal(t, int64(72<<20)*3, resources.bytes)
-	first.close()
-	first.close()
-	require.NoError(t, second.reserveBody(40<<20))
-	second.close()
-	require.Zero(t, resources.bytes)
-	require.Zero(t, resources.active)
-	require.Zero(t, resources.huge)
-}
-
-// TestRequestResourcesSharedWorkingSet holds enough concurrent leases to pass
-// both former large-body thresholds without allocating their payloads. Only
-// growth beyond the shared allowance fails, leaving the prior charges intact.
-func TestRequestResourcesSharedWorkingSet(t *testing.T) {
-	const bodySize = 9 << 20
-	const count = 160
-	const budget = count * bodySize * 3
-	resources := NewRequestResources(RequestResourceOptions{MaxConcurrent: count, WorkingSetBytes: budget, HugeConcurrent: 1})
-	leases := make([]resourceLease, count)
-	resources.active = count
-	for index := range leases {
-		leases[index].owner = resources
-		require.NoError(t, leases[index].reserveBody(bodySize))
+// TestRequestResourcesConcurrentLargeBodies holds eleven requests past the
+// former size-class and shared working-set thresholds. Replaying one immutable
+// payload avoids allocating a separate copy for every active handler.
+func TestRequestResourcesConcurrentLargeBodies(t *testing.T) {
+	const count = 11
+	resources := NewRequestResources(RequestResourceOptions{MaxConcurrent: count, MaxPerTenant: count})
+	payload := []byte(`{"input":"` + strings.Repeat("x", 33<<20) + `"}`)
+	entered := make(chan bool, count)
+	release := make(chan struct{})
+	finished := make(chan int, count)
+	engine := gin.New()
+	engine.Use(resources.Middleware)
+	engine.POST("/", func(ctx *gin.Context) {
+		body, err := ReadLenientJSONRequestBodyWithPrealloc(ctx.Request, 0)
+		entered <- err == nil && len(body) == len(payload)
+		<-release
+		ctx.Status(http.StatusNoContent)
+	})
+	for range count {
+		go func() {
+			request := httptest.NewRequest(http.MethodPost, "/", nil)
+			SetRequestBody(request, payload)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+			finished <- recorder.Code
+		}()
 	}
-	require.Error(t, leases[0].reserveBody(bodySize+1))
-	require.EqualValues(t, budget, resources.bytes)
-	leases[1].close()
-	require.NoError(t, leases[0].reserveBody(bodySize+1))
-	for index := range leases {
-		leases[index].close()
+	for range count {
+		select {
+		case complete := <-entered:
+			assert.True(t, complete)
+		case status := <-finished:
+			close(release)
+			t.Fatalf("request rejected before body read: %d", status)
+		}
 	}
-	require.Zero(t, resources.bytes)
+	close(release)
+	for range count {
+		require.Equal(t, http.StatusNoContent, <-finished)
+	}
 	require.Zero(t, resources.active)
 }
 
-// TestRequestResourcesLargeJSONReaders passes a real large object through both
-// decoding paths. Each read records decoded bytes and reserves its working set
-// without waiting for or reporting a separate parsing slot.
+// TestRequestResourcesLargeJSONReaders checks both decoding paths report the
+// complete payload without a parser queue or a body-size admission charge.
 func TestRequestResourcesLargeJSONReaders(t *testing.T) {
 	payload := `{"input":"` + strings.Repeat("x", 8<<20) + `"}`
 	for _, lenient := range []bool{false, true} {
-		resources := NewRequestResources(RequestResourceOptions{MaxConcurrent: 1, MaxPerTenant: 1, WorkingSetBytes: 1 << 30, HugeConcurrent: 1})
-		resources.active = 1
-		lease := &resourceLease{owner: resources}
 		ctx, stages := timing.WithStages(t.Context(), time.Now(), nil)
-		ctx = context.WithValue(ctx, resourceContextKey{}, lease)
 		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/request", strings.NewReader(payload))
 		var body []byte
 		var err error
@@ -81,12 +75,9 @@ func TestRequestResourcesLargeJSONReaders(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.True(t, string(body) == payload)
-		require.EqualValues(t, 3*len(payload), resources.bytes)
 		snapshot := stages.Snapshot()
 		require.EqualValues(t, len(payload), snapshot["request_decoded_bytes"])
 		require.NotContains(t, snapshot, "body_parse_queue")
-		lease.close()
-		require.Zero(t, resources.bytes)
 	}
 }
 
@@ -112,7 +103,7 @@ func TestRequestResourcesCancelledBodyReaders(t *testing.T) {
 // and completing the held handler returns all process and tenant reservations.
 func TestRequestResourcesHTTPAdmission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	r := NewRequestResources(RequestResourceOptions{MaxConcurrent: 2, MaxPerTenant: 1, WorkingSetBytes: 1 << 30, HugeConcurrent: 1})
+	r := NewRequestResources(RequestResourceOptions{MaxConcurrent: 2, MaxPerTenant: 1})
 	entered, release := make(chan struct{}), make(chan struct{})
 	engine := gin.New()
 	engine.Use(r.Middleware, func(c *gin.Context) {
@@ -125,7 +116,8 @@ func TestRequestResourcesHTTPAdmission(t *testing.T) {
 	}, r.TenantMiddleware)
 	engine.POST("/request", func(c *gin.Context) {
 		_, err := ReadRequestBodyWithPrealloc(c.Request)
-		if abortRequestCapacity(c, err) {
+		if err != nil {
+			c.Status(http.StatusBadRequest)
 			return
 		}
 		if c.GetHeader("Hold") == "yes" {
@@ -156,6 +148,5 @@ func TestRequestResourcesHTTPAdmission(t *testing.T) {
 	close(release)
 	<-finished
 	require.Zero(t, r.active)
-	require.Zero(t, r.bytes)
 	require.Empty(t, r.tenants)
 }

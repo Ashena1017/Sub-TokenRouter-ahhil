@@ -197,10 +197,7 @@ func (s *OpenAIWebSocketExecutor) proxyResponsesWebSocketV2Passthrough(
 	}, Port: port, Hooks: coreHooks, Options: gatewayws.PassthroughOptions{
 		ProviderID: provider.Record.ID, OAuth: provider.View().IsOpenAIOAuth(), Codex: isCodexCLI, WriteTimeout: s.openAIWSWriteTimeout(), IdleTimeout: s.openAIWSPassthroughIdleTimeout(), InterTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
 		NormalizeClientNotifications: func(body []byte) ([]byte, error) {
-			// Dedicated relays retain their executor for the entire connection;
-			// capture fresh limits when admitting each new request frame.
-			current := s.forTurn()
-			return current.NormalizeClientNotifications(c, body, ResolveOpenAIWSClientReadLimitBytes(current.Options))
+			return s.NormalizeClientNotifications(c, body)
 		},
 	}}
 	return runtime.Run(ctx, passthroughClientFrames{

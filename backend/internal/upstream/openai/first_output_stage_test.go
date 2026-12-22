@@ -19,36 +19,10 @@ func TestOpenAIFirstOutputEventQueueSizeBackpressuresGuardedStreams(t *testing.T
 	require.Equal(t, 16, OpenAIFirstOutputEventQueueSize(false))
 }
 
-// TestFirstOutputReservationSharesStageBudget fills the process allowance
-// without allocating large frames. HTTP writes must fail atomically until the
-// frame reservation is released, and repeated cleanup must preserve other owners.
-func TestFirstOutputReservationSharesStageBudget(t *testing.T) {
-	var frames FirstOutputReservation
-	defer frames.Release()
+// TestOpenAIFirstOutputStageAppendAndCleanup checks continued writes across
+// the storage transition, Unix unlink and permissions, and cleanup on discard.
+func TestOpenAIFirstOutputStageAppendAndCleanup(t *testing.T) {
 	stage := NewDefaultOpenAIFirstOutputStage()
-	defer func() { _ = stage.Close() }()
-	require.True(t, frames.Reserve(OpenAIFirstOutputStageProcessBytes/2))
-	require.False(t, frames.Reserve(1))
-	_, err := stage.WriteString("ready")
-	require.ErrorIs(t, err, ErrOpenAIFirstOutputStageLimit)
-	require.Zero(t, stage.Buffered())
-	frames.Release()
-	_, err = stage.WriteString("ready")
-	require.NoError(t, err)
-	frames.Release()
-	require.EqualValues(t, 10, firstOutputMemory.Load())
-	var output bytes.Buffer
-	require.NoError(t, stage.CommitTo(&output))
-	require.Equal(t, "ready", output.String())
-	require.Zero(t, firstOutputMemory.Load())
-}
-
-// TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool stages a
-// large payload, then attempts an over-budget append. It checks unchanged
-// accepted size, platform storage choice, Unix unlink and permissions, and
-// completed cleanup.
-func TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool(t *testing.T) {
-	stage := NewOpenAIFirstOutputStage(70 * 1024)
 	payload := bytes.Repeat([]byte("x"), 68*1024)
 	n, err := stage.Write(payload)
 	require.NoError(t, err)
@@ -67,9 +41,9 @@ func TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool(t *testing
 	}
 
 	n, err = stage.Write(bytes.Repeat([]byte("y"), 3*1024))
-	require.Zero(t, n)
-	require.ErrorIs(t, err, ErrOpenAIFirstOutputStageLimit)
-	require.EqualValues(t, len(payload), stage.Buffered())
+	require.NoError(t, err)
+	require.Equal(t, 3*1024, n)
+	require.EqualValues(t, len(payload)+n, stage.Buffered())
 	path := stage.tempPath
 	require.NoError(t, stage.Close())
 	require.True(t, stage.closed)
@@ -85,7 +59,7 @@ func TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool(t *testing
 // payload and commits it to a downstream buffer. It protects complete byte
 // delivery, platform spool behavior, reset buffering, and repeatable cleanup.
 func TestOpenAIFirstOutputStageCommitCopiesSpoolAndRemovesTemp(t *testing.T) {
-	stage := NewOpenAIFirstOutputStage(80 * 1024)
+	stage := NewDefaultOpenAIFirstOutputStage()
 	payload := bytes.Repeat([]byte("z"), 68*1024)
 	_, err := stage.Write(payload)
 	require.NoError(t, err)
@@ -163,18 +137,19 @@ func TestOpenAIFirstOutputStageUnlinkFailurePermanentlyFallsBackToMemoryAndRetri
 	require.NoError(t, stage.Close())
 }
 
-// TestDefaultFirstOutputStageUsesBoundedMemory verifies the production constructor's storage policy.
-// Large preambles remain in memory and release their shared process reservation on completion.
-func TestDefaultFirstOutputStageUsesBoundedMemory(t *testing.T) {
-	before := firstOutputMemory.Load()
+// TestDefaultFirstOutputStagePreservesLargePreamble checks ordered delivery
+// across the storage transition and the former per-attempt byte boundary.
+func TestDefaultFirstOutputStagePreservesLargePreamble(t *testing.T) {
 	stage := NewDefaultOpenAIFirstOutputStage()
 	defer func() { _ = stage.Close() }()
 	const payloadSize = (8 << 20) + 1
-	_, err := stage.Write(bytes.Repeat([]byte("x"), payloadSize))
+	_, err := stage.WriteString("prefix")
 	require.NoError(t, err)
-	require.Nil(t, stage.tempFile)
-	require.Empty(t, stage.tempPath)
-	require.Equal(t, before+2*payloadSize, firstOutputMemory.Load())
-	require.NoError(t, stage.Close())
-	require.Equal(t, before, firstOutputMemory.Load())
+	payload := bytes.Repeat([]byte("x"), payloadSize)
+	_, err = stage.Write(payload)
+	require.NoError(t, err)
+	var output bytes.Buffer
+	require.NoError(t, stage.CommitTo(&output))
+	require.True(t, bytes.Equal(output.Bytes(), append([]byte("prefix"), payload...)))
+	require.Zero(t, stage.Buffered())
 }

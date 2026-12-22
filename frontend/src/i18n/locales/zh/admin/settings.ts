@@ -62,7 +62,6 @@ export default {
         max_ingress_connections_per_api_key: '每个 Key 最多连接数',
         client_first_message_timeout_seconds: '首条消息等待时间',
         ingress_inter_turn_idle_timeout_seconds: '两轮之间最长空闲',
-        client_read_limit_bytes: '单条消息大小上限',
         http_bridge_threshold_bytes: '改用 HTTP 的请求大小',
         dial_timeout_seconds: '建立连接',
         read_timeout_seconds: '等待上游消息',
@@ -85,7 +84,6 @@ export default {
         client_first_message_timeout_seconds:
           '客户端建立连接后，超过此时间还没发来第一条请求，网关会关闭连接。',
         ingress_inter_turn_idle_timeout_seconds: '0 表示不限制。',
-        client_read_limit_bytes: '超过此上限的客户端消息会被拒绝。修改后仅对新连接生效。',
         http_bridge_threshold_bytes: '请求超过这个大小时改走上游 HTTP，需要分组允许这项转换。',
         dial_timeout_seconds: '给每次新建上游连接预留的时间，包括握手。',
         read_timeout_seconds: '每次等待下一条上游消息的时限，整轮回复可以更长。',

@@ -34,6 +34,12 @@ curl --fail http://127.0.0.1:18080/health
 
 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD` 用于首次初始化。部署后的管理员密码在应用内修改，修改环境变量不会重置已有账号。JWT 和 TOTP 密钥应与数据库备份一起妥善保存，随意更换会影响登录会话或已有的双因素认证。
 
+## Nginx 反向代理
+
+使用 Nginx 时，把 `deploy/nginx.conf.example` 作为站点配置引入 `http` 块。设置域名、证书和 HTTPS 监听，确认后端地址与 `HOST_PORT` 一致。Linux 二进制直接监听 8080 时，将 `proxy_pass` 改为 `http://127.0.0.1:8080`。如果已有站点，合并 `map` 和代理规则，避免重复监听。执行 `sudo nginx -t`，通过后再执行 `sudo systemctl reload nginx`。
+
+所有路径共用 `client_max_body_size 100M;`，移除旧 `location` 中更小的覆盖值。此规则按传输正文计算，不限制解压后的字节数或 WebSocket 消息。网关不再限制大请求并发或预留正文内存，请勿将后端端口直接暴露到公网。采用下面的 Caddy 模板不会自动加载 Nginx 规则。详见[入口限制](../../operations/edge_security.md#http_ingress_limits)。
+
 ## 黑色页面与 HTTPS
 
 页面源码使用站点同源 API。将页面复制到宿主机静态目录：

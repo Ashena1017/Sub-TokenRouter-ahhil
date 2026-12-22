@@ -257,7 +257,7 @@ func TestUpgradeV2NullSectionsPreserveEnvironmentRules(t *testing.T) {
 	require.True(t, cfg.Server.EnableServerTiming)
 	require.Equal(t, []string{"127.0.0.1"}, cfg.Server.ClientIP.TrustedProxies)
 	require.Equal(t, 8, cfg.Gateway.Failover.MaxProviderSwitches)
-	require.Greater(t, cfg.Gateway.MaxRequestBodyBytes, int64(1024))
+	require.Zero(t, cfg.Gateway.MaxRequestBodyBytes)
 	require.Equal(t, 1440, cfg.Auth.JWT.AccessTokenTTLMinutes)
 	require.True(t, cfg.Auth.OAuth.OIDC.UsePKCE)
 	require.True(t, cfg.Auth.OAuth.OIDC.ValidateIDToken)

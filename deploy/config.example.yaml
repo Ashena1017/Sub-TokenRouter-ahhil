@@ -97,8 +97,6 @@ server:
     trusted_proxies:
       - 127.0.0.1/32
       - ::1/128
-  # Global ingress body limit in bytes; zero falls back to gateway.max_request_body_bytes.
-  max_request_body_bytes: 268435456
   # Maximum time to receive complete request headers. Does not limit response streams.
   read_header_timeout_seconds: 10
   # Keep-alive idle timeout in seconds.
@@ -353,13 +351,10 @@ outbound_proxy:
 # Gateway Configuration
 # =============================================================================
 gateway:
-  # Body memory includes a threefold storage/conversion allowance. Zero max_concurrent disables admission.
+  # Request counts are independent of body size. Zero max_concurrent disables admission.
   resources:
     max_concurrent: 3750
     max_per_tenant: 3000
-    working_set_bytes: 1073741824
-    # Additional concurrent request limit only for decoded bodies over 32 MiB.
-    huge_concurrent: 8
   # The local Grok free-tier soft gate filters scheduling only. Admin quota
   # queries and import probes bypass it.
   # Enabled by default; a provider is classified as free only when
@@ -399,8 +394,6 @@ gateway:
       ingress_inter_turn_idle_timeout_seconds: 300
       # Maximum client connections per API key; zero disables the limit.
       max_ingress_connections_per_api_key: 64
-      # Maximum client message size (bytes).
-      client_read_limit_bytes: 67108864
       # Bridge the first request to HTTP when it reaches this size and the group
       # permits HTTP (bytes).
       http_bridge_threshold_bytes: 15728640
@@ -562,8 +555,6 @@ gateway:
   anthropic:
     # Auto inject anthropic-beta header for API-key providers when needed (default: off)
     inject_beta_for_api_key: false
-  # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
-  text_max_request_body_bytes: 33554432
   upstream_response_headers:
     # Filter sensitive upstream response headers by default; additional allow
     # and removal lists below customize which headers reach the client.
@@ -577,8 +568,6 @@ gateway:
     messages_on_400: false
     # Maximum provider switches for a request, shared by all text protocols.
     max_provider_switches: 10
-  # Max request body size in bytes (default: 256MB)
-  max_request_body_bytes: 268435456
   # SSE max line size in bytes (40 MiB example override, 500 MiB built-in default)
   max_sse_line_bytes: 41943040
 scheduling:

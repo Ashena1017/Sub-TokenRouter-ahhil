@@ -178,19 +178,15 @@ func TestReadRequestBodyWithPrealloc_RespectsIdentityEncoding(t *testing.T) {
 	}
 }
 
-// TestCompressedRequestRejectsDecodedOverflow checks decoded size enforcement.
-// Oversized compressed input must fail without returning a successful prefix or
-// changing the original compression metadata used by request diagnostics.
-func TestCompressedRequestRejectsDecodedOverflow(t *testing.T) {
+// TestCompressedRequestBeyondFormerLimit exercises a complete gzip stream past
+// the former decoded boundary. Metadata must describe the entire decoded body.
+func TestCompressedRequestBeyondFormerLimit(t *testing.T) {
+	const size = (64 << 20) + 1
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
-	// Generate a boundary-sized fixture plus one byte to distinguish strict
-	// overflow handling from successful completion at the configured body limit.
-	if _, err := io.CopyN(writer, zeroReader{}, maxDecompressedBodySize+1); err != nil {
+	if _, err := io.CopyN(writer, zeroReader{}, size); err != nil {
 		t.Fatal(err)
 	}
-	// Complete the compressed stream after generating the oversized decoded data.
-	// The later prefix assertion must not be caused by an unfinished gzip footer.
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -198,12 +194,11 @@ func TestCompressedRequestRejectsDecodedOverflow(t *testing.T) {
 	request.Header.Set("Content-Encoding", "gzip")
 	request.Header.Set("Content-Length", "123")
 	body, err := ReadRequestBodyWithPrealloc(request)
-	var limit *http.MaxBytesError
-	if !errors.As(err, &limit) || limit.Limit != maxDecompressedBodySize || len(body) != 0 {
-		t.Fatalf("expected decoded size rejection: length=%d err=%v", len(body), err)
+	if err != nil || len(body) != size || request.ContentLength != size {
+		t.Fatalf("incomplete decoded body: length=%d metadata=%d err=%v", len(body), request.ContentLength, err)
 	}
-	if request.Header.Get("Content-Encoding") != "gzip" || request.Header.Get("Content-Length") != "123" {
-		t.Fatal("failed decompression changed request metadata")
+	if request.Header.Get("Content-Encoding") != "" || request.Header.Get("Content-Length") != "" {
+		t.Fatal("successful decompression retained wire metadata")
 	}
 }
 

@@ -52,8 +52,8 @@ var codexClientNotificationID = regexp.MustCompile(`^fco_[a-fA-F0-9-]{32,36}$`)
 // Each converted message encloses the complete original event JSON. Its position
 // and every request byte outside converted items survive reconstruction. Exact
 // encoded growth is accumulated before allocating the result, including string
-// escaping across all notices. A nonpositive maxBytes selects the shared 64 MiB
-// body limit. Exceeding the bound returns the original slice, zero, and a
+// escaping across all notices. A nonpositive maxBytes permits any representable
+// slice length. Exceeding the bound returns the original slice, zero, and a
 // BodyLimitError; invalid UTF-8, malformed or ambiguous JSON, and requests with
 // no matching items return the original slice, zero, and nil. Input is never
 // mutated because the caller may retain the original request for diagnostics.

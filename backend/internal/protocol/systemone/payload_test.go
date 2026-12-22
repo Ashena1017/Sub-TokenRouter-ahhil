@@ -15,7 +15,7 @@ import (
 
 // payload_test.go checks image transfer validation and multipart model rewrites.
 // Image bytes remain opaque fixtures because decoding belongs to TypeSafe;
-// the tests protect resource ownership, transfer limits, and preservation of
+// the tests protect resource ownership, complete transfers, and preservation of
 // the original request across independent routing attempts.
 
 // TestImagePayloadReferences supplies nested image references in all description
@@ -103,27 +103,21 @@ func TestInvalidImagePayloads(t *testing.T) {
 	require.ErrorContains(t, err, "requires an image")
 }
 
-// TestImagePayloadBounds exercises encoded-body and decoded-image limits at their
-// boundaries. A smaller compressed transfer cannot bypass the decoded body cap,
-// and an oversized reference is rejected independently of its image bytes.
-func TestImagePayloadBounds(t *testing.T) {
-	_, err := ParseRequest(bytes.Repeat([]byte(" "), MaxPayloadBytes+1))
-	require.ErrorIs(t, err, ErrPayloadTooLarge)
-	for _, size := range []int{MaxImageBytes, MaxImageBytes + 1} {
-		asset := Asset{Format: "png", DataBase64: base64.StdEncoding.EncodeToString(make([]byte, size))}
-		request := Request{Model: "jev", State: json.RawMessage(`"<photo>"`), Questions: map[string]Question{"a": {Type: "box"}}, Assets: map[string]Asset{"<photo>": asset}}
-		body, err := json.Marshal(request)
-		require.NoError(t, err)
-		_, err = ParseRequest(body)
-		if size == MaxImageBytes {
-			require.NoError(t, err)
-		} else {
-			require.Error(t, err)
-		}
-	}
-	reference := strings.Repeat("x", maxReferenceBytes+1)
-	err = validateAssets(Request{Assets: map[string]Asset{reference: {Format: "png", DataBase64: "YQ=="}}}, nil)
-	require.ErrorContains(t, err, "1024")
+// TestLargeImagePayload checks that routing and validation preserve an encoded
+// body and its inline image beyond the previous byte limits.
+func TestLargeImagePayload(t *testing.T) {
+	reference := strings.Repeat("x", 1025)
+	asset := Asset{Format: "png", DataBase64: base64.StdEncoding.EncodeToString(make([]byte, 24<<20))}
+	request := Request{Model: "jev", State: json.RawMessage(`"` + reference + `"`), Questions: map[string]Question{"a": {Type: "box"}}, Assets: map[string]Asset{reference: asset}}
+	body, err := json.Marshal(request)
+	require.NoError(t, err)
+	require.Greater(t, len(body), 32<<20)
+	patched, contentType, err := ReplaceRequestModel(body, "application/json", "another-model")
+	require.NoError(t, err)
+	parsed, err := ParsePayload(patched, contentType)
+	require.NoError(t, err)
+	require.Equal(t, "another-model", parsed.Model)
+	require.True(t, parsed.Assets[reference].DataBase64 == asset.DataBase64)
 }
 
 // TestRequestModelAndParsePayloadRejectAmbiguousEnvelopes submits duplicate

@@ -4,7 +4,7 @@ TokenRouter 支持长时间运行的 SSE 和 WebSocket 请求，因此不能用�
 
 ## 章节导航
 
-- [应用默认值](#http_ingress_limits)：HTTP/H2C 请求头、请求体上限与无效凭据防滥用。
+- [应用默认值](#http_ingress_limits)：HTTP/H2C 请求头、代理正文上限与无效凭据防滥用。
 - [固定窗口限流](#fixed_window_rate_limits)：Redis 固定窗口计数、故障策略与响应头。
 - [可信客户端 IP](#trusted_client_ip)：转发头接管模式、可信代理链与 SSE 代理要求。
 - [Nginx 基线](#nginx-基线)：Nginx 限速、流式转发与 gzip 排除规则。
@@ -18,13 +18,11 @@ TokenRouter 支持长时间运行的 SSE 和 WebSocket 请求，因此不能用�
 | --- | --- | --- |
 | `server.max_header_bytes` | `65536`（64 KiB） | 限制 HTTP/1 请求头并映射为 HTTP/2 Header List 上限 |
 | `server.read_header_timeout_seconds` | `10` | 防慢请求头攻击，不限制请求处理或流响应时长 |
-| `server.max_request_body_bytes` | `268435456`（256 MiB） | 全局绝对请求体安全上限 |
-| `gateway.max_request_body_bytes` | `268435456`（256 MiB） | 多模态、Gemini、图片与视频端点上限 |
-| `gateway.text_max_request_body_bytes` | `33554432`（32 MiB） | 纯文本 `/embeddings` 与 `/alpha/search` 上限 |
+| Nginx `client_max_body_size` | `100M`（100 MiB） | `deploy/nginx.conf.example` 中所有 HTTP 路径的传输正文上限，超限返回 413 |
 | H2C 连接限制 | 50 并发流 / 2 MiB 连接窗口 / 512 KiB 单流窗口 | 通过 `x/net/http2.ConfigureServer` 单独应用 `server.h2c.idle_timeout_seconds`（HTTP/1 用 `server.idle_timeout_seconds`） |
 | 无效凭据滥用限制 | 60 秒 120 次失败后封禁 60 秒 | 进程内按可信客户端 IP（IPv6 聚合 `/64`）生效 |
 
-安全原则：不要加全应用共享的请求信号量，因为单个 SSE 请求可正常占用数分钟。连接与未认证流量限制放在网络边缘，已认证用户与 API Key 并发由应用层管理。
+网关应用不再按传输大小、解压大小、JSON 修复后的大小或单条 WebSocket 消息大小拒绝请求。`100M` 仅在安装 Nginx 配置后生效，不限制解压后的数据或升级后的 WebSocket 消息。后端只应对代理开放。并发大包、压缩内容和长连接仍可能耗尽内存；应监控进程和容器内存、临时目录容量及请求延迟。安装向导、管理接口和创作台等非网关端点保留各自的校验规则。
 
 <a id="fixed_window_rate_limits"></a>
 ## 固定窗口限流
@@ -60,7 +58,9 @@ server:
 
 ## Nginx 基线
 
-以下保守起点需按实际合法流量调优；除非 Nginx Real IP 仅信任明确代理 CIDR，否则不要直接使用入站 `$http_x_forwarded_for`：
+[Nginx 站点模板](../../deploy/nginx.conf.example) 放在 `http` 上下文中，示例监听 80 端口并代理到 `127.0.0.1:18080`。对外服务前配置域名、TLS 和实际后端端口。保留请求缓冲，让 Nginx 在转发前检查完整正文；响应关闭缓冲，支持 SSE 和 WebSocket。升级应用不会自动替换宿主机代理配置。
+
+以下示例增加 IP 限流，需按实际合法流量调优；除非 Nginx Real IP 仅信任明确代理 CIDR，否则不要直接使用入站 `$http_x_forwarded_for`：
 
 ```nginx
 limit_conn_zone $binary_remote_addr zone=tokenrouter_conn:20m;
@@ -81,24 +81,12 @@ server {
     server_name api.example.com;
 
     client_header_timeout 10s;
-    client_max_body_size 256m;
+    client_max_body_size 100M;
     large_client_header_buffers 4 16k;
     limit_conn tokenrouter_conn 40;
 
     location ~ ^/(auth|api/auth|api/v1/auth)/ {
         limit_req zone=tokenrouter_auth burst=10 nodelay;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection "";
-        proxy_pass http://tokenrouter_backend;
-    }
-
-    location ~ ^/(v1/)?(embeddings|alpha/search)$ {
-        client_max_body_size 32m;
-        limit_req zone=tokenrouter_api burst=60 nodelay;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -118,7 +106,7 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_buffering off;
-        proxy_request_buffering off;
+        proxy_request_buffering on;
         proxy_read_timeout 1800s;
         proxy_send_timeout 1800s;
         proxy_pass http://tokenrouter_backend;
@@ -137,7 +125,7 @@ gzip_types text/plain text/css application/json application/javascript applicati
 
 客户端正文由 Caddy 流式转发到应用时，后端 HTTP transport 应使用 `response_header_timeout` 控制正文发完后的响应头等待。避免设置覆盖整个后端连接读取的 `read_timeout`：Caddy 2.6.2 可以在正文仍上传时触发它，造成应用收到截断正文和客户端重试。`deploy/superahhil/Caddyfile.example` 使用 300 秒响应头超时。移除后端读取超时可以减少慢上传截断，上传速度仍需通过客户端及应用入口计时诊断。
 
-仓库内 `deploy/Caddyfile` 设置了 64 KiB 请求头上限、10 秒请求头超时和 256 MiB 绝对请求体上限，并根据 TCP 对端覆盖转发地址，因此它是客户端直连 Caddy 的基线。Caddy 位于 CDN 后面时，其中的 `{remote_host}` 转发行要按下面的方式修改；原样使用的话，所有客户端都会被算成 CDN 的出口地址，使拒绝聚合和无效认证限速错误地作用于互不相关的用户。
+仓库内 `deploy/Caddyfile` 设置了 64 KiB 请求头上限、10 秒请求头超时，并根据 TCP 对端覆盖转发地址，因此它是客户端直连 Caddy 的基线。Caddy 位于 CDN 后面时，其中的 `{remote_host}` 转发行要按下面的方式修改；原样使用的话，所有客户端都会被算成 CDN 的出口地址，使拒绝聚合和无效认证限速错误地作用于互不相关的用户。
 
 仓库内 Caddy 配置没有设置 `flush_interval`，让 Caddy 自动刷新 `text/event-stream` 响应，同时把客户端取消向上游传播。不要全局设置它：正值会增加流式延迟，而 Caddy 2.6.2 的特殊 `-1` 模式还会让反向代理请求在客户端断开后继续执行。配置用一个明确的响应内容类型列表决定压缩哪些内容。
 
@@ -150,7 +138,7 @@ Caddy 的 HTTP 后端传输同时发送请求正文和等待响应。`transport 
 排查慢请求时，把原始正文读取、认证、审核入口和提供商等待分开比较，字段定义见 [响应与错误](../interfaces/http_api.md#response_errors)。移除读取超时能减少慢上传截断，不能使原有网络停顿自动消失。验收要同时比较客户端完整耗时、审核前 P95/P99、超过 10 秒与 60 秒的比例、正文读取失败和代理 502；正文读取失败未进入审核，需单列计数。若调整代理请求缓冲，应保留代理接收正文的时间，防止等待移到应用日志之外。
 
 CDN 部署应先通过防火墙限制源站，只允许当前 CDN 出口 CIDR 连接；再把这些准确网段配置为 Caddy 可信代理，并根据 Caddy 解析后的 `{client_ip}` 生成上游请求头。例如：
-- 仓库 `deploy/Caddyfile` 预设 64 KiB 请求头、10 秒读头超时与 256 MiB 请求体上限，面向客户端直连 Caddy。若 Caddy 位于 CDN 后方，须将 `{remote_host}` 改为可信代理后的 `{client_ip}`，否则所有客户端会合并为 CDN 出口 IP 并误触发限速。
+- 仓库 `deploy/Caddyfile` 预设 64 KiB 请求头、10 秒读头超时。两份 Caddy 模板均不设正文大小上限，单独使用时不会执行 Nginx 的 100M 规则。若 Caddy 位于 CDN 后方，须将 `{remote_host}` 改为可信代理后的 `{client_ip}`，否则所有客户端会合并为 CDN 出口 IP 并误触发限速。
 - 流式与压缩：不要全局设置 `flush_interval`（正值增加延迟，`-1` 在旧版 Caddy 会阻止客户端断连取消传播）；压缩规则必须显式列内容类型，避免 `text/*` 或简写 `encode gzip zstd` 缓冲 `text/event-stream`。
 - CDN 部署需用防火墙限制源站仅放行 CDN 出口网段，并在 Caddy 声明 `trusted_proxies_strict`，同时把 TokenRouter `trusted_proxies` 设为 Caddy 地址或私网段：
 

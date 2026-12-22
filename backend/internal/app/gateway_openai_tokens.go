@@ -101,7 +101,6 @@ func (t openAITokenTarget) ForwardInputTokens(ctx context.Context, c *gin.Contex
 func provideOpenAITokensHTTP(source *gatewayhttp.OpenAIAuxiliary, funding *admission.FundingAdmission, keys *apikey.APIKeyService, concurrency *scheduler.ConcurrencyService, rules *errorpolicy.ErrorPassthroughService, cfg *config.Config, activity *gatewayRequestActivity, prompts *promptpolicy.Service, availability *gatewayModelAvailability, choices *selection.Compatible, planner *gatewayprovider.RoutePlanner) *gatewayhttp.OpenAITokensHandler {
 	options := gatewayhttp.OpenAITokenOptions{MaxSwitches: 3}
 	if cfg != nil {
-		options.MaxBodyBytes = cfg.Gateway.MaxRequestBodyBytes
 		options.CodexClientNotifications = cfg.Gateway.CodexClientNotifications
 		options.CodexClientNotificationUserIDs = cfg.Gateway.CodexClientNotificationUserIDs
 		if cfg.Gateway.Failover.MaxProviderSwitches > 0 {

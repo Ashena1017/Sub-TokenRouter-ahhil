@@ -24,12 +24,11 @@ import (
 // allocation length. Missing or unusable metadata selects a fixed allowance
 // instead of turning a cost estimate into an admission failure.
 
-// These limits bound the encoded request, metadata inspection and the estimate
+// These constants govern metadata inspection and the estimate
 // when no usable duration is present in the inspected media.
 const (
 	ContextAudioRate    = 10       // context tokens per second
 	BillableAudioRate   = 20       // estimated chargeable tokens per second
-	MaxAudioURLBytes    = 50 << 20 // includes the data URL prefix
 	audioMetadataWindow = 48 << 10 // maximum decoded metadata window
 	InlineMediaTokens   = 1000     // fallback per inline media item
 )
@@ -59,9 +58,6 @@ func ParseInlineAudio(part gjson.Result) (InlineAudio, error) {
 		return InlineAudio{}, errors.New("input_audio cannot combine inline and legacy sources")
 	}
 	url := part.Get("audio_url").String()
-	if len(url) > MaxAudioURLBytes {
-		return InlineAudio{}, errors.New("audio_url exceeds 50 MiB")
-	}
 	prefix, data, ok := strings.Cut(url, ";base64,")
 	rawMIME, inline := strings.CutPrefix(prefix, "data:")
 	mime, validMIME := normalizeAudioMIME(rawMIME)
@@ -77,10 +73,8 @@ func ParseInlineAudio(part gjson.Result) (InlineAudio, error) {
 			return InlineAudio{}, errors.New("audio/pcm requires format.type audio/pcm and an integer sample_rate from 8000 to 48000")
 		}
 		clip.SampleRate = int(rate.Int())
-		// Signed mono PCM has two bytes per sample. Its byte length also gives
-		// an exact duration without transcoding or reading individual samples.
-		if size := clip.size(); size%2 != 0 || size > 2*clip.SampleRate*1200 {
-			return InlineAudio{}, errors.New("audio/pcm requires complete 16-bit samples and at most 20 minutes")
+		if clip.size()%2 != 0 {
+			return InlineAudio{}, errors.New("audio/pcm requires complete 16-bit samples")
 		}
 	case "audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg":
 		if format := part.Get("format.type"); format.Exists() && strings.ToLower(strings.TrimSpace(format.String())) != mime {

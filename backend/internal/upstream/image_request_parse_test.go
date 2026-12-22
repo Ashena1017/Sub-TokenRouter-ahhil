@@ -242,18 +242,21 @@ func BenchmarkValidateGIFJSONControls8MB(b *testing.B) {
 	}
 }
 
-// TestImageMultipartOverflow rejects an otherwise valid edit whose last
-// reference exceeds the upload budget. It must never turn into a smaller edit.
-func TestImageMultipartOverflow(t *testing.T) {
+// TestImageMultipartLargeUpload reads a part past the previous boundary and
+// verifies its last byte survives parsing into the forwarded media payload.
+func TestImageMultipartLargeUpload(t *testing.T) {
 	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	f, err := w.CreateFormFile("image", "source.png")
+	writer := multipart.NewWriter(&body)
+	file, err := writer.CreateFormFile("image", "source.png")
 	require.NoError(t, err)
-	_, err = f.Write(make([]byte, OpenAIImageMaxUploadPartSize+1))
+	payload := make([]byte, (20<<20)+1)
+	payload[len(payload)-1] = 42
+	_, err = file.Write(payload)
 	require.NoError(t, err)
-	require.NoError(t, w.Close())
-	_, err = ParseImageRequest(OpenAIImagesEditsEndpoint, w.FormDataContentType(), body.Bytes())
-	require.ErrorIs(t, err, ErrImagePartTooLarge)
+	require.NoError(t, writer.Close())
+	request, err := ParseImageRequest(OpenAIImagesEditsEndpoint, writer.FormDataContentType(), body.Bytes())
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(payload, request.Messages[0].Parts[1].Media.Bytes))
 }
 
 // TestImagesOperationBoundary checks both encodings before routing. Uploads

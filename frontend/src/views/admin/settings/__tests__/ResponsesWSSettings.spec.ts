@@ -29,7 +29,7 @@ const initial = {
   responses_ws: { read_timeout_seconds: 90 },
   responses_ws_effective: {
     read_timeout_seconds: 90,
-    client_read_limit_bytes: 67108864,
+    http_bridge_threshold_bytes: 67108864,
     max_conns_per_provider: 128,
   },
 }
@@ -72,6 +72,7 @@ describe('Responses WS online settings', () => {
     }
 
     const { wrapper } = await setup()
+    expect(wrapper.find('#responses-ws-input-client_read_limit_bytes').exists()).toBe(false)
     const inputs = wrapper.findAll('input[type="number"]')
     expect(inputs.length).toBeGreaterThan(0)
     for (const input of inputs) {
@@ -81,16 +82,16 @@ describe('Responses WS online settings', () => {
     }
   })
 
-  // An administrator changes a byte-limit input displayed in MiB after initial hydration.
+  // An administrator changes a bridge threshold displayed in MiB after initial hydration.
   // Saving submits the converted field alone and marks the refreshed editor clean.
   it('submits only edited fields and converts MiB to bytes', async () => {
     const { wrapper, registry } = await setup()
     expect(registry.dirty.value).toBe(false)
-    await wrapper.get('#responses-ws-input-client_read_limit_bytes').setValue('32')
+    await wrapper.get('#responses-ws-input-http_bridge_threshold_bytes').setValue('32')
     expect(registry.dirty.value).toBe(true)
     expect(await registry.saveDirty()).toBe(true)
     expect(updateSettings).toHaveBeenCalledWith({
-      responses_ws: { client_read_limit_bytes: 33554432 },
+      responses_ws: { http_bridge_threshold_bytes: 33554432 },
     })
     expect(registry.dirty.value).toBe(false)
   })

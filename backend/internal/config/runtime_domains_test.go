@@ -612,11 +612,6 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "server.max_header_bytes",
 		},
 		{
-			name:    "server max request body size",
-			mutate:  func(c *Config) { c.Server.MaxRequestBodyBytes = -1 },
-			wantErr: "server.max_request_body_bytes",
-		},
-		{
 			name: "h2c zero concurrent streams",
 			mutate: func(c *Config) {
 				c.Server.H2C.Enabled = true
@@ -829,16 +824,6 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "usage cleanup disabled negative",
 			mutate:  func(c *Config) { c.Usage.CleanupTasks.Enabled = false; c.Usage.CleanupTasks.BatchSize = -1 },
 			wantErr: "usage.cleanup_tasks.batch_size",
-		},
-		{
-			name:    "gateway max body size",
-			mutate:  func(c *Config) { c.Gateway.MaxRequestBodyBytes = 0 },
-			wantErr: "gateway.max_request_body_bytes",
-		},
-		{
-			name:    "gateway text body exceeds media body",
-			mutate:  func(c *Config) { c.Gateway.TextMaxRequestBodyBytes = c.Gateway.MaxRequestBodyBytes + 1 },
-			wantErr: "gateway.text_max_request_body_bytes",
 		},
 		{
 			name:    "gateway models list read limit",

@@ -168,6 +168,7 @@ func runSetupServer(ctx context.Context, restarter *lifecycle.Restarter) (err er
 	}()
 	r := gin.New()
 	r.Use(middleware.Recovery())
+	r.Use(middleware.RequestBodyLimit(16 << 20))
 	r.Use(middleware.CORS(httpconfig.CORSConfig{}))
 	r.Use(middleware.SecurityHeaders(httpconfig.CSPConfig{Enabled: true, Policy: httpconfig.DefaultCSPPolicy}, nil))
 
@@ -184,11 +185,10 @@ func runSetupServer(ctx context.Context, restarter *lifecycle.Restarter) (err er
 	log.Println("Complete the setup wizard to configure TokenRouter")
 
 	srv := appserver.ProvideHTTPServer(appserver.Options{
-		Address:            addr,
-		ReadHeaderTimeout:  30,
-		IdleTimeout:        120,
-		MaxHeaderBytes:     64 * 1024,
-		MaxRequestBodySize: 16 << 20,
+		Address:           addr,
+		ReadHeaderTimeout: 30,
+		IdleTimeout:       120,
+		MaxHeaderBytes:    64 * 1024,
 		H2C: appserver.H2COptions{
 			Enabled:                      true,
 			MaxConcurrentStreams:         50,

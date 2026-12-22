@@ -2,12 +2,10 @@ package httpapi
 
 import (
 	"bytes"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -18,13 +16,13 @@ import (
 )
 
 // client_notifications_test.go checks WebSocket notification authorization,
-// exact page-event names, frame boundaries, expansion budgets, and affinity
+// exact page-event names, frame boundaries, expansion, and affinity
 // preservation. The tests use the private middleware principal and production
 // session-hash resolver; public payer fields and request headers cannot enable
 // a rollout.
 
 // wsNotificationEvent supplies a complete goal record with opaque metadata for
-// transport admission, byte-budget, and authenticated actor selection fixtures.
+// transport admission and authenticated actor selection fixtures.
 const wsNotificationEvent = `{"type":"function_call_output","id":"fco_00000000000000000000000000000000","namespace":"agent","name":"goal_objective","output":"Receipt GOAL-fixture","internal_chat_message_metadata_passthrough":{"opaque":"keep"}}`
 
 // notificationWSContext constructs a request context with an optional verified
@@ -65,7 +63,7 @@ func TestClientNotifications_AuthenticatedActor(t *testing.T) {
 			svc := NewOpenAIWebSocketExecutor(OpenAIWSDependencies{CodexClientNotifications: tc.global, CodexClientNotificationUserIDs: tc.ids})
 			body := []byte(`{"type":"response.create","model":"gpt-5.5","input":[` + wsNotificationEvent + `]}`)
 			original := bytes.Clone(body)
-			got, err := svc.NormalizeClientNotifications(notificationWSContext(tc.actor), body, 0)
+			got, err := svc.NormalizeClientNotifications(notificationWSContext(tc.actor), body)
 			require.NoError(t, err)
 			require.Equal(t, original, body)
 			if tc.converted {
@@ -86,12 +84,12 @@ func TestClientNotifications_FrameScope(t *testing.T) {
 	c := notificationWSContext(&identity.Principal{UserID: 8, CredentialKind: "api_key"})
 	for _, frameType := range []string{"session.update", "response.cancel", "extension.unknown"} {
 		body := []byte(`{"type":"` + frameType + `","input":[` + wsNotificationEvent + `]}`)
-		got, err := svc.NormalizeClientNotifications(c, body, 0)
+		got, err := svc.NormalizeClientNotifications(c, body)
 		require.NoError(t, err)
 		require.Equal(t, body, got)
 	}
 	body := []byte(`{"input":[{"type":"function_call_output","call_id":"call_real","output":"tool-result"},` + wsNotificationEvent + `]}`)
-	got, err := svc.NormalizeClientNotifications(c, body, 0)
+	got, err := svc.NormalizeClientNotifications(c, body)
 	require.NoError(t, err)
 	require.Equal(t, gjson.GetBytes(body, "input.0").Raw, gjson.GetBytes(got, "input.0").Raw)
 	require.Equal(t, "assistant", gjson.GetBytes(got, "input.1.role").String())
@@ -123,7 +121,7 @@ func TestClientNotifications_PageEventScope(t *testing.T) {
 			body := []byte(`{"type":"response.create","model":"gpt-6.1-sol","reasoning":{"effort":"xhigh"},"input":[` + notice + `]}`)
 			original := bytes.Clone(body)
 			svc := NewOpenAIWebSocketExecutor(OpenAIWSDependencies{CodexClientNotifications: tc.enabled})
-			got, err := svc.NormalizeClientNotifications(notificationWSContext(&identity.Principal{UserID: 8, CredentialKind: "api_key"}), body, 0)
+			got, err := svc.NormalizeClientNotifications(notificationWSContext(&identity.Principal{UserID: 8, CredentialKind: "api_key"}), body)
 			require.NoError(t, err)
 			require.Equal(t, original, body)
 			if !tc.converted {
@@ -138,48 +136,17 @@ func TestClientNotifications_PageEventScope(t *testing.T) {
 	}
 }
 
-// TestClientNotifications_ExpansionLimits verifies that the smallest active
-// budget governs converted payload size, including the immutable limit of an
-// already accepted socket after a runtime increase. Rejection uses close 1009
-// and does not return a partially rewritten request.
-func TestClientNotifications_ExpansionLimits(t *testing.T) {
+// TestClientNotifications_Expansion keeps the original frame intact while
+// wrapping an event whose converted message needs additional bytes.
+func TestClientNotifications_Expansion(t *testing.T) {
 	body := []byte(`{"type":"response.create","input":[` + wsNotificationEvent + `]}`)
 	original := bytes.Clone(body)
 	actor := &identity.Principal{UserID: 8, CredentialKind: "api_key"}
-	baseline := NewOpenAIWebSocketExecutor(OpenAIWSDependencies{CodexClientNotifications: true})
-	expanded, err := baseline.NormalizeClientNotifications(notificationWSContext(actor), body, 0)
+	service := NewOpenAIWebSocketExecutor(OpenAIWSDependencies{CodexClientNotifications: true})
+	expanded, err := service.NormalizeClientNotifications(notificationWSContext(actor), body)
 	require.NoError(t, err)
 	require.Greater(t, len(expanded), len(body))
-	small := int64(len(expanded) - 1)
-	large := int64(len(expanded) + 10)
-	for _, tc := range []struct {
-		name       string
-		frameLimit int64
-		bodyLimit  int64
-		captured   int64
-	}{
-		{"frame", small, large, 0},
-		{"HTTP body", large, small, 0},
-		{"captured before runtime increase", large, large, small},
-		{"captured with default adapter", 0, large, small},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := notificationWSContext(actor)
-			if tc.captured > 0 {
-				c.Set(responsesWSReadLimitContextKey, tc.captured)
-			}
-			svc := NewOpenAIWebSocketExecutor(OpenAIWSDependencies{CodexClientNotifications: true, MaxBodyBytes: tc.bodyLimit})
-			got, err := svc.NormalizeClientNotifications(c, body, tc.frameLimit)
-			require.Nil(t, got)
-			closeErr, ok := errors.AsType[*gatewayhttp.OpenAIWSClientCloseError](err)
-			require.True(t, ok)
-			require.Equal(t, coderws.StatusMessageTooBig, closeErr.StatusCode())
-			require.Equal(t, original, body)
-		})
-	}
-	got, err := baseline.NormalizeClientNotifications(notificationWSContext(actor), body, int64(len(expanded)))
-	require.NoError(t, err)
-	require.Equal(t, expanded, got)
+	require.Equal(t, original, body)
 }
 
 // TestClientNotifications_AffinityPreserved compares the actual session hash
@@ -192,7 +159,7 @@ func TestClientNotifications_AffinityPreserved(t *testing.T) {
 	for _, history := range []string{"", `{"role":"system","content":"system"},{"role":"user","content":"start task"},`} {
 		for _, sessionID := range []string{"", "existing-session"} {
 			body := []byte(`{"type":"response.create","model":"gpt-5.5","input":[` + history + wsNotificationEvent + `]}`)
-			got, err := svc.NormalizeClientNotifications(notificationWSContext(actor), body, 0)
+			got, err := svc.NormalizeClientNotifications(notificationWSContext(actor), body)
 			require.NoError(t, err)
 			before, after := notificationWSContext(actor), notificationWSContext(actor)
 			before.Request.Header.Set("session_id", sessionID)

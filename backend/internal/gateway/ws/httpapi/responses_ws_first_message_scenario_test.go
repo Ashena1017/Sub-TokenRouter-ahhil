@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"net/http/httptest"
 	"strings"
@@ -46,11 +47,24 @@ func (firstMessageBackend) Entry(*gin.Context, ResponsesWSCall) gatewayws.EntryP
 // in fragments that cross the initial waiting deadline. A frame already being
 // read must reach validation under its payload deadline without premature closure.
 func TestResponsesWSFirstMessage_LateFragmentReachesValidation(t *testing.T) {
+	checkFirstMessage(t, 128<<10, 600*time.Millisecond, 400*time.Millisecond)
+}
+
+// TestResponsesWSFirstMessage_LargePayload sends an actual WebSocket message
+// beyond the old read limit and checks byte-for-byte delivery to admission.
+func TestResponsesWSFirstMessage_LargePayload(t *testing.T) {
+	checkFirstMessage(t, 64<<20, 30*time.Second, 0)
+}
+
+// checkFirstMessage splits a real message across writes and stops at validation
+// so no upstream connection or provider credentials are involved.
+func checkFirstMessage(t *testing.T, inputBytes int, timeout, delay time.Duration) {
+	t.Helper()
 	core, _ := observer.New(zap.DebugLevel)
 	received := make(chan []byte, 1)
 	handler := NewResponsesWSHandler(ResponsesWSOptions{
-		ReadLimit: 256 * 1024, FirstMessageTimeout: 600 * time.Millisecond,
-		NormalizeClientNotifications: func(_ *gin.Context, payload []byte, _ int64) ([]byte, error) {
+		FirstMessageTimeout: timeout,
+		NormalizeClientNotifications: func(_ *gin.Context, payload []byte) ([]byte, error) {
 			received <- payload
 			return nil, gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusNormalClosure, "fixture payload accepted", nil)
 		},
@@ -63,18 +77,18 @@ func TestResponsesWSFirstMessage_LateFragmentReachesValidation(t *testing.T) {
 	})
 	server := httptest.NewServer(router)
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout+3*time.Second)
 	defer cancel()
 	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", nil)
 	require.NoError(t, err)
 	defer func() { _ = client.CloseNow() }()
-	payload := []byte(`{"type":"response.create","model":"test-model","input":"` + strings.Repeat("x", 128*1024) + `"}`)
-	time.Sleep(400 * time.Millisecond)
+	payload := []byte(`{"type":"response.create","model":"test-model","input":"` + strings.Repeat("x", inputBytes) + `"}`)
+	time.Sleep(delay)
 	writer, err := client.Writer(ctx, coderws.MessageText)
 	require.NoError(t, err)
 	_, err = writer.Write(payload[:len(payload)/2])
 	require.NoError(t, err)
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(delay)
 	_, err = writer.Write(payload[len(payload)/2:])
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
@@ -82,7 +96,7 @@ func TestResponsesWSFirstMessage_LateFragmentReachesValidation(t *testing.T) {
 	require.Equal(t, coderws.StatusNormalClosure, coderws.CloseStatus(err))
 	select {
 	case got := <-received:
-		require.Equal(t, payload, got)
+		require.True(t, bytes.Equal(payload, got))
 	case <-ctx.Done():
 		t.Fatal("valid fragmented first message never reached ingress validation")
 	}

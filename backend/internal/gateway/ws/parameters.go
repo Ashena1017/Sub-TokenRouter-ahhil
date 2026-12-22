@@ -60,7 +60,7 @@ type Parameters struct {
 	// separately from per-turn request slots. Zero disables this count limit for
 	// newly accepted connections.
 	MaxIngressConnectionsPerAPIKey int   `json:"max_ingress_connections_per_api_key"` // open client connections per key
-	ClientReadLimitBytes           int64 `json:"client_read_limit_bytes"`             // bytes
+	LegacyClientReadLimitBytes     int64 `json:"client_read_limit_bytes,omitempty"`   // decoded only for stored overrides
 	// HTTPBridgeThresholdBytes participates in first-payload bridge selection.
 	// Forwarding through HTTP additionally requires the selected provider and
 	// group to permit that transport.
@@ -83,7 +83,7 @@ type Parameters struct {
 // DefaultParameters returns the complete built-in deployment defaults for
 // WebSocket runtime settings.
 func DefaultParameters() Parameters {
-	return Parameters{MaxConnsPerProvider: 128, MinIdlePerProvider: 4, MaxIdlePerProvider: 12, DynamicMaxConnsByProviderConcurrencyEnabled: true, OAuthMaxConnsFactor: 1, APIKeyMaxConnsFactor: 1, QueueLimitPerConn: 64, PoolTargetUtilization: 0.7, PrewarmCooldownMS: 300, ClientFirstMessageTimeoutSeconds: 30, IngressInterTurnIdleTimeoutSeconds: 300, MaxIngressConnectionsPerAPIKey: 64, ClientReadLimitBytes: 64 * 1024 * 1024, HTTPBridgeThresholdBytes: 15 * 1024 * 1024, DialTimeoutSeconds: 10, ReadTimeoutSeconds: 900, WriteTimeoutSeconds: 120, IngressPreviousResponseRecoveryEnabled: true, StickySessionTTLSeconds: 3600, StickyResponseIDTTLSeconds: 3600}
+	return Parameters{MaxConnsPerProvider: 128, MinIdlePerProvider: 4, MaxIdlePerProvider: 12, DynamicMaxConnsByProviderConcurrencyEnabled: true, OAuthMaxConnsFactor: 1, APIKeyMaxConnsFactor: 1, QueueLimitPerConn: 64, PoolTargetUtilization: 0.7, PrewarmCooldownMS: 300, ClientFirstMessageTimeoutSeconds: 30, IngressInterTurnIdleTimeoutSeconds: 300, MaxIngressConnectionsPerAPIKey: 64, HTTPBridgeThresholdBytes: 15 * 1024 * 1024, DialTimeoutSeconds: 10, ReadTimeoutSeconds: 900, WriteTimeoutSeconds: 120, IngressPreviousResponseRecoveryEnabled: true, StickySessionTTLSeconds: 3600, StickyResponseIDTTLSeconds: 3600}
 }
 
 // Validate checks a complete effective parameter value and returns its first
@@ -120,9 +120,6 @@ func (v Parameters) Validate() error {
 	}
 	if v.MaxIngressConnectionsPerAPIKey < 0 {
 		return fmt.Errorf("max_ingress_connections_per_api_key must be non-negative")
-	}
-	if v.ClientReadLimitBytes <= 0 {
-		return fmt.Errorf("client_read_limit_bytes must be positive")
 	}
 	if v.HTTPBridgeThresholdBytes <= 0 {
 		return fmt.Errorf("http_bridge_threshold_bytes must be positive")
@@ -189,6 +186,7 @@ func ResolveParameters(defaults Parameters, raw string) (Parameters, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return Parameters{}, err
 	}
+	value.LegacyClientReadLimitBytes = 0
 	return value, value.Validate()
 }
 
@@ -240,6 +238,7 @@ func PatchParameters(defaults Parameters, stored string, patch json.RawMessage) 
 			}
 		}
 	}
+	delete(values, "client_read_limit_bytes")
 	body, err := json.Marshal(values)
 	if err != nil {
 		return "", err

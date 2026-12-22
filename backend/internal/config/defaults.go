@@ -17,9 +17,7 @@ import (
 func defaultConfig() Config {
 	var cfg Config
 	cfg.ConfigVersion = CurrentConfigVersion
-	// Body accounting starts conservatively for small installations. Dedicated
-	// hosts can raise this allowance alongside their process memory limit.
-	cfg.Gateway.Resources = GatewayResourcesConfig{MaxConcurrent: 3750, MaxPerTenant: 3000, WorkingSetBytes: 1 << 30, HugeConcurrent: 8}
+	cfg.Gateway.Resources = GatewayResourcesConfig{MaxConcurrent: 3750, MaxPerTenant: 3000}
 	cfg.Gateway.CodexClientNotificationUserIDs = []int64{}
 	cfg.Auth.JWT.AccessTokenTTLMinutes = 1440
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.Enabled = true
@@ -36,7 +34,6 @@ func defaultConfig() Config {
 	cfg.Server.ReadHeaderTimeoutSeconds = 10 // 10-second header read timeout.
 	cfg.Server.MaxHeaderBytes = 64 * 1024
 	cfg.Server.IdleTimeoutSeconds = 120 // 120-second idle timeout.
-	cfg.Server.MaxRequestBodyBytes = 256 * 1024 * 1024
 	// H2C defaults.
 	cfg.Server.H2C.Enabled = false
 	cfg.Server.H2C.MaxConcurrentStreams = 50                   // 50 concurrent streams.
@@ -381,7 +378,6 @@ func defaultConfig() Config {
 	cfg.Gateway.OpenAI.ResponsesWS.IngressInterTurnIdleTimeoutSeconds = 300
 	cfg.Gateway.OpenAI.ResponsesWS.MaxIngressConnectionsPerAPIKey = 64
 	cfg.Gateway.OpenAI.ResponsesWS.IngressPreviousResponseRecoveryEnabled = true
-	cfg.Gateway.OpenAI.ResponsesWS.ClientReadLimitBytes = 64 * 1024 * 1024
 	cfg.Gateway.OpenAI.ResponsesWS.HTTPBridgeThresholdBytes = 15 * 1024 * 1024
 	cfg.Gateway.OpenAI.ResponsesWS.MaxConnsPerProvider = 128
 	cfg.Gateway.OpenAI.ResponsesWS.MinIdlePerProvider = 4
@@ -441,8 +437,6 @@ func defaultConfig() Config {
 	cfg.Gateway.Images.Concurrency.OverflowMode = ImageConcurrencyOverflowModeReject
 	cfg.Gateway.Images.Concurrency.WaitTimeoutSeconds = 30
 	cfg.Gateway.Images.Concurrency.MaxWaitingRequests = 100
-	cfg.Gateway.MaxRequestBodyBytes = 256 * 1024 * 1024
-	cfg.Gateway.TextMaxRequestBodyBytes = 32 * 1024 * 1024
 	cfg.Gateway.UpstreamResponseMaxBytes = DefaultUpstreamResponseReadMaxBytes
 	cfg.Gateway.ModelsListResponseMaxBytes = DefaultModelsListReadMaxBytes
 	cfg.Egress.ProxyProbe.ResponseMaxBytes = 1024 * 1024

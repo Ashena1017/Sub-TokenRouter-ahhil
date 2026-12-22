@@ -59,8 +59,8 @@ func TestResponsesFeatureErrors(t *testing.T) {
 	require.False(t, features.Native())
 }
 
-// TestAudioFormats checks each compressed MIME type and the data URL size
-// boundary. A declared media type alone does not guarantee usable duration
+// TestAudioFormats checks each compressed MIME type and a data URL beyond
+// the former limit. A declared media type alone does not guarantee usable duration
 // metadata, so compressed placeholders must use the bounded estimate.
 func TestAudioFormats(t *testing.T) {
 	for _, mime := range []string{"wav", "mpeg", "mp4", "webm", "ogg"} {
@@ -73,11 +73,10 @@ func TestAudioFormats(t *testing.T) {
 	if testing.Short() {
 		return
 	}
-	// A single oversized data URL must fail before any container parsing is
-	// attempted. The prefix itself contributes to the upstream size limit.
-	data := strings.Repeat("A", MaxAudioURLBytes)
-	_, err := DecodeAudioPart([]byte(`{"audio_url":"data:audio/wav;base64,` + data + `"}`))
-	require.ErrorContains(t, err, "50 MiB")
+	data := strings.Repeat("A", 50<<20)
+	clip, err := DecodeAudioPart([]byte(`{"audio_url":"data:audio/wav;base64,` + data + `"}`))
+	require.NoError(t, err)
+	require.Equal(t, len(data), len(clip.Data))
 }
 
 // TestResponsesInputPrecedence covers the OAuth array alias and public prompt

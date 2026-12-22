@@ -306,7 +306,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 
 	firstOutputProgressObserved := false
 	// Four KiB batches ordinary writes; guarded first output uses its separate
-	// bounded stage so early bytes can remain recoverable before sink delivery.
+	// private stage so early bytes can remain recoverable before sink delivery.
 	bufferedWriter := bufio.NewWriterSize(w, 4*1024)
 	var firstOutputStage *OpenAIFirstOutputStage
 	if stageFirstOutput {
@@ -449,9 +449,6 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 	handlePendingWriteError := func(err error) {
 		if firstOutputStage != nil && !firstOutputStage.Closed() {
 			message := "OpenAI first-output staging failed"
-			if errors.Is(err, ErrOpenAIFirstOutputStageLimit) {
-				message = "OpenAI first-output staging limit exceeded"
-			}
 			options.Logf("%s: provider=%d model=%s error=%v", message, options.ProviderID, originalModel, err)
 			failoverErr := options.Failover(upstreamRequestID, nil, message)
 			options.MarkSafeFailover(failoverErr)

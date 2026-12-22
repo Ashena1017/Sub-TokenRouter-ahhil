@@ -18,7 +18,7 @@ import (
 // recovery links afterward, instead of reporting every overlapping match at
 // every byte. This bounds repeated-prefix work while checking substring
 // presence; actual replacement order remains upstream-owned.
-// Trie size is bounded by the reference-byte limits checked in payload.go.
+// Trie storage grows with the distinct prefixes of the supplied references.
 
 // assetReferenceNode records one prefix and the longest recoverable suffix.
 type assetReferenceNode struct {
@@ -37,8 +37,7 @@ type assetReferences struct {
 }
 
 // newAssetReferences builds a matcher for previously validated nonempty references.
-// Callers enforce the total reference-byte limit before construction and use
-// the returned object only within one request. Edges use bytes because JSON
+// Callers use the returned object only within one request. Edges use bytes because JSON
 // decoding has already established the UTF-8 spelling compared by the API.
 //
 // Breadth-first recovery links retain the longest suffix that is another trie

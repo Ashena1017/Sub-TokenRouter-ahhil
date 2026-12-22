@@ -453,6 +453,7 @@ func (h *AuxiliaryHandler) GrokRealtime(c *gin.Context) {
 		return
 	}
 	defer func() { _ = conn.CloseNow() }()
+	conn.SetReadLimit(-1)
 	started := time.Now()
 	observed, err := p.Relay(c.Request.Context(), WSClientFrames{Conn: conn}.FrameConn(), lease.Conn)
 	elapsed := time.Since(started)

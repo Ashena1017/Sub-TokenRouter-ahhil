@@ -72,7 +72,6 @@ export const responsesWsGroups: ResponsesWSGroup[] = [
     key: 'messageSize',
     advanced: false,
     fields: [
-      { key: 'client_read_limit_bytes', scale: 1048576, min: 1, step: 'any', unit: 'mib' },
       {
         key: 'http_bridge_threshold_bytes',
         scale: 1048576,

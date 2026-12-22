@@ -26,24 +26,11 @@ import (
 // the content type together with the new bytes. Each rewrite starts from the
 // caller's unchanged input, allowing retries to choose different model names
 // while preserving images and extension fields. Image decoding and model
-// support remain upstream responsibilities; local limits bound transfer sizes.
+// support remain upstream responsibilities.
 
-const (
-	// ImagesHeader carries the caller's explicit opt-in to TypeSafe image and
-	// box evaluation; observing image content never supplies this header implicitly.
-	ImagesHeader = "TypeSafe-Danger-Zone-Images"
-
-	// Payload and image bounds follow TypeSafe's wire limits; compressed bodies
-	// are checked after shared HTTP decoding, and inline images after base64 decoding.
-	MaxPayloadBytes        = 32 << 20
-	MaxImageBytes          = 16 << 20
-	maxReferenceBytes      = 1024
-	maxTotalReferenceBytes = 65536
-)
-
-// ErrPayloadTooLarge identifies an oversized decoded SystemOne body so HTTP
-// adapters can report 413 before opening an upstream request or billing attempt.
-var ErrPayloadTooLarge = errors.New("SystemOne request exceeds 32 MiB")
+// ImagesHeader carries the caller's explicit opt-in to TypeSafe image and
+// box evaluation; observing image content never supplies this header implicitly.
+const ImagesHeader = "TypeSafe-Danger-Zone-Images"
 
 // Asset describes image bytes carried inline or in a named multipart part.
 type Asset struct {
@@ -120,9 +107,6 @@ func ReplaceRequestModel(body []byte, contentType, model string) ([]byte, string
 		return nil, "", err
 	}
 	if boundary == "" {
-		if len(envelope) > MaxPayloadBytes {
-			return nil, "", ErrPayloadTooLarge
-		}
 		return envelope, "application/json", nil
 	}
 	var output bytes.Buffer
@@ -148,9 +132,6 @@ func ReplaceRequestModel(body []byte, contentType, model string) ([]byte, string
 	if err := writer.Close(); err != nil {
 		return nil, "", err
 	}
-	if output.Len() > MaxPayloadBytes {
-		return nil, "", ErrPayloadTooLarge
-	}
 	return output.Bytes(), writer.FormDataContentType(), nil
 }
 
@@ -159,9 +140,6 @@ func ReplaceRequestModel(body []byte, contentType, model string) ([]byte, string
 // with request first; unsupported image MIME types fail before asset lookup.
 // Returned raw parts borrow no reader resources and require no caller cleanup.
 func splitPayload(body []byte, contentType string) ([]byte, []payloadPart, string, error) {
-	if len(body) > MaxPayloadBytes {
-		return nil, nil, "", ErrPayloadTooLarge
-	}
 	if contentType == "" {
 		contentType = "application/json"
 	}
@@ -211,8 +189,8 @@ func splitPayload(body []byte, contentType string) ([]byte, []payloadPart, strin
 		if err != nil {
 			return nil, nil, "", errors.New("invalid SystemOne multipart part")
 		}
-		if len(parts) > 0 && (len(data) == 0 || len(data) > MaxImageBytes) {
-			return nil, nil, "", errors.New("image parts must contain 1 byte to 16 MiB")
+		if len(parts) > 0 && len(data) == 0 {
+			return nil, nil, "", errors.New("image parts must not be empty")
 		}
 		parts = append(parts, payloadPart{header: part.Header, name: name, data: data})
 	}
@@ -233,11 +211,9 @@ func validateAssets(request Request, parts []payloadPart) error {
 			files[part.name] = false
 		}
 	}
-	totalReferenceBytes := 0
 	for reference, asset := range request.Assets {
-		totalReferenceBytes += len(reference)
-		if strings.TrimSpace(reference) == "" || len(reference) > maxReferenceBytes || totalReferenceBytes > maxTotalReferenceBytes {
-			return errors.New("image references require 1 to 1024 bytes each and at most 65536 bytes together")
+		if strings.TrimSpace(reference) == "" {
+			return errors.New("image references must not be blank")
 		}
 		if asset.Type != "" && asset.Type != "image" {
 			return fmt.Errorf("assets[%q].type must be image", reference)
@@ -258,8 +234,8 @@ func validateAssets(request Request, parts []payloadPart) error {
 				return fmt.Errorf("assets[%q] requires format and standard padded data_base64", reference)
 			}
 			data, err := base64.StdEncoding.Strict().DecodeString(asset.DataBase64)
-			if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
-				return fmt.Errorf("assets[%q].data_base64 must encode 1 byte to 16 MiB", reference)
+			if err != nil || len(data) == 0 {
+				return fmt.Errorf("assets[%q].data_base64 must encode a nonempty image", reference)
 			}
 		}
 	}

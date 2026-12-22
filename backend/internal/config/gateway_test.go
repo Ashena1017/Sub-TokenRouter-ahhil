@@ -23,9 +23,8 @@ func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	require.Equal(t, DefaultModelsListReadMaxBytes, cfg.Gateway.ModelsListResponseMaxBytes)
 }
 
-// TestLoadRetiredGatewayBodyLimits accepts legacy YAML without coupling the
-// remaining huge-body limit to either retired value. The active process limit
-// must still constrain the number of huge requests.
+// TestLoadRetiredGatewayBodyLimits checks old YAML remains readable without
+// constraining process limits. Only active request counts affect admission.
 func TestLoadRetiredGatewayBodyLimits(t *testing.T) {
 	fixture := newConfigFixture(t)
 	configFile := filepath.Join(t.TempDir(), "config.yaml")
@@ -38,6 +37,11 @@ func TestLoadRetiredGatewayBodyLimits(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 7, cfg.Gateway.Resources.HugeConcurrent)
 	cfg.Gateway.Resources.HugeConcurrent = cfg.Gateway.Resources.MaxConcurrent + 1
+	cfg.Gateway.Resources.WorkingSetBytes = 1
+	cfg.Gateway.MaxRequestBodyBytes = 1
+	cfg.Gateway.TextMaxRequestBodyBytes = 2
+	require.NoError(t, cfg.validateGateway())
+	cfg.Gateway.Resources.MaxPerTenant = cfg.Gateway.Resources.MaxConcurrent + 1
 	require.ErrorContains(t, cfg.validateGateway(), "gateway.resources")
 }
 
@@ -214,9 +218,7 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	if cfg.Gateway.OpenAI.ResponsesWS.PrewarmCooldownMS != 300 {
 		t.Fatalf("Gateway.OpenAIWS.PrewarmCooldownMS = %d, want 300", cfg.Gateway.OpenAI.ResponsesWS.PrewarmCooldownMS)
 	}
-	if cfg.Gateway.OpenAI.ResponsesWS.ClientReadLimitBytes != 64*1024*1024 {
-		t.Fatalf("Gateway.OpenAIWS.ClientReadLimitBytes = %d, want %d", cfg.Gateway.OpenAI.ResponsesWS.ClientReadLimitBytes, 64*1024*1024)
-	}
+	require.Zero(t, cfg.Gateway.OpenAI.ResponsesWS.ClientReadLimitBytes)
 
 	if cfg.Gateway.OpenAI.ResponsesWS.HTTPBridgeThresholdBytes != 15*1024*1024 {
 		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want %d", cfg.Gateway.OpenAI.ResponsesWS.HTTPBridgeThresholdBytes, 15*1024*1024)
@@ -579,11 +581,9 @@ func TestValidateGatewayFirstErrorAndMutationOrder(t *testing.T) {
 	fixture := newConfigFixture(t)
 	cfg, err := fixture.Load()
 	require.NoError(t, err)
-	maxBodySize := cfg.Gateway.MaxRequestBodyBytes
 	maxConnsPerProvider := cfg.Gateway.OpenAI.ResponsesWS.MaxConnsPerProvider
 	cfg.Auth.JWT.AccessTokenTTLMinutes = 1500
 	cfg.Idempotency.CleanupBatchSize = 0
-	cfg.Gateway.MaxRequestBodyBytes = 0
 	cfg.Gateway.Transport.ConnectionPoolIsolation = "invalid"
 	cfg.Gateway.Transport.IdleConnTimeoutSeconds = 181
 	cfg.Gateway.Transport.ClientCache.MaxClients = 0
@@ -610,10 +610,6 @@ func TestValidateGatewayFirstErrorAndMutationOrder(t *testing.T) {
 		{
 			wantError: "idempotency.cleanup_batch_size must be positive",
 			repair:    func(c *Config) { c.Idempotency.CleanupBatchSize = 1 },
-		},
-		{
-			wantError: "gateway.max_request_body_bytes must be positive",
-			repair:    func(c *Config) { c.Gateway.MaxRequestBodyBytes = maxBodySize },
 		},
 		{
 			wantError: "gateway.transport.connection_pool_isolation must be one of: proxy/provider/provider_proxy",

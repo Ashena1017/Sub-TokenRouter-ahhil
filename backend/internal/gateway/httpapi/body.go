@@ -86,9 +86,7 @@ func readGatewayRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([
 	if req == nil {
 		return nil, false, nil
 	}
-	return httpx.ReadRequestBodyWithBudget(req, maxInitCap, func(size int64) error {
-		return reserveRequestBody(req.Context(), size)
-	})
+	return httpx.ReadRequestBodyWithMaxPrealloc(req, maxInitCap)
 }
 
 // ReadLenientJSONRequestBodyWithPrealloc reads and decodes the body before
@@ -115,9 +113,6 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 	if err != nil {
 		return nil, err
 	}
-	if err := reserveRequestBody(req.Context(), int64(len(normalized))); err != nil {
-		return nil, err
-	}
 	if err := rejectAmbiguousJSONObject(req.Context(), normalized); err != nil {
 		return nil, err
 	}
@@ -128,8 +123,8 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 }
 
 // NormalizeLenientJSONRequestBody normalizes client JSON and translates size failures
-// to http.MaxBytesError with the same limit. A nonpositive limit selects the
-// protocol normalizer's 64 MiB default. Output may share body storage, and malformed
+// to http.MaxBytesError with the same limit. A nonpositive limit imposes no
+// application size policy. Output may share body storage, and malformed
 // JSON structure remains for the caller's validator to reject.
 func NormalizeLenientJSONRequestBody(body []byte, limit int64) ([]byte, error) {
 	result, err := openai.NormalizeLenientJSONRequestBody(body, limit)
@@ -147,8 +142,7 @@ func NormalizeLenientJSONRequestBody(body []byte, limit int64) ([]byte, error) {
 // the body; successful decoding updates encoding and length metadata, while callers
 // that need to reread input install a replacement body themselves.
 //
-// Cancellation after upload skips field validation. The compression reader
-// rejects decoded bytes exceeding 64 MiB. Decoded JSON
+// Cancellation after upload skips field validation. Decoded JSON
 // objects with duplicate or case-ambiguous fields fail with
 // wirejson.RequestFieldError, while multipart and non-JSON payloads pass
 // through unchanged for the endpoint's own parser.

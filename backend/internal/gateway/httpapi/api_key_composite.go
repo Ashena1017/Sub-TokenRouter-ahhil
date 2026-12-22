@@ -570,13 +570,9 @@ func RewriteMultipartModel(request *http.Request, actualModel string) error {
 // AbortCompositeKeyError writes a structured composite key error in the endpoint's protocol.
 // SystemOne and OpenAI-family endpoints receive model-specific error fields;
 // other paths receive the Messages shape. Each branch aborts Gin processing after
-// writing the status and reason carried by err. Capacity errors receive 503
-// with Retry-After. Canceled requests abort without
+// writing the status and reason carried by err. Canceled requests abort without
 // an error body and use 499 when their response is uncommitted.
 func AbortCompositeKeyError(c *gin.Context, err error) {
-	if abortRequestCapacity(c, err) {
-		return
-	}
 	if httpx.AbortCanceledRequest(c, err) {
 		return
 	}
@@ -618,12 +614,9 @@ func IsOpenAICompositeEndpoint(path string) bool {
 // AbortCompositeKeyGoogleError writes a composite key error in Google format.
 // It combines the structured reason and message for Google's status envelope,
 // then delegates to the API-key HTTP writer to abort further processing.
-// Capacity errors receive 503 with Retry-After. Cancellation ends the request without an error body, using 499 for an
+// Cancellation ends the request without an error body, using 499 for an
 // uncommitted response and retaining any committed status.
 func AbortCompositeKeyGoogleError(c *gin.Context, err error) {
-	if abortRequestCapacity(c, err) {
-		return
-	}
 	if httpx.AbortCanceledRequest(c, err) {
 		return
 	}

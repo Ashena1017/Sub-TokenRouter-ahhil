@@ -24,39 +24,32 @@ import (
 // image_request_parse.go parses image generation and editing requests into
 // forwarding, moderation, and routing evidence.
 // Native routes keep the original request, including unknown members. IR
-// routes borrow validated uploads. Oversized parts must never reach moderation
-// or an image encoder as truncated payloads.
+// routes borrow validated uploads. Multipart readers consume whole parts
+// before moderation and forwarding so neither receives a truncated image.
 
-// These endpoint paths and the per-part read bound select supported image
-// request forms and limit retained multipart payload storage.
+// These endpoint paths select the supported image request forms.
 const (
 	OpenAIImagesGenerationsEndpoint = "/v1/images/generations" // image generation endpoint path
 	OpenAIImagesEditsEndpoint       = "/v1/images/edits"       // image editing endpoint path
-	OpenAIImageMaxUploadPartSize    = 20 << 20                 // 20 MiB per named multipart part
 )
 
-var (
-	// ErrImagePartTooLarge rejects incomplete uploads before review or billing.
-	ErrImagePartTooLarge = errors.New("image multipart part exceeds 20 MiB")
-
-	// gifControlNames lists the JSON member names whose duplication can alter
-	// animated GIF eligibility or hosted image tool parsing.
-	gifControlNames = [...]string{
-		"output_format",
-		"frame_count",
-		"frame_duration_ms",
-		"stream",
-		"partial_images",
-		"output_compression",
-		"mask",
-		"input_image_mask",
-		"tools",
-		"type",
-		"model",
-		"action",
-		"n",
-	}
-)
+// gifControlNames lists the JSON member names whose duplication can alter
+// animated GIF eligibility or hosted image tool parsing.
+var gifControlNames = [...]string{
+	"output_format",
+	"frame_count",
+	"frame_duration_ms",
+	"stream",
+	"partial_images",
+	"output_compression",
+	"mask",
+	"input_image_mask",
+	"tools",
+	"type",
+	"model",
+	"action",
+	"n",
+}
 
 // ImageRequest keeps the single decoded request and transport metadata.
 // Native retries use the original bytes held by the gateway. All other
@@ -168,7 +161,7 @@ func (r *ImageRequest) StickySessionSeed() string {
 
 // decodeImageMultipart assembles the same single user turn as the JSON
 // decoder. Reserve the first part for the prompt, which can arrive after
-// the files. Reject oversized parts without forwarding a truncated prefix.
+// the files. Read complete parts without forwarding a truncated prefix.
 func decodeImageMultipart(body []byte, boundary string, edits bool) (*ir.Request, error) {
 	if boundary == "" {
 		return nil, fmt.Errorf("multipart boundary is required")
@@ -205,15 +198,12 @@ func decodeImageMultipart(body []byte, boundary string, edits bool) (*ir.Request
 			continue
 		}
 
-		data, err := io.ReadAll(io.LimitReader(part, OpenAIImageMaxUploadPartSize+1))
+		data, err := io.ReadAll(part)
 		_ = part.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read multipart field %s: %w", name, err)
 		}
 
-		if len(data) > OpenAIImageMaxUploadPartSize {
-			return nil, ErrImagePartTooLarge
-		}
 		if !edits && protocol.ImageEditField(name) {
 			return nil, errors.New("image references and masks require the edits endpoint")
 		}
