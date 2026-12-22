@@ -23,7 +23,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	selectionadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
@@ -36,6 +37,7 @@ import (
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
@@ -267,7 +269,7 @@ func TestOpenAIStreamMetadataPreambleAndMessageOnlyOverloadFailOver(t *testing.T
 
 			err := tt.run(svc, c, resp, provider)
 			require.Error(t, err)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.True(t, failoverErr.RetryableOnSameProvider)
 			require.True(t, failoverErr.RequestScopedTransient)
@@ -312,7 +314,7 @@ func TestOpenAIStreamCapacityShedErrorFramePrecedingFailedStillFailsOver(t *test
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.True(t, failoverErr.RetryableOnSameProvider)
 	require.True(t, failoverErr.RequestScopedTransient)
@@ -357,7 +359,7 @@ func TestOpenAIStreamCapacityShedAfterOutputRewritesCodeForClient(t *testing.T) 
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 
 	body := rec.Body.String()
@@ -721,7 +723,7 @@ func TestOpenAINativeFirstOutputTimeoutIgnoresPreambleAndCleansReader(t *testing
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}, time.Now().Add(-2*time.Second), "model", "model", "")
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
@@ -840,7 +842,7 @@ func assertOpenAINativeLargeOpenEventTimesOutWithoutLeak(t *testing.T, line stri
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}, time.Now(), "model", "model", "")
 
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
@@ -897,56 +899,48 @@ func TestOpenAINativeFirstOutputEOFDispatchesTerminalEventWithoutBlankLine(t *te
 	require.Equal(t, "17", rec.Result().Header.Get("X-Ratelimit-Remaining-Requests"))
 }
 
-// TestOpenAINativeFirstOutputStageOverflowFailsOverWithoutAttemptBytes
-// supplies large unclosed semantic lines beyond staging capacity. It checks
-// typed safe recovery with the staging diagnostic and no client bytes or
-// attempt headers.
-func TestOpenAINativeFirstOutputStageOverflowFailsOverWithoutAttemptBytes(t *testing.T) {
-	// Each near-MiB line fits the two-MiB scanner ceiling; the thirty-second
-	// allowance lets cumulative staging, rather than elapsed time, select failure.
-	cfg := &responsesFixtureOptions{Response: OpenAIResponseOptions{OpenAIFirstOutputTimeoutSeconds: 30, MaxLineSize: 2 * 1024 * 1024}}
-	svc := newResponsesFixture(responsesFixtureInputs{options: cfg, headers: compileHTTPFixtureHeaders(cfg)})
-	// Several near-MiB lines without a blank event boundary exhaust staging
-	// before their bytes become eligible for the downstream response.
-	const lineSize = 1024*1024 - 256
-	prefix := `data: {"type":"response.output_text.delta","delta":"`
-	suffix := `"}`
-	line := prefix + strings.Repeat("x", lineSize-len(prefix)-len(suffix)) + suffix
-	body := strings.Repeat(line+"\n", 9)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header: http.Header{
-			"X-Request-Id":                   []string{"request-overflow"},
-			"X-Ratelimit-Remaining-Requests": []string{"1"},
-		},
-		Body: io.NopCloser(strings.NewReader(body)),
+// TestOpenAINativeFirstOutputLargePreamble checks one large line and multiple
+// smaller events totaling over eight MiB. The configured line limit applies to
+// each event, while delivery preserves the preamble, first delta and usage.
+func TestOpenAINativeFirstOutputLargePreamble(t *testing.T) {
+	for _, eventCount := range []int{1, 2} {
+		t.Run(fmt.Sprintf("events=%d", eventCount), func(t *testing.T) {
+			payloadSize := (8 << 20) / eventCount
+			cfg := &responsesFixtureOptions{Response: OpenAIResponseOptions{
+				OpenAIFirstOutputTimeoutSeconds: 30, MaxLineSize: payloadSize + 1024,
+			}}
+			svc := newResponsesFixture(responsesFixtureInputs{options: cfg, headers: compileHTTPFixtureHeaders(cfg)})
+			event := `data: {"type":"response.in_progress","response":{"id":"resp_large","metadata":{"text":"` +
+				strings.Repeat("x", payloadSize) + `"}}}` + "\n\n"
+			prefix := strings.Repeat(event, eventCount) + `data: {"type":"response.output_text.delta","delta":"ready"}` + "\n\n"
+			body := prefix + `data: {"type":"response.completed","response":{"id":"resp_large","usage":{"input_tokens":4,"output_tokens":1}}}` + "\n\n"
+			recorder := httptest.NewRecorder()
+			client, _ := gin.CreateTestContext(recorder)
+			client.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+			provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}
+
+			result, err := svc.Output.ReadStreamObservation(client.Request.Context(), resp, client, provider, time.Now(), "model", "model", "")
+
+			require.NoError(t, err)
+			terminal, found := strings.CutPrefix(recorder.Body.String(), prefix)
+			require.True(t, found, "native stream must preserve all preamble and delta bytes in order")
+			require.Equal(t, "response.completed", gjson.Get(strings.TrimPrefix(terminal, "data: "), "type").String())
+			require.Equal(t, 4, result.Usage.InputTokens)
+			require.Equal(t, 1, result.Usage.OutputTokens)
+		})
 	}
-
-	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}, time.Now(), "model", "model", "")
-
-	var failoverErr *forwardcore.UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
-	require.Contains(t, string(failoverErr.ResponseBody), "staging limit exceeded")
-	require.Empty(t, rec.Body.String())
-	require.Empty(t, rec.Header().Values("X-Request-Id"))
-	require.Empty(t, rec.Header().Values("X-Ratelimit-Remaining-Requests"))
 }
 
 // TestOpenAINativeFirstOutputScannerRejectsOversizedLineWithoutLeak exceeds
-// the guarded scanner bound after a private preamble. It checks safe recovery,
-// the guarded-line diagnostic and absence of attempt bytes and headers
+// the configured scanner bound after a private preamble. It checks safe recovery,
+// the line-size diagnostic and absence of attempt bytes and headers
 // downstream.
 func TestOpenAINativeFirstOutputScannerRejectsOversizedLineWithoutLeak(t *testing.T) {
-	cfg := &responsesFixtureOptions{Response: OpenAIResponseOptions{OpenAIFirstOutputTimeoutSeconds: 30, MaxLineSize: OpenAIResponseDefaultMaxLineSize}}
+	const lineLimit = 1 << 20
+	cfg := &responsesFixtureOptions{Response: OpenAIResponseOptions{OpenAIFirstOutputTimeoutSeconds: 30, MaxLineSize: lineLimit}}
 	svc := newResponsesFixture(responsesFixtureInputs{options: cfg, headers: compileHTTPFixtureHeaders(cfg)})
-	// Exceed the staging/framing guard by another KiB while the normal scanner
-	// ceiling stays larger, isolating the initial guarded-line rejection.
-	oversizedLine := "data: " + strings.Repeat("x", responseupstream.OpenAIFirstOutputStageMaxBytes+responseupstream.OpenAIFirstOutputScannerFramingAllowance+1024)
+	oversizedLine := "data: " + strings.Repeat("x", lineLimit)
 	body := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_private\"}}\n\n" + oversizedLine + "\n"
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -962,11 +956,11 @@ func TestOpenAINativeFirstOutputScannerRejectsOversizedLineWithoutLeak(t *testin
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}, time.Now(), "model", "model", "")
 
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.True(t, failoverErr.SafeToFailoverAfterWrite)
-	require.Contains(t, string(failoverErr.ResponseBody), "line exceeds guarded first-output limit")
+	require.Contains(t, string(failoverErr.ResponseBody), "line exceeds configured limit")
 	require.Empty(t, rec.Body.String())
 	require.Empty(t, rec.Header().Values("X-Request-Id"))
 	require.Empty(t, rec.Header().Values("X-Ratelimit-Remaining-Requests"))
@@ -979,9 +973,7 @@ func TestOpenAINativeFirstOutputScannerRejectsOversizedLineWithoutLeak(t *testin
 func TestOpenAINativeFirstOutputScannerAllowsLargeEventAfterSemanticBoundary(t *testing.T) {
 	cfg := &responsesFixtureOptions{Response: OpenAIResponseOptions{OpenAIFirstOutputTimeoutSeconds: 30, MaxLineSize: OpenAIResponseDefaultMaxLineSize}}
 	svc := newResponsesFixture(responsesFixtureInputs{options: cfg, headers: compileHTTPFixtureHeaders(cfg)})
-	// Reuse a size above the initial staging/framing guard after semantic output
-	// so successful delivery distinguishes that guard from the normal scanner limit.
-	largeDelta := strings.Repeat("i", responseupstream.OpenAIFirstOutputStageMaxBytes+responseupstream.OpenAIFirstOutputScannerFramingAllowance+1024)
+	largeDelta := strings.Repeat("i", (8<<20)+1024)
 	body := strings.Join([]string{
 		`data: {"type":"response.output_text.delta","delta":"ready"}`,
 		"",
@@ -1040,7 +1032,7 @@ func TestOpenAINativeFirstOutputTimeoutDisabledKeepsPreamblePrivateAcrossKeepali
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}, time.Now(), "model", "model", "")
 
 	stopKeepalive()
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Contains(t, rec.Body.String(), ": keepalive\n\n")
 	require.NotContains(t, rec.Body.String(), "response.created")
@@ -1090,7 +1082,7 @@ func TestOpenAINativeFirstOutputFailoverKeepsAttemptHeadersPrivateAfterKeepalive
 
 	_, firstErr := svc.Output.ReadStreamObservation(c.Request.Context(), firstResp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}, time.Now(), "model", "model", "")
 	stopKeepalive()
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, firstErr, &failoverErr)
 	require.Contains(t, rec.Body.String(), ": keepalive\n\n", "first attempt should have committed only a stable keepalive")
 	require.NotContains(t, rec.Body.String(), "resp_first")
@@ -1126,19 +1118,6 @@ func TestOpenAINativeFirstOutputFailoverKeepsAttemptHeadersPrivateAfterKeepalive
 	case <-time.After(time.Second):
 		t.Fatal("first provider writer did not exit after timeout")
 	}
-}
-
-// TestOpenAIFirstOutputStageDefaultLimitIsIndependentFromScannerLimit
-// constructs and closes the default output stage. It checks its eight-MiB
-// bound is above the fixture line size and below the compatibility scanner
-// ceiling.
-func TestOpenAIFirstOutputStageDefaultLimitIsIndependentFromScannerLimit(t *testing.T) {
-	stage := responseupstream.NewDefaultOpenAIFirstOutputStage()
-	defer func() { require.NoError(t, stage.Close()) }()
-
-	require.EqualValues(t, 8*1024*1024, stage.Limit())
-	require.Greater(t, stage.Limit(), int64(68106))
-	require.Less(t, stage.Limit(), int64(OpenAIResponseDefaultMaxLineSize))
 }
 
 // TestResponsesStreamAccessStateFailoverPrecedesPassthroughRule installs a
@@ -1182,10 +1161,10 @@ func TestResponsesStreamAccessStateFailoverPrecedesPassthroughRule(t *testing.T)
 			svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: OpenAIResponseOptions{MaxLineSize: OpenAIResponseDefaultMaxLineSize}}})
 			err := tt.run(svc, c, resp, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 11, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}})
 
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.True(t, failoverErr.IsCredentialFailure())
-			require.Equal(t, forwardcore.OpenAIUpstreamAccessStateReason, failoverErr.Reason)
+			require.Equal(t, failover.OpenAIUpstreamAccessStateReason, failoverErr.Reason)
 			require.False(t, failoverErr.RetryableOnSameProvider)
 			require.Equal(t, http.StatusBadGateway, failoverErr.ClientStatusCode)
 			require.False(t, c.Writer.Written(), "passthrough rule must not commit a response before provider failover")
@@ -1235,7 +1214,7 @@ func TestResponsesStreamCyberPolicyPrecedesPassthroughRule(t *testing.T) {
 			err := tt.run(svc, c, resp, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 12, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}})
 
 			require.Error(t, err)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.False(t, errors.As(err, &failoverErr))
 			require.NotNil(t, GetOpsCyberPolicy(c))
 			require.NotEqual(t, http.StatusTeapot, rec.Code)
@@ -1267,7 +1246,7 @@ func TestOpenAIResponsesStreaming_ResponseFailedCustomStatusFailsOver(t *testing
 	provider.Record.Credentials["custom_error_codes"] = []any{float64(http.StatusUnprocessableEntity)}
 	_, err := svc.Output.ReadStreamObservation(context.Background(), resp, c, provider, time.Now(), "gpt-5.4", "gpt-5.4", "")
 
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusUnprocessableEntity, failoverErr.StatusCode)
 	require.False(t, failoverErr.RetryableOnSameProvider)
@@ -1504,7 +1483,7 @@ func TestOpenAIResponseFlush_OutputWithoutTerminalFlushesResidualWithoutFailover
 	result, err := runOpenAIResponseFlushTest(recorder, io.NopCloser(strings.NewReader(body)), OpenAIResponseOptions{})
 
 	require.ErrorContains(t, err, "missing terminal event")
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.NotNil(t, result)
 	gotBody, flushes := recorder.snapshot()
@@ -1521,7 +1500,7 @@ func TestOpenAIResponseFlush_PreambleWithoutTerminalRemainsBufferedForFailover(t
 
 	result, err := runOpenAIResponseFlushTest(recorder, io.NopCloser(strings.NewReader(body)), OpenAIResponseOptions{})
 
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.NotNil(t, result)
 	gotBody, flushes := recorder.snapshot()
@@ -2054,7 +2033,7 @@ func TestOpenAIStreamingTimeoutTiming(t *testing.T) {
 					go func() { _, _ = io.WriteString(pw, tt.prefix) }()
 					resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: pr}
 					timing.ObserveResponse(timing.BeginHTTPTrace(c.Request.Context()), resp)
-					target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: providercore.PlatformOpenAI}}
+					target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI}}
 					result, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, target, time.Now(), "model", "model", "")
 					require.ErrorContains(t, err, "stream data interval timeout")
 					require.NotNil(t, result)
@@ -2136,7 +2115,7 @@ func TestOpenAIStreamingReadErrorBeforeOutputReturnsFailover(t *testing.T) {
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.False(t, c.Writer.Written())
@@ -2190,7 +2169,7 @@ func TestOpenAIStreamingPostOutputDisconnectQuarantinesSharedProxyWithoutSameStr
 
 		_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, provider, time.Now(), "gpt-5.6-sol", "gpt-5.6-sol", "")
 		require.Error(t, err)
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.False(t, errors.As(err, &failoverErr), "post-output disconnect must not fail over inside the same stream")
 		require.Contains(t, rec.Body.String(), "partial")
 	}
@@ -2283,7 +2262,7 @@ func TestOpenAIStreamingResponseFailedBeforeOutputReturnsFailover(t *testing.T) 
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.False(t, failoverErr.RetryableOnSameProvider)
@@ -2328,7 +2307,7 @@ func TestOpenAIStreamingResponseFailedCapacityBeforeOutputReturnsFailover(t *tes
 	}
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, provider, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.True(t, failoverErr.RetryableOnSameProvider)
@@ -2363,7 +2342,7 @@ func TestOpenAIStreamingResponseFailedBeforeOutputServerOverloadedCodeReturnsFai
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusServiceUnavailable, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "Please retry later")
@@ -2414,7 +2393,7 @@ func TestOpenAIStreamingResponseFailedBeforeOutputRateLimitUsesPoolRetryPolicy(t
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, provider, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 	require.True(t, failoverErr.RetryableOnSameProvider)
@@ -2463,7 +2442,7 @@ func TestOpenAIStreamingResponseFailedRateLimitDoesNotBlockProviderScheduling(t 
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, provider, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 	require.True(t, failoverErr.RetryableOnSameProvider)
@@ -2506,7 +2485,7 @@ func TestOpenAIStreamingResponseFailedAfterOutputSanitizesVerboseResponseForClie
 
 	result, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr), "流已向客户端输出后不得重放请求")
 	require.NotNil(t, result)
 	require.Equal(t, 123, result.Usage.InputTokens)
@@ -2548,7 +2527,7 @@ func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputPassesThrough(t *
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.True(t, c.Writer.Written())
 	require.Contains(t, rec.Body.String(), "response.failed")
@@ -2590,7 +2569,7 @@ func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputAppliesPassthroug
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.True(t, IsResponseCommitted(c))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
@@ -2632,7 +2611,7 @@ func TestOpenAIStreamingPreambleOnlyMissingTerminalReturnsFailover(t *testing.T)
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.False(t, c.Writer.Written())
 	require.Empty(t, rec.Body.String())
@@ -2732,7 +2711,7 @@ func TestOpenAIStreamingPolicyResponseFailedBeforeOutputPassesThrough(t *testing
 
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.True(t, c.Writer.Written())
 	require.Contains(t, rec.Body.String(), "response.failed")
@@ -2766,7 +2745,7 @@ func TestOpenAIStreamingPolicyResponseFailedCarriesHTTPStatusWarning(t *testing.
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 
 	require.Error(t, err)
-	warning, ok := forwardcore.WarningFromError(err)
+	warning, ok := gatewayexecution.WarningFromError(err)
 	require.True(t, ok)
 	require.Equal(t, http.StatusOK, warning.StatusCode)
 	require.Contains(t, warning.Message, "high-risk cyber activity")
@@ -2801,9 +2780,9 @@ func TestOpenAIStreamingCybersecurityRiskResponseFailedCarriesHTTPStatusWarning(
 	_, err := svc.Output.ReadStreamObservation(c.Request.Context(), resp, c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}, time.Now(), "model", "model", "")
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
-	warning, ok := forwardcore.WarningFromError(err)
+	warning, ok := gatewayexecution.WarningFromError(err)
 	require.True(t, ok)
 	require.Equal(t, http.StatusOK, warning.StatusCode)
 	require.Contains(t, warning.Message, "cybersecurity risk")
@@ -3694,7 +3673,7 @@ func TestOpenAIResponsesTTFTStartsAtCompletedImage(t *testing.T) {
 // created and empty reasoning metadata before expiry. It checks safe typed
 // recovery, absent client body and eventual local writer exit.
 func TestOpenAINativeMetadataDoesNotDisarmFirstOutputTimeout(t *testing.T) {
-	svc := newResponsesFixture(responsesFixtureInputs{readers: newHTTPReadersFixture(&gatewaytestkit.FastPolicySettingsRepo{Values: map[string]string{gateway.SettingKeyTTFTMode: gateway.TTFTModeFirstOutput}}, nil), options: &responsesFixtureOptions{Response: OpenAIResponseOptions{MaxLineSize: OpenAIResponseDefaultMaxLineSize, OpenAIFirstOutputTimeoutSeconds: 1}}})
+	svc := newResponsesFixture(responsesFixtureInputs{readers: newHTTPReadersFixture(&gatewaytestkit.FastPolicySettingsRepo{Values: map[string]string{gateway.SettingKeyTTFTMode: timing.FirstOutput}}, nil), options: &responsesFixtureOptions{Response: OpenAIResponseOptions{MaxLineSize: OpenAIResponseDefaultMaxLineSize, OpenAIFirstOutputTimeoutSeconds: 1}}})
 	reader, writer := io.Pipe()
 	writerDone := make(chan struct{})
 	// Send only created and empty-reasoning metadata, then keep EOF unavailable
@@ -3717,7 +3696,7 @@ func TestOpenAINativeMetadataDoesNotDisarmFirstOutputTimeout(t *testing.T) {
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Name: "provider_test", Platform: capability.PlatformOpenAI}}
 
 	_, err := svc.Output.ReadStreamObservation(context.Background(), resp, c, provider, time.Now(), "test-model", "test-model", "")
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.True(t, failoverErr.SafeToFailoverAfterWrite)
 	require.Empty(t, recorder.Body.String())
@@ -3744,7 +3723,7 @@ func TestOpenAINativeMetadataDoesNotDisarmFirstOutputTimeout(t *testing.T) {
 func runSyntheticVisibleTTFTStream(t *testing.T, passthrough bool, visibleDelay time.Duration, timeoutSeconds int, visibleEvent string) *timing.Performance {
 	t.Helper()
 
-	svc := newResponsesFixture(responsesFixtureInputs{readers: newHTTPReadersFixture(&gatewaytestkit.FastPolicySettingsRepo{Values: map[string]string{gateway.SettingKeyTTFTMode: gateway.TTFTModeFirstOutput}}, nil), options: &responsesFixtureOptions{Response: OpenAIResponseOptions{MaxLineSize: OpenAIResponseDefaultMaxLineSize, OpenAIFirstOutputTimeoutSeconds: timeoutSeconds}}})
+	svc := newResponsesFixture(responsesFixtureInputs{readers: newHTTPReadersFixture(&gatewaytestkit.FastPolicySettingsRepo{Values: map[string]string{gateway.SettingKeyTTFTMode: timing.FirstOutput}}, nil), options: &responsesFixtureOptions{Response: OpenAIResponseOptions{MaxLineSize: OpenAIResponseDefaultMaxLineSize, OpenAIFirstOutputTimeoutSeconds: timeoutSeconds}}})
 	reader, writer := io.Pipe()
 	writerDone := make(chan struct{})
 	// Publish metadata before delaying visible output, then send terminal usage.
@@ -3837,7 +3816,7 @@ func selectionDiagnosticForStreamTest(t *testing.T, source *OpenAIResponsesExecu
 	copy.Record.Status = "active"
 	copy.Record.Schedulable = true
 	copy.Record.GroupIDs = []int64{1}
-	projection := streamSelectionDiagnosticSource{value: copy, group: routing.Group{ID: 1, Status: "active", Hydrated: true, SchedulerType: routing.GroupSchedulerTypeAdvanced}}
+	projection := streamSelectionDiagnosticSource{value: copy, group: routing.Group{ID: 1, Status: "active", Hydrated: true, SchedulerType: accessview.GroupSchedulerTypeAdvanced}}
 	parameters := scheduler.NewParameters(scheduler.NewSettingsRuntime(scheduler.Diagnostics{}), nil, scheduler.DefaultParameters())
 	choices := selectionadapter.NewCompatible(selectionadapter.CompatibleDependencies{Responses: source.Lineage.Store, RuntimeBlocks: source.Output.Health.Runtime, ModelTransient: source.Output.Health.ModelTransient, ProxyCircuit: source.Output.ProxyCircuit}, selectionadapter.DefaultOptions())
 	diagnostic := selectionadapter.NewDiagnostics(projection, selectionadapter.Shared{Parameters: parameters}, nil, choices)
@@ -3862,7 +3841,7 @@ func TestStreamSinkDoesNotClaimOwnershipAfterRacingHeartbeat(t *testing.T) {
 		require.True(t, ok)
 		writer.openHeaderWait(c.Request.Context())
 		output := upstreamcore.NewOutputContext(fixture.Output.streamSink(c, target))
-		output.Writer.Header().Set(CodexTurnStateHeader, "undelivered-state")
+		output.Writer.Header().Set(protocolopenai.CodexTurnStateHeader, "undelivered-state")
 		require.False(t, output.Writer.Written())
 		// The reader can be preempted after checking Written and before applying headers.
 		// Advance the heartbeat now to exercise that otherwise tiny scheduling window.
@@ -3872,7 +3851,7 @@ func TestStreamSinkDoesNotClaimOwnershipAfterRacingHeartbeat(t *testing.T) {
 		require.NoError(t, err)
 		_, known := origins.Owner("7\x00staged-race")
 		require.False(t, known, "undelivered header must not claim provider ownership")
-		require.Empty(t, rec.Header().Get(CodexTurnStateHeader))
+		require.Empty(t, rec.Header().Get(protocolopenai.CodexTurnStateHeader))
 	})
 }
 
@@ -3888,13 +3867,13 @@ func TestStreamSinkRecordsAppliedHeaderOwnership(t *testing.T) {
 		fixture.Output.Turns = &CodexTurnStateHeaders{Origins: origins}
 		target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{ID: 42, Platform: capability.PlatformOpenAI}}
 		output := upstreamcore.NewOutputContext(fixture.Output.streamSink(c, target))
-		output.Writer.Header().Set(CodexTurnStateHeader, "delivered-state")
+		output.Writer.Header().Set(protocolopenai.CodexTurnStateHeader, "delivered-state")
 		_, err := output.Writer.Write([]byte("data: {}\n\n"))
 		require.NoError(t, err)
 		owner, known := origins.Owner("7\x00applied-header")
 		require.True(t, known)
 		require.Equal(t, int64(42), owner)
-		require.Equal(t, "delivered-state", rec.Result().Header.Get(CodexTurnStateHeader))
+		require.Equal(t, "delivered-state", rec.Result().Header.Get(protocolopenai.CodexTurnStateHeader))
 	})
 }
 

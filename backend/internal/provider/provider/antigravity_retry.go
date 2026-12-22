@@ -5,12 +5,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/antigravity"
 )
 
@@ -40,11 +40,6 @@ type AntigravityRetryRequest struct {
 	// AntigravityRetry.Do
 	// with ProxyURL and the borrowed record ID/concurrency at callback time.
 	Do func(*http.Request) (*http.Response, error)
-	// LogConfig overrides the retry service logger selection when nonnil. Bind
-	// reads
-	// the selected callback once, capturing body-logging enablement and its
-	// diagnostic byte limit.
-	LogConfig func() (bool, int)
 	// PolicyModelFallback supplies custom policy model matching when final
 	// admission
 	// returns an empty or whitespace-only model. It is used exactly as supplied.
@@ -67,12 +62,6 @@ type AntigravityRetryRequest struct {
 	// Thinking selects the final Sonnet variant for window and policy keys when
 	// supplied. Nil retains the mapped suffix for those admission checks.
 	Thinking *bool
-	// SingleProvider selects in-place platform recovery instead of switching for an
-	// existing model window. Sticky labels resulting provider-switch errors so the
-	// caller can distinguish the session binding used by this failed attempt.
-	// SingleProvider: single-provider retry mode; Sticky: current
-	// sticky-session flag.
-	SingleProvider, Sticky bool
 	// UserAgent overrides platform request headers when nonblank after trimming.
 	// The selected value is applied after the platform creates each retry request.
 	UserAgent string
@@ -124,61 +113,25 @@ type AntigravityRetry struct {
 	// The value is passed to LimitReader exactly; callers configure its
 	// intended positive byte limit.
 	BodyLimit func() int64
-	// LogConfig supplies body logging when the attempt did not override it. Bind
-	// reads it once; absent callbacks leave logging fields at their zero values.
-	LogConfig func() (bool, int)
-	// TruncateString truncates platform diagnostic strings when that logging
-	// path is
-	// reached. Configure it together with enabled body logging and its
-	// selected byte limit.
-	TruncateString func(string, int) string
 	// SafeURL supplies a safe upstream URL diagnostic for platform observations.
 	// Configure it before the retry loop reaches its URL logging or
 	// observation path.
 	SafeURL func(string) string
-	// Capacity tracks shared MODEL_CAPACITY_EXHAUSTED cooldown deadlines across
-	// attempts bound by this service; nil allocates a lazy instance-local tracker.
-	Capacity        *antigravity.CapacityTracker
-	capacityOnce    sync.Once                    // guards lazy defaultCapacity initialization
-	defaultCapacity *antigravity.CapacityTracker // fallback tracker when Capacity is nil
 }
 
-// WithDo returns a shallow copy of s configured with do as its default
-// transport callback while sharing s's initialized CapacityTracker without
-// copying sync.Once state.
+// WithDo gives this attempt its own transport, retaining shared health services.
 func (s *AntigravityRetry) WithDo(do func(*http.Request, string, int64, int) (*http.Response, error)) *AntigravityRetry {
 	if s == nil {
 		return &AntigravityRetry{Do: do}
 	}
-	return &AntigravityRetry{
-		Health:         s.Health,
-		Policy:         s.Policy,
-		Do:             do,
-		BaseURL:        s.BaseURL,
-		BaseURLs:       s.BaseURLs,
-		BodyLimit:      s.BodyLimit,
-		LogConfig:      s.LogConfig,
-		TruncateString: s.TruncateString,
-		SafeURL:        s.SafeURL,
-		Capacity:       s.capacityTracker(),
-	}
-}
-
-// capacityTracker returns the configured Capacity tracker or initializes a
-// service-scoped fallback tracker once.
-func (s *AntigravityRetry) capacityTracker() *antigravity.CapacityTracker {
-	if s.Capacity != nil {
-		return s.Capacity
-	}
-	s.capacityOnce.Do(func() {
-		s.defaultCapacity = antigravity.NewCapacityTracker()
-	})
-	return s.defaultCapacity
+	copy := *s
+	copy.Do = do
+	return &copy
 }
 
 // Bind constructs platform input and callbacks for one Antigravity attempt.
 // The provider record and body remain borrowed, and reached service dependencies
-// must be configured. Attempt transport and logging can override service defaults;
+// must be configured. Attempt transport can override the service default.
 // Changed, Observe, SetError and ClearSticky receive nil-safe notification
 // wrappers.
 //
@@ -202,8 +155,8 @@ func (s *AntigravityRetry) Bind(p AntigravityRetryRequest) (*antigravity.RetryAd
 	}
 	input := antigravity.RetryInput{
 		Ctx: p.Context, Prefix: p.Prefix, ProviderID: value.ID, ProviderName: value.Name,
-		Native: value.Platform == provider.PlatformAntigravity, OveragesEnabled: value.IsOveragesEnabled(), SingleProvider: p.SingleProvider,
-		AccessToken: p.AccessToken, Action: p.Action, Body: p.Body, RequestedModel: p.RequestedModel, IsStickySession: p.Sticky,
+		Native: value.Platform == capability.PlatformAntigravity, OveragesEnabled: value.IsOveragesEnabled(),
+		AccessToken: p.AccessToken, Action: p.Action, Body: p.Body, RequestedModel: p.RequestedModel,
 		CreditsExhausted: func() bool {
 			reset := value.ModelRateLimitResetAt(provider.CreditsExhaustedKey)
 			return reset != nil && time.Now().Before(*reset)
@@ -253,7 +206,7 @@ func (s *AntigravityRetry) Bind(p AntigravityRetryRequest) (*antigravity.RetryAd
 				req.Header.Set("User-Agent", agent)
 			}
 		},
-		TruncateString: s.TruncateString, TruncateForLog: logredact.TruncateLine, SafeURL: s.SafeURL,
+		TruncateForLog: logredact.TruncateLine, SafeURL: s.SafeURL,
 		ReadErrorBody: func(resp *http.Response) []byte {
 			if resp == nil || resp.Body == nil {
 				return nil
@@ -292,12 +245,6 @@ func (s *AntigravityRetry) Bind(p AntigravityRetryRequest) (*antigravity.RetryAd
 		CreditsFailure:       func(model string, resp *http.Response, err error) { s.creditsFailure(p, model, resp, err); changed() },
 		Internal500Exhausted: func() { s.Health.HandleInternal500RetryExhausted(p.Context, p.Prefix, value); changed() },
 		ResetInternal500:     func() { s.Health.ResetInternal500Counter(p.Context, p.Prefix, value.ID) },
-		Capacity:             s.capacityTracker(),
-	}
-	if p.LogConfig != nil {
-		options.LogBody, options.LogMaxBytes = p.LogConfig()
-	} else if s.LogConfig != nil {
-		options.LogBody, options.LogMaxBytes = s.LogConfig()
 	}
 	return &antigravity.RetryAdapter{Options: options}, input
 }
@@ -307,7 +254,7 @@ func (s *AntigravityRetry) Bind(p AntigravityRetryRequest) (*antigravity.RetryAd
 // Nil Policy leaves the status unchanged and returns unhandled. It resolves the
 // final model for policy matching, then uses PolicyModelFallback when that result
 // is blank. Temporary exclusion returns a provider-switch error carrying the
-// request model and sticky marker.
+// request model and provider identity.
 //
 // Custom skipped and matched policies first preserve a recognized long model
 // window. A successful model write returns the original status and bypasses the
@@ -339,7 +286,7 @@ func (s *AntigravityRetry) applyPolicy(p AntigravityRetryRequest, status int, he
 		return true, status, nil
 	case provider.ErrorPolicyTempUnscheduled:
 		s.Health.Info("temp_unschedulable_matched", "prefix", p.Prefix, "status_code", status, "provider_id", p.Provider.ID)
-		return true, status, &antigravity.AntigravityProviderSwitchError{OriginalProviderID: p.Provider.ID, RateLimitedModel: p.RequestedModel, IsStickySession: p.Sticky}
+		return true, status, &antigravity.AntigravityProviderSwitchError{OriginalProviderID: p.Provider.ID, RateLimitedModel: p.RequestedModel}
 	case provider.ErrorPolicyPoolBypassed:
 		return false, status, nil
 	}
@@ -357,7 +304,7 @@ func (s *AntigravityRetry) applyPolicy(p AntigravityRetryRequest, status int, he
 // handling would otherwise consume this failure before ordinary smart retry.
 // The result requires at least one applicable key write, not every shared key.
 func (s *AntigravityRetry) modelLimitBeforePolicy(p AntigravityRetryRequest, status int, body []byte) bool {
-	if (status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable) || p.Provider == nil || p.Provider.Platform != provider.PlatformAntigravity {
+	if (status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable) || p.Provider == nil || p.Provider.Platform != capability.PlatformAntigravity {
 		return false
 	}
 	decision := antigravity.ClassifyAntigravitySmartRetry(true, body)

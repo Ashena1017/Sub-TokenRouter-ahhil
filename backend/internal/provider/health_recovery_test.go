@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Recovery fixtures record each primary clear and inject failures at selected
@@ -37,16 +39,6 @@ type rateLimitClearRepoStub struct {
 	clearTempUnschedulableErr error // temporary pause failure
 }
 
-// tempUnschedCacheRecorder records cache deletion attempts and returns a
-// configured cleanup failure.
-type tempUnschedCacheRecorder struct {
-	// deletedIDs and deleteErr distinguish attempted cache cleanup from its
-	// outcome. DeleteTempUnsched records the ID before returning the configured
-	// error, including a failed attempt.
-	deletedIDs []int64 // attempted cache deletions
-	deleteErr  error   // cache deletion failure
-}
-
 // recoverTokenInvalidatorStub records token cleanup inputs and returns its
 // configured failure.
 type recoverTokenInvalidatorStub struct {
@@ -61,6 +53,18 @@ type recoverTokenInvalidatorStub struct {
 // callbacks.
 type runtimeBlockRecorder struct {
 	clearedIDs []int64 // runtime cleanup IDs
+}
+
+type managedRecoveryRepoStub struct {
+	rateLimitClearRepoStub
+	steps       []ManagedRecoveryStep
+	finalRecord *Record
+}
+
+type managedRecoveryFenceStub struct {
+	fence       uint64
+	allowClear  bool
+	clearedFnce []uint64
 }
 
 // GetByID counts a read and returns its configured failure or shared provider
@@ -109,27 +113,6 @@ func (r *rateLimitClearRepoStub) ClearTempUnschedulable(ctx context.Context, id 
 	return r.clearTempUnschedulableErr
 }
 
-// SetTempUnsched supplies a successful cache-write result for the recovery
-// fixture.
-func (c *tempUnschedCacheRecorder) SetTempUnsched(ctx context.Context, providerID int64, state *TempUnschedState) error {
-	return nil
-}
-
-// GetTempUnsched returns a cache miss with no error for every fixture lookup.
-// Status reconstruction can therefore use persistent state when this recorder
-// supplies the optional cache.
-func (c *tempUnschedCacheRecorder) GetTempUnsched(ctx context.Context, providerID int64) (*TempUnschedState, error) {
-	return nil, nil
-}
-
-// DeleteTempUnsched records the requested ID before returning the fixture's
-// cleanup error. Successful and failed deletion attempts are both visible in
-// deletedIDs so tests can inspect reached cache work.
-func (c *tempUnschedCacheRecorder) DeleteTempUnsched(ctx context.Context, providerID int64) error {
-	c.deletedIDs = append(c.deletedIDs, providerID)
-	return c.deleteErr
-}
-
 // InvalidateToken records the exact provider pointer before returning the
 // configured failure. The fixture keeps those pointers for inspection after the
 // synchronous command, and the callback performs no provider copy.
@@ -143,8 +126,7 @@ func (s *recoverTokenInvalidatorStub) InvalidateToken(ctx context.Context, provi
 // occur once and the cache deletion receives the selected provider ID.
 func TestRecoveryService_ClearRateLimit_AlsoClearsTempUnschedulable(t *testing.T) {
 	repo := &rateLimitClearRepoStub{}
-	cache := &tempUnschedCacheRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	err := svc.ClearRateLimit(context.Background(), 42)
 	require.NoError(t, err)
@@ -153,7 +135,6 @@ func TestRecoveryService_ClearRateLimit_AlsoClearsTempUnschedulable(t *testing.T
 	require.Equal(t, 1, repo.clearAntigravityCalls)
 	require.Equal(t, 1, repo.clearModelRateLimitCalls)
 	require.Equal(t, 1, repo.clearTempUnschedCalls)
-	require.Equal(t, []int64{42}, cache.deletedIDs)
 }
 
 // TestRecoveryService_ClearRateLimit_ClearTempUnschedulableFailed injects
@@ -163,14 +144,12 @@ func TestRecoveryService_ClearRateLimit_ClearTempUnschedulableFailed(t *testing.
 	repo := &rateLimitClearRepoStub{
 		clearTempUnschedulableErr: errors.New("clear temp unsched failed"),
 	}
-	cache := &tempUnschedCacheRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	err := svc.ClearRateLimit(context.Background(), 7)
 	require.Error(t, err)
 
 	require.Equal(t, 1, repo.clearTempUnschedCalls)
-	require.Empty(t, cache.deletedIDs)
 }
 
 // TestRecoveryService_ClearRateLimit_ClearRateLimitFailed fails the first
@@ -180,8 +159,7 @@ func TestRecoveryService_ClearRateLimit_ClearRateLimitFailed(t *testing.T) {
 	repo := &rateLimitClearRepoStub{
 		clearRateLimitErr: errors.New("clear rate limit failed"),
 	}
-	cache := &tempUnschedCacheRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	err := svc.ClearRateLimit(context.Background(), 11)
 	require.Error(t, err)
@@ -190,7 +168,6 @@ func TestRecoveryService_ClearRateLimit_ClearRateLimitFailed(t *testing.T) {
 	require.Equal(t, 0, repo.clearAntigravityCalls)
 	require.Equal(t, 0, repo.clearModelRateLimitCalls)
 	require.Equal(t, 0, repo.clearTempUnschedCalls)
-	require.Empty(t, cache.deletedIDs)
 }
 
 // TestRecoveryService_ClearRateLimit_ClearAntigravityFailed fails quota-scope
@@ -200,8 +177,7 @@ func TestRecoveryService_ClearRateLimit_ClearAntigravityFailed(t *testing.T) {
 	repo := &rateLimitClearRepoStub{
 		clearAntigravityErr: errors.New("clear antigravity failed"),
 	}
-	cache := &tempUnschedCacheRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	err := svc.ClearRateLimit(context.Background(), 12)
 	require.Error(t, err)
@@ -210,7 +186,6 @@ func TestRecoveryService_ClearRateLimit_ClearAntigravityFailed(t *testing.T) {
 	require.Equal(t, 1, repo.clearAntigravityCalls)
 	require.Equal(t, 0, repo.clearModelRateLimitCalls)
 	require.Equal(t, 0, repo.clearTempUnschedCalls)
-	require.Empty(t, cache.deletedIDs)
 }
 
 // TestRecoveryService_ClearRateLimit_ClearModelRateLimitsFailed fails
@@ -220,8 +195,7 @@ func TestRecoveryService_ClearRateLimit_ClearModelRateLimitsFailed(t *testing.T)
 	repo := &rateLimitClearRepoStub{
 		clearModelRateLimitErr: errors.New("clear model rate limits failed"),
 	}
-	cache := &tempUnschedCacheRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	err := svc.ClearRateLimit(context.Background(), 13)
 	require.Error(t, err)
@@ -230,43 +204,6 @@ func TestRecoveryService_ClearRateLimit_ClearModelRateLimitsFailed(t *testing.T)
 	require.Equal(t, 1, repo.clearAntigravityCalls)
 	require.Equal(t, 1, repo.clearModelRateLimitCalls)
 	require.Equal(t, 0, repo.clearTempUnschedCalls)
-	require.Empty(t, cache.deletedIDs)
-}
-
-// TestRecoveryService_ClearRateLimit_CacheDeleteFailedShouldNotFail fails cache
-// deletion after successful primary cleanup. It checks full recovery still
-// returns nil and records all primary calls plus the attempted deletion ID.
-func TestRecoveryService_ClearRateLimit_CacheDeleteFailedShouldNotFail(t *testing.T) {
-	repo := &rateLimitClearRepoStub{}
-	cache := &tempUnschedCacheRecorder{
-		deleteErr: errors.New("cache delete failed"),
-	}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
-
-	err := svc.ClearRateLimit(context.Background(), 14)
-	require.NoError(t, err)
-
-	require.Equal(t, 1, repo.clearRateLimitCalls)
-	require.Equal(t, 1, repo.clearAntigravityCalls)
-	require.Equal(t, 1, repo.clearModelRateLimitCalls)
-	require.Equal(t, 1, repo.clearTempUnschedCalls)
-	require.Equal(t, []int64{14}, cache.deletedIDs)
-}
-
-// TestRecoveryService_ClearRateLimit_WithoutTempUnschedCache omits the optional
-// cache dependency. It checks every primary clear still runs once and the
-// command completes successfully for the selected provider.
-func TestRecoveryService_ClearRateLimit_WithoutTempUnschedCache(t *testing.T) {
-	repo := &rateLimitClearRepoStub{}
-	svc := NewRecoveryService(repo, nil, RecoveryOptions{})
-
-	err := svc.ClearRateLimit(context.Background(), 15)
-	require.NoError(t, err)
-
-	require.Equal(t, 1, repo.clearRateLimitCalls)
-	require.Equal(t, 1, repo.clearAntigravityCalls)
-	require.Equal(t, 1, repo.clearModelRateLimitCalls)
-	require.Equal(t, 1, repo.clearTempUnschedCalls)
 }
 
 // TestRecoveryService_RecoverProviderAfterSuccessfulTest_ClearsErrorAndRateLimitRelatedState
@@ -290,9 +227,11 @@ func TestRecoveryService_RecoverProviderAfterSuccessfulTest_ClearsErrorAndRateLi
 			},
 		},
 	}
-	cache := &tempUnschedCacheRecorder{}
 	blocker := &runtimeBlockRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	var resetIDs []int64
+	svc := NewRecoveryService(repo, RecoveryOptions{
+		ResetCounter: func(_ context.Context, id int64) { resetIDs = append(resetIDs, id) },
+	})
 	svc.options.ClearSchedulingBlock = blocker.ClearProviderSchedulingBlock
 
 	result, err := svc.RecoverProviderAfterSuccessfulTest(context.Background(), 42)
@@ -307,7 +246,7 @@ func TestRecoveryService_RecoverProviderAfterSuccessfulTest_ClearsErrorAndRateLi
 	require.Equal(t, 1, repo.clearAntigravityCalls)
 	require.Equal(t, 1, repo.clearModelRateLimitCalls)
 	require.Equal(t, 1, repo.clearTempUnschedCalls)
-	require.Equal(t, []int64{42}, cache.deletedIDs)
+	require.Equal(t, []int64{42}, resetIDs)
 	require.Equal(t, []int64{42}, blocker.clearedIDs)
 }
 
@@ -323,8 +262,7 @@ func TestRecoveryService_RecoverProviderAfterSuccessfulTest_NoRecoverableStateIs
 			Extra:       map[string]any{},
 		},
 	}
-	cache := &tempUnschedCacheRecorder{}
-	svc := NewRecoveryService(repo, cache, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	result, err := svc.RecoverProviderAfterSuccessfulTest(context.Background(), 7)
 	require.NoError(t, err)
@@ -338,7 +276,6 @@ func TestRecoveryService_RecoverProviderAfterSuccessfulTest_NoRecoverableStateIs
 	require.Equal(t, 0, repo.clearAntigravityCalls)
 	require.Equal(t, 0, repo.clearModelRateLimitCalls)
 	require.Equal(t, 0, repo.clearTempUnschedCalls)
-	require.Empty(t, cache.deletedIDs)
 }
 
 // TestRecoveryService_RecoverProviderAfterSuccessfulTest_ClearErrorFailed fails
@@ -352,7 +289,7 @@ func TestRecoveryService_RecoverProviderAfterSuccessfulTest_ClearErrorFailed(t *
 		},
 		clearErrorErr: errors.New("clear error failed"),
 	}
-	svc := NewRecoveryService(repo, nil, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 
 	result, err := svc.RecoverProviderAfterSuccessfulTest(context.Background(), 9)
 	require.Error(t, err)
@@ -369,12 +306,12 @@ func TestRecoveryService_RecoverProviderState_InvalidatesOAuthTokenOnErrorRecove
 	repo := &rateLimitClearRepoStub{
 		getByIDProvider: &Record{
 			ID:     21,
-			Type:   ProviderTypeOAuth,
+			Type:   capability.ProviderTypeOAuth,
 			Status: StatusError,
 		},
 	}
 	invalidator := &recoverTokenInvalidatorStub{}
-	svc := NewRecoveryService(repo, nil, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 	svc.options.InvalidateToken = invalidator.InvalidateToken
 
 	result, err := svc.RecoverProviderState(context.Background(), 21, ProviderRecoveryOptions{
@@ -397,13 +334,13 @@ func TestRecoveryService_RecoverProviderState_InvalidatesQoderCosyTokenOnErrorRe
 	repo := &rateLimitClearRepoStub{
 		getByIDProvider: &Record{
 			ID:       22,
-			Platform: PlatformQoder,
-			Type:     ProviderTypeCosy,
+			Platform: capability.PlatformQoder,
+			Type:     capability.ProviderTypeCosy,
 			Status:   StatusError,
 		},
 	}
 	invalidator := &recoverTokenInvalidatorStub{}
-	svc := NewRecoveryService(repo, nil, RecoveryOptions{})
+	svc := NewRecoveryService(repo, RecoveryOptions{})
 	svc.options.InvalidateToken = invalidator.InvalidateToken
 
 	result, err := svc.RecoverProviderState(context.Background(), 22, ProviderRecoveryOptions{
@@ -422,4 +359,131 @@ func TestRecoveryService_RecoverProviderState_InvalidatesQoderCosyTokenOnErrorRe
 // recovery cleanup.
 func (r *runtimeBlockRecorder) ClearProviderSchedulingBlock(id int64) {
 	r.clearedIDs = append(r.clearedIDs, id)
+}
+
+func (r *managedRecoveryRepoStub) GetByID(context.Context, int64) (*Record, error) {
+	r.getByIDCalls++
+	return r.finalRecord, r.getByIDErr
+}
+
+func (r *managedRecoveryRepoStub) ApplyManagedRecoveryStep(_ context.Context, step ManagedRecoveryStep, _ ManagedRecoveryVersion) (bool, error) {
+	r.steps = append(r.steps, step)
+	return true, nil
+}
+
+func (f *managedRecoveryFenceStub) ManagedRecoveryFence(int64) uint64 { return f.fence }
+
+func (f *managedRecoveryFenceStub) ClearProviderSchedulingBlockIfFence(_ int64, fence uint64) bool {
+	f.clearedFnce = append(f.clearedFnce, fence)
+	return f.allowClear
+}
+
+// TestRecoveryService_GetTempUnschedStatus_ReadsDatabaseDirectly verifies that
+// status display reads the database column without touching any retired cache.
+func TestRecoveryService_GetTempUnschedStatus_ReadsDatabaseDirectly(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	future := now.Add(2 * time.Minute)
+	repo := &rateLimitClearRepoStub{
+		getByIDProvider: &Record{
+			ID:                      50,
+			TempUnschedulableUntil:  &future,
+			TempUnschedulableReason: `{"status_code":429,"error_message":"rate limited"}`,
+		},
+	}
+	svc := NewRecoveryService(repo, RecoveryOptions{
+		Now: func() time.Time { return now },
+	})
+
+	state, err := svc.GetTempUnschedStatus(context.Background(), 50)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.Equal(t, future.Unix(), state.UntilUnix)
+	require.Equal(t, 429, state.StatusCode)
+	require.Equal(t, "rate limited", state.ErrorMessage)
+	require.Equal(t, 1, repo.getByIDCalls)
+}
+
+// TestRecoveryService_RecoverProviderState_SkipsClearErrorForDisabled checks
+// that a manually disabled provider is not flipped back to active.
+func TestRecoveryService_RecoverProviderState_SkipsClearErrorForDisabled(t *testing.T) {
+	repo := &rateLimitClearRepoStub{
+		getByIDProvider: &Record{ID: 60, Status: StatusDisabled},
+	}
+	var resetCalls int
+	svc := NewRecoveryService(repo, RecoveryOptions{
+		ResetCounter: func(context.Context, int64) { resetCalls++ },
+	})
+
+	res, err := svc.RecoverProviderState(context.Background(), 60, ProviderRecoveryOptions{InvalidateToken: true})
+	require.NoError(t, err)
+	require.False(t, res.ClearedError)
+	require.False(t, res.ClearedRateLimit)
+	require.Zero(t, repo.clearErrorCalls)
+	require.Zero(t, resetCalls)
+}
+
+// TestRecoveryService_ClearManagedRefreshError_ResetsCounterOnSuccess verifies
+// that Antigravity missing-project conditional recovery resets failure counters
+// only after all five steps and the runtime fence succeed.
+func TestRecoveryService_ClearManagedRefreshError_ResetsCounterOnSuccess(t *testing.T) {
+	initial := &Record{
+		ID:           70,
+		Platform:     capability.PlatformAntigravity,
+		Type:         capability.ProviderTypeOAuth,
+		Status:       StatusError,
+		ErrorMessage: "missing_project_id: none",
+		Credentials:  map[string]any{"access_token": "tok"},
+	}
+	final := &Record{
+		ID:          70,
+		Platform:    capability.PlatformAntigravity,
+		Type:        capability.ProviderTypeOAuth,
+		Status:      StatusActive,
+		Credentials: map[string]any{"access_token": "tok"},
+	}
+
+	t.Run("success resets counter once", func(t *testing.T) {
+		repo := &managedRecoveryRepoStub{finalRecord: final}
+		fence := &managedRecoveryFenceStub{fence: 9, allowClear: true}
+		var resetIDs []int64
+		svc := NewRecoveryService(repo, RecoveryOptions{
+			ManagedUnblocker: fence,
+			ResetCounter:     func(_ context.Context, id int64) { resetIDs = append(resetIDs, id) },
+		})
+
+		got, applied, err := svc.ClearManagedRefreshError(context.Background(), initial)
+		require.NoError(t, err)
+		require.True(t, applied)
+		require.Same(t, final, got)
+		require.Len(t, repo.steps, 5)
+		require.Equal(t, []uint64{9}, fence.clearedFnce)
+		require.Equal(t, []int64{70}, resetIDs)
+	})
+
+	t.Run("fence mismatch skips counter reset", func(t *testing.T) {
+		repo := &managedRecoveryRepoStub{finalRecord: final}
+		fence := &managedRecoveryFenceStub{fence: 9, allowClear: false}
+		var resetCalls int
+		svc := NewRecoveryService(repo, RecoveryOptions{
+			ManagedUnblocker: fence,
+			ResetCounter:     func(context.Context, int64) { resetCalls++ },
+		})
+
+		_, applied, err := svc.ClearManagedRefreshError(context.Background(), initial)
+		require.NoError(t, err)
+		require.False(t, applied)
+		require.Zero(t, resetCalls)
+	})
+
+	t.Run("non-error or disabled or non-antigravity is ignored", func(t *testing.T) {
+		repo := &managedRecoveryRepoStub{}
+		svc := NewRecoveryService(repo, RecoveryOptions{})
+		disabled := CloneRecord(initial)
+		disabled.Status = StatusDisabled
+		got, applied, err := svc.ClearManagedRefreshError(context.Background(), disabled)
+		require.NoError(t, err)
+		require.False(t, applied)
+		require.Nil(t, got)
+		require.Empty(t, repo.steps)
+	})
 }

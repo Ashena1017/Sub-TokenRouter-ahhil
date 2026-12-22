@@ -80,6 +80,7 @@ type ReasoningCapabilities struct {
 // Dialect describes endpoint-specific capabilities, replay continuity rules,
 // and parameter restrictions beyond the base wire protocol for an upstream attempt.
 type Dialect struct {
+	Image               ImageDialect          // image endpoint capabilities
 	Name                string                // diagnostic label such as "openai" or "deepseek"
 	ProviderID          int64                 // selected provider ID for account-bound replay tokens
 	Tools               ToolSupport           // bitmask of natively supported tool categories
@@ -95,6 +96,9 @@ type Dialect struct {
 	OmitStopSequences   bool                  // omit stop sequences per target rules
 	OmitStoreAndInclude bool                  // omit cross-protocol store and include defaults
 	AllowBillingHeader  bool                  // retain x-anthropic-billing-header in system text
+	// Search constraints only affect cross-protocol GenerateContent declarations.
+	GoogleSearchStandaloneOnly bool // converted Google Search may not accompany function declarations
+	PreserveSearchToolMode     bool // compatible endpoints retain their automatic function mode
 	// StatelessResponses activates Responses-origin statelessness and strict
 	// tool-pairing gates when encoding requests for stateless upstreams such as
 	// Qoder, leaving Chat Completions and Anthropic Messages requests exempt.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/ent/schema/mixins"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
 // creative_run.go defines creative-run identity, funding, and recovery
@@ -79,14 +80,28 @@ func (CreativeRun) Fields() []ent.Field {
 		// Run decoding falls back to model when this field is empty, supporting
 		// rows created before the client-model snapshot was recorded.
 		field.String("requested_model").MaxLen(128).Default(""),
+		// pricing_mode, billing_model, upstream_model, and service_tier capture
+		// the pricing mode chosen at submission and the final upstream route
+		// identity observed when provider generation succeeds.
+		// Selected creative billing mode.
+		field.String("pricing_mode").MaxLen(16).Default("image"),
+		// Resolved pricing model identity.
+		field.String("billing_model").MaxLen(128).Default(""),
+		// Observed upstream execution model.
+		field.String("upstream_model").MaxLen(128).Default(""),
+		// Observed billing service tier.
+		field.String("service_tier").MaxLen(32).Default(""),
 		// Public validates operation as generate for a prompt, edit for source
 		// images, or inpaint for a source-and-mask request. The selected operation
 		// determines the execution adapter's request shape.
 		field.String("operation").MaxLen(16),
+		// Submitted source image count used for exact transient input-key deletion.
+		field.Int("input_count").Default(0),
 		// Requested image count.
 		field.Int("requested_output_count").Default(1),
-		// Selected resolution tier.
-		field.String("image_size").MaxLen(16).Default("1K"),
+		// Selected resolution tier or pixel dimension input.
+		field.JSON("image_pricing", &pricing.ImageUsage{}).Optional(),
+		field.String("image_size").MaxLen(32).Default("1K"),
 		// Requested aspect ratio.
 		field.String("aspect_ratio").MaxLen(16).Default(""),
 		// Stored MIME preference.
@@ -140,6 +155,27 @@ func (CreativeRun) Fields() []ent.Field {
 		// plan-rate choice. False sets DisablePlanGroupRateMultiplier while the
 		// recorded base price and source-specific factors remain available.
 		field.Bool("plan_group_rate_multiplier_enabled").Default(true),
+		// Older results and fixed-price tasks carry no source. Only the worker
+		// recording token-priced provider work can distinguish estimates from usage.
+		field.String("usage_source").MaxLen(16).Optional().Nillable(),
+		// input_tokens, output_tokens, cache_read_tokens, image_input_tokens,
+		// image_output_tokens, image_cache_read_tokens, and actual_base_amount_usd
+		// persist measured or estimated multimodal token usage and the pre-multiplier base USD
+		// amount inside RecordProviderOutcome so SettleRun replays identically.
+		// Uncached aggregate prompt tokens.
+		field.Int("input_tokens").Default(0),
+		// Aggregate output tokens.
+		field.Int("output_tokens").Default(0),
+		// Aggregate cached prompt tokens.
+		field.Int("cache_read_tokens").Default(0),
+		// Image-modality input subset.
+		field.Int("image_input_tokens").Default(0),
+		// Image-modality output subset.
+		field.Int("image_output_tokens").Default(0),
+		// Image-modality cached input subset.
+		field.Int("image_cache_read_tokens").Default(0),
+		// Persisted completed base USD amount.
+		field.Float("actual_base_amount_usd").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "decimal(20,10)"}),
 		// Recorded failure code.
 		field.String("error_code").Optional().Nillable().MaxLen(128),
 		// Recorded failure description.
@@ -184,6 +220,8 @@ func (CreativeRun) Fields() []ent.Field {
 		field.Time("completed_at").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
 		// Recorded cancellation timestamp.
 		field.Time("cancelled_at").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
+		// Timestamp recorded once terminal transient Redis keys are deleted.
+		field.Time("transient_cleaned_at").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
 	}
 }
 
@@ -199,5 +237,8 @@ func (CreativeRun) Indexes() []ent.Index {
 		index.Fields("user_id", "workspace_id", "idempotency_key").
 			Unique().
 			Annotations(entsql.IndexWhere("workspace_id IS NOT NULL AND idempotency_key IS NOT NULL AND idempotency_key <> ''")),
+		index.Fields("completed_at", "id").
+			StorageKey("creative_runs_transient_cleanup_idx").
+			Annotations(entsql.IndexWhere("transient_cleaned_at IS NULL AND status IN ('succeeded', 'failed', 'cancelled', 'result_lost') AND completed_at IS NOT NULL")),
 	}
 }

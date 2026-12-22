@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -100,81 +101,75 @@ onBeforeUnmount(() => {
     <div
       v-for="(item, index) in allEndpoints"
       :key="index"
-      class="flex items-center gap-1.5 rounded-control border border-gray-200 bg-white px-2.5 py-1.5 text-xs transition-colors hover:border-black/20 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-700"
+      class="flex items-center gap-1.5 rounded-control border control-surface px-2.5 py-1.5 text-xs"
     >
-      <span class="font-medium text-gray-600 dark:text-gray-300">{{ item.name }}</span>
+      <span class="font-medium text-ink-secondary">{{ item.name }}</span>
       <span
         v-if="item.isDefault"
-        class="rounded-compact bg-primary-50 px-1 py-px text-xs font-medium leading-tight text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
+        class="rounded-compact border border-black/6 bg-surface-subtle px-1 py-px text-xs font-medium leading-tight text-gray-600 dark:border-dark-700 dark:text-dark-300"
         >{{ t('keys.endpoints.default') }}</span
       >
 
       <span class="text-gray-300 dark:text-dark-500">|</span>
 
-      <div class="group/endpoint relative flex items-center gap-1.5">
-        <div
-          class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 w-max max-w-[24rem] -translate-x-1/2 translate-y-1 rounded-control border border-primary-900/10 bg-white px-3 py-2.5 text-left opacity-0 shadow-[0_14px_36px_-20px_rgba(0,0,0,0.32)] ring-1 ring-black/10 transition duration-fast group-hover/endpoint:translate-y-0 group-hover/endpoint:opacity-100 group-focus-within/endpoint:translate-y-0 group-focus-within/endpoint:opacity-100 dark:border-dark-600 dark:bg-dark-900 dark:ring-dark-600/70"
-        >
-          <p
-            v-if="item.description"
-            class="max-w-[24rem] break-words text-xs leading-5 text-primary-900/80 dark:text-dark-100"
+      <!-- Override HelpTooltip's inline icon margin because the chip flex gap already spaces the endpoint from the divider. -->
+      <HelpTooltip class="!ml-0" trigger="hover" width-class="w-max" :closable="false">
+        <template #trigger>
+          <!-- Keep the resting URL clean inside the chip while retaining .text-link's brand underline on hover and keyboard focus. -->
+          <code
+            class="cursor-pointer font-mono text-link no-underline hover:underline focus-visible:underline"
+            role="button"
+            tabindex="0"
+            @click="copy(item.endpoint)"
+            @keydown.enter.prevent="copy(item.endpoint)"
+            @keydown.space.prevent="copy(item.endpoint)"
+            >{{ item.endpoint }}</code
           >
+        </template>
+        <div class="max-w-sm space-y-1 text-left">
+          <p v-if="item.description" class="break-words text-xs leading-relaxed">
             {{ item.description }}
           </p>
           <p
-            class="flex items-center gap-1.5 text-xs leading-4 text-primary-600 dark:text-primary-300"
-            :class="item.description ? 'mt-1.5' : ''"
+            class="text-xs leading-relaxed"
+            :class="item.description ? 'text-gray-300 dark:text-dark-300' : ''"
           >
-            <span class="h-1.5 w-1.5 rounded-full bg-primary-500 dark:bg-primary-300"></span>
             {{ tooltipHint(item.endpoint) }}
           </p>
-          <div
-            class="absolute left-1/2 top-full h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border-b border-r border-primary-900/10 bg-white dark:border-dark-600 dark:bg-dark-900"
-          ></div>
         </div>
+      </HelpTooltip>
 
-        <code
-          class="cursor-pointer font-mono text-gray-500 decoration-gray-400 decoration-dashed underline-offset-2 hover:text-primary-600 hover:underline focus:text-primary-600 focus:underline focus:outline-none dark:text-gray-400 dark:decoration-gray-500 dark:hover:text-primary-400 dark:focus:text-primary-400"
-          role="button"
-          tabindex="0"
-          @click="copy(item.endpoint)"
-          @keydown.enter.prevent="copy(item.endpoint)"
-          @keydown.space.prevent="copy(item.endpoint)"
-          >{{ item.endpoint }}</code
-        >
+      <button
+        type="button"
+        class="rounded-compact p-0.5 transition-colors hover:bg-surface-hover"
+        :class="
+          copiedEndpoint === item.endpoint
+            ? 'text-emerald-500 dark:text-emerald-400'
+            : 'text-gray-400 hover:text-gray-900 focus:text-gray-900 dark:text-gray-500 dark:hover:text-white dark:focus:text-white'
+        "
+        :aria-label="tooltipHint(item.endpoint)"
+        @click="copy(item.endpoint)"
+      >
+        <Icon
+          name="check"
+          size="xs"
+          :animate-on-hover="false"
+          v-if="copiedEndpoint === item.endpoint"
+          class="h-3 w-3"
+        />
+        <Icon name="copy" size="xs" v-else class="h-3 w-3" />
+      </button>
 
-        <button
-          type="button"
-          class="rounded-compact p-0.5 transition-colors"
-          :class="
-            copiedEndpoint === item.endpoint
-              ? 'text-emerald-500 dark:text-emerald-400'
-              : 'text-gray-400 hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400'
-          "
-          :aria-label="tooltipHint(item.endpoint)"
-          @click="copy(item.endpoint)"
-        >
-          <Icon
-            name="check"
-            size="xs"
-            :animate-on-hover="false"
-            v-if="copiedEndpoint === item.endpoint"
-            class="h-3 w-3"
-          />
-          <Icon name="copy" size="xs" v-else class="h-3 w-3" />
-        </button>
-
-        <a
-          v-if="showSpeedTest"
-          :href="speedTestUrl(item.endpoint)"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="rounded-compact p-0.5 text-gray-400 transition-colors hover:text-amber-500 dark:text-gray-500 dark:hover:text-amber-400"
-          :title="t('keys.endpoints.speedTest')"
-        >
-          <Icon name="bolt" size="xs" class="h-3 w-3" />
-        </a>
-      </div>
+      <a
+        v-if="showSpeedTest"
+        :href="speedTestUrl(item.endpoint)"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="rounded-compact p-0.5 text-gray-400 transition-colors hover:bg-surface-hover hover:text-amber-500 dark:text-gray-500 dark:hover:text-amber-400"
+        :title="t('keys.endpoints.speedTest')"
+      >
+        <Icon name="bolt" size="xs" class="h-3 w-3" />
+      </a>
     </div>
   </div>
 </template>

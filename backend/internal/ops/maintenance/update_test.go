@@ -86,6 +86,11 @@ func (s *updateServiceGitHubClientStub) FetchLatestRelease(context.Context, stri
 // rejection with no cached release. Installation must report a failed check and
 // never claim that the running version is already current.
 func TestUpdateServiceReportsFailedDiscovery(t *testing.T) {
+	installer := &updateInstallerRecorder{}
+	missing := NewUpdateService(updateQueriesFixture{}, installer)
+	require.ErrorIs(t, missing.PerformUpdate(t.Context()), ErrUpdateCheckFailed)
+	require.Nil(t, installer.assets)
+
 	svc := newMaintenanceUpdateForTest(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{
 		latestErr: errors.New("GitHub API returned 404"),
 	}, "0.4.6", "release")

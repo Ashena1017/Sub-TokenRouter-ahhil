@@ -92,39 +92,6 @@ func TestRestoreCodexToolNamesInJSON_ExplicitHTTPAndSSEToolCallProtocols(t *test
 	}
 }
 
-// TestCodexToolNameReverse_WSSessionReplacementDoesNotChangeActiveTurn replaces
-// future session declarations while active output uses earlier names. It
-// protects active/session separation, explicit declaration precedence and later
-// inheritance when a turn omits its own tools.
-func TestCodexToolNameReverse_WSSessionReplacementDoesNotChangeActiveTurn(t *testing.T) {
-	c, _ := gin.CreateTestContext(nil)
-	SetCodexToolNameReverse(c, nil)
-	first := []byte(`{"type":"response.create","tools":[{"type":"function","name":"python"}]}`)
-	UpdateCodexToolNameReverseForWSFrame(c, first, map[string]string{openai.CodexPythonToolAlias: "python"})
-
-	update := []byte(`{"type":"session.update","session":{"tools":[{"type":"function","name":"python__tokenrouter"}]}}`)
-	UpdateCodexToolNameReverseForWSFrame(c, update, nil)
-	currentOutput := RestoreCodexToolNamesFromContext(c, []byte(`{"type":"response.output_item.done","item":{"type":"function_call","name":"python__tokenrouter"}}`))
-	require.Equal(t, "python", gjson.GetBytes(currentOutput, "item.name").String())
-	sessionEcho := RestoreCodexToolNamesFromContext(c, []byte(`{"type":"session.updated","session":{"tools":[{"type":"function","name":"python__tokenrouter"}]}}`))
-	require.Equal(t, openai.CodexPythonToolAlias, gjson.GetBytes(sessionEcho, "session.tools.0.name").String())
-
-	next := []byte(`{"type":"response.create","input":"next"}`)
-	UpdateCodexToolNameReverseForWSFrame(c, next, nil)
-	nextOutput := RestoreCodexToolNamesFromContext(c, []byte(`{"type":"response.output_item.done","item":{"type":"function_call","name":"python__tokenrouter"}}`))
-	require.Equal(t, openai.CodexPythonToolAlias, gjson.GetBytes(nextOutput, "item.name").String())
-
-	sessionPython := []byte(`{"type":"session.update","session":{"tools":[{"type":"function","name":"python"}]}}`)
-	UpdateCodexToolNameReverseForWSFrame(c, sessionPython, map[string]string{openai.CodexPythonToolAlias: "python"})
-	explicitLiteral := []byte(`{"type":"response.create","input":[{"type":"additional_tools","tools":[{"type":"function","name":"python__tokenrouter"}]}]}`)
-	UpdateCodexToolNameReverseForWSFrame(c, explicitLiteral, nil)
-	literalOutput := RestoreCodexToolNamesFromContext(c, []byte(`{"type":"response.output_item.done","item":{"type":"function_call","name":"python__tokenrouter"}}`))
-	require.Equal(t, openai.CodexPythonToolAlias, gjson.GetBytes(literalOutput, "item.name").String())
-	UpdateCodexToolNameReverseForWSFrame(c, next, nil)
-	inheritedOutput := RestoreCodexToolNamesFromContext(c, []byte(`{"type":"response.output_item.done","item":{"type":"function_call","name":"python__tokenrouter"}}`))
-	require.Equal(t, "python", gjson.GetBytes(inheritedOutput, "item.name").String())
-}
-
 // TestRestoreCodexToolNamesFromSSEContextUsesEventLineTypeWithoutAddingType
 // omits payload type while providing the event line classification. It requires
 // restored tool naming and unchanged unrelated metadata, with no synthetic type
@@ -149,7 +116,7 @@ func TestIRResponsesClientToolMapStateAndBufferedRestoration(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 
 	reqBody := []byte(`{"model":"gpt-5.4","tools":[{"type":"custom","name":"exec"},{"type":"tool_search","execution":"client"},{"type":"namespace","name":"db","tools":[{"type":"function","name":"query"}]}]}`)
-	_, toolMap, _, err := convert.AdaptResponsesTools(reqBody, convert.Dialect{Tools: ir.ToolSupportFunction}, nil)
+	_, toolMap, _, err := convert.AdaptResponsesTools(reqBody, ir.Dialect{Tools: ir.ToolSupportFunction}, nil)
 	require.NoError(t, err)
 	require.True(t, toolMap.HasRestorations())
 
@@ -220,7 +187,7 @@ func TestIRResponsesToolRestorationComposesWithCodexAliasAndNativeNamespace(t *t
 	require.Equal(t, 1, report.Lowered)
 
 	irReq := []byte(`{"model":"gpt-5.4","tools":[{"type":"custom","name":"exec"},{"type":"namespace","name":"nb","tools":[{"type":"function","name":"python__tokenrouter","parameters":{"type":"object"}}]}]}`)
-	_, toolMap, _, err := convert.AdaptResponsesTools(irReq, convert.Dialect{Tools: ir.ToolSupportFunction}, nil)
+	_, toolMap, _, err := convert.AdaptResponsesTools(irReq, ir.Dialect{Tools: ir.ToolSupportFunction}, nil)
 	require.NoError(t, err)
 	SetOpenAIResponsesClientToolMap(c, toolMap)
 

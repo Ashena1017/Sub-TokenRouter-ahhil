@@ -5,12 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
 
 // request_resources.go accounts for concurrent gateway requests and their body
@@ -18,11 +16,13 @@ import (
 // upstream waiting, and downstream delivery. Body readers grow that lease as
 // decoded bytes arrive, and handler completion releases it on every exit path.
 //
-// Large requests have separate count limits so a burst cannot occupy every
-// ordinary request slot. Parsing also uses a small cancellable semaphore;
-// network waiting never owns a parsing slot. All lease counters change under
-// one mutex, making promotion and release atomic. Tenant counters use the
-// authenticated user, so multiple keys share the same allowance.
+// Only bodies above thirty-two MiB need an additional request slot. All
+// lease counters change under one mutex, making promotion and release atomic.
+// Tenant counters use the authenticated user, so multiple keys share the same
+// allowance. Parsing proceeds without a separate admission queue.
+
+// hugeBodyThreshold marks the last decoded size charged only to the shared working set.
+const hugeBodyThreshold = 32 << 20
 
 // RequestResourceOptions supplies per-process request and body working-set limits.
 // Zero MaxConcurrent disables accounting for alternate assemblies and test fixtures.
@@ -31,25 +31,17 @@ type RequestResourceOptions struct {
 	MaxConcurrent   int   // admitted HTTP request limit
 	MaxPerTenant    int   // concurrent authenticated user limit
 	WorkingSetBytes int64 // estimated body working-set bytes
-	LargeConcurrent int   // requests above eight MiB
 	HugeConcurrent  int   // requests above thirty-two MiB
-	ParseConcurrent int   // active large-body parsing tasks
 }
 
 // RequestResources shares process capacity across every registered gateway alias.
 type RequestResources struct {
-	// mu serializes active, large, huge, bytes, largeBytes and tenants with each
-	// lease update. options stays immutable, and parsers independently coordinates
-	// cancellable CPU admission after a body has finished uploading.
-	options    RequestResourceOptions // immutable capacity configuration
-	mu         sync.Mutex             // lease accounting serialization
-	active     int                    // live HTTP request count
-	large      int                    // admitted large body count
-	huge       int                    // admitted huge body count
-	bytes      int64                  // reserved body working-set bytes
-	largeBytes int64                  // reserved large-body working-set bytes
-	tenants    map[int64]int          // active requests by authenticated user
-	parsers    chan struct{}          // bounded large-body parsing slots
+	options RequestResourceOptions // immutable capacity configuration
+	mu      sync.Mutex             // serializes counters and lease updates
+	active  int                    // live HTTP request count
+	huge    int                    // admitted huge body count
+	bytes   int64                  // reserved body working-set bytes
+	tenants map[int64]int          // active requests by authenticated user
 }
 
 // resourceLease owns one request's reservations until its middleware returns.
@@ -72,13 +64,13 @@ type requestCapacityError struct{}
 // Error describes temporary process pressure without exposing request content.
 func (*requestCapacityError) Error() string { return "Gateway request capacity is temporarily full" }
 
-// NewRequestResources creates shared counters and a bounded parsing semaphore.
+// NewRequestResources creates shared request and working-set counters.
 // Callers validate positive limits before construction. Zero MaxConcurrent
 // selects pass-through operation for assemblies that do not configure admission.
 //
 // @project-doc docs/architecture/gateway_request_lifecycle.md#request_resource_admission
 func NewRequestResources(options RequestResourceOptions) *RequestResources {
-	return &RequestResources{options: options, tenants: make(map[int64]int), parsers: make(chan struct{}, max(1, options.ParseConcurrent))}
+	return &RequestResources{options: options, tenants: make(map[int64]int)}
 }
 
 // Middleware holds one process request slot until the downstream chain returns.
@@ -156,32 +148,18 @@ func (l *resourceLease) reserveBody(size int64) error {
 	if size <= l.bodyBytes {
 		return nil
 	}
-	// Size classes separate routine JSON from increasingly expensive conversion work.
-	const large = 8 << 20
-	const huge = 32 << 20
-	promoteLarge := l.bodyBytes <= large && size > large
-	promoteHuge := l.bodyBytes <= huge && size > huge
-	largeGrowth := int64(0)
-	if size > large {
-		largeGrowth = size * 3
-		if l.bodyBytes > large {
-			largeGrowth -= l.bytes
-		}
-	}
-	// Reject growth atomically so a rejected promotion cannot consume another
-	// class's slot or leave bytes unaccounted for during handler cleanup.
-	if r.largeBytes+largeGrowth > min(r.options.WorkingSetBytes, int64(4<<30)) || size > r.options.WorkingSetBytes/3 || r.bytes+size*3-l.bytes > r.options.WorkingSetBytes ||
-		(promoteLarge && r.large >= r.options.LargeConcurrent) ||
-		(promoteHuge && r.huge >= r.options.HugeConcurrent) {
+	promoteHuge := l.bodyBytes <= hugeBodyThreshold && size > hugeBodyThreshold
+	if size > r.options.WorkingSetBytes/3 || (promoteHuge && r.huge >= r.options.HugeConcurrent) {
 		return &requestCapacityError{}
 	}
-	r.largeBytes += largeGrowth
-	r.bytes += size*3 - l.bytes
-	l.bytes = size * 3
-	l.bodyBytes = size
-	if promoteLarge {
-		r.large++
+	charge := size * 3
+	growth := charge - l.bytes
+	if growth > r.options.WorkingSetBytes-r.bytes {
+		return &requestCapacityError{}
 	}
+	r.bytes += growth
+	l.bytes = charge
+	l.bodyBytes = size
 	if promoteHuge {
 		r.huge++
 	}
@@ -205,11 +183,7 @@ func (l *resourceLease) close() {
 	l.closed = true
 	r.active--
 	r.bytes -= l.bytes
-	if l.bodyBytes > 8<<20 {
-		r.largeBytes -= l.bytes
-		r.large--
-	}
-	if l.bodyBytes > 32<<20 {
+	if l.bodyBytes > hugeBodyThreshold {
 		r.huge--
 	}
 	if l.tenant != 0 {
@@ -226,35 +200,6 @@ func (l *resourceLease) close() {
 func reserveRequestBody(ctx context.Context, size int64) error {
 	lease, _ := ctx.Value(resourceContextKey{}).(*resourceLease)
 	return lease.reserveBody(size)
-}
-
-// acquireBodyParser waits cancellably for CPU capacity after a large upload.
-// It returns an idempotent release callback, which callers invoke before
-// network forwarding. Queue time is recorded separately from parsing work;
-// a cancelled waiter never consumes a slot or starts a later parse.
-// A grant racing with cancellation is checked again before returning to the
-// caller and immediately returned when unused. Small bodies bypass this lane
-// so large-body CPU queues cannot directly block their validation work.
-func acquireBodyParser(ctx context.Context, size int) (func(), error) {
-	lease, _ := ctx.Value(resourceContextKey{}).(*resourceLease)
-	if lease == nil || size <= 8<<20 {
-		return func() {}, nil
-	}
-	start := time.Now()
-	defer func() { timing.ObserveSubstage(ctx, "body_parse_queue", time.Since(start)) }()
-	select {
-	case lease.owner.parsers <- struct{}{}:
-		release := sync.OnceFunc(func() { <-lease.owner.parsers })
-		// Cancellation may become visible at the same time as a slot grant.
-		// Return that unused slot before letting the cancelled request exit.
-		if err := ctx.Err(); err != nil {
-			release()
-			return nil, err
-		}
-		return release, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 // abortRequestCapacity writes one retryable response for temporary capacity errors.

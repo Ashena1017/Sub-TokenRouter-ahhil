@@ -477,12 +477,14 @@ func TestBackupService_S3ConfigEncryption(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Read the successful fixture write with its failure control unset, then
-	// decode and compare preparation separately from the public getter's redaction assertions.
-	raw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupS3Config)
-	var stored backup.BackupS3Config
+	// Read the successful fixture write from the unified storage key and confirm
+	// the legacy backup_s3_config key was not dual-written.
+	raw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupStorageConfig)
+	var stored backup.BackupStorageConfig
 	require.NoError(t, json.Unmarshal([]byte(raw), &stored))
-	require.Equal(t, "ENC:my-secret", stored.SecretAccessKey)
+	require.Equal(t, "ENC:my-secret", stored.S3.SecretAccessKey)
+	legacyRaw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupS3Config)
+	require.Empty(t, legacyRaw)
 
 	cfg, err := svc.GetS3Config(context.Background())
 	require.NoError(t, err)
@@ -491,9 +493,9 @@ func TestBackupService_S3ConfigEncryption(t *testing.T) {
 
 	// Inspect the internal reader's decoded secret separately from public redaction;
 	// the remote factory does not capture credentials in this fixture or verify actual authentication.
-	internal, err := backup.AccessLoadS3(svc, context.Background())
+	internal, err := backup.AccessLoadStorage(svc, context.Background())
 	require.NoError(t, err)
-	require.Equal(t, "my-secret", internal.SecretAccessKey)
+	require.Equal(t, "my-secret", internal.S3.SecretAccessKey)
 }
 
 // TestBackupService_S3ConfigKeepExistingSecret updates the access ID while
@@ -518,10 +520,10 @@ func TestBackupService_S3ConfigKeepExistingSecret(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	internal, err := backup.AccessLoadS3(svc, context.Background())
+	internal, err := backup.AccessLoadStorage(svc, context.Background())
 	require.NoError(t, err)
-	require.Equal(t, "original-secret", internal.SecretAccessKey)
-	require.Equal(t, "AKID-NEW", internal.AccessKeyID)
+	require.Equal(t, "original-secret", internal.S3.SecretAccessKey)
+	require.Equal(t, "AKID-NEW", internal.S3.AccessKeyID)
 }
 
 // TestBackupService_UpdateS3ConfigRejectsEphemeralKey supplies a new secret with
@@ -540,9 +542,7 @@ func TestBackupService_UpdateS3ConfigRejectsEphemeralKey(t *testing.T) {
 	})
 	require.ErrorIs(t, err, backup.ErrSecretEncryptionKeyNotConfigured)
 
-	// Missing fixture keys return empty successful text; this final read checks
-	// that rejected secret preparation did not leave saved legacy configuration behind.
-	raw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupS3Config)
+	raw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupStorageConfig)
 	require.Empty(t, raw)
 }
 
@@ -587,19 +587,10 @@ func TestBackupService_EphemeralKeyAllowsExistingSecretReuse(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Read through the fixture's successful lookup to check retained encoded text;
-	// the preceding method-success assertion alone would not detect changed credential representation.
-	raw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupS3Config)
+	// Read through the unified storage key to verify retained encoded text was
+	// persisted without dual-writing the legacy key.
+	raw, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupStorageConfig)
 	require.Contains(t, raw, "ENC:secret123")
-}
-
-// TestBackupService_EncryptionKeyConfigured constructs fixtures with enabled and
-// disabled persistent key flags. It requires each service to report its supplied
-// availability flag, independently of the shared prefix encryptor used by both.
-func TestBackupService_EncryptionKeyConfigured(t *testing.T) {
-	repo := newMockSettingRepo()
-	require.True(t, newTestBackupService(t, repo, &mockDumper{}, newMockObjectStore()).EncryptionKeyConfigured())
-	require.False(t, newTestBackupServiceWithEncryptionKey(t, repo, &mockDumper{}, newMockObjectStore(), false).EncryptionKeyConfigured())
 }
 
 // TestBackupService_SaveRecordConcurrency launches twenty record saves with
@@ -953,9 +944,9 @@ func TestBackupService_GetStorageConfig_MergesLegacyS3WhenUnifiedConfigEmpty(t *
 }
 
 // TestBackupService_ContentConfigDefaultsExcludeLargeHistory starts with no
-// content policy. It checks all optional flags disabled, thirty-five returned
-// exclusion patterns, and representative usage, Ops, and runtime exclusions
-// delivered to the dumper.
+// content policy. It checks all optional flags disabled, the expected returned
+// exclusion count, inclusion of payment_audit_logs, omission of dropped tables,
+// and representative usage, Ops, audit, and runtime exclusions delivered to the dumper.
 func TestBackupService_ContentConfigDefaultsExcludeLargeHistory(t *testing.T) {
 	repo := newMockSettingRepo()
 	dumper := &mockDumper{dumpData: []byte("data")}
@@ -977,7 +968,14 @@ func TestBackupService_ContentConfigDefaultsExcludeLargeHistory(t *testing.T) {
 	require.Contains(t, cfg.ExcludedTableData, "public.pending_auth_sessions")
 	require.Contains(t, cfg.ExcludedTableData, "public.identity_adoption_decisions")
 	require.Contains(t, cfg.ExcludedTableData, "public.usage_export_tasks")
-	require.Len(t, cfg.ExcludedTableData, 39)
+	require.Len(t, cfg.ExcludedTableData, 51)
+	require.NotContains(t, cfg.ExcludedTableData, "public.payment_audit_logs")
+	require.NotContains(t, cfg.ExcludedTableData, "public.ops_retry_attempts")
+	require.Contains(t, cfg.ExcludedTableData, "public.audit_logs")
+	require.Contains(t, cfg.ExcludedTableData, "public.content_moderation_media")
+	require.Contains(t, cfg.ExcludedTableData, "public.content_moderation_cyber_warnings")
+	require.Contains(t, cfg.ExcludedTableData, "public.ops_ingress_reject_aggregates")
+	require.Contains(t, cfg.ExcludedTableData, "public.auth_cache_invalidation_outbox")
 	require.Contains(t, cfg.ExcludedTableData, "public.billing_system_usage_entries")
 	require.Contains(t, cfg.ExcludedTableData, "public.provider_balance_alert_states")
 	require.Contains(t, cfg.ExcludedTableData, "public.request_records")
@@ -1012,6 +1010,8 @@ func TestBackupService_ContentConfigCanIncludeSelectedData(t *testing.T) {
 	require.NotContains(t, cfg.ExcludedTableData, "public.usage_group_model_metrics_hourly")
 	require.NotContains(t, cfg.ExcludedTableData, "public.usage_analytics_aggregation_state")
 	require.NotContains(t, cfg.ExcludedTableData, "public.payment_audit_logs")
+	require.NotContains(t, cfg.ExcludedTableData, "public.audit_logs")
+	require.NotContains(t, cfg.ExcludedTableData, "public.content_moderation_media")
 	require.Contains(t, cfg.ExcludedTableData, "public.ops_error_logs")
 	require.Contains(t, cfg.ExcludedTableData, "public.scheduler_outbox")
 
@@ -1055,8 +1055,12 @@ func TestBackupService_RestoreBackup_Streaming(t *testing.T) {
 	record, err := svc.CreateBackup(context.Background(), "manual", 14)
 	require.NoError(t, err)
 
-	err = svc.RestoreBackup(context.Background(), record.ID)
+	_, err = svc.StartRestore(context.Background(), record.ID)
 	require.NoError(t, err)
+	backup.AccessWait(svc)
+	restored, err := svc.GetBackupRecord(context.Background(), record.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", restored.RestoreStatus)
 
 	// Compare captured database input after gzip restoration, so successful method
 	// return alone cannot hide changed SQL bytes in this in-memory export/restore round trip.
@@ -1098,7 +1102,12 @@ func TestBackupService_RestoreBackup_SplitPartsWithLegacyS3Keys(t *testing.T) {
 	require.NoError(t, backup.AccessSaveRecord(svc, context.Background(), record))
 
 	require.Equal(t, backup.BackupStorageTypeS3, backup.RecordEffectiveStorageType(record))
-	require.NoError(t, svc.RestoreBackup(context.Background(), record.ID))
+	_, err := svc.StartRestore(context.Background(), record.ID)
+	require.NoError(t, err)
+	backup.AccessWait(svc)
+	restored, err := svc.GetBackupRecord(context.Background(), record.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", restored.RestoreStatus)
 	require.Equal(t, dumpContent, dumper.restored)
 }
 
@@ -1136,8 +1145,13 @@ func TestBackupService_RestoreBackup_InvalidSplitPartDoesNotTouchDatabase(t *tes
 			}
 			require.NoError(t, backup.AccessSaveRecord(svc, context.Background(), record))
 
-			err := svc.RestoreBackup(context.Background(), record.ID)
-			require.ErrorContains(t, err, tt.wantErr)
+			_, err := svc.StartRestore(context.Background(), record.ID)
+			require.NoError(t, err)
+			backup.AccessWait(svc)
+			restored, err := svc.GetBackupRecord(context.Background(), record.ID)
+			require.NoError(t, err)
+			require.Equal(t, "failed", restored.RestoreStatus)
+			require.Contains(t, restored.RestoreError, tt.wantErr)
 			require.Empty(t, dumper.restored)
 		})
 	}
@@ -1189,51 +1203,29 @@ func TestBackupService_RestoreBackup_NotCompleted(t *testing.T) {
 		Status: "failed",
 	})
 
-	err := svc.RestoreBackup(context.Background(), "fail-1")
+	_, err := svc.StartRestore(context.Background(), "fail-1")
 	require.Error(t, err)
 }
 
 // TestBackupService_RestoreMaintenanceBusy injects an advisory-lock query that
-// reports contention for each restore entry path. It requires the shared maintenance
-// busy error and verifies the expected query and hashed lock identifier.
+// reports contention for asynchronous restoration. It requires the shared
+// maintenance busy error and verifies the expected query and hashed lock identifier.
 func TestBackupService_RestoreMaintenanceBusy(t *testing.T) {
-	tests := []struct {
-		name string                            // restore entry path label
-		run  func(*backup.BackupService) error // selected restore invocation function
-	}{
-		{
-			name: "synchronous restore",
-			run: func(svc *backup.BackupService) error {
-				return svc.RestoreBackup(context.Background(), "backup-id")
-			},
-		},
-		{
-			name: "asynchronous restore",
-			run: func(svc *backup.BackupService) error {
-				_, err := svc.StartRestore(context.Background(), "backup-id")
-				return err
-			},
-		},
-	}
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	// Close this SQL fixture after its query assertions. Suppress fixture-close
+	// errors so they do not replace the acquisition outcome checked in this test.
+	defer func() { _ = db.Close() }()
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			// Close this SQL fixture after its query assertions. Suppress fixture-close
-			// errors so they do not replace the acquisition outcome checked in this subtest.
-			defer func() { _ = db.Close() }()
+	mock.ExpectQuery("SELECT pg_try_advisory_lock").
+		WithArgs(databaseHeavyMaintenanceLockID).
+		WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(false))
 
-			mock.ExpectQuery("SELECT pg_try_advisory_lock").
-				WithArgs(databaseHeavyMaintenanceLockID).
-				WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(false))
-
-			svc := newTestBackupService(t, newMockSettingRepo(), &mockDumper{}, newMockObjectStore())
-			setTestMaintenance(svc, db)
-			require.ErrorIs(t, tt.run(svc), backup.ErrDatabaseMaintenanceBusy)
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
+	svc := newTestBackupService(t, newMockSettingRepo(), &mockDumper{}, newMockObjectStore())
+	setTestMaintenance(svc, db)
+	_, err = svc.StartRestore(context.Background(), "backup-id")
+	require.ErrorIs(t, err, backup.ErrDatabaseMaintenanceBusy)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // TestBackupService_DeleteBackup creates one remote archive and then deletes it.
@@ -1371,8 +1363,12 @@ func TestBackupService_RestoreS3BackupAfterSwitchToLocal(t *testing.T) {
 	_, err = svc.UpdateStorageConfig(context.Background(), backup.BackupStorageConfig{Type: backup.BackupStorageTypeLocal})
 	require.NoError(t, err)
 
-	err = svc.RestoreBackup(context.Background(), record.ID)
+	_, err = svc.StartRestore(context.Background(), record.ID)
 	require.NoError(t, err)
+	backup.AccessWait(svc)
+	restored, err := svc.GetBackupRecord(context.Background(), record.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", restored.RestoreStatus)
 	require.Equal(t, dumpContent, string(dumper.restored))
 }
 
@@ -1747,6 +1743,68 @@ func TestStartRestore_Async(t *testing.T) {
 	require.NoError(t, sqlMock.ExpectationsWereMet())
 }
 
+// TestBackupService_UpdateStorageConfigDoesNotDualWriteLegacyS3 verifies S3
+// updates persist only to backup_storage_config without mirroring backup_s3_config.
+func TestBackupService_UpdateStorageConfigDoesNotDualWriteLegacyS3(t *testing.T) {
+	repo := newMockSettingRepo()
+	svc := newTestBackupService(t, repo, &mockDumper{}, newMockObjectStore())
+
+	_, err := svc.UpdateStorageConfig(context.Background(), backup.BackupStorageConfig{
+		Type: backup.BackupStorageTypeS3,
+		S3: backup.BackupS3Config{
+			Bucket:          "unified-bucket",
+			AccessKeyID:     "AKID",
+			SecretAccessKey: "secret",
+		},
+	})
+	require.NoError(t, err)
+
+	unified, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupStorageConfig)
+	require.Contains(t, unified, "unified-bucket")
+	legacy, _ := repo.GetValue(context.Background(), backup.TestSettingKeyBackupS3Config)
+	require.Empty(t, legacy)
+
+	// TestStorageConnection with omitted secret reuses the unified config secret.
+	require.NoError(t, svc.TestStorageConnection(context.Background(), backup.BackupStorageConfig{
+		Type: backup.BackupStorageTypeS3,
+		S3: backup.BackupS3Config{
+			Bucket:      "unified-bucket",
+			AccessKeyID: "AKID",
+		},
+	}))
+}
+
+// TestBackupService_TestStorageConnectionRejectsUnknownType verifies unknown
+// storage labels return an error instead of falling back to local storage.
+func TestBackupService_TestStorageConnectionRejectsUnknownType(t *testing.T) {
+	svc := newTestBackupService(t, newMockSettingRepo(), &mockDumper{}, newMockObjectStore())
+	require.Error(t, svc.TestStorageConnection(context.Background(), backup.BackupStorageConfig{Type: "gcs"}))
+	require.NoError(t, svc.TestStorageConnection(context.Background(), backup.BackupStorageConfig{Type: ""}))
+	require.NoError(t, svc.TestStorageConnection(context.Background(), backup.BackupStorageConfig{Type: backup.BackupStorageTypeLocal}))
+}
+
+// TestBackupService_DeleteBackupRejectsRunningRestore verifies deleting a
+// record whose restore is in progress returns ErrRestoreInProgress without
+// removing metadata.
+func TestBackupService_DeleteBackupRejectsRunningRestore(t *testing.T) {
+	repo := newMockSettingRepo()
+	svc := newTestBackupService(t, repo, &mockDumper{}, newMockObjectStore())
+	require.NoError(t, backup.AccessSaveRecord(svc, context.Background(), &backup.BackupRecord{
+		ID:            "01020304",
+		Status:        "completed",
+		RestoreStatus: "running",
+		StorageType:   backup.BackupStorageTypeLocal,
+		S3Key:         "01020304.sql.gz",
+	}))
+
+	err := svc.DeleteBackup(context.Background(), "01020304")
+	require.ErrorIs(t, err, backup.ErrRestoreInProgress)
+
+	rec, getErr := svc.GetBackupRecord(context.Background(), "01020304")
+	require.NoError(t, getErr)
+	require.Equal(t, "01020304", rec.ID)
+}
+
 // Write delegates compression and upload to a newly constructed provider
 // executor using the fixture dumper and part budget. The mutable record and callbacks
 // follow provider requirements. Fixture customization finishes before this call.
@@ -1766,7 +1824,7 @@ func (a *testArchive) Restore(ctx context.Context, r *backup.BackupRecord, store
 // uses the acquired connection, allowing assertions of acquisition, contention,
 // and unlock ordering in these fixtures.
 func setTestMaintenance(s *backup.BackupService, db *sql.DB) {
-	s.SetMaintenanceLock(func(ctx context.Context) (func(), bool, error) {
+	backup.AccessSetMaintenanceLock(s, func(ctx context.Context) (func(), bool, error) {
 		return pg.TryAcquireDBAdvisoryLockWithError(ctx, db, pg.HashAdvisoryLockID("maintenance:database-heavy"))
 	})
 }

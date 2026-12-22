@@ -34,8 +34,11 @@ const BillingDefaultsKey = "_billing_defaults"
 // presence. Nil supplies no additional rule; catalog validation requires a
 // finite positive value for each supplied factor.
 type CatalogRules struct {
+	ImagePricesByQuality map[string]MediaPrices `json:"image_prices_by_quality,omitempty"` // Output USD per quality and resolution.
+	InputPricePerImage   *float64               `json:"input_price_per_image,omitempty"`   // USD per submitted source.
+
 	ServiceTierPrices []CatalogServicePrice `json:"service_tier_prices,omitempty"` // directory tier adjustments
-	// ImagePrices holds USD-per-image amounts under exact 1K, 2K, and 4K keys.
+	// ImagePrices holds USD-per-image amounts under exact 512, 1K, 2K, and 4K keys.
 	// Present zero is free; absent dimensions stay unpriced during catalog lookup.
 	// USD per image-size map
 	ImagePrices MediaPrices `json:"image_prices,omitempty"`
@@ -73,8 +76,10 @@ type CatalogRules struct {
 // OperationPrices contains optional USD prices and provenance for operation
 // billing. WebSearchPricePerCall, SearchPricePer1k, AudioRealtimePricePerMin,
 // AudioTTSPricePerMillionChars, AudioSTTPricePerHour, DeepSeekSearchPricePer1k,
-// and DeepSeekFetchPricePer1k preserve availability: nil is missing, while a
-// pointer to zero declares free usage in that operation unit.
+// DeepSeekFetchPricePer1k, DeepSeekOCRPricePer1kPages,
+// DeepSeekTTSPricePer10kChars, and DeepSeekASRPricePerHour preserve
+// availability: nil is missing, while a pointer to zero declares free usage in
+// that operation unit.
 type OperationPrices struct {
 	// USD per web-search call
 	WebSearchPricePerCall *float64 `json:"web_search_price_per_call,omitempty"`
@@ -90,6 +95,12 @@ type OperationPrices struct {
 	DeepSeekSearchPricePer1k *float64 `json:"deepseek_search_price_per_1k,omitempty"`
 	// USD per thousand DeepSeek fetch calls
 	DeepSeekFetchPricePer1k *float64 `json:"deepseek_fetch_price_per_1k,omitempty"`
+	// USD per thousand DeepSeek OCR pages
+	DeepSeekOCRPricePer1kPages *float64 `json:"deepseek_ocr_price_per_1k_pages,omitempty"`
+	// USD per ten thousand DeepSeek TTS characters
+	DeepSeekTTSPricePer10kChars *float64 `json:"deepseek_tts_price_per_10k_chars,omitempty"`
+	// USD per DeepSeek ASR audio hour
+	DeepSeekASRPricePerHour *float64 `json:"deepseek_asr_price_per_hour,omitempty"`
 	// per-operation provenance label map
 	Sources map[string]string `json:"sources,omitempty"`
 	// operation-price verification date text
@@ -117,6 +128,11 @@ func copyOptional[T any](value *T) *T {
 // source rule.
 func (r CatalogRules) Clone() CatalogRules {
 	r.ImagePrices = maps.Clone(r.ImagePrices)
+	r.InputPricePerImage = copyOptional(r.InputPricePerImage)
+	r.ImagePricesByQuality = maps.Clone(r.ImagePricesByQuality)
+	for q, table := range r.ImagePricesByQuality {
+		r.ImagePricesByQuality[q] = maps.Clone(table)
+	}
 	r.VideoPrices = maps.Clone(r.VideoPrices)
 	r.ServiceTierPrices = slices.Clone(r.ServiceTierPrices)
 	for i := range r.ServiceTierPrices {
@@ -146,8 +162,21 @@ func (r CatalogRules) Validate() error {
 	if _, err := NormalizeVideoPrices(r.VideoPrices); err != nil {
 		return err
 	}
+	if r.InputPricePerImage != nil && !validAmount(*r.InputPricePerImage) {
+		return fmt.Errorf("invalid input_price_per_image")
+	}
+	for quality, table := range r.ImagePricesByQuality {
+		if quality == "" || len(table) == 0 {
+			return fmt.Errorf("invalid image_prices_by_quality.%s", quality)
+		}
+		for size, price := range table {
+			if tier, ok := ClassifyImageBillingTier(size); !ok || tier != size || !validAmount(price) {
+				return fmt.Errorf("invalid image_prices_by_quality.%s.%s", quality, size)
+			}
+		}
+	}
 	for key, price := range r.ImagePrices {
-		valid := key == "1K" || key == "2K" || key == "4K"
+		valid := key == "512" || key == "1K" || key == "1.5K" || key == "2K" || key == "4K" || key == "8K"
 		if !valid || !validAmount(price) {
 			return fmt.Errorf("invalid image_prices.%s", key)
 		}
@@ -185,6 +214,9 @@ func (p OperationPrices) Clone() OperationPrices {
 	p.AudioSTTPricePerHour = copyOptional(p.AudioSTTPricePerHour)
 	p.DeepSeekSearchPricePer1k = copyOptional(p.DeepSeekSearchPricePer1k)
 	p.DeepSeekFetchPricePer1k = copyOptional(p.DeepSeekFetchPricePer1k)
+	p.DeepSeekOCRPricePer1kPages = copyOptional(p.DeepSeekOCRPricePer1kPages)
+	p.DeepSeekTTSPricePer10kChars = copyOptional(p.DeepSeekTTSPricePer10kChars)
+	p.DeepSeekASRPricePerHour = copyOptional(p.DeepSeekASRPricePerHour)
 	p.Sources = maps.Clone(p.Sources)
 	return p
 }
@@ -201,6 +233,9 @@ func (p OperationPrices) Validate() error {
 		"audio_stt_price_per_hour":          p.AudioSTTPricePerHour,
 		"deepseek_search_price_per_1k":      p.DeepSeekSearchPricePer1k,
 		"deepseek_fetch_price_per_1k":       p.DeepSeekFetchPricePer1k,
+		"deepseek_ocr_price_per_1k_pages":   p.DeepSeekOCRPricePer1kPages,
+		"deepseek_tts_price_per_10k_chars":  p.DeepSeekTTSPricePer10kChars,
+		"deepseek_asr_price_per_hour":       p.DeepSeekASRPricePerHour,
 	} {
 		if value != nil && !validAmount(*value) {
 			return fmt.Errorf("invalid %s", name)

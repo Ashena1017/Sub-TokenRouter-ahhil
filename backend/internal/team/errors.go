@@ -1,20 +1,15 @@
 package team
 
 import (
-	"github.com/TokenFlux/TokenRouter/internal/billing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
-// errors.go defines team rejection errors and shares membership and
-// spending-limit identities with billing.
+// errors.go defines team rejection errors.
 // Team rejection reasons distinguish process availability, acting membership,
-// ownership and invitation/transfer state. Spending-limit and membership
-// errors share billing's sentinel values, allowing gateway quota checks and
-// team use cases to report the same domain identity.
+// ownership and invitation/transfer state.
 
 // These application errors carry stable team reasons/statuses for service and
-// HTTP callers, including shared billing identities for membership and
-// exhausted member allowances.
+// HTTP callers.
 var (
 	// ErrTeamFeatureDisabled rejects team operations when the process team
 	// switch is disabled.
@@ -24,9 +19,6 @@ var (
 	ErrTeamSelfServiceDisabled = infraerrors.Forbidden("TEAM_SELF_SERVICE_DISABLED", "Team self-service creation is disabled")
 	// ErrTeamNotFound reports a missing undeleted team or a zero-row team write.
 	ErrTeamNotFound = infraerrors.NotFound("TEAM_NOT_FOUND", "Team not found")
-	// ErrTeamMembershipRequired shares billing's sentinel for a missing required
-	// team membership.
-	ErrTeamMembershipRequired = billing.ErrTeamMembershipRequired
 	// ErrTeamOwnerRequired rejects actions requiring the acting membership to
 	// own the team.
 	ErrTeamOwnerRequired = infraerrors.Forbidden("TEAM_OWNER_REQUIRED", "Only the team owner can perform this action")
@@ -69,13 +61,4 @@ var (
 	// ErrTeamSuspended rejects operations that require an active team membership
 	// context.
 	ErrTeamSuspended = infraerrors.Forbidden("TEAM_SUSPENDED", "The team is suspended")
-	// ErrTeamMemberDailyExceeded shares billing's sentinel for an exhausted
-	// positive daily member allowance.
-	ErrTeamMemberDailyExceeded = billing.ErrTeamMemberDailyExceeded
-	// ErrTeamMemberWeeklyExceeded shares billing's sentinel for an exhausted
-	// positive weekly member allowance.
-	ErrTeamMemberWeeklyExceeded = billing.ErrTeamMemberWeeklyExceeded
-	// ErrTeamMemberMonthlyExceeded shares billing's sentinel for an exhausted
-	// positive monthly member allowance.
-	ErrTeamMemberMonthlyExceeded = billing.ErrTeamMemberMonthlyExceeded
 )

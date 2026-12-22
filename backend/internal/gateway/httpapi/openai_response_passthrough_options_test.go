@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -20,7 +21,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -120,14 +121,14 @@ func (r *passthroughFlushTestErrorBody) Read(p []byte) (int, error) {
 func (r *passthroughFlushTestErrorBody) Close() error { return nil }
 
 // runPassthroughFlushTest constructs a request-bound passthrough reader with
-// write-failure injection and optional setup callbacks. It returns result,
-// recorder, writer and error after synchronous reading; callers own the
+// write-failure injection and optional PassthroughOptions mutators. It returns
+// result, recorder, writer and error after synchronous reading; callers own the
 // supplied body and any setup-controlled resources.
 func runPassthroughFlushTest(
 	t *testing.T,
 	body io.ReadCloser,
 	failAfterWrites int,
-	setups ...func(*gin.Context),
+	setups ...func(*responseupstream.PassthroughOptions),
 ) (*responseupstream.StreamingResult, *httptest.ResponseRecorder, *passthroughFlushTestWriter, error) {
 	t.Helper()
 
@@ -140,9 +141,6 @@ func runPassthroughFlushTest(
 		failAfterWrites: failAfterWrites,
 	}
 	c.Writer = writer
-	for _, setup := range setups {
-		setup(c)
-	}
 
 	output := newAuxiliaryFixture(auxiliaryFixtureInputs{}).Output
 	output.Options = OpenAIResponseOptions{Configured: true, ReadLimit: 128 * 1024 * 1024, MaxLineSize: OpenAIResponseDefaultMaxLineSize}
@@ -152,7 +150,11 @@ func runPassthroughFlushTest(
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       body,
 	}
-	result, err := responseupstream.ReadPassthroughStreaming(context.Background(), resp, upstreamcore.NewOutputContext(ResponseSink{Writer: c.Writer}), output.PassthroughOptions(context.Background(), c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "flush-test"}}), time.Now(), "", "")
+	options := output.PassthroughOptions(context.Background(), c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "flush-test"}})
+	for _, setup := range setups {
+		setup(&options)
+	}
+	result, err := responseupstream.ReadPassthroughStreaming(context.Background(), resp, upstreamcore.NewOutputContext(ResponseSink{Writer: c.Writer}), options, time.Now(), "", "")
 	return result, recorder, writer, err
 }
 
@@ -205,6 +207,57 @@ func TestOpenAIStreamingPassthroughKeepsPreamblePendingUntilFirstOutputBoundary(
 	}, writer.flushBodyLengths)
 }
 
+// TestOpenAIStreamingPassthroughLargePreamble sends over eight MiB in one or two
+// lifecycle events. Each line fits the configured scanner budget, and the first
+// flush must deliver the entire preamble together with the initial text delta.
+func TestOpenAIStreamingPassthroughLargePreamble(t *testing.T) {
+	firstOutput := `data: {"type":"response.output_text.delta","delta":"ready"}` + "\n\n"
+	terminal := `data: {"type":"response.completed","response":{"id":"resp_large",` +
+		`"usage":{"input_tokens":4,"output_tokens":1},"output":[{"type":"message",` +
+		`"role":"assistant","content":[{"type":"output_text","text":"ready"}]}]}}` + "\n\n"
+	for _, eventCount := range []int{1, 2} {
+		t.Run(fmt.Sprintf("events=%d", eventCount), func(t *testing.T) {
+			payloadSize := (8 << 20) / eventCount
+			event := `data: {"type":"response.in_progress","response":{"id":"resp_large",` +
+				`"metadata":{"text":"` + strings.Repeat("x", payloadSize) + `"}}}` + "\n\n"
+			preamble := strings.Repeat(event, eventCount)
+			stream := preamble + firstOutput + terminal
+			result, recorder, writer, err := runPassthroughFlushTest(
+				t, io.NopCloser(strings.NewReader(stream)), -1,
+				func(options *responseupstream.PassthroughOptions) {
+					options.MaxLineSize = payloadSize + 1024
+				},
+			)
+
+			require.NoError(t, err)
+			require.Equal(t, []int{len(preamble) + len(firstOutput), len(stream)}, writer.flushBodyLengths)
+			if recorder.Body.String() != stream {
+				t.Fatal("passthrough changed the preamble or output bytes")
+			}
+			require.Equal(t, 4, result.Usage.InputTokens)
+			require.Equal(t, 1, result.Usage.OutputTokens)
+		})
+	}
+}
+
+// TestOpenAIStreamingPassthroughPreambleLineLimit supplies a single line larger
+// than the configured SSE limit. The scanner must reject it before any staged
+// bytes reach the client.
+func TestOpenAIStreamingPassthroughPreambleLineLimit(t *testing.T) {
+	const lineLimit = 1 << 20
+	stream := "event: response.created\ndata: " + strings.Repeat("x", lineLimit) + "\n\n"
+	_, recorder, writer, err := runPassthroughFlushTest(
+		t, io.NopCloser(strings.NewReader(stream)), -1,
+		func(options *responseupstream.PassthroughOptions) {
+			options.MaxLineSize = lineLimit
+		},
+	)
+
+	require.ErrorIs(t, err, bufio.ErrTooLong)
+	require.Zero(t, recorder.Body.Len())
+	require.Empty(t, writer.flushBodyLengths)
+}
+
 // TestOpenAIStreamingPassthroughFlushesTerminalEventAtEOFWithoutBlankLine ends
 // on a completed terminal without blank termination. It checks the single
 // flushed residual line and exact observed token quantities.
@@ -235,7 +288,7 @@ func TestOpenAIStreamingPassthroughFailedBeforeOutputCanStillFailOverWithoutFlus
 	_, recorder, writer, err := runPassthroughFlushTest(t, io.NopCloser(strings.NewReader(upstream)), -1)
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Empty(t, recorder.Body.String())
 	require.Empty(t, writer.flushBodyLengths)
@@ -251,7 +304,7 @@ func TestOpenAIStreamingPassthroughNonRetryableFailedBeforeOutputFlushesAtBounda
 	result, recorder, writer, err := runPassthroughFlushTest(t, io.NopCloser(strings.NewReader(upstream)), -1)
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.NotNil(t, result)
 	require.Equal(t, upstream, recorder.Body.String())
@@ -271,7 +324,7 @@ func TestOpenAIStreamingPassthroughBareErrorTerminatesBeforeDone(t *testing.T) {
 	result, recorder, writer, err := runPassthroughFlushTest(t, io.NopCloser(strings.NewReader(upstream)), -1)
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.NotNil(t, result)
 	body := recorder.Body.String()
@@ -320,7 +373,7 @@ func TestOpenAIStreamingPassthroughFailedAfterOutputFlushesAtBoundaryAndKeepsUsa
 	result, recorder, writer, err := runPassthroughFlushTest(t, io.NopCloser(strings.NewReader(upstream)), -1)
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.NotNil(t, result)
 	require.Equal(t, upstream, recorder.Body.String())
@@ -370,24 +423,30 @@ func TestOpenAIStreamingPassthroughScannerErrorFlushesWrittenResidual(t *testing
 }
 
 // TestOpenAIStreamingPassthroughNamespaceRestoreErrorFlushesWrittenResidualOnce
-// triggers namespace restoration failure with an overflowing numeric payload
-// after a prefix. It checks the restoration diagnostic and one flush of only
+// injects a namespace restoration failure on the second frame after a written
+// prefix. It checks the wrapped restoration diagnostic and one flush of only
 // the retained prefix.
 func TestOpenAIStreamingPassthroughNamespaceRestoreErrorFlushesWrittenResidualOnce(t *testing.T) {
 	writtenPrefix := `data: {"type":"response.output_text.delta","delta":"prefix"}` + "\n"
-	overflowData := `data: {"type":"response.output_text.delta","delta":"not-written","overflow":1e1000}`
+	failingData := `data: {"type":"response.output_text.delta","delta":"not-written"}`
+	restoreErr := errors.New("namespace restore failed")
 
 	_, recorder, writer, err := runPassthroughFlushTest(
 		t,
-		io.NopCloser(strings.NewReader(writtenPrefix+overflowData)),
+		io.NopCloser(strings.NewReader(writtenPrefix+failingData)),
 		-1,
-		func(c *gin.Context) {
-			SetOpenAIResponsesNamespaceNames(c, map[string]openai.ResponsesNamespaceName{
-				"collaboration__spawn_agent": {Namespace: "collaboration", Name: "spawn_agent"},
-			})
+		func(options *responseupstream.PassthroughOptions) {
+			next := options.RestoreNamespace
+			options.RestoreNamespace = func(body []byte) ([]byte, error) {
+				if strings.Contains(string(body), `"not-written"`) {
+					return body, restoreErr
+				}
+				return next(body)
+			}
 		},
 	)
 
+	require.ErrorIs(t, err, restoreErr)
 	require.ErrorContains(t, err, "restore OpenAI passthrough namespace response")
 	require.Equal(t, writtenPrefix, recorder.Body.String())
 	require.Equal(t, []int{len(writtenPrefix)}, writer.flushBodyLengths)
@@ -591,7 +650,7 @@ func TestOpenAIStreamingPassthroughPostOutputDisconnectQuarantinesSharedProxy(t 
 
 		_, err := responseupstream.ReadPassthroughStreaming(c.Request.Context(), resp, upstreamcore.NewOutputContext(ResponseSink{Writer: c.Writer}), svc.Output.PassthroughOptions(c.Request.Context(), c, provider), time.Now(), "model", "model")
 		require.Error(t, err)
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.False(t, errors.As(err, &failoverErr), "post-output disconnect must not fail over inside the same stream")
 		require.Contains(t, rec.Body.String(), "partial")
 	}
@@ -626,7 +685,7 @@ func TestOpenAIStreamingPassthroughResponseFailedBeforeOutputReturnsFailover(t *
 
 	_, err := responseupstream.ReadPassthroughStreaming(c.Request.Context(), resp, upstreamcore.NewOutputContext(ResponseSink{Writer: c.Writer}), svc.Output.PassthroughOptions(c.Request.Context(), c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}), time.Now(), "", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "upstream processing failed")
@@ -668,7 +727,7 @@ func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputApplie
 
 	_, err := responseupstream.ReadPassthroughStreaming(c.Request.Context(), resp, upstreamcore.NewOutputContext(ResponseSink{Writer: c.Writer}), svc.Output.PassthroughOptions(c.Request.Context(), c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}), time.Now(), "", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.True(t, IsResponseCommitted(c))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
@@ -710,7 +769,7 @@ func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputWithou
 
 	_, err := responseupstream.ReadPassthroughStreaming(c.Request.Context(), resp, upstreamcore.NewOutputContext(ResponseSink{Writer: c.Writer}), svc.Output.PassthroughOptions(c.Request.Context(), c, &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Name: "acc"}}), time.Now(), "", "")
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	body := rec.Body.String()
 	require.Contains(t, body, "event: response.failed")
@@ -878,7 +937,7 @@ func TestNonStreamingPassthroughSSEToJSON_CapacityFailedEventFailsOver(t *testin
 	result, err := responseupstream.ReadPassthroughSSEAsJSON(newNonStreamingSSEResponse(), ResponseSink{Writer: c.Writer}, svc.PassthroughOptions(c.Request.Context(), c, newNonStreamingFailoverProvider()), body, "model", "model")
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Contains(t, string(failoverErr.ResponseBody), "Selected model is at capacity")
 	require.False(t, c.Writer.Written())

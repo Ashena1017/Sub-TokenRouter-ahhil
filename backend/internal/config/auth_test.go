@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
 )
 
 // TestLoadForBootstrapAllowsMissingJWTSecret clears the JWT environment value
@@ -249,18 +251,6 @@ func TestValidateConfigWithLinuxDoEnabled(t *testing.T) {
 	}
 }
 
-// TestValidateJWTSecretStrength supplies one known weak-secret spelling and one
-// string absent from the warning list. The predicate must recognize the known
-// spelling and leave the other string unflagged.
-func TestValidateJWTSecretStrength(t *testing.T) {
-	if !isWeakJWTSecret("change-me-in-production") {
-		t.Fatalf("isWeakJWTSecret should detect weak secret")
-	}
-	if isWeakJWTSecret("StrongSecretValue") {
-		t.Fatalf("isWeakJWTSecret should accept strong secret")
-	}
-}
-
 // TestGenerateJWTSecretWithLength requests generation from sixteen random bytes
 // through the private helper. The call must return no error and nonempty text;
 // this fixture does not compare the encoded length.
@@ -320,7 +310,7 @@ func TestValidateDingTalkConfig_V4_DingTalkAppKind(t *testing.T) {
 		DingTalkAppKind:       "third_party_enterprise_app",
 		CorpRestrictionPolicy: "none",
 	})
-	require.ErrorIs(t, err, ErrDingTalkV4InvalidAppKind)
+	require.ErrorIs(t, err, authconfig.ErrDingTalkV4InvalidAppKind)
 }
 
 // TestValidateDingTalkConfig_V1_InternalOnlyRequiresInternalAppType combines
@@ -335,7 +325,7 @@ func TestValidateDingTalkConfig_V1_InternalOnlyRequiresInternalAppType(t *testin
 		CorpRestrictionPolicy: "internal_only",
 		InternalCorpID:        "dingABC",
 	})
-	require.ErrorIs(t, err, ErrDingTalkV1AppTypeMismatch)
+	require.ErrorIs(t, err, authconfig.ErrDingTalkV1AppTypeMismatch)
 }
 
 // TestValidateDingTalkConfig_V3_InternalOnlyAllowsEmptyCorpID combines the
@@ -546,7 +536,7 @@ func TestValidateOIDCFirstErrorOrder(t *testing.T) {
 	fixture := newConfigFixture(t)
 	cfg, err := fixture.Load()
 	require.NoError(t, err)
-	cfg.Auth.OAuth.OIDC = OIDCConnectConfig{
+	cfg.Auth.OAuth.OIDC = authconfig.OIDCConnectConfig{
 		Enabled:             true,
 		IssuerURL:           "https://issuer.example.com",
 		RedirectURL:         "https://example.com/callback",
@@ -621,7 +611,7 @@ func TestValidateOIDCWarningOrder(t *testing.T) {
 	require.NoError(t, err)
 	cfg.Site.FrontendURL = "http://example.com"
 	cfg.Auth.JWT.AccessTokenTTLMinutes = 1500
-	cfg.Auth.OAuth.OIDC = OIDCConnectConfig{
+	cfg.Auth.OAuth.OIDC = authconfig.OIDCConnectConfig{
 		Enabled:             true,
 		ClientID:            "client",
 		TokenAuthMethod:     "none",

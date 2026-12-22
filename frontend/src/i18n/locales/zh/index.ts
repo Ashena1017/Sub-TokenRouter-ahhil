@@ -9,7 +9,6 @@ import pelican from './pelican'
 import channelMonitor from './channelMonitor'
 import identityGroups from './identityGroups'
 import plugins from './plugins'
-import batchImage from './batchImage'
 
 // index.ts assembles the Simplified Chinese interface catalog from domain
 // dictionaries and shared legal and localization messages. Named request and
@@ -17,7 +16,6 @@ import batchImage from './batchImage'
 // determines the value retained if domain modules define the same key.
 
 export default {
-  ...batchImage,
   identityGroups,
   channelMonitor,
   pelican,

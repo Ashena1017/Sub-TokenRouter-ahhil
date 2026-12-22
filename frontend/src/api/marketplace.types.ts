@@ -13,9 +13,14 @@ export type MarketplacePricingMode = 'token' | 'per_request' | 'image' | 'video'
 // MarketplacePriceStatus distinguishes an available public price from an unpriced model.
 export type MarketplacePriceStatus = 'priced' | 'unpriced'
 
-// MarketplacePricingInterval supplies token prices within one context-length pricing
-// interval.
-/** Effective token rates for one directory service tier. */
+// MarketplaceRequestUnit carries one quoted per-request or standalone-tool unit price.
+export interface MarketplaceRequestUnit {
+  label?: string // Configured tier label when non-empty.
+  unit?: string // Canonical unit code ('request', '1k_calls', '1k_pages', '10k_chars', 'hour').
+  usd_per_unit: number // Group-adjusted USD amount per unit.
+}
+
+// MarketplaceServiceTierPricing supplies effective token rates for one directory service tier.
 export interface MarketplaceServiceTierPricing {
   input_price_per_token?: number // USD per ordinary input token.
   output_price_per_token?: number // USD per output token.
@@ -29,6 +34,8 @@ export interface MarketplaceServiceTierPricing {
   image_output_price_per_token?: number // USD per image output token.
 }
 
+// MarketplacePricingInterval supplies token prices within one context-length pricing
+// interval.
 export interface MarketplacePricingInterval {
   min_tokens: number // Minimum context token count.
   max_tokens?: number | null // Maximum context token count.
@@ -71,9 +78,7 @@ export interface MarketplaceTimePricing {
 // modifiers.
 export interface MarketplaceModelPricing {
   independent_pricing?: boolean
-  // per_request_price is a fixed charge with applicable server-side multipliers already
-  // included. Zero declares a free request; absence means no fixed quote is available.
-  per_request_price?: number // Quoted amount per request.
+  per_request_price?: number
   // video_prices includes quoted resolutions only; zero declares free video seconds. Each
   // amount already includes the group multiplier used by this public quote.
   video_prices?: Record<string, number> // Prices by video resolution.
@@ -109,9 +114,13 @@ export interface MarketplaceModelPricing {
   // Request-time token price modifiers; the unit prices above represent the unmodified 1x
   // amounts.
   time_pricing?: MarketplaceTimePricing // Time-based token pricing.
+  image_prices_by_quality?: Record<string, Record<string, number>> // Output rate by quality and size.
+  input_price_per_image?: number // USD per submitted source image.
   image_price_1k?: number // Image price 1k.
   image_price_2k?: number // Image price 2k.
   image_price_4k?: number // Image price 4k.
+  image_price_8k?: number // Image price 8k.
+  request_units?: MarketplaceRequestUnit[] // Per-request or standalone-tool unit prices.
 }
 
 // MarketplaceModel describes a requestable model and its public pricing and capabilities.
@@ -121,6 +130,7 @@ export interface MarketplaceModel {
   // Protocol attributes reuse those resolved routes for each client protocol.
   protocol_attributes?: Partial<Record<ProtocolID, ModelAttributePresentation>> // Capabilities by client protocol.
   id: string // Record string identifier.
+  author?: string // Optional verified canonical model author identifier.
   display_name: string // Human-readable display name.
   pricing: MarketplaceModelPricing // Public model prices.
   // input_modalities and output_modalities come from pricing metadata. When either
@@ -130,6 +140,9 @@ export interface MarketplaceModel {
   output_modalities?: ModelModality[] // Produced output media.
   // Client protocols that this group makes requestable for the model.
   protocols?: ProtocolID[] // Requestable client protocols.
+  // Video reading is a client tool. The listed protocols can request frames
+  // and soundtracks without advertising a file upload modality.
+  video_read_protocols?: ProtocolID[] // Protocols supporting client video reads.
   // The subset of protocols that reaches an upstream without protocol conversion for this
   // model.
   native_protocols?: ProtocolID[] // Direct upstream protocol subset.
@@ -211,6 +224,7 @@ export interface MarketplaceModelRuntimeMetricsParams {
 // MarketplaceModelRuntimeMetricsSummary carries period-wide weighted averages
 // for metrics enabled on the queried group.
 export interface MarketplaceModelRuntimeMetricsSummary {
+  low_sample_metrics?: MarketplaceRuntimeMetricKey[] // Visible measurements with limited data.
   avg_ttft_ms?: number | null // Weighted TTFT average in ms.
   avg_tps?: number | null // Weighted TPS average.
   avg_cache_hit_rate?: number | null // Token-weighted cache hit percentage.
@@ -219,12 +233,8 @@ export interface MarketplaceModelRuntimeMetricsSummary {
 
 // MarketplaceModelRuntimeMetricsPoint carries one local-timezone bucket's
 // weighted runtime averages.
-export interface MarketplaceModelRuntimeMetricsPoint {
+export interface MarketplaceModelRuntimeMetricsPoint extends MarketplaceModelRuntimeMetricsSummary {
   bucket: string // Formatted local bucket label (YYYY-MM-DD HH:00 or YYYY-MM-DD).
-  avg_ttft_ms?: number | null // Bucket TTFT average in ms.
-  avg_tps?: number | null // Bucket TPS average.
-  avg_cache_hit_rate?: number | null // Bucket cache hit percentage.
-  avg_duration_ms?: number | null // Bucket total duration in ms.
 }
 
 // MarketplaceModelRuntimeMetrics carries masked on-demand runtime metric trends
@@ -237,7 +247,7 @@ export interface MarketplaceModelRuntimeMetrics {
   granularity: 'hour' | 'day' // Applied bucket precision.
   timezone: string // Applied IANA timezone name.
   enabled_metrics: MarketplaceRuntimeMetricKey[] // Enabled metrics for this group.
-  low_sample: boolean // True when non-empty window has fewer than 10 samples.
+  low_sample: boolean // Nonempty window below the site request minimum.
   summary: MarketplaceModelRuntimeMetricsSummary // Weighted averages across the full range.
   points: MarketplaceModelRuntimeMetricsPoint[] // Ordered observed bucket points.
 }

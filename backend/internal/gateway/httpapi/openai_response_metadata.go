@@ -22,13 +22,13 @@ import (
 // providers and presents protocol errors.
 // HTTP Responses continuation needs both provider affinity and downstream
 // ownership for a response identifier. Binding records those two observations
-// independently within a shared cleanup deadline. Client disconnects leave
-// storage writes running, while server shutdown cancels them. Storage failures
-// are logged while response delivery continues; the effective API-key group
-// scopes both bindings after a group switch.
+// independently using a cancellation-detached context so downstream client
+// disconnects do not abort shared storage writes, and a storage failure is
+// logged while response delivery continues. The current effective API-key
+// group scopes both bindings after any group switch.
 //
 // An invalid nonstreaming upstream result normally becomes JSON with filtered
-// headers. A waiting heartbeat can already have committed HTTP 200, so
+// headers. A Compact heartbeat can already have committed HTTP 200, so
 // ProtocolError stops the heartbeat and uses a failed Responses event when
 // that stream is active. This keeps the error compatible with the output
 // format already established for the caller while recording the intended
@@ -59,17 +59,18 @@ func (p *OpenAIResponseOutput) BindResponseProvider(ctx context.Context, c *gin.
 	if store == nil {
 		return
 	}
+	// Detach client request cancellation before shared cache writes because the
+	// downstream caller may disconnect immediately upon receiving response.id and
+	// submit a follow-up continuation on another connection.
+	persistCtx, cancel := context.WithTimeout(requestcontext.Detach(ctx), session.StateStoreRedisTimeout)
+	defer cancel()
 	groupID := OpenAIResponseGroupID(c)
 	ttl := p.ResponseTTL()
-	// Completed upstream responses can outlive their clients. Keep continuation
-	// metadata writable during that drain, with a bounded context for both bindings.
-	ctx, cancel := context.WithTimeout(requestcontext.Detach(ctx), session.StateStoreRedisTimeout)
-	defer cancel()
 	// Provider affinity and user ownership have separate storage operations. Keep
 	// attempting owner publication after an affinity error so each available binding survives.
-	gatewayprovider.LogOpenAIWSBindResponseProviderWarn(groupID, provider.Record.ID, responseID, store.BindResponseProvider(ctx, groupID, responseID, provider.Record.ID, ttl))
+	gatewayprovider.LogOpenAIWSBindResponseProviderWarn(groupID, provider.Record.ID, responseID, store.BindResponseProvider(persistCtx, groupID, responseID, provider.Record.ID, ttl))
 	if owner, ok := ResponseOwnerFromContext(c); ok {
-		if err := store.BindHTTPResponseOwner(ctx, groupID, responseID, owner.UserID, owner.APIKeyID, ttl); err != nil {
+		if err := store.BindHTTPResponseOwner(persistCtx, groupID, responseID, owner.UserID, owner.APIKeyID, ttl); err != nil {
 			logging.L().Warn(
 				"openai.http_bind_response_owner_failed",
 				zap.Int64("group_id", groupID),
@@ -100,11 +101,10 @@ func (p *OpenAIResponseOutput) ProtocolError(resp *http.Response, c *gin.Context
 		message = "Upstream returned an invalid non-streaming response"
 	}
 	SetOpsUpstreamError(c, http.StatusBadGateway, message, "")
-	MarkResponseCommitted(c)
-	// Stop the waiting heartbeat before taking over its writer. A committed
+	// Stop the Compact heartbeat before taking over its writer. A committed
 	// stream needs a terminal Responses event because its HTTP status is already sent.
-	if StopOpenAICompactSSEKeepaliveCommitted(c) {
-		DefaultOpenAIErrorOutput().StreamError(c, http.StatusBadGateway, "upstream_error", message, true)
+	if OpenAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
+		WriteOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", message, MarkOpsStreamError)
 		return fmt.Errorf("non-streaming openai protocol error: %s", message)
 	}
 	if CommittedSSE(c) {

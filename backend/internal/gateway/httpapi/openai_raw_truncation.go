@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -23,10 +23,6 @@ import (
 // uses the same stable read-error classification as failures after output
 // begins.
 
-// openAIRawStreamTruncatedUpstreamMessage identifies missing terminal Chat chunks in Ops and
-// supplies the common prefix used when a transport cause is appended.
-const openAIRawStreamTruncatedUpstreamMessage = "Upstream Chat Completions stream ended before any terminal chunk"
-
 // NewOpenAIRawTruncationFailure records truncation and returns a 502 failover
 // error with its read classification. Callers verify that retry remains
 // permitted before invoking it; a trimmed request identifier is copied into
@@ -37,14 +33,14 @@ func NewOpenAIRawTruncationFailure(
 	provider *gatewayprovider.ExecutionProvider,
 	upstreamRequestID string,
 	cause error,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	RecordOpenAIRawTruncation(c, provider, upstreamRequestID, cause, "failover")
 
 	headers := http.Header{}
 	if id := strings.TrimSpace(upstreamRequestID); id != "" {
 		headers.Set("x-request-id", id)
 	}
-	return &forwardcore.UpstreamFailoverError{
+	return &failover.UpstreamFailoverError{
 		StatusCode:      http.StatusBadGateway,
 		ResponseBody:    openAIRawStreamTruncatedErrorBody(cause),
 		ResponseHeaders: headers,
@@ -92,9 +88,9 @@ func RecordOpenAIRawTruncation(
 // sentinel already describes the missing terminal chunk.
 func openAIRawStreamTruncatedMessage(cause error) string {
 	if cause == nil || errors.Is(cause, openai.ErrOpenAIUpstreamStreamTruncated) {
-		return openAIRawStreamTruncatedUpstreamMessage
+		return openai.RawChatTruncatedUpstreamMessage
 	}
-	return openAIRawStreamTruncatedUpstreamMessage + ": " + cause.Error()
+	return openai.RawChatTruncatedUpstreamMessage + ": " + cause.Error()
 }
 
 // openAIRawStreamTruncatedErrorBody builds a JSON failover envelope from the

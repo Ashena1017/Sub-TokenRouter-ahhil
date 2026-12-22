@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
@@ -17,11 +18,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
-	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
 	schedulercore "github.com/TokenFlux/TokenRouter/internal/scheduler"
@@ -105,7 +105,7 @@ func TestOpenAIGatewayService_MessagesRoutingModelUsesFullMappingChain(t *testin
 				RestrictModels:     true,
 				BillingModelSource: routing.BillingModelSourceUpstream,
 				ModelMapping:       map[string]string{"client-alias": "group-model"},
-				ModelPricing: []routing.ModelPricingEntry{{
+				ModelPricing: []pricing.ModelPricingEntry{{
 					Models:     []string{"allowed-upstream"},
 					InputPrice: &price,
 				}},
@@ -188,7 +188,7 @@ func TestOpenAIGatewayService_MessagesRoutingModelUsesFullMappingChain(t *testin
 // chooses the actual matching platform within the group, protecting
 // cross-platform model and protocol eligibility.
 func TestMixedGroupSelectsModelOnActualProviderPlatform(t *testing.T) {
-	for _, mode := range []routing.GroupSchedulerType{routing.GroupSchedulerTypeBasic, routing.GroupSchedulerTypeAdvanced} {
+	for _, mode := range []accessview.GroupSchedulerType{accessview.GroupSchedulerTypeBasic, accessview.GroupSchedulerTypeAdvanced} {
 		t.Run(string(mode), func(t *testing.T) {
 			group := &routing.Group{ID: 91, Hydrated: true, Status: routing.StatusActive, SchedulerType: mode}
 			repo := &mixedGroupProviders{values: []gatewayprovider.ExecutionProvider{
@@ -282,7 +282,11 @@ func TestMixedGroupRespectsAnthropicSessionLimit(t *testing.T) {
 // nonmixed snapshot. It ignores requested group and platform filters, leaving
 // the selector's fresh/database membership checks observable in the scenario.
 func (s mixedSnapshot) ListProviders(_ context.Context, _ *int64, _ string, _ bool) ([]providercore.Record, bool, error) {
-	return gatewayprovider.ExecutionRecords(s.values), false, nil
+	out := make([]providercore.Record, len(s.values))
+	for i := range s.values {
+		out[i] = *gatewayprovider.ExecutionRecord(&s.values[i])
+	}
+	return out, false, nil
 }
 
 // GetProvider returns a converted fixture record for the matching target ID.
@@ -301,7 +305,7 @@ func (s mixedSnapshot) GetProvider(_ context.Context, id int64) (*providercore.R
 // cached candidate pool for both group modes. Database revalidation chooses the
 // remaining member, protecting membership changes after ranking.
 func TestMixedGroupRechecksMembershipAfterSnapshot(t *testing.T) {
-	for _, mode := range []routing.GroupSchedulerType{routing.GroupSchedulerTypeBasic, routing.GroupSchedulerTypeAdvanced} {
+	for _, mode := range []accessview.GroupSchedulerType{accessview.GroupSchedulerTypeBasic, accessview.GroupSchedulerTypeAdvanced} {
 		t.Run(string(mode), func(t *testing.T) {
 			group := &routing.Group{ID: 91, Hydrated: true, Status: routing.StatusActive, SchedulerType: mode}
 			moved := mixedGroupProvider(1, capability.PlatformAnthropic, "*", 91)
@@ -323,7 +327,7 @@ func TestMixedGroupRechecksMembershipAfterSnapshot(t *testing.T) {
 }
 
 func TestClientClassSchedulingStickyRecheckAndFailover(t *testing.T) {
-	for _, mode := range []routing.GroupSchedulerType{routing.GroupSchedulerTypeBasic, routing.GroupSchedulerTypeAdvanced} {
+	for _, mode := range []accessview.GroupSchedulerType{accessview.GroupSchedulerTypeBasic, accessview.GroupSchedulerTypeAdvanced} {
 		for _, codex := range []bool{false, true} {
 			for _, stale := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/codex=%v/stale=%v", mode, codex, stale), func(t *testing.T) {
@@ -422,7 +426,7 @@ func TestOpenAISelectProviderWithScheduler_EffortAndAllowlistRegression(t *testi
 		ID:       groupID,
 		Hydrated: true,
 		Status:   routing.StatusActive,
-		RoutingPolicy: routing.GroupRoutingPolicy{
+		RoutingPolicy: accessview.GroupRoutingPolicy{
 			Enabled:                true,
 			RestrictModels:         true,
 			RestrictionModelSource: routing.BillingModelSourceRequested,
@@ -512,11 +516,11 @@ func TestNoAvailableOpenAISelectionError_LazyPolicyLookup(t *testing.T) {
 		},
 	}
 
-	err := noAvailableOpenAISelectionErrorForRoutingWithDetails(context.Background(), resolvePolicy, "gpt-5.4", "gpt-5.4", true, "", []gatewayprovider.ExecutionProvider{provider})
+	err := noAvailableOpenAISelectionErrorForPool(context.Background(), nil, selectionGroupIDFromContext(context.Background()), "", resolvePolicy, "gpt-5.4", "gpt-5.4", true, "", []gatewayprovider.ExecutionProvider{provider})
 	require.ErrorIs(t, err, schedulercore.ErrNoAvailableCompactProviders)
 	require.Zero(t, calls)
 
-	err = noAvailableOpenAISelectionErrorForRoutingWithDetails(context.Background(), resolvePolicy, "gpt-5.4", "gpt-5.4", false, "capacity", []gatewayprovider.ExecutionProvider{provider})
+	err = noAvailableOpenAISelectionErrorForPool(context.Background(), nil, selectionGroupIDFromContext(context.Background()), "", resolvePolicy, "gpt-5.4", "gpt-5.4", false, "capacity", []gatewayprovider.ExecutionProvider{provider})
 	require.ErrorIs(t, err, schedulercore.ErrNoAvailableProviders)
 	require.Zero(t, calls)
 }
@@ -981,14 +985,12 @@ func TestAllowsOpenAICompatibleCompact(t *testing.T) {
 	}
 }
 
-// TestSparkRoutingByModel varies normal and shadow providers with explicit
-// Spark model scopes and a usable parent. Compatibility follows the configured
-// model identity, with empty model requests skipping model filtering.
+// TestSparkRoutingByModel checks Spark mapping and whitelist admission on ordinary OAuth providers.
 func TestSparkRoutingByModel(t *testing.T) {
 	ctx := context.Background()
 	sparkModel := "gpt-5.3-codex-spark"
 	normalModel := "gpt-5.3-codex"
-	sparkCreds := map[string]any{"model_mapping": provideradapter.DefaultSparkShadowModels()}
+	sparkCreds := map[string]any{"model_mapping": map[string]any{sparkModel: sparkModel}}
 
 	newScheduler := func(snapshot map[int64]*gatewayprovider.ExecutionProvider) *compatiblePicker {
 		return &compatiblePicker{
@@ -1000,8 +1002,6 @@ func TestSparkRoutingByModel(t *testing.T) {
 		}
 	}
 	sparkReq := schedulercore.PlatformSelectionInput{RequestedModel: sparkModel, Platform: capability.PlatformOpenAI}
-	normalReq := schedulercore.PlatformSelectionInput{RequestedModel: normalModel, Platform: capability.PlatformOpenAI}
-
 	t.Run("normal_provider_with_spark_mapping_accepts_spark", func(t *testing.T) {
 		acc := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true, Credentials: sparkCreds}}
 		require.True(t, newScheduler(nil).isProviderRequestCompatible(ctx, acc, sparkReq),
@@ -1016,185 +1016,6 @@ func TestSparkRoutingByModel(t *testing.T) {
 		require.False(t, newScheduler(nil).isProviderRequestCompatible(ctx, acc, sparkReq),
 			"普通提供商未配 spark → 拒 spark（按配置而非类型）")
 	})
-
-	t.Run("shadow_with_spark_mapping_accepts_spark_rejects_non_spark", func(t *testing.T) {
-		pid := int64(100)
-		parent := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 100, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true}}
-		shadow := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 200, ParentProviderID: &pid, QuotaDimension: providercore.QuotaDimensionSpark,
-			Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true, Concurrency: 1, Credentials: sparkCreds,
-		}}
-		s := newScheduler(map[int64]*gatewayprovider.ExecutionProvider{100: parent})
-		require.True(t, s.isProviderRequestCompatible(ctx, shadow, sparkReq), "影子配 spark + 健康母 → 接 spark")
-		require.False(t, s.isProviderRequestCompatible(ctx, shadow, normalReq), "影子（仅 spark mapping）→ 拒非 spark")
-	})
-
-	t.Run("empty_model_shadow_is_eligible_under_a2", func(t *testing.T) {
-		// An empty model skips model filtering, allowing shadow and ordinary providers.
-		pid := int64(100)
-		parent := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 100, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true}}
-		shadow := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 200, ParentProviderID: &pid, QuotaDimension: providercore.QuotaDimensionSpark,
-			Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true, Concurrency: 1, Credentials: sparkCreds,
-		}}
-		emptyReq := schedulercore.PlatformSelectionInput{RequestedModel: "", Platform: capability.PlatformOpenAI}
-		s := newScheduler(map[int64]*gatewayprovider.ExecutionProvider{100: parent})
-		require.True(t, s.isProviderRequestCompatible(ctx, shadow, emptyReq),
-			"空 model 时影子可被选中（有意的纯 A2 行为：类型门移除后无 opt-in 排除）")
-	})
-}
-
-// TestParentHealthSchedulerIntegration varies the shadow parent's active state,
-// manual scheduling flag, and global cooldown. The parent-health rule rejects
-// inactive credentials while retaining shadow eligibility for independent
-// parent scheduling restrictions.
-func TestParentHealthSchedulerIntegration(t *testing.T) {
-	ctx := context.Background()
-	pid := int64(78100)
-	sparkModel := "gpt-5.3-codex-spark"
-
-	shadow := &gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 78200,
-			ParentProviderID: &pid,
-			QuotaDimension:   providercore.QuotaDimensionSpark,
-			Platform:         capability.PlatformOpenAI,
-			Type:             capability.ProviderTypeOAuth,
-			Status:           billing.StatusActive,
-			Schedulable:      true,
-			Concurrency:      1,
-		},
-	}
-
-	req := schedulercore.PlatformSelectionInput{
-		RequestedModel: sparkModel,
-		Platform:       capability.PlatformOpenAI,
-	}
-
-	makeScheduler := func(parent *gatewayprovider.ExecutionProvider) *compatiblePicker {
-		snapshotCache := &openAISnapshotCacheStub{
-			providersByID: map[int64]*gatewayprovider.ExecutionProvider{parent.Record.ID: parent},
-		}
-		snapshotSvc := schedulercore.NewSnapshotService(snapshotCache, nil, nil, nil, nil)
-		svc := newCompatibleSelectionForTest(CompatibleDependencies{
-			Reads:  Reads{Snapshot: schedulerredis.NewSnapshotReader(snapshotSvc)},
-			Shared: Shared{},
-		}, &config.Config{})
-
-		return &compatiblePicker{service: svc}
-	}
-
-	t.Run("unhealthy_parent_status_error_rejects_shadow", func(t *testing.T) {
-		unhealthyParent := &gatewayprovider.ExecutionProvider{
-			Record: providercore.Record{
-				Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 78100,
-				Platform:    capability.PlatformOpenAI,
-				Type:        capability.ProviderTypeOAuth,
-				Status:      providercore.StatusError, // Inactive parent credentials reject the shadow.
-				Schedulable: true,
-			},
-		}
-		require.False(t, unhealthyParent.View().IsSchedulable(), "前提：Status=error 的母提供商不可调度")
-		scheduler := makeScheduler(unhealthyParent)
-		require.False(t, scheduler.isProviderRequestCompatible(ctx, shadow, req),
-			"母提供商不可调度时，影子提供商必须被调度器拒绝")
-	})
-
-	t.Run("manual_schedulable_false_parent_does_not_reject_shadow", func(t *testing.T) {
-		// Manually pausing the parent leaves its credentials usable by the shadow.
-		manualPausedParent := &gatewayprovider.ExecutionProvider{
-			Record: providercore.Record{
-				Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 78100,
-				Platform:    capability.PlatformOpenAI,
-				Type:        capability.ProviderTypeOAuth,
-				Status:      billing.StatusActive,
-				Schedulable: false,
-			}, // Manually paused.
-		}
-		require.False(t, manualPausedParent.View().IsSchedulable(), "前提：手动暂停的母提供商自身不可调度")
-		scheduler := makeScheduler(manualPausedParent)
-		require.True(t, scheduler.isProviderRequestCompatible(ctx, shadow, req),
-			"母提供商手动暂停不应连坐影子(凭据仍可用)")
-	})
-
-	t.Run("global_rate_limited_parent_does_not_reject_shadow", func(t *testing.T) {
-		// The parent's global 429 cooldown is independent of Spark shadow eligibility.
-		resetAt := time.Now().Add(1 * time.Hour)
-		rateLimitedParent := &gatewayprovider.ExecutionProvider{
-			Record: providercore.Record{
-				Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 78100,
-				Platform:         capability.PlatformOpenAI,
-				Type:             capability.ProviderTypeOAuth,
-				Status:           billing.StatusActive,
-				Schedulable:      true,
-				RateLimitResetAt: &resetAt,
-			},
-		}
-		require.False(t, rateLimitedParent.View().IsSchedulable(), "前提：global 限流母提供商自身不可调度")
-		scheduler := makeScheduler(rateLimitedParent)
-		require.True(t, scheduler.isProviderRequestCompatible(ctx, shadow, req),
-			"母提供商 global 限流不应连坐 spark 影子")
-	})
-
-	t.Run("healthy_parent_accepts_shadow_control", func(t *testing.T) {
-		healthyParent := &gatewayprovider.ExecutionProvider{
-			Record: providercore.Record{
-				Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 78100,
-				Platform:    capability.PlatformOpenAI,
-				Type:        capability.ProviderTypeOAuth,
-				Status:      billing.StatusActive,
-				Schedulable: true,
-			},
-		}
-		require.True(t, healthyParent.View().IsSchedulable(), "前提：健康母提供商必须可调度")
-		scheduler := makeScheduler(healthyParent)
-		require.True(t, scheduler.isProviderRequestCompatible(ctx, shadow, req),
-			"健康母提供商时，影子提供商必须被调度器接受（对照组）")
-	})
-}
-
-// TestParentHealthSchedulerFallsBackToRepoWhenSnapshotMissesParent omits the
-// parent snapshot and disables snapshot-service database fallback. The picker
-// obtains its healthy parent through the repository, protecting the separate
-// shadow-health lookup recovery path.
-func TestParentHealthSchedulerFallsBackToRepoWhenSnapshotMissesParent(t *testing.T) {
-	ctx := context.Background()
-	parentID := int64(79100)
-	parent := gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: parentID,
-			Platform:    capability.PlatformOpenAI,
-			Type:        capability.ProviderTypeOAuth,
-			Status:      billing.StatusActive,
-			Schedulable: true,
-		},
-	}
-	shadow := &gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 79200,
-			ParentProviderID: &parentID,
-			QuotaDimension:   providercore.QuotaDimensionSpark,
-			Platform:         capability.PlatformOpenAI,
-			Type:             capability.ProviderTypeOAuth,
-			Status:           billing.StatusActive,
-			Schedulable:      true,
-			Concurrency:      1,
-		},
-	}
-
-	repo := schedulerTestOpenAIProviderRepo{providers: []gatewayprovider.ExecutionProvider{parent}}
-	scheduler := &compatiblePicker{service: newCompatibleSelectionForTest(CompatibleDependencies{
-		Reads: Reads{
-			Providers: repo,
-			Snapshot:  schedulerredis.NewSnapshotReader(schedulercore.NewSnapshotService(&openAISnapshotCacheStub{}, nil, hydrationProviderSource{source: repo}, nil, &schedulercore.SnapshotOptions{DbFallbackEnabled: false})),
-		},
-		Shared: Shared{},
-	}, &config.Config{})}
-
-	require.True(t, scheduler.isProviderRequestCompatible(ctx, shadow, schedulercore.PlatformSelectionInput{
-		RequestedModel: "gpt-5.3-codex-spark",
-		Platform:       capability.PlatformOpenAI,
-	}), "快照缺失母提供商且调度快照 DB fallback 关闭时，应回退 repo 解析健康母提供商")
 }
 
 // newSchedulerTestSubscriptionPriorityConfig supplies Top-K one and
@@ -1270,7 +1091,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabledUsesLeg
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(36002), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickyPreviousHit)
 }
 
@@ -1279,7 +1100,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabledUsesLeg
 // pool. Exhaustion includes deterministic rejection counts, protecting
 // diagnostic detail from that selection path.
 func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_LoadBatchReportsFilterReasons(t *testing.T) {
-	ctx := gatewayprovider.WithQuotaAutoPauseSettings(context.Background(), ops.OpsOpenAIProviderQuotaAutoPauseSettings{DefaultThreshold7d: 0.9})
+	ctx := gatewayprovider.WithQuotaAutoPauseSettings(context.Background(), providercore.QuotaAutoPauseSettings{DefaultThreshold7d: 0.9})
 	groupID := int64(10107)
 	quotaPaused := gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
@@ -1342,7 +1163,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_LoadBa
 	require.Error(t, err)
 	require.ErrorIs(t, err, schedulercore.ErrNoAvailableProviders)
 	require.Nil(t, selection)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.EqualError(t, err, "no available OpenAI providers supporting model: gpt-5.4-mini (pool=3, filtered: excluded=1 model_not_supported=1 quota_auto_pause_7d=1)")
 }
 
@@ -1401,7 +1222,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_Requir
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(36012), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_RequiredWSV2_NoAvailableProvider
@@ -1444,7 +1265,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_Requir
 	)
 	require.ErrorContains(t, err, "no available OpenAI providers")
 	require.Nil(t, selection)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_EmbeddingsSkipsChatOnlyProvider
@@ -1510,7 +1331,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_Embedd
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(36032), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_ResponsesCapabilityExcludesUnsupportedAPIKey
@@ -1673,7 +1494,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_DefaultDisabled_Allows
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(36041), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_GrokMediaCapabilityFiltersIneligibleProviders
@@ -1750,7 +1571,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_GrokMediaCapabilityFil
 // ErrNoAvailableProviders and the quota rejection count, protecting hard-filter
 // diagnostics before scoring.
 func TestOpenAIGatewayService_SelectProviderWithScheduler_NoAvailableErrorReportsQuotaAutoPauseExclusion(t *testing.T) {
-	ctx := gatewayprovider.WithQuotaAutoPauseSettings(context.Background(), ops.OpsOpenAIProviderQuotaAutoPauseSettings{DefaultThreshold7d: 0.9})
+	ctx := gatewayprovider.WithQuotaAutoPauseSettings(context.Background(), providercore.QuotaAutoPauseSettings{DefaultThreshold7d: 0.9})
 	groupID := int64(101201)
 	ctx = withAdvancedSchedulerTestGroup(ctx, groupID)
 	providers := []gatewayprovider.ExecutionProvider{
@@ -1788,7 +1609,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_NoAvailableErrorReport
 	require.Error(t, err)
 	require.ErrorIs(t, err, schedulercore.ErrNoAvailableProviders)
 	require.Nil(t, selection)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.EqualError(t, err, "no available OpenAI providers supporting model: gpt-5.4-mini (pool=1, filtered: quota_auto_pause_7d=1)")
 }
 
@@ -1840,7 +1661,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_NoAvailableErrorPreser
 // advanced group. The error orders their counts predictably, protecting stable
 // filter diagnostics.
 func TestOpenAIGatewayService_SelectProviderWithScheduler_NoAvailableErrorAggregatesReasonsDeterministically(t *testing.T) {
-	ctx := gatewayprovider.WithQuotaAutoPauseSettings(context.Background(), ops.OpsOpenAIProviderQuotaAutoPauseSettings{DefaultThreshold7d: 0.9})
+	ctx := gatewayprovider.WithQuotaAutoPauseSettings(context.Background(), providercore.QuotaAutoPauseSettings{DefaultThreshold7d: 0.9})
 	groupID := int64(101203)
 	ctx = withAdvancedSchedulerTestGroup(ctx, groupID)
 	quotaPaused := gatewayprovider.ExecutionProvider{
@@ -2069,7 +1890,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_StickyWeightedSessionU
 		require.NoError(t, err)
 		require.NotNil(t, selection)
 		require.NotNil(t, selection.Provider)
-		require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+		require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 		require.Equal(t, 2, decision.TopK)
 		observedSticky = observedSticky || selection.Provider.Record.ID == 37101
 		observedNonSticky = observedNonSticky || selection.Provider.Record.ID == 37102
@@ -2178,7 +1999,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_StickyWeightedPrevious
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(37112), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickyPreviousHit)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
@@ -2262,7 +2083,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_PreviousResponseCompac
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(37122), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickyPreviousHit)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
@@ -2340,7 +2161,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_Enabled_EmbeddingsSkip
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(37012), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.Equal(t, 1, decision.CandidateCount)
 }
 
@@ -2428,7 +2249,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_Enabled_EmbeddingsSkip
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(37022), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickyPreviousHit)
 	require.False(t, decision.StickySessionHit)
 	require.Equal(t, int64(37022), cache.sessionBindings["openai:session_hash_embeddings"])
@@ -2442,7 +2263,7 @@ func TestOpenAIGatewayService_OpenAIProviderSchedulerMetrics_DisabledNoOp(t *tes
 	svc := newCompatibleSelectionForTest(CompatibleDependencies{Reads: Reads{}, Shared: Shared{}}, nil)
 
 	ttft := 120
-	svc.ReportOpenAIProviderScheduleResult(&gatewayprovider.ExecutionProvider{Record: providercore.Record{Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 10}}, "", true, &ttft)
+	svc.ReportOpenAIProviderScheduleResultForSelection(nil, 10, "", true, &ttft)
 	svc.RecordOpenAIProviderSwitch()
 
 	snapshot := svc.SnapshotOpenAIProviderSchedulerMetrics()
@@ -2573,7 +2394,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SessionStickyRateLimit
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(31002), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_SessionStickyDBRuntimeRecheckSkipsStaleCachedProvider
@@ -2614,7 +2435,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SessionStickyDBRuntime
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(33002), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_PreviousResponseSticky
@@ -2905,7 +2726,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SessionStickyEscapeByT
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21102), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickySessionHit)
 	require.Equal(t, int64(21101), cache.sessionBindings["openai:session_hash_sticky_ttft"])
 	if selection.ReleaseFunc != nil {
@@ -2965,7 +2786,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SessionStickyEscapeByE
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21202), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickySessionHit)
 	require.Equal(t, int64(21201), cache.sessionBindings["openai:session_hash_sticky_error_rate"])
 	if selection.ReleaseFunc != nil {
@@ -3019,7 +2840,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SessionStickyBusyEscap
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21302), selection.Provider.Record.ID)
 	require.Nil(t, selection.WaitPlan)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickySessionHit)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
@@ -3138,7 +2959,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SubscriptionPriorityCh
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21601), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.Equal(t, 1, decision.TopK)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
@@ -3202,7 +3023,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SubscriptionPriorityFa
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21612), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.True(t, selection.Acquired)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
@@ -3265,7 +3086,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SubscriptionPriorityDi
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21622), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
 	}
@@ -3330,7 +3151,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_UsesProviderPriorityWi
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(21631), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
 	}
@@ -3355,27 +3176,6 @@ func TestOpenAIProviderScheduler_SkipsProviderBlockedForRequestedModel(t *testin
 
 	require.False(t, scheduler.isProviderRequestCompatible(context.Background(), provider, schedulercore.PlatformSelectionInput{RequestedModel: "gpt-5.5"}))
 	require.True(t, scheduler.isProviderRequestCompatible(context.Background(), provider, schedulercore.PlatformSelectionInput{RequestedModel: "gpt-5.6-sol"}))
-}
-
-// TestReportOpenAIProviderScheduleResult_SuccessClearsModelTransientState
-// records an active provider-model cooldown before successful dispatch
-// feedback. The same model becomes unblocked afterward, protecting recovery
-// independently of optional picker metrics.
-func TestReportOpenAIProviderScheduleResult_SuccessClearsModelTransientState(t *testing.T) {
-	svc := newCompatibleSelectionForTest(CompatibleDependencies{
-		Reads:          Reads{},
-		Shared:         Shared{},
-		ModelTransient: providercore.NewModelTransientState(128),
-	}, nil)
-
-	now := time.Now()
-	svc.modelTransient.RecordFailure(21636, "gpt-5.5", now)
-	svc.modelTransient.RecordFailure(21636, "gpt-5.5", now.Add(time.Millisecond))
-	require.True(t, svc.modelTransient.IsBlocked(21636, "gpt-5.5", now.Add(2*time.Millisecond)))
-
-	svc.ReportOpenAIProviderScheduleResult(&gatewayprovider.ExecutionProvider{Record: providercore.Record{Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 21636}}, "gpt-5.5", true, nil)
-
-	require.False(t, svc.modelTransient.IsBlocked(21636, "gpt-5.5", now.Add(2*time.Millisecond)))
 }
 
 // TestReportOpenAIProviderScheduleResultForSelection_BasicClearsTransientState
@@ -3520,29 +3320,6 @@ func TestReportOpenAIProviderScheduleResultForSelection_UsesCapturedFeedback(t *
 	require.False(t, svc.modelTransient.IsBlocked(providerID, "gpt-5.5", now.Add(2*time.Millisecond)))
 }
 
-// TestReportOpenAIProviderScheduleResult_SkipsContextCanceled reports raw and
-// wrapped context.Canceled failures for a tracked provider. Both calls must
-// return false and leave shared scheduler error samples untouched.
-func TestReportOpenAIProviderScheduleResult_SkipsContextCanceled(t *testing.T) {
-	providerID := int64(21641)
-	stats := schedulercore.NewRuntimeStats(time.Now)
-	stats.Report(providerID, true, intPtrForTest(100))
-	target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
-		ID: providerID, Platform: capability.PlatformGemini, Type: capability.ProviderTypeAPIKey,
-		Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation,
-	}}
-	svc := newCompatibleSelectionForTest(CompatibleDependencies{
-		Shared: Shared{Feedback: stats},
-	}, nil)
-
-	require.False(t, svc.ReportOpenAIProviderScheduleResult(target, "gemini-4-argon", false, nil, context.Canceled))
-	require.False(t, svc.ReportOpenAIProviderScheduleResult(target, "gemini-4-argon", false, nil, fmt.Errorf("wrapped: %w", context.Canceled)))
-
-	snap := stats.FeedbackSnapshot(providerID)
-	require.Equal(t, int64(1), snap.ErrorSamples)
-	require.InDelta(t, 0.0, snap.ErrorRate, 1e-12)
-}
-
 // TestOpenAIGatewayService_SelectProviderWithScheduler_SessionSticky_ForceHTTP
 // binds an advanced OAuth target configured to force HTTP. An unrestricted
 // transport request retains session affinity, protecting protocol choice from
@@ -3681,7 +3458,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_RequiredWSV2_SkipsStic
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(2202), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickySessionHit)
 	require.Equal(t, 1, decision.CandidateCount)
 	if selection.ReleaseFunc != nil {
@@ -3751,7 +3528,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_ClearsStickyProviderOu
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(2402), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickySessionHit)
 	require.Equal(t, 1, cache.deletedSessions["openai:session_hash_removed_group"])
 	require.Equal(t, int64(2402), cache.sessionBindings["openai:session_hash_removed_group"])
@@ -3800,7 +3577,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_RequiredWSV2_NoAvailab
 	)
 	require.Error(t, err)
 	require.Nil(t, selection)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.Equal(t, 0, decision.CandidateCount)
 }
 
@@ -3890,7 +3667,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_LoadBalanceTopKFallbac
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(3002), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.Equal(t, 3, decision.CandidateCount)
 	require.Equal(t, 2, decision.TopK)
 	require.Greater(t, decision.LoadSkew, 0.0)
@@ -3974,7 +3751,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_LoadBalanceTopKExclude
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, int64(37002), selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	// Initial filtering removes the paused provider and admits the healthy candidate.
 	require.Equal(t, 1, decision.CandidateCount)
 	if selection.ReleaseFunc != nil {
@@ -4019,7 +3796,7 @@ func TestOpenAIGatewayService_OpenAIProviderSchedulerMetrics(t *testing.T) {
 	selection, _, err := svc.SelectProviderWithScheduler(ctx, &groupID, "", "session_hash_metrics", "gpt-5.1", nil, egress.OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.NotNil(t, selection)
-	svc.ReportOpenAIProviderScheduleResult(&provider, "", true, intPtrForTest(120))
+	svc.ReportOpenAIProviderScheduleResultForSelection(selection, provider.Record.ID, "", true, intPtrForTest(120))
 	svc.RecordOpenAIProviderSwitch()
 
 	snapshot := svc.SnapshotOpenAIProviderSchedulerMetrics()
@@ -4121,7 +3898,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_LoadBalanceDistributes
 		require.NoError(t, err)
 		require.NotNil(t, selection)
 		require.NotNil(t, selection.Provider)
-		require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+		require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 		selected[selection.Provider.Record.ID]++
 		if selection.ReleaseFunc != nil {
 			selection.ReleaseFunc()
@@ -4147,7 +3924,7 @@ func TestDefaultOpenAIProviderScheduler_ReportSwitchAndSnapshot(t *testing.T) {
 	scheduler.ReportResult(1001, true, &ttft)
 	scheduler.ReportSwitch()
 	scheduler.metrics.RecordSelect(schedulercore.PlatformDecision{
-		Layer:             openAIProviderScheduleLayerLoadBalance,
+		Layer:             schedulercore.OpenAIProviderScheduleLayerLoadBalance,
 		LatencyMs:         8,
 		LoadSkew:          0.5,
 		StickyPreviousHit: true,
@@ -4178,7 +3955,7 @@ func TestOpenAIGatewayService_SchedulerWrappersAndDefaults(t *testing.T) {
 	svc := newCompatibleSelectionForTest(CompatibleDependencies{Reads: Reads{}, Shared: Shared{}}, nil)
 
 	ttft := 120
-	svc.ReportOpenAIProviderScheduleResult(&gatewayprovider.ExecutionProvider{Record: providercore.Record{Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 10}}, "", true, &ttft)
+	svc.ReportOpenAIProviderScheduleResultForSelection(nil, 10, "", true, &ttft)
 	svc.RecordOpenAIProviderSwitch()
 	snapshot := svc.SnapshotOpenAIProviderSchedulerMetrics()
 	require.Equal(t, schedulercore.PlatformMetricsSnapshot{}, snapshot)
@@ -4329,7 +4106,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_StickyWeightedDoesNotF
 	require.False(t, selection.Acquired)
 	require.NotNil(t, selection.WaitPlan)
 	require.Equal(t, int64(38001), selection.WaitPlan.ProviderID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 	require.False(t, decision.StickySessionHit)
 }
 
@@ -4400,7 +4177,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_SubscriptionPriorityWa
 	require.False(t, selection.Acquired)
 	require.NotNil(t, selection.WaitPlan)
 	require.Equal(t, int64(38011), selection.WaitPlan.ProviderID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderWithScheduler_UsesWSPassthroughSnapshotFlags
@@ -4457,7 +4234,7 @@ func TestOpenAIGatewayService_SelectProviderWithScheduler_UsesWSPassthroughSnaps
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Provider)
 	require.Equal(t, provider.Record.ID, selection.Provider.Record.ID)
-	require.Equal(t, openAIProviderScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, schedulercore.OpenAIProviderScheduleLayerLoadBalance, decision.Layer)
 }
 
 // TestOpenAIGatewayService_SelectProviderByPreviousResponseIDUsesResolvedRoutingModel
@@ -4475,7 +4252,7 @@ func TestOpenAIGatewayService_SelectProviderByPreviousResponseIDUsesResolvedRout
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceUpstream,
 		ModelMapping:       map[string]string{"client-alias": "group-model"},
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:     []string{"allowed-upstream"},
 			InputPrice: &price,
 		}},
@@ -4632,7 +4409,7 @@ func TestOpenAISelectProviderWithScheduler_RuntimeUnavailabilityNotGroupUnsuppor
 			ID:       groupID,
 			Hydrated: true,
 			Status:   routing.StatusActive,
-			RoutingPolicy: routing.GroupRoutingPolicy{
+			RoutingPolicy: accessview.GroupRoutingPolicy{
 				Enabled:                true,
 				RestrictModels:         true,
 				RestrictionModelSource: routing.BillingModelSourceRequested,
@@ -4679,7 +4456,7 @@ func TestOpenAISelectProviderWithScheduler_RuntimeUnavailabilityNotGroupUnsuppor
 // matching provider, protecting endpoint protocol eligibility within a
 // mixed-platform group.
 func TestSystemOneSelectionHonorsProtocol(t *testing.T) {
-	for _, mode := range []routing.GroupSchedulerType{routing.GroupSchedulerTypeBasic, routing.GroupSchedulerTypeAdvanced} {
+	for _, mode := range []accessview.GroupSchedulerType{accessview.GroupSchedulerTypeBasic, accessview.GroupSchedulerTypeAdvanced} {
 		t.Run(string(mode), func(t *testing.T) {
 			group := &routing.Group{ID: 91, Hydrated: true, Status: routing.StatusActive, SchedulerType: mode, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolSystemOne, protocol.ProtocolOpenAIResponses}}
 			repo := &mixedGroupProviders{values: []gatewayprovider.ExecutionProvider{mixedGroupProvider(1, capability.PlatformJev, "shared", group.ID), mixedGroupProvider(2, capability.PlatformOpenAI, "shared", group.ID)}}
@@ -4697,6 +4474,50 @@ func TestSystemOneSelectionHonorsProtocol(t *testing.T) {
 					result.ReleaseFunc()
 				}
 			}
+		})
+	}
+}
+
+// TestDeletedProviderAffinityFallsBack exercises stale session and response
+// bindings after the bound provider has been soft-deleted. Only the remaining
+// provider may serve the model, even if a stale cache still lists both.
+func TestDeletedProviderAffinityFallsBack(t *testing.T) {
+	const model = "gpt-5.3-codex-spark"
+	for _, mode := range []accessview.GroupSchedulerType{accessview.GroupSchedulerTypeBasic, accessview.GroupSchedulerTypeAdvanced} {
+		t.Run(string(mode), func(t *testing.T) {
+			group := &routing.Group{ID: 91, Hydrated: true, Status: routing.StatusActive, SchedulerType: mode}
+			ctx := requeststate.WithGroup(t.Context(), group)
+			deleted := mixedGroupProvider(101, capability.PlatformOpenAI, model, group.ID)
+			deleted.Record.Type = capability.ProviderTypeOAuth
+			deleted.Record.Credentials = map[string]any{"model_whitelist": []string{model}}
+			remaining := deleted
+			remaining.Record.ID = 102
+			remaining.Record.Priority = 5
+			snapshot := &openAISnapshotCacheStub{
+				snapshotProviders: []*gatewayprovider.ExecutionProvider{&deleted, &remaining},
+				providersByID:     map[int64]*gatewayprovider.ExecutionProvider{101: &deleted, 102: &remaining},
+			}
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:stale_session": 101}}
+			selector := newCompatibleSelectionForTest(CompatibleDependencies{
+				Reads: Reads{
+					Providers: schedulerTestOpenAIProviderRepo{providers: []gatewayprovider.ExecutionProvider{remaining}},
+					Snapshot:  schedulerredis.NewSnapshotReader(schedulercore.NewSnapshotService(snapshot, nil, nil, nil, nil)),
+				},
+				Shared: Shared{
+					Concurrency: schedulercore.NewConcurrencyService(schedulerTestConcurrencyCache{}, schedulercore.Diagnostics{Logf: logging.LegacyPrintf, Event: logging.Event}),
+					Health:      gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{}),
+					Cache:       cache,
+				},
+			}, &config.Config{})
+			require.NoError(t, selector.ResponseStateStore().BindResponseProvider(ctx, group.ID, "resp_retired", 101, time.Hour))
+			selected, _, err := selector.SelectProviderWithScheduler(ctx, &group.ID, "resp_retired", "stale_session", model, nil, egress.OpenAIUpstreamTransportAny, false)
+			require.NoError(t, err)
+			require.NotNil(t, selected)
+			if selected.ReleaseFunc != nil {
+				defer selected.ReleaseFunc()
+			}
+			require.NotNil(t, selected.Provider)
+			require.Equal(t, int64(102), selected.Provider.Record.ID)
 		})
 	}
 }

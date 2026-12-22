@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // runtime_settings.go reads Creative feature switches, model allowlists, worker
@@ -83,7 +83,7 @@ func (s *RuntimeSettings) IsCreativeEnabled(ctx context.Context) bool {
 	if s == nil || s.settingRepo == nil {
 		return true
 	}
-	value, err := s.settingRepo.GetValue(ctx, SettingKeyCreativeEnabled)
+	value, err := s.settingRepo.GetValue(ctx, settings.SettingKeyCreativeEnabled)
 	if err != nil {
 		// Feature reads use the enabled default on storage failure,
 		// while the separate
@@ -140,7 +140,7 @@ func (s *RuntimeSettings) GetCreativePromptConfig(ctx context.Context) PromptCon
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyCreativePromptGroupID,
 		SettingKeyCreativePromptModel,
-		billing.SettingKeyUSDExchangeRate,
+		settings.SettingKeyUSDExchangeRate,
 	})
 	if err != nil {
 		// A failed batch cannot establish the selected route or its conversion rate,
@@ -156,7 +156,7 @@ func (s *RuntimeSettings) GetCreativePromptConfig(ctx context.Context) PromptCon
 	if err != nil || prepared.CreativePromptGroupID == 0 {
 		return PromptConfig{}
 	}
-	rate, err := strconv.ParseFloat(strings.TrimSpace(values[billing.SettingKeyUSDExchangeRate]), 64)
+	rate, err := strconv.ParseFloat(strings.TrimSpace(values[settings.SettingKeyUSDExchangeRate]), 64)
 	if err != nil || rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		// Unconfigured and invalid exchange rates use the same seven RMB display
 		// default, allowing the fixed RMB fee to become a finite wallet amount.

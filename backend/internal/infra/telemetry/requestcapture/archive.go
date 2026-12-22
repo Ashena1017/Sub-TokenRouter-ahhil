@@ -16,12 +16,20 @@ import (
 	"time"
 
 	"filippo.io/age"
+
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 )
 
 // archive.go stores encrypted request metadata and byte streams outside the
 // ordinary logs. The first enabled request provisions a private age identity.
 // Processes sharing a directory publish the key with a no-replace link before
 // using its public recipient. Metadata replacements become visible atomically.
+//
+// An archive session follows the gateway entry across attempts and WebSocket
+// turns. The feature switch can change during a connection. Each lookup checks
+// the switch and the operation's capture policy so a generated image download
+// can share the request deadline and identifiers without adding its delivery
+// URL to the generation archive.
 
 var localID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -60,9 +68,11 @@ type payload struct {
 // NewArchive selects the archive directory. Only successful admission starts storage.
 func NewArchive(dir string) *Archive { return &Archive{dir: dir} }
 
-// FromContext returns the ingress session carried by this operation, including child turns.
+// FromContext returns the ingress session carried by this operation, including
+// child turns. It returns nil for auxiliary downloads, disabled sessions and
+// contexts that never entered the archive middleware.
 func FromContext(ctx context.Context) *Session {
-	if ctx == nil {
+	if ctx == nil || telemetry.RequestCaptureSuppressed(ctx) {
 		return nil
 	}
 	session, _ := ctx.Value(contextKey{}).(*Session)

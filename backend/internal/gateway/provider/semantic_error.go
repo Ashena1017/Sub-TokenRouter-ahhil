@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
@@ -29,9 +29,9 @@ func CheckAnthropicSemanticError(ctx context.Context, health *provideradapter.Up
 	if health != nil && health.Core != nil {
 		health.Core.TriggerTempUnschedulable(ctx, ExecutionRecord(target), providercore.TempUnschedulableRule{DurationMinutes: policy.CooldownMinutes}, -1, response.StatusCode, "upstream_semantic_error", body)
 	}
-	return &forward.UpstreamFailoverError{
+	return &failover.UpstreamFailoverError{
 		StatusCode: http.StatusServiceUnavailable, ResponseBody: body, ResponseHeaders: response.Header.Clone(),
-		Reason: "upstream_semantic_error", Scope: forward.GatewayFailureScopeProvider,
-		NextProviderAction: forward.NextProviderRetry,
+		Reason: "upstream_semantic_error", Scope: failover.GatewayFailureScopeProvider,
+		NextProviderAction: failover.NextProviderRetry,
 	}
 }

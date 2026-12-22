@@ -80,52 +80,25 @@ func TestOpenAIWSReplayStateBuildAllocationBounded(t *testing.T) {
 	)
 }
 
-// TestApplyOpenAIWSRetryPayloadStrategy_KeepPromptCacheKey applies the
-// optional-field strategy to a third retry attempt. It checks include removal
-// while prompt_cache_key and text survive in the caller-owned payload.
-func TestApplyOpenAIWSRetryPayloadStrategy_KeepPromptCacheKey(t *testing.T) {
-	payload := map[string]any{
-		"model":            "gpt-5.3-codex",
-		"prompt_cache_key": "pcache_123",
-		"include":          []any{"reasoning.encrypted_content"},
-		"text": map[string]any{
-			"verbosity": "low",
-		},
-		"tools": []any{map[string]any{"type": "function"}},
+// TestOpenAIWSRawPayloadVideoToolContinuation exercises raw WebSocket payload
+// continuation checks on client video tool outputs. Uncovered video outputs
+// must trigger continuation requirements while matching call items satisfy
+// coverage and survive historical replay sanitization.
+func TestOpenAIWSRawPayloadVideoToolContinuation(t *testing.T) {
+	uncovered := []byte(`{"type":"response.create","model":"gpt-6.3-astra","store":false,"input":[{"type":"video_read_call_output","call_id":"call_vid_1","output":{"frames":[]}}]}`)
+	require.True(t, OpenAIWSRawPayloadHasToolCallOutput(uncovered))
+	items, exists, err := BuildOpenAIWSReplayInputSequence(nil, false, uncovered, false)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.True(t, OpenAIWSRawItemsHasFunctionCallOutput(items))
+	require.False(t, OpenAIWSRawItemsHaveToolCallContextForOutputs(items))
+
+	history := []json.RawMessage{
+		json.RawMessage(`{"type":"video_read_call","call_id":"call_vid_1","video_id":"vid_1"}`),
+		json.RawMessage(`{"type":"video_metadata_call","call_id":"call_vid_unpaired","video_id":"vid_2"}`),
 	}
-
-	strategy, removed := ApplyWSRetryPayloadStrategy(payload, 3)
-	require.Equal(t, "trim_optional_fields", strategy)
-	require.Contains(t, removed, "include")
-	require.NotContains(t, removed, "prompt_cache_key")
-	require.Equal(t, "pcache_123", payload["prompt_cache_key"])
-	require.NotContains(t, payload, "include")
-	require.Contains(t, payload, "text")
-}
-
-// TestApplyOpenAIWSRetryPayloadStrategy_AttemptSixKeepsSemanticFields supplies
-// history-relevant request fields on a sixth attempt. It checks include removal
-// while cache identity, instructions, tools, tool choice, parallel tool calls,
-// and text remain.
-func TestApplyOpenAIWSRetryPayloadStrategy_AttemptSixKeepsSemanticFields(t *testing.T) {
-	payload := map[string]any{
-		"prompt_cache_key":    "pcache_456",
-		"instructions":        "long instructions",
-		"tools":               []any{map[string]any{"type": "function"}},
-		"parallel_tool_calls": true,
-		"tool_choice":         "auto",
-		"include":             []any{"reasoning.encrypted_content"},
-		"text":                map[string]any{"verbosity": "high"},
-	}
-
-	strategy, removed := ApplyWSRetryPayloadStrategy(payload, 6)
-	require.Equal(t, "trim_optional_fields", strategy)
-	require.Contains(t, removed, "include")
-	require.NotContains(t, removed, "prompt_cache_key")
-	require.Equal(t, "pcache_456", payload["prompt_cache_key"])
-	require.Contains(t, payload, "instructions")
-	require.Contains(t, payload, "tools")
-	require.Contains(t, payload, "tool_choice")
-	require.Contains(t, payload, "parallel_tool_calls")
-	require.Contains(t, payload, "text")
+	sanitized := SanitizeOpenAIWSHistoricalReplayToolCalls(history, items)
+	require.Len(t, sanitized, 1)
+	combined := CombineOpenAIWSReplayItems(sanitized, items)
+	require.True(t, OpenAIWSRawItemsHaveToolCallContextForOutputs(combined))
 }

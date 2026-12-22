@@ -236,32 +236,6 @@ function buildProvider() {
   } as any
 }
 
-// buildOpenAISparkShadowProvider builds a shadow response containing parent secrets for
-// omission assertions.
-function buildOpenAISparkShadowProvider() {
-  const provider = buildProvider()
-  return {
-    ...provider,
-    id: 4,
-    name: 'OpenAI Spark Shadow',
-    type: 'oauth',
-    parent_provider_id: 1,
-    credentials: {
-      access_token: 'parent-access-token',
-      refresh_token: 'parent-refresh-token',
-      api_key: 'sk-parent',
-      base_url: 'https://api.openai.com',
-      model_mapping: {
-        'gpt-5.3-codex-spark': 'gpt-5.3-codex-spark',
-      },
-      compact_model_mapping: {
-        'gpt-5.3-codex-spark': 'gpt-5.3-codex-spark-compact',
-      },
-    },
-    group_ids: [],
-  } as any
-}
-
 // buildOpenAIOAuthProvider builds an OAuth response with a subscription tier and self-
 // mapping.
 function buildOpenAIOAuthProvider() {
@@ -620,6 +594,41 @@ describe('EditProviderModal', () => {
     expect(cleared).not.toHaveProperty('quota_monthly_limit')
     expect(cleared).not.toHaveProperty('quota_monthly_reset_mode')
     expect(cleared).not.toHaveProperty('quota_monthly_reset_day')
+    wrapper.unmount()
+  })
+
+  // A blank GeToken draft preserves a redacted key. Replacements are scoped to
+  // the selected adapter and must not appear in Extra or the next edit session.
+  it('preserves and replaces a GeToken balance key without exposing it', async () => {
+    const provider = buildProvider()
+    delete provider.credentials.api_key
+    provider.credentials_status = { has_api_key: true, has_getoken_balance_query_key: true }
+    provider.extra = { upstream_usage_query: { enabled: true, adapter: 'getoken' } }
+    updateProviderMock.mockResolvedValue(provider)
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    await wrapper.get('[data-settings-tab-button="quota"]').trigger('click')
+    const field = '[data-testid="upstream-usage-getoken-key"]'
+    const key = wrapper.get(field)
+    expect((key.element as HTMLInputElement).value).toBe('')
+    expect(key.attributes('placeholder')).toBe('admin.providers.upstreamUsage.geTokenKeySaved')
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    const unchanged = updateProviderMock.mock.calls[0][1]
+    expect(unchanged.credentials).not.toHaveProperty('getoken_balance_query_key')
+    expect(unchanged.extra.upstream_usage_query).toEqual(provider.extra.upstream_usage_query)
+    await key.setValue(' replacement-key ')
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    const patch = updateProviderMock.mock.calls[1][1]
+    expect(patch.credentials.getoken_balance_query_key).toBe('replacement-key')
+    expect(patch.credentials).not.toHaveProperty('api_key')
+    expect(JSON.stringify(patch.extra)).not.toContain('replacement-key')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ provider: { ...provider, id: 2 }, show: true })
+    await flushPromises()
+    await wrapper.get('[data-settings-tab-button="quota"]').trigger('click')
+    expect((wrapper.get(field).element as HTMLInputElement).value).toBe('')
     wrapper.unmount()
   })
 
@@ -1053,6 +1062,9 @@ describe('EditProviderModal', () => {
                   'openai_alpha_search',
                   'deepseek_search',
                   'deepseek_fetch',
+                  'deepseek_ocr',
+                  'deepseek_tts',
+                  'deepseek_asr',
                 ]
               : ['anthropic_messages', 'openai_responses', 'openai_chat_completions'],
         base_url: testCase.expectedBaseUrl,
@@ -1395,41 +1407,10 @@ describe('EditProviderModal', () => {
     expect(updateProviderMock.mock.calls[0]?.[1]?.credentials?.base_url).toBe('https://api.x.ai/v1')
   })
 
-  // A Spark shadow displays credentials inherited from its parent. Saving a group edit
-  // retains only its allowed mapping fields and omits inherited secrets and protocol normalization.
-  it('only submits model mapping credentials when saving an OpenAI spark shadow provider', async () => {
-    const provider = buildOpenAISparkShadowProvider()
-    updateProviderMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
-    updateProviderMock.mockResolvedValue(provider)
-
-    const wrapper = mountModal(provider)
-
-    expect(wrapper.find('[data-testid="openai-plan-type-select"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="edit-codex-fingerprint-mode-select"]').exists()).toBe(false)
-
-    await wrapper.get('[data-testid="set-shadow-group"]').trigger('click')
-    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(updateProviderMock).toHaveBeenCalledTimes(1)
-    const payload = updateProviderMock.mock.calls[0]?.[1]
-    expect(payload?.group_ids).toEqual([7])
-    expect(payload?.credentials).toEqual({
-      model_mapping: {
-        'gpt-5.3-codex-spark': 'gpt-5.3-codex-spark',
-      },
-      compact_model_mapping: {
-        'gpt-5.3-codex-spark': 'gpt-5.3-codex-spark-compact',
-      },
-    })
-  })
-
-  // A non-shadow OpenAI OAuth account exposes a manual subscription tier. The mounted
+  // A OpenAI OAuth account exposes a manual subscription tier. The mounted
   // selector restores the saved tier and submits the administrator's updated override in
   // credentials.
-  it('loads and submits a manual plan type for a non-shadow OpenAI OAuth provider', async () => {
+  it('loads and submits a manual plan type for a OpenAI OAuth provider', async () => {
     const provider = buildOpenAIOAuthProvider()
     updateProviderMock.mockResolvedValue(provider)
 
@@ -2159,6 +2140,30 @@ describe('EditProviderModal', () => {
     expect(updateProviderMock.mock.calls[0]?.[1]?.credentials).not.toHaveProperty('api_key')
   })
 
+  // Existing accounts default to enabled. Explicit false must survive reopening
+  // and an administrator must be able to re-enable it without losing other settings.
+  it.each([undefined, false])('updates Gemini mixed tools from %s', async (saved) => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'gemini' as const,
+      credentials: { api_key: 'AIza-test', base_url: 'https://generativelanguage.googleapis.com' },
+      extra: { upstream_request_id_header: 'x-trace-id', gemini_mixed_tools_enabled: saved },
+    }
+    updateProviderMock.mockResolvedValue(provider)
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="edit-provider-gemini-mixed-tools-toggle"]')
+    expect(isSwitchOn(toggle)).toBe(saved !== false)
+    await setSwitch(toggle, saved === false)
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.extra).toMatchObject({
+      gemini_mixed_tools_enabled: saved === false,
+      upstream_request_id_header: 'x-trace-id',
+    })
+    wrapper.unmount()
+  })
+
   // A Gemini API-key account switches from the official endpoint to a third-party relay.
   // Submission writes the relay source and removes its inapplicable AI Studio tier.
   it('updates a Gemini API Key to a third-party provider and clears its tier', async () => {
@@ -2651,6 +2656,72 @@ describe('EditProviderModal', () => {
       }),
     )
     wrapper.unmount()
+  })
+
+  // Editing an existing DeepSeek provider without deepseek_user_id_enabled stored in Extra
+  // renders the toggle enabled by default and persists false when turned off. Reopening a
+  // provider with stored false renders the toggle off and writes explicit true when re-enabled.
+  it('hydrates and updates DeepSeek user_id isolation across default-on and disabled records', async () => {
+    expect(
+      mountModal(buildProvider())
+        .find('[data-testid="edit-provider-deepseek-user-id-toggle"]')
+        .exists(),
+    ).toBe(false)
+
+    const legacyDeepSeek = {
+      ...buildProvider(),
+      platform: 'deepseek' as const,
+      type: 'apikey' as const,
+      credentials: {
+        api_key: 'sk-ds-saved',
+        provider_mode: 'payg',
+        base_url: 'https://api.deepseek.com',
+      },
+      extra: {
+        upstream_request_id_header: 'x-ds-trace-id',
+      },
+    }
+    updateProviderMock.mockReset()
+    updateProviderMock.mockResolvedValue(legacyDeepSeek)
+
+    const wrapper = mountModal(legacyDeepSeek)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="edit-provider-deepseek-user-id-toggle"]')
+    expect(isSwitchOn(toggle)).toBe(true)
+
+    await setSwitch(toggle, false)
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.extra).toMatchObject({
+      deepseek_user_id_enabled: false,
+      upstream_request_id_header: 'x-ds-trace-id',
+    })
+    wrapper.unmount()
+
+    const disabledDeepSeek = {
+      ...legacyDeepSeek,
+      extra: {
+        deepseek_user_id_enabled: false,
+        upstream_request_id_header: 'x-ds-trace-id',
+      },
+    }
+    updateProviderMock.mockReset()
+    updateProviderMock.mockResolvedValue(disabledDeepSeek)
+    const reenableWrapper = mountModal(disabledDeepSeek)
+    await flushPromises()
+    const reenableToggle = reenableWrapper.get(
+      '[data-testid="edit-provider-deepseek-user-id-toggle"]',
+    )
+    expect(isSwitchOn(reenableToggle)).toBe(false)
+
+    await setSwitch(reenableToggle, true)
+    await reenableWrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.extra).toMatchObject({
+      deepseek_user_id_enabled: true,
+      upstream_request_id_header: 'x-ds-trace-id',
+    })
+    reenableWrapper.unmount()
   })
 })
 

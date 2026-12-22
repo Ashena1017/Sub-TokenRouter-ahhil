@@ -92,8 +92,8 @@ type OpsRepository interface {
 	GetWindowStats(ctx context.Context, filter *OpsDashboardFilter) (*OpsWindowStats, error)
 	// GetRealtimeTrafficSummary returns raw average, peak, and current traffic
 	// rates for a positive window of at most an hour. PostgreSQL counts all
-	// final-client failures except probes, keeps full-duration denominators, and
-	// reads the preceding current minute independently.
+	// final-client failures except probes. One statement covers the
+	// entire interval, including the final minute and any partial first minute.
 	GetRealtimeTrafficSummary(ctx context.Context, filter *OpsDashboardFilter) (*OpsRealtimeTrafficSummary, error)
 
 	// GetDashboardOverview returns counts, SLA ratios, latency measurements, and
@@ -103,15 +103,14 @@ type OpsRepository interface {
 	//
 	// Counts are additive while combined latency percentiles are approximations
 	// using success or measured TTFT weights. Current and peak continue
-	// reading raw sources. Recognized optional deadlines permit missing
-	// measurements or estimated nonpositive rates, while ordinary query errors
-	// reject the result. Callers supply normalized filter policy and treat
-	// retained GroupID as read-only.
+	// reading raw sources. Optional latency and peak deadlines leave only
+	// the affected measurements absent. Other errors reject the result.
+	// Callers supply normalized filter policy and treat GroupID as read-only.
 	GetDashboardOverview(ctx context.Context, filter *OpsDashboardFilter) (*OpsDashboardOverview, error)
 	// GetThroughputTrend returns raw usage/client-failure buckets plus independent
 	// switch counts and selection-dependent breakdowns. PostgreSQL normalizes
 	// supported minute/five-minute/hour sizes, fills matching empty slots, and
-	// divides full bucket seconds even for partial requested endpoints.
+	// uses the selected duration of each bucket for its rates.
 	GetThroughputTrend(ctx context.Context, filter *OpsDashboardFilter, bucketSeconds int) (*OpsThroughputTrendResponse, error)
 	// GetLatencyHistogram returns raw usage duration buckets using five increasing
 	// positive millisecond cutoffs. PostgreSQL normalizes default boundaries,
@@ -238,22 +237,11 @@ type OpsRepository interface {
 	// These saved global markers support count-based coverage, while percentile
 	// columns retain request statistics for later approximate combination.
 	UpsertHourlyMetrics(ctx context.Context, startTime, endTime time.Time, ignoredStatusCodes []int) error
-	// UpsertDailyMetrics refreshes saved daily dimensions from hourly summaries in
-	// an aggregation-supplied whole-day UTC range. PostgreSQL sums counts, weights
-	// low latency percentiles/means, and selects high-percentile maxima rather
-	// than computing request-level quantiles; missing new dimensions are not
-	// deleted.
-	UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error
 	// GetLatestHourlyBucketStart returns the greatest saved hourly timestamp
 	// across dimensions plus whether a value exists. PostgreSQL uses false for
 	// empty storage; aggregation treats it as a start hint, separate from
 	// global-hour coverage verification.
 	GetLatestHourlyBucketStart(ctx context.Context) (time.Time, bool, error)
-	// GetLatestDailyBucketDate returns the greatest saved date across dimensions
-	// as UTC midnight plus existence. PostgreSQL returns false for empty storage;
-	// aggregation uses it as a recent-window start hint rather than continuous
-	// historical coverage.
-	GetLatestDailyBucketDate(ctx context.Context) (time.Time, bool, error)
 }
 
 // OpsInsertErrorLogInput carries one mutable request diagnostic before

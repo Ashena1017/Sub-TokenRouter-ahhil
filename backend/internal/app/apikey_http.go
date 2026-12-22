@@ -26,7 +26,7 @@ import (
 // when a batch attribute read fails.
 func provideKeyHTTP(keys *apikey.APIKeyService, capacity *routing.CapacityService, catalogue *routing.RequestableCatalogue, attributes *routing.ModelAttributeService) *keyhttp.APIKeyHandler[dto.Group] {
 	handler := keyhttp.NewAPIKeyHandler(keys, func(group *routing.Group, summary *accessview.GroupCapacitySummary) *dto.Group {
-		result := dto.GroupFromRouting(apikey.RoutingGroup(group))
+		result := dto.GroupFromRouting(routing.CloneGroup(group))
 		if result != nil && summary != nil {
 			result.Capacity = dto.GroupCapacityFromSummary(summary)
 		}
@@ -34,33 +34,36 @@ func provideKeyHTTP(keys *apikey.APIKeyService, capacity *routing.CapacityServic
 	})
 	handler.SetGroupCapacityService(capacity)
 	presentBase := func(ctx context.Context, group *routing.Group, summary *accessview.GroupCapacitySummary) *dto.Group {
-		result := dto.GroupFromRouting(apikey.RoutingGroup(group), locale.FromContext(ctx))
+		result := dto.GroupFromRouting(routing.CloneGroup(group), locale.FromContext(ctx))
 		if summary != nil {
 			result.Capacity = dto.GroupCapacityFromSummary(summary)
 		}
 		return result
 	}
-	handler.SetGroupPresentation(func(ctx context.Context, group *routing.Group, summary *accessview.GroupCapacitySummary, includeModels bool) *dto.Group {
-		result := presentBase(ctx, group, summary)
-		if !includeModels {
-			return result
-		}
-		if attributes != nil && routing.ModelAttributesFromContext(ctx) == nil {
-			ctx = routing.WithModelAttributes(ctx, attributes)
-		}
-		resolved := catalogue.ResolveRequestableModels(ctx, &group.ID, "")
+	// Group list and single-group exports consume the same request snapshot.
+	attachModels := func(ctx context.Context, id int64, result *dto.Group) {
+		resolved := catalogue.ResolveRequestableModels(ctx, &id, "")
 		if resolved.Err != nil {
-			return result
+			return
 		}
 		applyResolvedGroupModels(result, resolved.Models)
-		if attributes != nil {
-			var err error
-			result.ModelAttributes, err = attributes.ResolveModels(ctx, group.ID, resolved.Models)
-			if err != nil {
-				// Attribute enrichment can fail after the model list is resolved. Keep
-				// the group and models available and log the failed optional lookup.
-				slog.Warn("failed to read group model attributes", "group_id", group.ID, "error", err)
+		if attributes == nil {
+			return
+		}
+		attrs, err := attributes.ResolveModels(ctx, id, resolved.Models)
+		if err != nil {
+			slog.Warn("failed to read group model attributes", "group_id", id, "error", err)
+			return
+		}
+		result.ModelAttributes = attrs
+	}
+	handler.SetGroupPresentation(func(ctx context.Context, group *routing.Group, summary *accessview.GroupCapacitySummary, includeModels bool) *dto.Group {
+		result := presentBase(ctx, group, summary)
+		if includeModels {
+			if attributes != nil && routing.ModelAttributesFromContext(ctx) == nil {
+				ctx = routing.WithModelAttributes(ctx, attributes)
 			}
+			attachModels(ctx, group.ID, result)
 		}
 		return result
 	})
@@ -89,53 +92,10 @@ func provideKeyHTTP(keys *apikey.APIKeyService, capacity *routing.CapacityServic
 			session.PrimeGroups(ctx, groupIDs)
 		}
 
-		type resolvedGroupModels struct {
-			index   int                        // position in out preserving groups slice order
-			groupID int64                      // owning routing group identifier
-			models  []routing.RequestableModel // resolved requestable models in resolver order
-		}
-		nonEmpty := make([]resolvedGroupModels, 0, len(groups))
-		batchInput := make(map[int64][]routing.RequestableModel, len(groups))
+		// The primed session owns both eligibility and display. A failed batch
+		// falls back to one profile read per group, isolating broken profiles.
 		for i := range groups {
-			resolved := catalogue.ResolveRequestableModels(ctx, &groups[i].ID, "")
-			if resolved.Err != nil {
-				continue
-			}
-			applyResolvedGroupModels(&out[i], resolved.Models)
-			if len(resolved.Models) == 0 {
-				if attributes != nil {
-					out[i].ModelAttributes = map[string]routing.EffectiveModelAttributes{}
-				}
-				continue
-			}
-			nonEmpty = append(nonEmpty, resolvedGroupModels{
-				index:   i,
-				groupID: groups[i].ID,
-				models:  resolved.Models,
-			})
-			batchInput[groups[i].ID] = resolved.Models
-		}
-		if attributes == nil || len(nonEmpty) == 0 {
-			return out
-		}
-
-		batchAttrs, err := attributes.ResolveGroups(ctx, batchInput)
-		if err == nil {
-			for _, item := range nonEmpty {
-				out[item.index].ModelAttributes = batchAttrs[item.groupID]
-			}
-			return out
-		}
-
-		// Fall back to per-group attribute reads when batch loading fails so a
-		// single corrupt group profile only degrades that group's enrichment.
-		for _, item := range nonEmpty {
-			groupAttrs, groupErr := attributes.ResolveModels(ctx, item.groupID, item.models)
-			if groupErr != nil {
-				slog.Warn("failed to read group model attributes", "group_id", item.groupID, "error", groupErr)
-				continue
-			}
-			out[item.index].ModelAttributes = groupAttrs
+			attachModels(ctx, groups[i].ID, &out[i])
 		}
 		return out
 	})
@@ -156,6 +116,6 @@ func applyResolvedGroupModels(result *dto.Group, models []routing.RequestableMod
 // provideKeyAdminHTTP binds API key administration and group response conversion.
 func provideKeyAdminHTTP(keys *apikey.Admin) *keyhttp.AdminAPIKeyHandler[dto.Group] {
 	return keyhttp.NewAdminAPIKeyHandler(keys, func(group *routing.Group) *dto.Group {
-		return dto.GroupFromRouting(apikey.RoutingGroup(group))
+		return dto.GroupFromRouting(routing.CloneGroup(group))
 	})
 }

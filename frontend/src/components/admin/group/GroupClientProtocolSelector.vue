@@ -25,11 +25,7 @@
           <div class="flex min-w-0 flex-1 items-baseline gap-x-2">
             <span
               class="shrink-0 text-sm font-medium"
-              :class="
-                isEnabled(protocol.id)
-                  ? 'text-primary-900 dark:text-dark-50'
-                  : 'text-gray-400 dark:text-dark-400'
-              "
+              :class="isEnabled(protocol.id) ? 'text-ink-ui' : 'text-gray-400 dark:text-dark-400'"
               >{{ protocol.name }}</span
             ><code
               class="hidden min-w-0 truncate text-xs text-gray-400 dark:text-dark-500 sm:inline"
@@ -68,6 +64,16 @@
         >
           {{ t('admin.protocols.responsesWebSocketHTTPHint') }}
         </p>
+        <p
+          v-if="
+            protocol.id === 'gemini_generate_content' &&
+            isEnabled(protocol.id) &&
+            fallbackMode(protocol.id) !== 'native'
+          "
+          class="mt-2 input-hint"
+        >
+          {{ t('admin.protocols.geminiImageFallbackHint') }}
+        </p>
         <!-- Conversion targets can exchange positions, so rows use index keys and disable movement animation to keep the edited slot stable. -->
         <RuleListEditor
           v-if="
@@ -75,7 +81,7 @@
             fallbackMode(protocol.id) === 'restricted' &&
             hasFallbackTargets(protocol.id)
           "
-          class="mt-2 rounded-compact border border-gray-100 bg-gray-50/50 p-3 dark:border-dark-700 dark:bg-dark-800/40"
+          class="mt-2 rounded-compact border border-gray-100 bg-surface-subtle p-3 dark:border-dark-700"
           :items="fallbacks?.[protocol.id] ?? []"
           :animated="false"
           add-placement="footer"
@@ -114,17 +120,30 @@
         :id="`${idPrefix}-image-policy`"
         :model-value="imagePolicy ?? 'inherit'"
         :options="imageOptions"
-        @update:model-value="emit('update:imagePolicy', String($event) as CodexImageToolMode)"
+        @update:model-value="emit('update:imagePolicy', String($event) as ResponsesImagePolicy)"
       />
       <p :id="`${idPrefix}-image-policy-description`" class="input-hint">
         {{ t(`admin.protocols.imagePolicyOptions.${imagePolicy ?? 'inherit'}.description`) }}
       </p>
+    </div>
+    <div class="space-y-2">
+      <label :for="idPrefix + '-image-model'" class="input-label">{{
+        t('admin.protocols.defaultImageModel')
+      }}</label>
+      <Input
+        :id="idPrefix + '-image-model'"
+        :model-value="defaultImageModel ?? ''"
+        :placeholder="profile?.default_image_model"
+        @update:model-value="emit('update:defaultImageModel', String($event))"
+      />
+      <p class="input-hint">{{ t('admin.protocols.defaultImageModelHint') }}</p>
     </div>
   </SettingsSection>
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import Input from '@/components/common/Input.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Select from '@/components/common/Select.vue'
 import SettingsSection from '@/components/common/settings/SettingsSection.vue'
@@ -136,7 +155,7 @@ import {
   protocolCatalogLoading,
 } from '@/api/admin/protocolCapabilities'
 import type { ProtocolID } from '@/api/protocols.types'
-import type { CodexImageToolMode } from '@/utils/codexImageToolMode'
+import { RESPONSES_IMAGE_POLICIES, type ResponsesImagePolicy } from '@/api/groups.types'
 import { setGroupClientProtocol } from '@/utils/groupClientProtocols'
 
 // GroupClientProtocolSelector.vue edits a group's enabled client protocols, conversion targets,
@@ -162,7 +181,8 @@ const props = withDefaults(
     fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>>
     // imagePolicy selects the group Responses image handling rule. An omitted value displays
     // the inherited policy in this selector.
-    imagePolicy?: CodexImageToolMode
+    imagePolicy?: ResponsesImagePolicy
+    defaultImageModel?: string // Explicit group selection, blank for inheritance.
   }>(),
   { idPrefix: 'group-protocol' },
 )
@@ -174,18 +194,18 @@ const emit = defineEmits<{
   'update:fallbacks': [
     value: Partial<Record<ProtocolID, ProtocolID[]>>, // replacement field value
   ] // replacement parent-owned field value
+  'update:defaultImageModel': [value: string] // New group model or empty for inheritance.
   'update:imagePolicy': [
-    value: CodexImageToolMode, // replacement field value
+    value: ResponsesImagePolicy, // replacement field value
   ] // replacement parent-owned field value
 }>()
 // t resolves the current locale messages used by labels, validation, and action notifications.
 const { t } = useI18n()
 
-// imageModes and imageOptions expose inheritance, enabled, disabled, and block choices with
+// imageOptions exposes inheritance, enabled, disabled, and block choices with
 // their translated image-policy labels.
-const imageModes = ['inherit', 'enabled', 'disabled', 'block'] as const
 const imageOptions = computed(() =>
-  imageModes.map((value) => ({
+  RESPONSES_IMAGE_POLICIES.map((value) => ({
     value,
     label: t(`admin.protocols.imagePolicyOptions.${value}.label`),
   })),

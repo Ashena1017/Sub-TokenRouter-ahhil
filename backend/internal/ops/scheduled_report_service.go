@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/notification/contract"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
 // scheduled_report_service.go schedules operational email reports and builds
@@ -90,15 +92,8 @@ type OpsScheduledReportService struct {
 	// does not suppress configured Redis claim failures in later cycles.
 	warnNoRedisOnce sync.Once // missing Redis diagnostic guard
 
-	// startOnce and stopOnce independently guard loop registration and
-	// cancellation through stopCtx and stop. wg joins registered work;
-	// callers serialize startup before shutdown because these fields have
-	// no shared lifecycle mutex.
-	startOnce sync.Once          // initial loop registration
-	stopOnce  sync.Once          // initial cancellation attempt
-	stopCtx   context.Context    // scheduler cancellation context
-	stop      context.CancelFunc // scheduler cancellation handle
-	wg        sync.WaitGroup     // registered loop completion
+	// lifecycle coordinates loop registration, cancellation, and bounded join.
+	lifecycle opsLifecycle // startup, cancellation, and shutdown join
 }
 
 // opsScheduledReport holds one configured report with its cron eligibility and
@@ -183,36 +178,15 @@ func NewOpsScheduledReportService(
 		instanceID:      uuid.NewString(),
 		loc:             loc,
 		warnNoRedisOnce: sync.Once{},
-		startOnce:       sync.Once{},
-		stopOnce:        sync.Once{},
-		stopCtx:         nil,
-		stop:            nil,
-		wg:              sync.WaitGroup{},
 	}
 }
 
-// Start registers the report loop using a background parent context through
-// StartWithContext. Call it before Stop under serialized lifecycle ownership;
-// successful registration is permanent and repeated starts cannot restart a
-// cancelled loop.
-func (s *OpsScheduledReportService) Start() {
-	s.StartWithContext(context.Background())
-}
-
-// StartWithContext registers one report loop when Ops is enabled and query and
-// mail dependencies are present. Nil context selects Background; the derived
-// context cancels scheduled queries when its parent or Stop is cancelled.
-//
-// Callers serialize registration before shutdown. Separate start and stop once
-// guards do not protect cancellation-handle publication or the first WaitGroup
-// increment against Stop. A Stop preceding registration consumes its
-// cancellation guard and cannot cancel a loop registered afterward.
-func (s *OpsScheduledReportService) StartWithContext(ctx context.Context) {
+// Start registers one report loop once when Ops is enabled and query and mail
+// dependencies are present. Nil ctx selects context.Background; the derived
+// context cancels scheduled queries when its parent or Stop is canceled.
+func (s *OpsScheduledReportService) Start(ctx context.Context) {
 	if s == nil {
 		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	if s.cfg != nil && !s.cfg.Ops.Enabled {
 		return
@@ -220,73 +194,47 @@ func (s *OpsScheduledReportService) StartWithContext(ctx context.Context) {
 	if s.opsService == nil || s.emailService == nil {
 		return
 	}
-
-	// Publish the cycle context and register its wait count before
-	// launching; the once guard combines repeated starts but does not
-	// serialize Stop.
-	s.startOnce.Do(func() {
-		s.stopCtx, s.stop = context.WithCancel(ctx)
-		s.wg.Add(1)
-		go s.run()
+	s.lifecycle.start(ctx, func(runCtx context.Context, wg *sync.WaitGroup) {
+		wg.Go(func() { s.run(runCtx) })
 	})
 }
 
-// Stop requests cancellation once and waits for registered scheduler work to
-// finish. It accepts a nil receiver; callers finish StartWithContext before
-// invoking it and keep lifecycle calls serialized.
-//
-// Cancellation reaches the cycle's queries and delivery context, while
-// heartbeat writes use detached budgets. The loop can select an already-ready
-// tick before observing cancellation. Calling Stop before registration consumes
-// stopOnce with no handle, so a later start remains outside that cancellation
-// attempt.
-func (s *OpsScheduledReportService) Stop() {
+// Stop permanently seals future starts, cancels the scheduler lifecycle context,
+// and waits for registered scheduler work to finish or for ctx to expire. Nil
+// receiver succeeds; nil ctx waits without a caller deadline.
+func (s *OpsScheduledReportService) Stop(ctx context.Context) error {
 	if s == nil {
+		return nil
+	}
+	return s.lifecycle.stop(ctx)
+}
+
+// run drives the registered scheduler and its minute ticker until runCtx is
+// canceled.
+func (s *OpsScheduledReportService) run(runCtx context.Context) {
+	if runCtx.Err() != nil {
 		return
 	}
-	// Consume the cancellation attempt even when no handle exists; joining
-	// the current wait count cannot register a future loop started after
-	// this call.
-	s.stopOnce.Do(func() {
-		if s.stop != nil {
-			s.stop()
-		}
-	})
-	s.wg.Wait()
-}
-
-// run owns the registered scheduler completion and its minute ticker.
-// StartWithContext establishes stopCtx and increments wg before launching this
-// method; direct invocation requires the same setup.
-//
-// The first cycle runs immediately, including when cancellation is already
-// visible, because it precedes the select. Later ticks and cancellation compete
-// through select, so a ready tick can admit another cycle. Each cycle uses
-// stopCtx for cancellation, and returning stops the ticker and releases the
-// registered wait count.
-func (s *OpsScheduledReportService) run() {
-	// Own both the wait-count release and ticker cleanup in this goroutine,
-	// so Stop can join it once the select exits.
-	defer s.wg.Done()
-
 	ticker := time.NewTicker(opsScheduledReportTickInterval)
 	defer ticker.Stop()
 
 	s.runOnce()
 	for {
 		select {
-		case <-ticker.C:
-			s.runOnce()
-		case <-s.stopCtx.Done():
+		case <-runCtx.Done():
 			return
+		case <-ticker.C:
+			if runCtx.Err() != nil {
+				return
+			}
+			s.runOnce()
 		}
 	}
 }
 
 // runOnce checks due reports under one sixty-second budget derived from the
-// started scheduler's stopCtx. Call it after StartWithContext has established
-// that context. Monitoring refusal, lost leadership, and an empty report list
-// return without a heartbeat.
+// scheduler's lifecycle context. Monitoring refusal, lost leadership, and an
+// empty report list return without a heartbeat.
 //
 // Eligible reports run in definition order over windows ending at the current
 // instant, expressed in the cron location for scheduling. A content-generation
@@ -305,7 +253,7 @@ func (s *OpsScheduledReportService) runOnce() {
 	// Use the published scheduler context so Stop cancels this cycle's
 	// query and mail work; heartbeat writers later receive independent
 	// budgets.
-	ctx, cancel := context.WithTimeout(s.stopCtx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(s.lifecycle.context(), 60*time.Second)
 	defer cancel()
 
 	// Monitoring refusal exits before job status is written, so a retained
@@ -314,7 +262,18 @@ func (s *OpsScheduledReportService) runOnce() {
 		return
 	}
 
-	release, ok := s.tryAcquireLeaderLock(ctx)
+	release, ok := acquireOpsLeaderLock(ctx, s.redisClient, nil, opsScheduledReportLeaderLockKeyDefault, s.instanceID, opsScheduledReportLeaderLockTTLDefault, lease.Options{
+		MissingPolicy: lease.FailOpen,
+		ErrorPolicy:   lease.FailClosed,
+		OnLeaderMissing: func() {
+			s.warnNoRedisOnce.Do(func() {
+				logging.LegacyPrintf("service.ops_scheduled_report", "[OpsScheduledReport] redis not configured; running without distributed lock")
+			})
+		},
+		OnLeaderError: func(err error) {
+			logging.LegacyPrintf("service.ops_scheduled_report", "[OpsScheduledReport] leader lock SetNX failed; skipping this cycle: %v", err)
+		},
+	})
 	if !ok {
 		return
 	}
@@ -358,7 +317,7 @@ func (s *OpsScheduledReportService) runOnce() {
 
 	// Bound the scheduler status with the job's UTF-8 byte cap; its
 	// attempts count can include suppressed delivery failures.
-	result := truncateString(fmt.Sprintf("reports=%d due=%d send_attempts=%d", reportsTotal, reportsDue, sentAttempts), 2048)
+	result := logredact.TruncateUTF8(fmt.Sprintf("reports=%d due=%d send_attempts=%d", reportsTotal, reportsDue, sentAttempts), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
@@ -760,12 +719,20 @@ func opsSummaryReportEmailVariables(report *opsScheduledReport, now time.Time, o
 	variables["report_ttft_p99"] = formatOpsReportMilliseconds(overview.TTFT.P99)
 	variables["report_tokens"] = formatOpsReportInteger(overview.TokenConsumed)
 	variables["report_qps_current"] = fmt.Sprintf("%.1f", overview.QPS.Current)
-	variables["report_qps_peak"] = fmt.Sprintf("%.1f", overview.QPS.Peak)
+	variables["report_qps_peak"] = formatOpsReportPeak(overview.QPS.Peak)
 	variables["report_qps_avg"] = fmt.Sprintf("%.1f", overview.QPS.Avg)
 	variables["report_tps_current"] = fmt.Sprintf("%.1f", overview.TPS.Current)
-	variables["report_tps_peak"] = fmt.Sprintf("%.1f", overview.TPS.Peak)
+	variables["report_tps_peak"] = formatOpsReportPeak(overview.TPS.Peak)
 	variables["report_tps_avg"] = fmt.Sprintf("%.1f", overview.TPS.Avg)
 	return variables
+}
+
+// formatOpsReportPeak distinguishes a missing observation from an idle minute.
+func formatOpsReportPeak(value *float64) string {
+	if value == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f", *value)
 }
 
 // formatOpsReportInteger inserts comma separators into a signed decimal count
@@ -948,8 +915,8 @@ func buildOpsSummaryEmailHTML(title string, start, end time.Time, overview *OpsD
   <li><b>Latency</b>: p50=%s, p99=%s</li>
   <li><b>TTFT</b>: p50=%s, p99=%s</li>
   <li><b>Tokens</b>: %d</li>
-  <li><b>QPS</b>: current=%.1f, peak=%.1f, avg=%.1f</li>
-  <li><b>TPS</b>: current=%.1f, peak=%.1f, avg=%.1f</li>
+  <li><b>QPS</b>: current=%.1f, peak=%s, avg=%.1f</li>
+  <li><b>TPS</b>: current=%.1f, peak=%s, avg=%.1f</li>
 </ul>
 `,
 		htmlEscape(strings.TrimSpace(title)),
@@ -971,10 +938,10 @@ func buildOpsSummaryEmailHTML(title string, start, end time.Time, overview *OpsD
 		htmlEscape(ttftP99),
 		overview.TokenConsumed,
 		overview.QPS.Current,
-		overview.QPS.Peak,
+		formatOpsReportPeak(overview.QPS.Peak),
 		overview.QPS.Avg,
 		overview.TPS.Current,
-		overview.TPS.Peak,
+		formatOpsReportPeak(overview.TPS.Peak),
 		overview.TPS.Avg,
 	)
 }
@@ -1013,7 +980,7 @@ func buildOpsErrorDigestEmailHTML(title string, start, end time.Time, list *OpsE
 			htmlEscape(item.CreatedAt.UTC().Format(time.RFC3339)),
 			htmlEscape(item.Platform),
 			item.StatusCode,
-			htmlEscape(truncateString(item.Message, 180)),
+			htmlEscape(logredact.TruncateUTF8(item.Message, 180)),
 		)
 	}
 	if rows == "" {
@@ -1092,56 +1059,6 @@ func buildOpsProviderHealthEmailHTML(title string, start, end time.Time, avail *
 		rateLimited,
 		hasError,
 	)
-}
-
-// tryAcquireLeaderLock claims the report lease and returns its owner-checked
-// release callback. A nil service or absent Redis permits execution; configured
-// Redis errors and contention refuse it. Nil context selects Background, and
-// the unrenewed lease's release uses that same context, ignoring release
-// errors.
-func (s *OpsScheduledReportService) tryAcquireLeaderLock(ctx context.Context) (func(), bool) {
-	if s == nil {
-		return nil, true
-	}
-	// Without Redis, permit this instance and warn once; the per-kind
-	// marker functions also become no-ops, leaving scheduling coordination
-	// local to each loop.
-	if s.redisClient == nil {
-		s.warnNoRedisOnce.Do(func() {
-			logging.LegacyPrintf("service.ops_scheduled_report", "[OpsScheduledReport] redis not configured; running without distributed lock")
-		})
-		return nil, true
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	key := opsScheduledReportLeaderLockKeyDefault
-	ttl := opsScheduledReportLeaderLockTTLDefault
-	if strings.TrimSpace(key) == "" {
-		key = "ops:scheduled_reports:leader"
-	}
-	if ttl <= 0 {
-		ttl = 5 * time.Minute
-	}
-
-	ok, err := s.redisClient.Claim(ctx, key, s.instanceID, ttl)
-	if err != nil {
-		// A configured Redis claim error rejects this cycle because
-		// ownership was not established; contention likewise skips all
-		// report work.
-		logging.LegacyPrintf("service.ops_scheduled_report", "[OpsScheduledReport] leader lock SetNX failed; skipping this cycle: %v", err)
-		return nil, false
-	}
-	if !ok {
-		return nil, false
-	}
-	// Reuse the admitted cycle context for owner-checked release; timeout
-	// or cancellation can prevent release, leaving expiry to clear the
-	// unrenewed lease.
-	return func() {
-		_ = s.redisClient.Release(ctx, key, s.instanceID)
-	}, true
 }
 
 // getLastRunAt reads the per-kind attempt marker as positive decimal Unix
@@ -1225,7 +1142,7 @@ func (s *OpsScheduledReportService) recordHeartbeatSuccess(runAt time.Time, dura
 		msg = "ok"
 	}
 	// Keep job diagnostics within the scheduler's byte cap.
-	msg = truncateString(msg, 2048)
+	msg = logredact.TruncateUTF8(msg, 2048)
 	// Write job status under the detached timeout and ignore storage
 	// failure, so heartbeat persistence cannot undo prior report markers or
 	// mail attempts.
@@ -1251,7 +1168,7 @@ func (s *OpsScheduledReportService) recordHeartbeatError(runAt time.Time, durati
 	// column; submillisecond information is discarded.
 	durMs := duration.Milliseconds()
 	// Keep job diagnostics within the scheduler's byte cap.
-	msg := truncateString(err.Error(), 2048)
+	msg := logredact.TruncateUTF8(err.Error(), 2048)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	// Write job status under the detached timeout and ignore storage

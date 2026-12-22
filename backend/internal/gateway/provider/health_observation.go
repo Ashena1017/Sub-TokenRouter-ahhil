@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	gatewayhealth "github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
@@ -65,39 +67,13 @@ func ApplyGrokExecutionHealth(ctx context.Context, health *provideradapter.GrokH
 		return provider.UpstreamErrorDecision{Policy: provider.ErrorPolicyNone}
 	}
 	return health.ObserveError(ctx, target.View(), provideradapter.GrokHealthInput{
-		Observation:     HealthObservationFromContext(ctx, status, headers, body, models),
+		Observation:     gatewayhealth.FromContext(ctx, status, headers, body, models),
 		Models:          models,
 		QuotaModel:      teamModel,
 		TeamModel:       teamModel,
 		RequestScoped:   IsRequestScopedProviderFailure(target, status, body),
 		ServerTransient: IsTransientProviderFailure(status, body),
 	})
-}
-
-// HealthObservationFromContext captures response evidence and request hints
-// for provider health handling. Headers and body are borrowed, so callers keep
-// them stable while the health consumer reads.
-//
-// Model retains the first supplied argument verbatim and ModelProvided records
-// its presence, including an empty value. EffectiveModel uses the trimmed
-// nonblank first argument or the stored attempt hint; later arguments are
-// ignored. HandleDefault uses argument presence for model observation, while
-// temporary-rule checks use EffectiveModel.
-func HealthObservationFromContext(ctx context.Context, status int, headers http.Header, body []byte, models []string) provideradapter.HealthObservation {
-	input := provideradapter.HealthObservation{
-		Status:         status,
-		Headers:        headers,
-		Body:           body,
-		EffectiveModel: requeststate.HealthModel(ctx, models),
-		ModelProvided:  len(models) > 0,
-		Thinking:       requeststate.HealthThinking(ctx),
-		Effort:         requeststate.RoutingReasoningEffortFromContext(ctx),
-		ImagesEndpoint: requeststate.OpenAIImagesEndpointFromContext(ctx),
-	}
-	if len(models) > 0 {
-		input.Model = models[0]
-	}
-	return input
 }
 
 // ApplyExecutionHealth observes a provider copy and transfers credentials and
@@ -128,7 +104,7 @@ func ExecutionErrorPolicy(value *ExecutionProvider) *provider.Record {
 // suppressDefaultRateLimit controlling the caller's ordinary limit policy.
 func ApplyOpenAIResponseHealth(ctx context.Context, health *provideradapter.OpenAIResponseHealth, target *ExecutionProvider, status int, headers http.Header, body []byte, suppressDefaultRateLimit bool, models ...string) provider.UpstreamErrorDecision {
 	return health.Apply(ctx, target.View(), provideradapter.OpenAIResponseHealthInput{
-		Observation:              HealthObservationFromContext(ctx, status, headers, body, models),
+		Observation:              gatewayhealth.FromContext(ctx, status, headers, body, models),
 		Models:                   models,
 		SuppressDefaultRateLimit: suppressDefaultRateLimit,
 		ContentRejected:          IsContentPolicyRejection(body) || IsOpenAICyberWarningPayload(body, upstream.ExtractErrorMessage(body)),
@@ -136,4 +112,31 @@ func ApplyOpenAIResponseHealth(ctx context.Context, health *provideradapter.Open
 		SelfBuiltImage:           openai.IsOpenAIImagesSelfBuiltRequest(ctx),
 		Transient:                IsTransientProviderFailure(status, body),
 	})
+}
+
+// HTTPFailure snapshots an HTTP failure already admitted for switching.
+// All consumers retain the same evidence and the result of the health veto.
+func HTTPFailure(target *ExecutionProvider, resp *http.Response, body []byte, d provider.UpstreamErrorDecision) *failover.UpstreamFailoverError {
+	if target.View().IsGrok() {
+		return grokProviderFailure(target, resp.StatusCode, resp.Header, body, d, grok.ClassifyGrokUpstreamFailure(resp.StatusCode, body, ""))
+	}
+	return PoolFailure(target, failover.UpstreamFailoverError{
+		StatusCode: resp.StatusCode, ResponseBody: body, ResponseHeaders: resp.Header,
+		ProviderBlocked: d.BlocksReuse(),
+	})
+}
+
+// PoolFailure resolves eligibility once from the selected provider and the
+// observed failure. Pool status lists constrain protocol-specific retry hints.
+// A hard exclusion always wins, including on a later candidate reopening.
+func PoolFailure(target *ExecutionProvider, f failover.UpstreamFailoverError) *failover.UpstreamFailoverError {
+	f.Platform = target.Record.Platform
+	f.ResponseHeaders = http.Header(f.ResponseHeaders).Clone()
+	switch {
+	case f.ProviderBlocked || f.IsCredentialFailure() || !f.ShouldRetryNextProvider():
+		f.RetryableOnSameProvider = false
+	case target.View().IsPoolMode():
+		f.RetryableOnSameProvider = target.View().IsPoolModeRetryableStatus(f.StatusCode)
+	}
+	return &f
 }

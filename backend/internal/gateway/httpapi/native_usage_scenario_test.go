@@ -19,7 +19,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -98,6 +98,12 @@ func TestNativeMessagesUsageReachesRecorder(t *testing.T) {
 						result, target, output, response := forwardNativeUsageScenario(t, platform, client, stream, observation.initial, observation.delta, "")
 						require.NotNil(t, result.NativeUsage)
 						require.Equal(t, observation.want, *result.NativeUsage)
+						expectedState := protocol.UsageValid
+						if observation.name == "missing" {
+							expectedState = protocol.UsageMissing
+						}
+						require.Equal(t, expectedState, result.TokenEvidence().State)
+						require.Equal(t, expectedState, gatewayprovider.ProjectOpenAICompletionResult(result, &target.Record).UsageState)
 						require.Equal(t, observation.want.InputTokens+observation.want.CacheCreationInputTokens+observation.want.CacheReadInputTokens, result.Usage.InputTokens)
 						if client == protocol.ProtocolAnthropicMessages {
 							require.Equal(t, response, output, "native client bytes retain usage and vendor extensions")
@@ -208,6 +214,7 @@ func TestNativeMessagesUsageMalformedSuccessKeepsReaderPolicy(t *testing.T) {
 		result, target, output, response := forwardNativeUsageScenario(t, capability.PlatformOpenCode, protocol.ProtocolAnthropicMessages, false, malformed, "", "")
 		require.Equal(t, response, output)
 		require.Equal(t, protocol.TokenUsage{}, *result.NativeUsage)
+		require.Equal(t, protocol.UsageInvalid, result.TokenEvidence().State)
 		assertNativeUsageRecorded(t, result, target, protocol.TokenUsage{})
 	})
 	for _, client := range []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolOpenAIChatCompletions} {
@@ -226,7 +233,7 @@ func TestNativeMessagesUsageMalformedSuccessKeepsReaderPolicy(t *testing.T) {
 // closes that reader, while this fixture closes the writer after return. The
 // invalid-usage case expects buffered decoding to fail before a message can be
 // reconstructed; successful native bodies retain their supplied client bytes.
-func forwardNativeUsageScenario(t *testing.T, platform string, client protocol.ProtocolID, stream bool, initial, delta, failure string) (*forward.OpenAIResult, *gatewayprovider.ExecutionProvider, string, string) {
+func forwardNativeUsageScenario(t *testing.T, platform string, client protocol.ProtocolID, stream bool, initial, delta, failure string) (*gatewayexecution.Observation, *gatewayprovider.ExecutionProvider, string, string) {
 	t.Helper()
 	model := "kimi-k2.5"
 	target := gatewayprovider.NewExecutionProvider(&providercore.Record{ID: 17, Platform: platform, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", providercore.UpstreamProtocolsKey: []string{"anthropic_messages"}, providercore.OpenCodeModelProtocolsKey: map[string]any{"payg": map[string]any{model: "anthropic_messages"}}}})
@@ -283,7 +290,7 @@ func forwardNativeUsageScenario(t *testing.T, platform string, client protocol.P
 		}()
 	}
 	svc := newResponsesFixture(responsesFixtureInputs{options: options, transport: transport})
-	var result *forward.OpenAIResult
+	var result *gatewayexecution.Observation
 	var err error
 	switch client {
 	case protocol.ProtocolAnthropicMessages:
@@ -315,12 +322,12 @@ func forwardNativeUsageScenario(t *testing.T, platform string, client protocol.P
 // reads cost half a dollar. Five-minute writes cost one dollar and hourly
 // writes cost two. Fast uses the same customer prices. The captured settlement
 // command and persisted row must match the independently calculated total.
-func assertNativeUsageRecorded(t *testing.T, result *forward.OpenAIResult, target *gatewayprovider.ExecutionProvider, want protocol.TokenUsage) {
+func assertNativeUsageRecorded(t *testing.T, result *gatewayexecution.Observation, target *gatewayprovider.ExecutionProvider, want protocol.TokenUsage) {
 	t.Helper()
 	payer := &identity.User{ID: 1}
 	groupID := int64(1)
 	input := gatewayprovider.CaptureOpenAI(t.Context(), &gatewayprovider.OpenAICapture{Result: result, APIKey: &apikey.APIKey{ID: 2, User: payer, GroupID: &groupID, Group: &routing.Group{ID: groupID, RateMultiplier: 1}}, User: payer, Provider: &target.Record})
-	require.True(t, input.Result.NativeUsage)
+	require.Equal(t, protocol.InputDisjoint, input.Result.Accounting)
 	require.Equal(t, want.CacheCreation1hTokens, input.Result.Usage.CacheCreation1hTokens)
 	require.Equal(t, want.Speed, input.Result.Usage.Speed)
 	result.NativeUsage.InputTokens = 999
@@ -331,7 +338,7 @@ func assertNativeUsageRecorded(t *testing.T, result *forward.OpenAIResult, targe
 	logs := &nativeUsageLogWriter{}
 	funds := &nativeUsageFunds{}
 	recorder := completion.NewRecorder(completion.Dependencies{Calculator: calculator, Prices: resolver, Logs: logs, Funds: funds, Effects: nativeUsageEffects{}}, completion.RecorderOptions{DefaultMultiplier: 1})
-	require.NoError(t, recorder.Record(t.Context(), input, true))
+	require.NoError(t, recorder.Record(t.Context(), input))
 	require.Len(t, logs.rows, 1)
 	row := logs.rows[0]
 	require.Equal(t, want.InputTokens, row.InputTokens)

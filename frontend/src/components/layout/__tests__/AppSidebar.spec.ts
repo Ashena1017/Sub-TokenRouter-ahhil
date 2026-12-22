@@ -31,16 +31,21 @@ const state = vi.hoisted(() => ({
   collapsed: false, // Sidebar width fixture switch.
   scrollTop: 0, // Remembered navigation scroll offset.
   settings: {} as Record<string, boolean>, // Public navigation feature flags.
+  publicSettingsLoaded: true, // Whether public settings snapshot is loaded.
   closeMobile: vi.fn(), // Shared mobile-drawer close observation.
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/dashboard', fullPath: '/dashboard' }) }))
 vi.mock('@/stores/plugins', () => ({ usePluginsStore: () => ({ plugins: state.plugins }) }))
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     sidebarCollapsed: state.collapsed,
     mobileOpen: true,
     cachedPublicSettings: state.settings,
+    // publicSettingsLoaded reports whether the fixture public settings have finished loading.
+    get publicSettingsLoaded() {
+      return state.publicSettingsLoaded
+    },
     // sidebarScrollTop reads the remembered offset from the current navigation fixture.
     get sidebarScrollTop() {
       return state.scrollTop
@@ -51,8 +56,17 @@ vi.mock('@/stores', () => ({
     },
     setMobileOpen: state.closeMobile,
   }),
+}))
+
+vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isAdmin: state.isAdmin }),
+}))
+
+vi.mock('@/stores/onboarding', () => ({
   useOnboardingStore: () => ({ isCurrentStep: () => false }),
+}))
+
+vi.mock('@/stores/adminSettings', () => ({
   useAdminSettingsStore: () => ({
     customMenuItems: [],
     paymentEnabled: false,
@@ -67,6 +81,7 @@ beforeEach(() => {
   state.collapsed = false
   state.scrollTop = 0
   state.settings = {}
+  state.publicSettingsLoaded = true
   state.closeMobile.mockClear()
 })
 
@@ -138,7 +153,7 @@ describe('AppSidebar layout controls', () => {
         'inset-x-0',
         'bottom-0',
         'top-[var(--header-h)]',
-        'bg-black/50',
+        'bg-[var(--overlay-bg)]',
         'lg:hidden',
       ]),
     )
@@ -197,24 +212,20 @@ describe('AppSidebar layout controls', () => {
 })
 
 describe('AppSidebar styling', () => {
-  // Navigation labels need opaque foreground colors in both themes. The stronger
-  // muted text override applies specifically to the light document root selector.
-  it('uses opaque labels and a light-only muted text override', () => {
+  // Navigation labels use the semantic UI-chrome ink token in both themes. The light-only
+  // compatibility bridge maps muted gray-500 text onto the secondary ink variable.
+  it('uses semantic chrome ink labels and the light-only secondary ink bridge', () => {
     const tokens = cssRules(styles, '.sidebar-link').flatMap(applyTokens)
-    expect(tokens).toEqual(expect.arrayContaining(['text-primary-900', 'dark:text-dark-100']))
+    expect(tokens).toEqual(expect.arrayContaining(['text-ink-ui']))
+    // check-ui-allow: negative regression assertion checks retired token absence
     expect(tokens).not.toContain('text-primary-900/75')
-    const lightRules: postcss.Rule[] = []
+    const lightBridgeColors: string[] = []
     styles.walkRules((rule) => {
-      if (/^html:not\(\.dark\)\s+:is\(/.test(rule.selector)) lightRules.push(rule)
+      if (rule.selector.trim() === ':where(html:not(.dark)) .text-gray-500') {
+        lightBridgeColors.push(...declarations(rule, 'color'))
+      }
     })
-    expect(
-      lightRules.some(
-        (rule) =>
-          rule.selector.includes('.text-gray-500') &&
-          rule.selector.includes('.text-primary-900\\/65') &&
-          declarations(rule, 'color').includes('#426177'),
-      ),
-    ).toBe(true)
+    expect(lightBridgeColors).toContain('var(--ink-secondary)')
   })
 
   // Uploaded SVG icons may carry their own fills and strokes. Their wrapper
@@ -304,6 +315,31 @@ describe('AppSidebar navigation', () => {
         .findAll('router-link-stub')
         .some((link) => link.attributes('to') === '/admin/risk-control'),
     ).toBe(enabled)
+  })
+
+  // Before public settings finish loading, resolveFeatureEnabled applies each flag's
+  // explicit default instead of reading unloaded snapshot values.
+  it('applies fail-open and fail-close defaults while public settings are unloaded', () => {
+    state.isAdmin = true
+    state.publicSettingsLoaded = false
+    state.settings = {
+      team_enabled: false,
+      creative_enabled: false,
+      usage_ranking_enabled: false,
+      payment_enabled: true,
+      affiliate_enabled: true,
+      risk_control_enabled: true,
+    }
+    const paths = mountSidebar()
+      .findAll('router-link-stub')
+      .map((link) => link.attributes('to'))
+    expect(paths).toContain('/team')
+    expect(paths).toContain('/creative')
+    expect(paths).toContain('/usage-ranking')
+    expect(paths).not.toContain('/purchase')
+    expect(paths).not.toContain('/orders')
+    expect(paths).not.toContain('/affiliate')
+    expect(paths).not.toContain('/admin/risk-control')
   })
 })
 

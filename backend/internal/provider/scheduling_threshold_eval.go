@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // scheduling_threshold_eval.go evaluates provider scheduling thresholds
@@ -20,13 +21,16 @@ import (
 // greater usage when their deadlines are equal.
 //
 // Platform observations need different interpretation before that comparison.
-// OpenAI percentages remain percentage points and its OAuth snapshot can be
-// rejected for conflicting account identifiers, a reached reset, or known
-// staleness. Anthropic floating ratios can become percentages, while Grok
-// uses its recorded header quota window and Coding Plan providers require a
-// matching monitor snapshot. Fable's observation is evaluated separately with
-// its model scope so ordinary Anthropic windows and the Fable window retain
-// separate decisions.
+// OpenAI percentages remain percentage points (parsed via
+// parseSchedulingPercent) and its OAuth snapshot can be rejected for
+// conflicting account identifiers, a reached reset, or known staleness.
+// Anthropic utilization fields are always stored as fractional ratios and
+// converted explicitly via parseSchedulingRatioAsPercent, avoiding type-based
+// ambiguity between float and integer/string representations. Grok uses its
+// recorded header quota window and Coding Plan providers require a matching
+// monitor snapshot. Fable's observation is evaluated separately with its model
+// scope so ordinary Anthropic windows and the Fable window retain separate
+// decisions.
 
 // providerSchedulingThresholdCredentialKey selects the per-provider
 // credential override that takes precedence over configured platform
@@ -95,18 +99,18 @@ func EvaluateProviderSchedulingThreshold(provider *Record, thresholds map[string
 
 	var winner *SchedulingThresholdCandidate
 	switch decision.Platform {
-	case PlatformOpenAI:
+	case capability.PlatformOpenAI:
 		winner = pickLatestResetSchedulingCandidate(openAIThresholdCandidates(provider, now), threshold, now)
-	case PlatformAnthropic:
+	case capability.PlatformAnthropic:
 		winner = pickLatestResetSchedulingCandidate(anthropicThresholdCandidates(provider), threshold, now)
-	case PlatformGrok:
+	case capability.PlatformGrok:
 		winner = pickLatestResetSchedulingCandidate(grokThresholdCandidates(provider), threshold, now)
-	case PlatformKimi:
-		winner = pickLatestResetSchedulingCandidate(CodingPlanThresholdCandidates(provider, PlatformKimi), threshold, now)
-	case PlatformZhipu:
-		winner = pickLatestResetSchedulingCandidate(CodingPlanThresholdCandidates(provider, PlatformZhipu), threshold, now)
-	case PlatformMinimax:
-		winner = pickLatestResetSchedulingCandidate(CodingPlanThresholdCandidates(provider, PlatformMinimax), threshold, now)
+	case capability.PlatformKimi:
+		winner = pickLatestResetSchedulingCandidate(CodingPlanThresholdCandidates(provider, capability.PlatformKimi), threshold, now)
+	case capability.PlatformZhipu:
+		winner = pickLatestResetSchedulingCandidate(CodingPlanThresholdCandidates(provider, capability.PlatformZhipu), threshold, now)
+	case capability.PlatformMinimax:
+		winner = pickLatestResetSchedulingCandidate(CodingPlanThresholdCandidates(provider, capability.PlatformMinimax), threshold, now)
 	default:
 		return decision
 	}
@@ -135,12 +139,12 @@ func EvaluateProviderSchedulingThreshold(provider *Record, thresholds map[string
 // values; one hundred or greater disables this decision.
 func EvaluateAnthropicFableSchedulingThreshold(provider *Record, thresholds map[string]int, now time.Time) ProviderSchedulingThresholdDecision {
 	decision := ProviderSchedulingThresholdDecision{}
-	if provider == nil || !strings.EqualFold(strings.TrimSpace(provider.Platform), PlatformAnthropic) {
+	if provider == nil || !strings.EqualFold(strings.TrimSpace(provider.Platform), capability.PlatformAnthropic) {
 		return decision
 	}
 
-	decision.Platform = PlatformAnthropic
-	threshold, ok := resolveEffectiveProviderSchedulingThreshold(provider, thresholds, PlatformAnthropic)
+	decision.Platform = capability.PlatformAnthropic
+	threshold, ok := resolveEffectiveProviderSchedulingThreshold(provider, thresholds, capability.PlatformAnthropic)
 	decision.ThresholdPercent = threshold
 	// Keep the resolved threshold in this nonmatching result so callers can
 	// distinguish a disabled configured gate from missing window observations.
@@ -363,33 +367,22 @@ func firstStringValue(values map[string]any, keys ...string) string {
 }
 
 // openAIThresholdCandidate pairs a five-hour or seven-day Codex percentage
-// with its parsed absolute reset deadline. Absent percentage keys and
-// unsupported windows return nil, as do windows the shared helpers classify as
-// reset or stale. Missing or malformed observation times leave the age check
-// undecided.
-//
-// Reset classification and candidate deadline parsing accept different stored
-// representations. A numeric or time-valued absolute deadline can reach the
-// candidate even when the reset helper cannot parse it.
-// CandidateMatchesThreshold then requires that parsed deadline to be strictly
-// future. Missing or elapsed deadlines cannot select a pause despite a high
-// percentage.
+// with its resolved reset deadline from resolveOpenAIQuotaResetAt (preferring
+// codex_<window>_reset_at over codex_<window>_reset_after_seconds anchored to
+// codex_usage_updated_at or now). Absent percentage keys, unsupported windows,
+// reached resets, and stale observations return nil. Missing or malformed
+// observation times leave the age check undecided.
 func openAIThresholdCandidate(extra map[string]any, window string, now time.Time) *SchedulingThresholdCandidate {
 	if len(extra) == 0 {
 		return nil
 	}
 
-	var (
-		usedPercentKey string
-		resetAtKey     string
-	)
+	var usedPercentKey string
 	switch window {
 	case "5h":
 		usedPercentKey = "codex_5h_used_percent"
-		resetAtKey = "codex_5h_reset_at"
 	case "7d":
 		usedPercentKey = "codex_7d_used_percent"
-		resetAtKey = "codex_7d_reset_at"
 	default:
 		return nil
 	}
@@ -398,15 +391,16 @@ func openAIThresholdCandidate(extra map[string]any, window string, now time.Time
 	if !ok {
 		return nil
 	}
+	resetAt := resolveOpenAIQuotaResetAt(extra, window, now)
 	// A reached reset or known-old observation no longer supports this pause.
 	// Missing timestamps remain eligible under the shared Codex staleness rule.
-	if OpenAIQuotaWindowReset(extra, window, now) || OpenAICodexSnapshotStaleForPause(extra, now) {
+	if (resetAt != nil && !now.Before(*resetAt)) || OpenAICodexSnapshotStaleForPause(extra, now) {
 		return nil
 	}
 	return &SchedulingThresholdCandidate{
 		Window:      window,
-		UsedPercent: schedulingPercentValue(usedPercent),
-		Until:       parseSchedulingResetAt(extra[resetAtKey]),
+		UsedPercent: parseSchedulingPercent(usedPercent),
+		Until:       resetAt,
 	}
 }
 
@@ -420,7 +414,7 @@ func anthropicThresholdCandidates(provider *Record) []*SchedulingThresholdCandid
 	}
 
 	var candidates []*SchedulingThresholdCandidate
-	if usedPercent := utilizationAsPercent(provider.Extra["session_window_utilization"]); usedPercent > 0 {
+	if usedPercent := parseSchedulingRatioAsPercent(provider.Extra["session_window_utilization"]); usedPercent > 0 {
 		candidates = append(candidates, &SchedulingThresholdCandidate{
 			Window:      "5h",
 			UsedPercent: usedPercent,
@@ -429,7 +423,7 @@ func anthropicThresholdCandidates(provider *Record) []*SchedulingThresholdCandid
 			Until: CloneThresholdTime(provider.SessionWindowEnd),
 		})
 	}
-	if usedPercent := utilizationAsPercent(provider.Extra["passive_usage_7d_utilization"]); usedPercent > 0 {
+	if usedPercent := parseSchedulingRatioAsPercent(provider.Extra["passive_usage_7d_utilization"]); usedPercent > 0 {
 		candidates = append(candidates, &SchedulingThresholdCandidate{
 			Window:      "7d",
 			UsedPercent: usedPercent,
@@ -448,7 +442,7 @@ func anthropicFableThresholdCandidate(provider *Record) *SchedulingThresholdCand
 	if provider == nil {
 		return nil
 	}
-	usedPercent := utilizationAsPercent(provider.Extra["passive_usage_7d_oi_utilization"])
+	usedPercent := parseSchedulingRatioAsPercent(provider.Extra["passive_usage_7d_oi_utilization"])
 	if usedPercent <= 0 {
 		return nil
 	}
@@ -472,7 +466,7 @@ func grokThresholdCandidates(provider *Record) []*SchedulingThresholdCandidate {
 		{
 			Window:      "quota",
 			Scope:       "grok",
-			UsedPercent: schedulingPercentValue(provider.Extra["grok_sched_utilization"]),
+			UsedPercent: parseSchedulingPercent(provider.Extra["grok_sched_utilization"]),
 			Until:       parseSchedulingResetAt(provider.Extra["grok_sched_reset_at"]),
 		},
 	}
@@ -557,101 +551,27 @@ func CandidateMatchesThreshold(candidate *SchedulingThresholdCandidate, threshol
 	return candidate.UsedPercent >= float64(threshold)
 }
 
-// utilizationAsPercent interprets Anthropic utilization according to its
-// stored representation. Float32 and float64 values from zero through one are
-// multiplied by one hundred, while integer values are already percentage
-// points.
-//
-// String and json.Number values use fractional scaling in that range only
-// when their text contains a decimal point. Thus a floating one means one
-// hundred percent, while integer one and text "1" mean one percent.
-// Unsupported or failed parsing returns zero; other parsed values pass
-// through, including nonfinite values.
-func utilizationAsPercent(raw any) float64 {
-	switch v := raw.(type) {
-	case float64:
-		// Floating Anthropic observations encode a fraction, unlike Codex
-		// percentage points and integer legacy values read by other branches.
-		if v >= 0 && v <= 1 {
-			return v * 100
-		}
-		return v
-	case float32:
-		value := float64(v)
-		// Compare the float32 fraction against whole platform percentage points.
-		if value >= 0 && value <= 1 {
-			return value * 100
-		}
-		return value
-	case int:
-		return float64(v)
-	case int64:
-		return float64(v)
-	case json.Number:
-		// Failed observation parsing supplies zero, which cannot reach a validated
-		// positive threshold or create a positive Anthropic window.
-		value, err := v.Float64()
-		if err != nil {
-			return 0
-		}
-		// Decimal text distinguishes fraction-shaped JSON observations from integer
-		// percentage points, so text "1" remains one percent here.
-		if strings.Contains(v.String(), ".") && value >= 0 && value <= 1 {
-			return value * 100
-		}
-		return value
-	case string:
-		trimmed := strings.TrimSpace(v)
-		// A malformed Anthropic string contributes no observed usage, so its owning
-		// window builder omits it or its threshold comparison fails.
-		value, err := strconv.ParseFloat(trimmed, 64)
-		if err != nil {
-			return 0
-		}
-		// Apply the same textual distinction to string observations so an
-		// integral-looking value does not accidentally become fully used quota.
-		if strings.Contains(trimmed, ".") && value >= 0 && value <= 1 {
-			return value * 100
-		}
-		return value
-	default:
+// parseSchedulingRatioAsPercent reads a stored fractional utilization ratio
+// (where 1.0, int(1), "1", and json.Number("1") all represent 100%) and scales
+// it into percentage points. Unsupported or unparseable values return zero.
+func parseSchedulingRatioAsPercent(raw any) float64 {
+	value, ok := parseProviderExtraNumber(raw)
+	if !ok {
 		return 0
 	}
+	return value * 100
 }
 
-// schedulingPercentValue reads supported numeric forms as percentage points,
-// returning zero for unsupported or unparseable values. It applies no
-// fractional scaling or finite-value validation, so OpenAI one remains one
-// percent.
-func schedulingPercentValue(raw any) float64 {
-	switch v := raw.(type) {
-	case float64:
-		return v
-	case float32:
-		return float64(v)
-	case int:
-		return float64(v)
-	case int64:
-		return float64(v)
-	case json.Number:
-		// Failed percentage parsing supplies zero, leaving OpenAI and Grok
-		// observations below every validated positive scheduling threshold.
-		value, err := v.Float64()
-		if err != nil {
-			return 0
-		}
-		return value
-	case string:
-		// Malformed percentage text contributes zero to a future-window check,
-		// keeping it below every validated positive platform threshold.
-		value, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil {
-			return 0
-		}
-		return value
-	default:
+// parseSchedulingPercent reads a stored value already expressed in percentage
+// points (where 1.0, int(1), "1", and json.Number("1") all represent 1%).
+// Unsupported or unparseable values return zero without scaling or
+// finite-value validation.
+func parseSchedulingPercent(raw any) float64 {
+	value, ok := parseProviderExtraNumber(raw)
+	if !ok {
 		return 0
 	}
+	return value
 }
 
 // parseSchedulingResetAt returns a copied reset time or parses a supported
@@ -676,7 +596,7 @@ func parseSchedulingResetAt(raw any) *time.Time {
 		}
 		// An unparseable timestamp leaves the candidate without a deadline, which
 		// prevents CandidateMatchesThreshold from selecting a provider hold.
-		ts, err := ParseSchedulingTime(trimmed)
+		ts, err := timezone.ParseFlexibleTimestamp(trimmed)
 		if err != nil {
 			return nil
 		}
@@ -717,11 +637,6 @@ func parseSchedulingResetAt(raw any) *time.Time {
 	}
 	return nil
 }
-
-// ParseSchedulingTime delegates supported RFC3339 timestamp parsing to the
-// timezone helper. Input is passed through without trimming, and unsupported
-// formats return the shared syntax error for caller handling.
-func ParseSchedulingTime(raw string) (time.Time, error) { return timezone.ParseFlexibleTimestamp(raw) }
 
 // CloneThresholdTime returns a separately allocated time value or nil for an
 // absent source. Keep the source stable during the scalar copy; modifying the

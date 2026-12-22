@@ -214,7 +214,7 @@ func (s *managementCreateFixture) ForceAntigravityPrivacy(context.Context, *prov
 // routes are configured for this fixture, whose empty privacy observations keep
 // follow-up effects controlled.
 func newManagementCreateFixtureHandler(source *managementCreateFixture) *ManagementHandler {
-	presenter := NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), source, nil)
+	presenter := NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), nil)
 	batch := providercore.NewManagementBatch(source, nil, providercore.ManagementCreationOptions{Privacy: source})
 	return NewManagementHandler(source, ManagementOptions{Presenter: presenter, Privacy: source, Batch: batch})
 }
@@ -310,7 +310,7 @@ func (s *managementListFixture) ListSchedulableProvidersForAdvancedSchedulerScor
 // HTTP requests, while the initial record supplies the standard list response.
 func newManagementListFixture() *managementListFixture {
 	now := time.Now().UTC()
-	return &managementListFixture{providers: []providercore.Record{{ID: 3, Name: "provider", Platform: providercore.PlatformAnthropic, Type: providercore.ProviderTypeOAuth, Status: providercore.StatusActive, CreatedAt: now, UpdatedAt: now}}}
+	return &managementListFixture{providers: []providercore.Record{{ID: 3, Name: "provider", Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeOAuth, Status: providercore.StatusActive, CreatedAt: now, UpdatedAt: now}}}
 }
 
 // setupProviderMutationContractRouter mounts creation, editing and bulk editing
@@ -477,7 +477,7 @@ func newMutationHandler(source *managementMutationFixture, invalidator providerc
 		options.Invalidate = invalidator.InvalidateToken
 	}
 	managed := providercore.NewManagedRefreshService(options)
-	presenter := NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), source, nil)
+	presenter := NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), nil)
 	batch := providercore.NewManagementBatch(source, managed, providercore.ManagementCreationOptions{Privacy: source})
 	return NewManagementHandler(source, ManagementOptions{Managed: managed, Presenter: presenter, RuntimePresenter: presenter, Privacy: source, Batch: batch})
 }

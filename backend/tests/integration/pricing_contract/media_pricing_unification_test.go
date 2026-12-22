@@ -9,23 +9,24 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	"github.com/TokenFlux/TokenRouter/internal/batchimage"
 	billingcore "github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelidentity"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
-// A media card can price output images, video seconds, or completed operations
-// according to its selected billing mode. Gateway and asynchronous image-unit
-// queries use the same cards to resolve their configured amounts. Image-mode
-// unit lookup can use catalog per-image pricing for a missing manual size
-// amount, while an explicit zero price remains free.
+// media_pricing_unification_test.go verifies shared media pricing cards across
+// gateway completion recording, creative image unit lookup, and public video
+// quotes. A media card prices output images, video seconds, or completed
+// operations according to its selected billing mode. Image-mode unit lookup
+// falls back to catalog per-image pricing when a manual size amount is absent,
+// while an explicit zero price remains free.
 
 // TestMediaPricingCardsHaveSameGroupAndPricingConfigSemantics supplies paid
 // and free size-label cards for image, video, and per-request modes. It checks
@@ -35,18 +36,18 @@ func TestMediaPricingCardsHaveSameGroupAndPricingConfigSemantics(t *testing.T) {
 	for _, media := range []string{"image", "video"} {
 		for _, perRequest := range []bool{false, true} {
 			for _, zero := range []bool{false, true} {
-				model, mode, tier := "gpt-image-2", routing.BillingModeImage, "4K"
-				result := &forwardcore.OpenAIResult{Model: model, ImageCount: 3, ImageSize: tier}
+				model, mode, tier := "gpt-image-2", pricing.BillingModeImage, "4K"
+				result := &gatewayexecution.Observation{ModelIdentity: gatewayexecution.ModelIdentity{Model: model}, ImageResult: gatewayexecution.ImageResult{ImageCount: 3, ImageSize: tier}}
 				units := 3.0
 				if media == "video" {
-					model, mode, tier = "grok-imagine-video", routing.BillingModeVideo, "720p"
-					result = &forwardcore.OpenAIResult{Model: model, VideoCount: 2, VideoDurationSeconds: 7, VideoResolution: tier}
+					model, mode, tier = "grok-imagine-video", pricing.BillingModeVideo, "720p"
+					result = &gatewayexecution.Observation{ModelIdentity: gatewayexecution.ModelIdentity{Model: model}, VideoResult: gatewayexecution.VideoResult{VideoCount: 2, VideoDurationSeconds: 7, VideoResolution: tier}}
 					// Video mode prices the total seconds across
 					// both reported outputs.
 					units = 14
 				}
 				if perRequest {
-					mode = routing.BillingModePerRequest
+					mode = pricing.BillingModePerRequest
 					if media == "video" {
 						units = 2
 					}
@@ -57,9 +58,9 @@ func TestMediaPricingCardsHaveSameGroupAndPricingConfigSemantics(t *testing.T) {
 				}
 				for _, scope := range []string{"channel"} {
 					t.Run(media+"/"+string(mode)+"/"+scope+"/"+map[bool]string{true: "free", false: "paid"}[zero], func(t *testing.T) {
-						card := routing.ModelPricingEntry{Models: []string{model}, BillingMode: mode, PerRequestPrice: testPtrFloat64(9), Intervals: []routing.PricingInterval{{TierLabel: tier, PerRequestPrice: &price}}}
+						card := pricing.ModelPricingEntry{Models: []string{model}, BillingMode: mode, PerRequestPrice: testPtrFloat64(9), Intervals: []pricing.PricingInterval{{TierLabel: tier, PerRequestPrice: &price}}}
 						group := &routing.Group{ID: 100, RateMultiplier: 1.5}
-						cards := []routing.ModelPricingEntry{card}
+						cards := []pricing.ModelPricingEntry{card}
 
 						billing := newCalculator(nil)
 						resolver := billingtestkit.ResolverWithCards(t, billing, cards)
@@ -79,38 +80,37 @@ func TestMediaPricingCardsHaveSameGroupAndPricingConfigSemantics(t *testing.T) {
 	}
 }
 
-// TestAsyncImageUnitPricingUsesCardsAndPerImageFallback queries batch and
-// creative unit prices from the same card. It checks size-label zero prices,
-// card defaults, and independent catalog per-image pricing when manual media
-// prices are absent.
+// TestAsyncImageUnitPricingUsesCardsAndPerImageFallback queries creative and
+// shared resolver unit prices from the same card. It checks size-label zero
+// prices, card defaults, and independent catalog per-image pricing when manual
+// media prices are absent.
 func TestAsyncImageUnitPricingUsesCardsAndPerImageFallback(t *testing.T) {
 	ctx := context.Background()
 	model := "gemini-3.1-flash-image"
 	billing := newCalculator(newCatalogFixture(catalogFixture{pricingData: map[string]*pricing.CatalogModelPricing{model: {OutputCostPerToken: 0.000001, OutputCostPerImageToken: 0.000002, OutputCostPerImage: 0.2}}}))
-	pricingConfig := routing.ModelPricingEntry{Models: []string{model}, BillingMode: routing.BillingModeImage, PerRequestPrice: testPtrFloat64(0.4), Intervals: []routing.PricingInterval{{TierLabel: "512", PerRequestPrice: testPtrFloat64(0)}}}
-	resolver := billingtestkit.ResolverWithCards(t, billing, []routing.ModelPricingEntry{pricingConfig})
+	pricingConfig := pricing.ModelPricingEntry{Models: []string{model}, BillingMode: pricing.BillingModeImage, PerRequestPrice: testPtrFloat64(0.4), Intervals: []pricing.PricingInterval{{TierLabel: "512", PerRequestPrice: testPtrFloat64(0)}}}
+	resolver := billingtestkit.ResolverWithCards(t, billing, []pricing.ModelPricingEntry{pricingConfig})
 	group := &routing.Group{ID: 100}
-	batch := &batchimage.Pricing{Resolver: resolver}
-	creativeService := &creative.Public{ImageQuote: creativePriceFixture(billing, resolver)}
+	creativeService := &creative.Public{ImageUnitPrice: creativePriceFixture(billing, resolver)}
 	for _, tc := range []struct {
 		size string  // image size label
 		want float64 // expected unit price USD
 	}{{"512", 0}, {"1K", 0.4}, {"4K", 0.4}} {
-		price, err := batch.BatchImageUnitPrice(ctx, batchimage.BatchImagePriceInput{Model: model, GroupID: &group.ID, Group: &batchimage.GroupView{}, ImageSize: tc.size})
+		price, err := resolver.ResolveImageUnitPrice(ctx, billingcore.PricingInput{Model: model, GroupID: &group.ID}, tc.size)
 		require.NoError(t, err)
 		// Compare USD-per-image prices with an
 		// absolute floating-point tolerance.
 		require.InDelta(t, tc.want, price, 1e-12)
-		quote, ok := creativeService.ImageQuote(ctx, creativeGroupProjection(group), model, tc.size)
+		quote, ok := creativeService.ImageUnitPrice(ctx, creativeGroupProjection(group), model, tc.size)
 		require.True(t, ok)
-		require.Equal(t, price, quote.UnitPrice)
+		require.Equal(t, price, quote)
 	}
-	resolver = billingtestkit.SharedPriceResolver(billing, group.ID, pricing.DefaultBillingSettings(), []routing.ModelPricingEntry{{Models: []string{model}, BillingMode: routing.BillingModeImage, PerRequestPrice: testPtrFloat64(0.6)}})
+	resolver = billingtestkit.SharedPriceResolver(billing, group.ID, pricing.DefaultBillingSettings(), []pricing.ModelPricingEntry{{Models: []string{model}, BillingMode: pricing.BillingModeImage, PerRequestPrice: testPtrFloat64(0.6)}})
 	price, err := resolver.ResolveImageUnitPrice(ctx, billingcore.PricingInput{Model: model, GroupID: &group.ID}, "1K")
 	require.NoError(t, err)
 	// Compare USD-per-image prices with an absolute floating-point tolerance.
 	require.InDelta(t, 0.6, price, 1e-12)
-	resolver = billingtestkit.SharedPriceResolver(billing, group.ID, pricing.DefaultBillingSettings(), []routing.ModelPricingEntry{{Models: []string{model}, BillingMode: routing.BillingModeImage, Intervals: []routing.PricingInterval{{TierLabel: "512", PerRequestPrice: testPtrFloat64(0)}}}})
+	resolver = billingtestkit.SharedPriceResolver(billing, group.ID, pricing.DefaultBillingSettings(), []pricing.ModelPricingEntry{{Models: []string{model}, BillingMode: pricing.BillingModeImage, Intervals: []pricing.PricingInterval{{TierLabel: "512", PerRequestPrice: testPtrFloat64(0)}}}})
 	price, err = resolver.ResolveImageUnitPrice(ctx, billingcore.PricingInput{Model: model, GroupID: &group.ID}, "2K")
 	require.NoError(t, err)
 	// Compare USD-per-image prices with an absolute floating-point tolerance.
@@ -119,7 +119,7 @@ func TestAsyncImageUnitPricingUsesCardsAndPerImageFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, price)
 
-	resolver = billingtestkit.SharedPriceResolver(billing, group.ID, pricing.DefaultBillingSettings(), []routing.ModelPricingEntry{{Models: []string{model}, BillingMode: routing.BillingModeToken, ImageOutputPrice: testPtrFloat64(0.000009)}})
+	resolver = billingtestkit.SharedPriceResolver(billing, group.ID, pricing.DefaultBillingSettings(), []pricing.ModelPricingEntry{{Models: []string{model}, BillingMode: pricing.BillingModeToken, ImageOutputPrice: testPtrFloat64(0.000009)}})
 	price, err = resolver.ResolveImageUnitPrice(ctx, billingcore.PricingInput{Model: model, GroupID: &group.ID}, "2K")
 	require.NoError(t, err)
 	// Compare USD-per-image prices with an absolute floating-point tolerance.
@@ -134,14 +134,14 @@ func creativeGroupProjection(value *routing.Group) *creative.GroupView {
 	if value == nil {
 		return nil
 	}
-	return &creative.GroupView{ID: value.ID, Name: value.Name, IsExclusive: value.IsExclusive, AllowImageGeneration: value.AllowImageGeneration, Active: value.IsActive(), RateMultiplier: value.RateMultiplier, Operations: creative.OperationsForGroup(value.ResponsesImagePolicy != "" || value.ProtocolFallbacks != nil, value.AllowsClientProtocol)}
+	return &creative.GroupView{ID: value.ID, Name: value.Name, IsExclusive: value.IsExclusive, Active: value.IsActive(), RateMultiplier: value.RateMultiplier, AllowsProtocol: value.AllowsClientProtocol, Operations: image.OperationsForGroup(value.ResponsesImagePolicy != "" || value.ProtocolFallbacks != nil, value.AllowsClientProtocol)}
 }
 
 // creativePriceFixture 将目录和解析器接入测试，使用 billing 计算价格并处理缺价回退。
-func creativePriceFixture(calculator *billingcore.Calculator, resolver *billingcore.PriceResolver) func(context.Context, *creative.GroupView, string, string) (billingcore.ImageQuote, bool) {
-	return func(ctx context.Context, group *creative.GroupView, model, size string) (billingcore.ImageQuote, bool) {
+func creativePriceFixture(calculator *billingcore.Calculator, resolver *billingcore.PriceResolver) func(context.Context, *creative.GroupView, string, string) (float64, bool) {
+	return func(ctx context.Context, group *creative.GroupView, model, size string) (float64, bool) {
 		if group == nil {
-			return billingcore.ImageQuote{}, false
+			return 0, false
 		}
 		selected := resolver
 		// An omitted resolver can still query the calculator's catalog-backed
@@ -152,7 +152,7 @@ func creativePriceFixture(calculator *billingcore.Calculator, resolver *billingc
 				slog.Debug("failed to get model pricing from model catalog, using fallback", "model", model, "error", err)
 			})
 		}
-		value, err := selected.ResolveImageQuote(ctx, billingcore.PricingInput{Model: model, GroupID: &group.ID}, size)
+		value, err := selected.ResolveImageUnitPrice(ctx, billingcore.PricingInput{Model: model, GroupID: &group.ID}, size)
 		return value, err == nil
 	}
 }
@@ -164,12 +164,12 @@ func TestVideoPublicQuoteMatchesConfiguredSettlement(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(100)
 	for _, tiers := range []bool{false, true} {
-		card := routing.ModelPricingEntry{Models: []string{"custom-video"}, BillingMode: routing.BillingModeVideo, PerRequestPrice: testPtrFloat64(0.4), PriceMultiplier: testPtrFloat64(2)}
+		card := pricing.ModelPricingEntry{Models: []string{"custom-video"}, BillingMode: pricing.BillingModeVideo, PerRequestPrice: testPtrFloat64(0.4), PriceMultiplier: testPtrFloat64(2)}
 		if tiers {
-			card.Intervals = []routing.PricingInterval{{TierLabel: "768P", PerRequestPrice: testPtrFloat64(0.12)}, {TierLabel: "2K", PerRequestPrice: testPtrFloat64(0)}, {TierLabel: "HD", PerRequestPrice: testPtrFloat64(0.1)}}
+			card.Intervals = []pricing.PricingInterval{{TierLabel: "768P", PerRequestPrice: testPtrFloat64(0.12)}, {TierLabel: "2K", PerRequestPrice: testPtrFloat64(0)}, {TierLabel: "HD", PerRequestPrice: testPtrFloat64(0.1)}}
 		}
 		calculator := newCalculator(nil)
-		resolver := billingtestkit.ResolverWithCards(t, calculator, []routing.ModelPricingEntry{card})
+		resolver := billingtestkit.ResolverWithCards(t, calculator, []pricing.ModelPricingEntry{card})
 		recorder := completion.NewRecorder(completion.Dependencies{Calculator: calculator, Prices: resolver}, completion.RecorderOptions{DefaultMultiplier: 1})
 		quote := resolver.PublicQuote(ctx, billingcore.PublicQuoteInput{PricingInput: billingcore.PricingInput{Model: "custom-video", GroupID: &groupID}, RateMultiplier: 1.5})
 		require.Equal(t, "video", quote.PricingMode)

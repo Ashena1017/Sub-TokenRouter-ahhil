@@ -38,8 +38,8 @@ type settingPublicRepoStub struct {
 // in-memory snapshot.
 func TestSettingService_ParseSettingsMasksTencentCaptchaCredentials(t *testing.T) {
 	svc := settingskit.NewComposite(&settingGetAllRepoStub{values: map[string]string{
-		identity.SettingKeyTencentCaptchaEnabled:        "true",
-		identity.SettingKeyTencentCaptchaAppID:          "123456789",
+		settingscore.SettingKeyTencentCaptchaEnabled:    "true",
+		settingscore.SettingKeyTencentCaptchaAppID:      "123456789",
 		identity.SettingKeyTencentCaptchaAppSecretKey:   "app-secret",
 		identity.SettingKeyTencentCaptchaCloudSecretID:  "cloud-secret-id",
 		identity.SettingKeyTencentCaptchaCloudSecretKey: "cloud-secret-key",
@@ -64,8 +64,8 @@ func TestSettingService_ParseSettingsMasksTencentCaptchaCredentials(t *testing.T
 // excludes the supplied secret values.
 func TestSettingService_GetPublicSettingsExposesOnlyTencentCaptchaAppID(t *testing.T) {
 	svc := settingskit.NewComposite(&settingPublicRepoStub{values: map[string]string{
-		identity.SettingKeyTencentCaptchaEnabled:        "true",
-		identity.SettingKeyTencentCaptchaAppID:          "123456789",
+		settingscore.SettingKeyTencentCaptchaEnabled:    "true",
+		settingscore.SettingKeyTencentCaptchaAppID:      "123456789",
 		identity.SettingKeyTencentCaptchaAppSecretKey:   "app-secret",
 		identity.SettingKeyTencentCaptchaCloudSecretID:  "cloud-secret-id",
 		identity.SettingKeyTencentCaptchaCloudSecretKey: "cloud-secret-key",
@@ -92,15 +92,16 @@ func TestSettingService_GetPublicSettingsExposesOnlyTencentCaptchaAppID(t *testi
 // those values with an unspecified site defaulted to China.
 func TestSettingService_GetTencentCaptchaConfig(t *testing.T) {
 	repo := &settingPublicRepoStub{values: map[string]string{
-		identity.SettingKeyTencentCaptchaEnabled:        "true",
-		identity.SettingKeyTencentCaptchaAppID:          "123456789",
+		settingscore.SettingKeyTencentCaptchaEnabled:    "true",
+		settingscore.SettingKeyTencentCaptchaAppID:      "123456789",
 		identity.SettingKeyTencentCaptchaAppSecretKey:   "app-secret",
 		identity.SettingKeyTencentCaptchaCloudSecretID:  "cloud-secret-id",
 		identity.SettingKeyTencentCaptchaCloudSecretKey: "cloud-secret-key",
 	}}
 	svc := settingskit.NewComposite(repo, &config.Config{})
 
-	got := svc.Identity.GetTencentCaptchaConfig(context.Background())
+	got, err := svc.Identity.GetCaptchaProviderConfig(context.Background())
+	require.NoError(t, err)
 
 	require.Equal(t, identity.TencentCaptchaConfig{
 		Enabled:        true,
@@ -110,7 +111,7 @@ func TestSettingService_GetTencentCaptchaConfig(t *testing.T) {
 		CloudSecretKey: "cloud-secret-key",
 		// An unspecified region defaults to the China site.
 		Region: identity.TencentCaptchaRegionCN,
-	}, got)
+	}, got.Tencent)
 }
 
 // Get panics when a public CAPTCHA fixture unexpectedly requests this

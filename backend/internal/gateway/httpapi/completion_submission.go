@@ -55,19 +55,12 @@ func NewCompletionSubmission(pool *completion.UsageRecordWorkerPool, openAI bool
 	}}
 }
 
-// NewQoderCompletionSubmission does not retry ordinary pool-rejected tasks inline.
-// With no pool, it runs tasks with source values in a context detached from cancellation.
-// The constructor enables PreserveSourceValues while leaving stopped-pool
-// fallback and inline panic recovery disabled. Mandatory submission still uses
-// SubmitTask's mandatory-overflow rule regardless of this constructor's ordinary policy.
-func NewQoderCompletionSubmission(pool *completion.UsageRecordWorkerPool) CompletionSubmission {
-	return CompletionSubmission{pool: pool, options: completion.SubmissionOptions{PreserveSourceValues: true}}
-}
-
 // CompletionContext snapshots correlation fields and the model mapping chain for completion work.
 // Missing HTTP request data supplies a background source. The delegated snapshot
 // holds completion correlation values rather than the mutable Gin context, and
-// callers pass the returned context to completion capture consumers.
+// callers pass the returned context to completion capture consumers. It omits the
+// request-scoped CostHoldHandle, so callers must not pass it as the submission
+// source to SubmitImages or completion.SubmitTask.
 func CompletionContext(c *gin.Context) context.Context {
 	return completion.SnapshotContext(completionSource(c))
 }
@@ -87,7 +80,7 @@ func completionSource(c *gin.Context) context.Context {
 // Nil tasks are ignored by SubmitTask. A pool may execute asynchronously or
 // apply its overflow policy; configured stopped-pool fallback and nil-pool submission run inline.
 func (s CompletionSubmission) Submit(c *gin.Context, task completion.UsageRecordTask) {
-	completion.SubmitTask(s.pool, completionSource(c), task, false, s.options)
+	completion.SubmitTask(s.pool, completionSource(c), task, completion.BestEffort, s.options)
 }
 
 // SubmitMandatory requires dropped completion work to execute through inline fallback.
@@ -95,13 +88,18 @@ func (s CompletionSubmission) Submit(c *gin.Context, task completion.UsageRecord
 // captures request data before submitting the task, whose correlation context is
 // provided by completion's wrapper.
 func (s CompletionSubmission) SubmitMandatory(c *gin.Context, task completion.UsageRecordTask) {
-	completion.SubmitTask(s.pool, completionSource(c), task, true, s.options)
+	completion.SubmitTask(s.pool, completionSource(c), task, completion.Mandatory, s.options)
 }
 
 // SubmitImages marks completion mandatory when a positive image count has been confirmed.
 // Nonpositive counts use ordinary submission policy. Positive counts enable
-// SubmitTask's fallback for a dropped task. Source identifies the completed
-// request or socket turn independently of any later Gin request context changes.
+// SubmitTask's fallback for a dropped task. Source must be the live request or
+// turn context (not a CompletionContext/SnapshotContext snapshot) so
+// completion.SubmitTask remains the sole CostHoldHandle handoff and snapshot boundary.
 func (s CompletionSubmission) SubmitImages(source context.Context, images int, task completion.UsageRecordTask) {
-	completion.SubmitTask(s.pool, source, task, images > 0, s.options)
+	policy := completion.BestEffort
+	if images > 0 {
+		policy = completion.Mandatory
+	}
+	completion.SubmitTask(s.pool, source, task, policy, s.options)
 }

@@ -14,7 +14,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	groupdto "github.com/TokenFlux/TokenRouter/internal/routing/httpapi/dto"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
@@ -39,18 +41,18 @@ type CreateGroupRequest struct {
 	// Localization supplies editable display content; when omitted, GroupAdmin
 	// builds source text from Name and Description at the initial content
 	// revision.
-	Localization  *locale.Update[routing.GroupCopy] `json:"localization"`            // localized display content input
-	RoutingPolicy routing.GroupRoutingPolicy        `json:"routing_policy"`          // group model and feature policy
-	Name          string                            `json:"name" binding:"required"` // group business name input
-	Description   string                            `json:"description"`             // group description input
+	Localization  *locale.Update[accessview.GroupCopy] `json:"localization"`            // localized display content input
+	RoutingPolicy accessview.GroupRoutingPolicy        `json:"routing_policy"`          // group model and feature policy
+	Name          string                               `json:"name" binding:"required"` // group business name input
+	Description   string                               `json:"description"`             // group description input
 	// SchedulerType selects basic or advanced scheduling; an empty input is
 	// normalized by GroupAdmin to the basic scheduler.
 	SchedulerType string `json:"scheduler_type" binding:"omitempty,oneof=basic advanced"` // basic or advanced scheduler
 	// AdvancedSchedulerOverrides supplies advanced scheduling values; absent
 	// nested fields inherit corresponding gateway settings when the group uses
 	// advanced scheduling.
-	AdvancedSchedulerOverrides routing.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"` // optional advanced scheduling values
-	DisplayBrand               string                                  `json:"display_brand"`                // optional display brand input
+	AdvancedSchedulerOverrides policy.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"` // optional advanced scheduling values
+	DisplayBrand               string                                 `json:"display_brand"`                // optional display brand input
 	// SortOrder overrides automatic placement when supplied; omission lets
 	// GroupAdmin choose the next display order within its creation transaction.
 	SortOrder *int `json:"sort_order"` // manual group display order
@@ -66,23 +68,20 @@ type CreateGroupRequest struct {
 	// policy.
 	SessionIsolationEnabled bool `json:"session_isolation_enabled"` // cross-group session isolation input
 
-	// AllowImageGeneration and AllowBatchImageGeneration supply legacy
-	// permissions when complete protocols are omitted or legacy protocols are
-	// selected. GroupAdmin enables the legacy batch flag only when the image
-	// flag is also true, then derives final mirrors from the accepted protocol
-	// set.
-	AllowImageGeneration      bool `json:"allow_image_generation"`       // legacy image permission input
-	AllowBatchImageGeneration bool `json:"allow_batch_image_generation"` // legacy image-batch permission input
+	// AllowImageGeneration supplies legacy image permission when complete
+	// protocols are omitted or legacy protocols are selected; GroupAdmin derives
+	// the final mirror from the accepted protocol set.
+	AllowImageGeneration bool `json:"allow_image_generation"` // legacy image permission input
 
 	ClaudeCodeOnly bool `json:"claude_code_only"` // Claude Code client restriction
+	// ClaudeCodeAllowedClients lists the official Claude Code surfaces permitted
+	// when ClaudeCodeOnly is enabled; nil defaults to all five official surfaces.
+	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType `json:"claude_code_allowed_clients"` // permitted Claude Code client surfaces
 	// FallbackGroupID selects an existing alternate for clients rejected by
 	// ClaudeCodeOnly; GroupAdmin validates the supplied target before creating
 	// the group.
 	FallbackGroupID *int64 `json:"fallback_group_id"` // client restriction fallback group
-	// FallbackGroupIDOnInvalidRequest selects an alternate for qualifying
-	// invalid Anthropic requests; omitted or nonpositive values leave this
-	// alternate unconfigured.
-	FallbackGroupIDOnInvalidRequest *int64 `json:"fallback_group_id_on_invalid_request"` // invalid Anthropic request fallback
+
 	// UnavailableFallbackGroupID selects the preferred API-key alternate when
 	// the group is unavailable; omitted or nonpositive values leave this
 	// preference unconfigured.
@@ -108,6 +107,7 @@ type CreateGroupRequest struct {
 	// inheritance from provider and global settings for Responses image
 	// handling.
 	ResponsesImagePolicy string `json:"responses_image_policy"` // Responses image tool policy
+	DefaultImageModel    string `json:"default_image_model"`    // Empty inherits the default image model.
 	// LegacyAllowedClientProtocols is selected when AllowedProtocols is absent;
 	// a supplied complete protocol set takes precedence over this compatibility
 	// input.
@@ -116,11 +116,7 @@ type CreateGroupRequest struct {
 	// creation derives the saved mirror from AllowedProtocols and does not apply
 	// this boolean to Messages admission.
 	AllowMessagesDispatch bool `json:"allow_messages_dispatch"` // legacy Messages permission input
-	// AllowLive patches the Live entry during legacy protocol creation. Complete
-	// AllowedProtocols input determines admission directly and overrides this
-	// compatibility flag.
-	AllowLive       bool `json:"allow_live"`        // legacy Live permission input
-	ForceOpenAIFast bool `json:"force_openai_fast"` // legacy forced-priority input
+	ForceOpenAIFast       bool `json:"force_openai_fast"`       // legacy forced-priority input
 	// OpenAIFastPolicy selects the named acceleration policy through GroupAdmin;
 	// a nonblank named selection takes precedence over legacy ForceOpenAIFast
 	// input.
@@ -132,10 +128,15 @@ type CreateGroupRequest struct {
 	// OpenAIFastDisallowedAction selects block, downgrade, or filter for
 	// disallowed accelerated tiers; an empty string defaults to downgrade.
 	OpenAIFastDisallowedAction string `json:"openai_fast_disallowed_action"` // disallowed accelerated tier action
-	// AnthropicFastPolicy and AnthropicContext1MPolicy configure Anthropic Fast
-	// Mode and 1M Context handling; empty strings default to filter and pass.
-	AnthropicFastPolicy      string `json:"anthropic_fast_policy"`       // group Anthropic Fast Mode policy
-	AnthropicContext1MPolicy string `json:"anthropic_context_1m_policy"` // group Anthropic 1M Context policy
+	// AnthropicFastPolicy, AnthropicContext1MPolicy, and the Anthropic cache
+	// fields configure Anthropic Fast Mode, 1M Context, prompt-cache breakpoint
+	// placement, and cache TTL rewrites; empty strings default to filter, pass,
+	// passthrough, explicit, and follow_request.
+	AnthropicFastPolicy            string `json:"anthropic_fast_policy"`             // group Anthropic Fast Mode policy
+	AnthropicContext1MPolicy       string `json:"anthropic_context_1m_policy"`       // group Anthropic 1M Context policy
+	AnthropicCacheBreakpointPolicy string `json:"anthropic_cache_breakpoint_policy"` // group Anthropic cache breakpoint policy
+	AnthropicCacheBreakpointMode   string `json:"anthropic_cache_breakpoint_mode"`   // group Anthropic cache breakpoint mode
+	AnthropicCacheTTLPolicy        string `json:"anthropic_cache_ttl_policy"`        // group Anthropic cache TTL policy
 
 	// RequireOAuthOnly requests runtime candidates with OAuth or Setup Token
 	// credentials. Provider-copy filtering excludes API Key records; runtime
@@ -144,23 +145,26 @@ type CreateGroupRequest struct {
 	// RequirePrivacySet requests the provider privacy readiness check. OpenAI
 	// and Antigravity use saved privacy flags, while other platforms pass that
 	// check.
-	RequirePrivacySet       bool                                 `json:"require_privacy_set"`       // provider privacy readiness requirement
-	DefaultMappedModel      string                               `json:"default_mapped_model"`      // default mapped model input
-	ModelsListConfig        routing.GroupModelsListConfig        `json:"models_list_config"`        // custom request-model catalog input
-	AvailabilityProbeConfig routing.GroupAvailabilityProbeConfig `json:"availability_probe_config"` // active probe configuration input
+	RequirePrivacySet       bool                                    `json:"require_privacy_set"`       // provider privacy readiness requirement
+	DefaultMappedModel      string                                  `json:"default_mapped_model"`      // default mapped model input
+	ModelsListConfig        accessview.GroupModelsListConfig        `json:"models_list_config"`        // custom request-model catalog input
+	AvailabilityProbeConfig accessview.GroupAvailabilityProbeConfig `json:"availability_probe_config"` // active probe configuration input
 	// RPMLimit supplies each user's allowance within this group. Nonpositive
 	// values disable this group gate; user-group overrides take precedence, and
 	// a positive user-wide RPM allowance still applies independently.
 	RPMLimit int `json:"rpm_limit"` // group requests per minute
-	// MaxReasoningEffort supplies the ceiling for effort in supported OpenAI or
-	// Anthropic request fields; an empty input leaves that ceiling unconfigured.
+	// OpenAIPersistentEnabled defaults to true on creation. Updates retain the
+	// saved permission when the field is omitted.
+	OpenAIPersistentEnabled *bool `json:"openai_persistent_enabled"`
+	// MaxReasoningEffort caps explicit effort across all group providers.
+	// Blank leaves the ceiling unconfigured.
 	MaxReasoningEffort string `json:"max_reasoning_effort"` // requested reasoning effort ceiling
 	// MaxReasoningEffortOverLimit selects downgrade or deny above the ceiling;
 	// GroupAdmin normalizes an empty input to the downgrade action.
 	MaxReasoningEffortOverLimit string `json:"max_reasoning_effort_over_limit"` // effort ceiling excess action
 	// ReasoningEffortMappings supplies effort rewrites evaluated before the
 	// ceiling, with optional exact, prefix, or suffix request-model conditions.
-	ReasoningEffortMappings []routing.ReasoningEffortMapping `json:"reasoning_effort_mappings"` // model-scoped effort rewrite rules
+	ReasoningEffortMappings []accessview.ReasoningEffortMapping `json:"reasoning_effort_mappings"` // model-scoped effort rewrite rules
 	// CopyProvidersFromGroupIDs names existing source groups whose provider
 	// associations are copied into the new group during the creation
 	// transaction.
@@ -174,8 +178,8 @@ type UpdateGroupRequest struct {
 	// AdvancedSchedulerOverrides, DisplayBrand, SortOrder, RateMultiplier, and
 	// IsExclusive retain stored values when omitted or null. Supplied values are
 	// passed to GroupAdmin for replacement and validation.
-	Localization  *locale.Update[routing.GroupCopy] `json:"localization"`   // localized display content input
-	RoutingPolicy *routing.GroupRoutingPolicy       `json:"routing_policy"` // group model and feature policy
+	Localization  *locale.Update[accessview.GroupCopy] `json:"localization"`   // localized display content input
+	RoutingPolicy *accessview.GroupRoutingPolicy       `json:"routing_policy"` // group model and feature policy
 	// Name replaces the stored business name when nonempty; an empty or omitted
 	// string leaves that name unchanged in GroupAdmin.
 	Name          string  `json:"name"`                                                    // group business name input
@@ -184,9 +188,9 @@ type UpdateGroupRequest struct {
 	// AdvancedSchedulerOverrides retains the stored overrides when nil; an empty
 	// object clears per-group overrides so advanced fields inherit gateway
 	// settings.
-	AdvancedSchedulerOverrides *routing.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"` // optional advanced scheduling values
-	DisplayBrand               *string                                  `json:"display_brand"`                // optional display brand input
-	SortOrder                  *int                                     `json:"sort_order"`                   // manual group display order
+	AdvancedSchedulerOverrides *policy.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"` // optional advanced scheduling values
+	DisplayBrand               *string                                 `json:"display_brand"`                // optional display brand input
+	SortOrder                  *int                                    `json:"sort_order"`                   // manual group display order
 	// RateMultiplier is passed to GroupAdmin, which requires a positive value
 	// before storing the group or its provider bindings.
 	RateMultiplier *float64 `json:"rate_multiplier"` // user price scaling factor
@@ -202,23 +206,21 @@ type UpdateGroupRequest struct {
 	// empty string leaves the stored activation state unchanged.
 	Status string `json:"status" binding:"omitempty,oneof=active inactive"` // active or inactive state patch
 
-	// AllowImageGeneration and AllowBatchImageGeneration retain omitted
-	// compatibility values. Legacy writes apply supplied flags to the protocol
-	// selection; a false working image flag clears the batch mirror before the
-	// batch patch, so enabling batches also requires image permission. Complete
-	// AllowedProtocols input supplies the authoritative final mirrors.
-	AllowImageGeneration      *bool `json:"allow_image_generation"`       // legacy image permission input
-	AllowBatchImageGeneration *bool `json:"allow_batch_image_generation"` // legacy image-batch permission input
+	// AllowImageGeneration retains the omitted compatibility value when nil.
+	// Legacy writes apply a supplied flag to the protocol selection; complete
+	// AllowedProtocols input supplies the authoritative final mirror.
+	AllowImageGeneration *bool `json:"allow_image_generation"` // legacy image permission input
 
 	// ClaudeCodeOnly retains the stored restriction when nil; a supplied false
 	// clears the client restriction before the updated group is saved.
 	ClaudeCodeOnly *bool `json:"claude_code_only"` // Claude Code client restriction
+	// ClaudeCodeAllowedClients retains the stored surface allowlist when nil; a
+	// supplied array replaces the permitted official Claude Code surfaces.
+	ClaudeCodeAllowedClients *[]protocol.ClaudeCodeClientType `json:"claude_code_allowed_clients"` // permitted Claude Code client surfaces
 	// FallbackGroupID retains the stored alternate when nil; a positive ID
 	// selects a validated group and zero or a negative ID clears it.
 	FallbackGroupID *int64 `json:"fallback_group_id"` // client restriction fallback group
-	// FallbackGroupIDOnInvalidRequest retains the stored alternate when nil; a
-	// positive ID selects a validated group and zero or a negative ID clears it.
-	FallbackGroupIDOnInvalidRequest *int64 `json:"fallback_group_id_on_invalid_request"` // invalid Anthropic request fallback
+
 	// UnavailableFallbackGroupID retains the stored alternate when nil; a
 	// positive ID selects a validated group and zero or a negative ID clears it.
 	UnavailableFallbackGroupID *int64 `json:"unavailable_fallback_group_id"` // unavailable group fallback preference
@@ -246,7 +248,8 @@ type UpdateGroupRequest struct {
 	// ResponsesImagePolicy retains the stored setting for an empty string;
 	// supply inherit to select provider/global inheritance when clearing a prior
 	// policy.
-	ResponsesImagePolicy string `json:"responses_image_policy"` // Responses image tool policy
+	ResponsesImagePolicy string  `json:"responses_image_policy"` // Responses image tool policy
+	DefaultImageModel    *string `json:"default_image_model"`    // Empty inherits the default image model.
 	// LegacyAllowedClientProtocols is selected when AllowedProtocols is absent;
 	// a supplied complete protocol set takes precedence over this compatibility
 	// input.
@@ -254,10 +257,6 @@ type UpdateGroupRequest struct {
 	// AllowMessagesDispatch patches Messages only when both complete and legacy
 	// protocol selections are absent. Nil retains the existing Messages entry.
 	AllowMessagesDispatch *bool `json:"allow_messages_dispatch"` // legacy Messages permission input
-	// AllowLive retains the stored mirror when nil; supplied values patch Live
-	// only when complete protocols are omitted or a legacy text selection is
-	// used.
-	AllowLive *bool `json:"allow_live"` // legacy Live permission input
 	// ForceOpenAIFast and OpenAIFastPolicy retain the stored policy when both
 	// are nil. When at least one is supplied, a nonblank named policy wins. A
 	// nil or blank named policy uses the supplied legacy boolean, treating an
@@ -270,10 +269,15 @@ type UpdateGroupRequest struct {
 	// OpenAIFastDisallowedAction retains the stored action when nil; a supplied
 	// blank string resets the action to GroupAdmin's default downgrade action.
 	OpenAIFastDisallowedAction *string `json:"openai_fast_disallowed_action"` // disallowed accelerated tier action
-	// AnthropicFastPolicy and AnthropicContext1MPolicy retain stored policies
-	// when nil; blank strings reset Fast Mode to filter and 1M Context to pass.
-	AnthropicFastPolicy      *string `json:"anthropic_fast_policy"`       // group Anthropic Fast Mode policy
-	AnthropicContext1MPolicy *string `json:"anthropic_context_1m_policy"` // group Anthropic 1M Context policy
+	// AnthropicFastPolicy, AnthropicContext1MPolicy, and the Anthropic cache
+	// fields retain stored policies when nil; blank strings reset Fast Mode to
+	// filter, 1M Context to pass, cache breakpoints to passthrough, breakpoint
+	// mode to explicit, and cache TTL to follow_request.
+	AnthropicFastPolicy            *string `json:"anthropic_fast_policy"`             // group Anthropic Fast Mode policy
+	AnthropicContext1MPolicy       *string `json:"anthropic_context_1m_policy"`       // group Anthropic 1M Context policy
+	AnthropicCacheBreakpointPolicy *string `json:"anthropic_cache_breakpoint_policy"` // group Anthropic cache breakpoint policy
+	AnthropicCacheBreakpointMode   *string `json:"anthropic_cache_breakpoint_mode"`   // group Anthropic cache breakpoint mode
+	AnthropicCacheTTLPolicy        *string `json:"anthropic_cache_ttl_policy"`        // group Anthropic cache TTL policy
 
 	// RequireOAuthOnly retains the stored restriction when nil; a supplied true
 	// limits runtime candidates to OAuth or Setup Token credentials.
@@ -288,16 +292,19 @@ type UpdateGroupRequest struct {
 	// ModelsListConfig retains the stored custom list when nil. Supplied lists
 	// are normalized, and an empty or disabled list leaves model candidates
 	// unfiltered by this setting.
-	ModelsListConfig *routing.GroupModelsListConfig `json:"models_list_config"` // custom request-model catalog input
+	ModelsListConfig *accessview.GroupModelsListConfig `json:"models_list_config"` // custom request-model catalog input
 	// AvailabilityProbeConfig retains stored probe settings when nil; a supplied
 	// disabled configuration normalizes to a zero value, clearing its stored
 	// probe details.
-	AvailabilityProbeConfig *routing.GroupAvailabilityProbeConfig `json:"availability_probe_config"` // active probe configuration input
+	AvailabilityProbeConfig *accessview.GroupAvailabilityProbeConfig `json:"availability_probe_config"` // active probe configuration input
 	// RPMLimit retains the stored per-user group allowance when nil. A
 	// nonpositive value disables this group gate; user-group overrides take
 	// precedence, and a positive user-wide allowance remains independently
 	// applicable.
 	RPMLimit *int `json:"rpm_limit"` // group requests per minute
+	// OpenAIPersistentEnabled defaults to true on creation. Updates retain the
+	// saved permission when the field is omitted.
+	OpenAIPersistentEnabled *bool `json:"openai_persistent_enabled"`
 	// MaxReasoningEffort retains the stored ceiling when nil; an empty string
 	// clears the cap on effort from supported OpenAI or Anthropic request fields.
 	MaxReasoningEffort *string `json:"max_reasoning_effort"` // requested reasoning effort ceiling
@@ -306,7 +313,7 @@ type UpdateGroupRequest struct {
 	MaxReasoningEffortOverLimit *string `json:"max_reasoning_effort_over_limit"` // effort ceiling excess action
 	// ReasoningEffortMappings retains stored rules when nil; a supplied empty
 	// array clears them and a nonempty array replaces the entire mapping list.
-	ReasoningEffortMappings *[]routing.ReasoningEffortMapping `json:"reasoning_effort_mappings"` // model-scoped effort rewrite rules
+	ReasoningEffortMappings *[]accessview.ReasoningEffortMapping `json:"reasoning_effort_mappings"` // model-scoped effort rewrite rules
 	// CopyProvidersFromGroupIDs replaces current provider bindings when nonempty
 	// by copying associations from the named groups; an empty list leaves
 	// current bindings unchanged.
@@ -556,50 +563,53 @@ func (h *GroupHandler) Create(c *gin.Context) {
 	}
 
 	group, err := h.adminService.CreateGroup(c.Request.Context(), &routing.CreateGroupInput{
-		Localization:                    req.Localization,
-		Name:                            req.Name,
-		Description:                     req.Description,
-		SchedulerType:                   req.SchedulerType,
-		AdvancedSchedulerOverrides:      req.AdvancedSchedulerOverrides,
-		DisplayBrand:                    req.DisplayBrand,
-		SortOrder:                       req.SortOrder,
-		RateMultiplier:                  req.RateMultiplier,
-		IdentityDiscountExempt:          req.IdentityDiscountExempt,
-		IsExclusive:                     req.IsExclusive,
-		SessionIsolationEnabled:         req.SessionIsolationEnabled,
-		RoutingPolicy:                   req.RoutingPolicy,
-		AllowImageGeneration:            req.AllowImageGeneration,
-		AllowBatchImageGeneration:       req.AllowBatchImageGeneration,
-		ClaudeCodeOnly:                  req.ClaudeCodeOnly,
-		FallbackGroupID:                 req.FallbackGroupID,
-		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
-		UnavailableFallbackGroupID:      req.UnavailableFallbackGroupID,
-		ModelRouting:                    req.ModelRouting,
-		ModelRoutingEnabled:             req.ModelRoutingEnabled,
-		MCPXMLInject:                    req.MCPXMLInject,
-		SupportedModelScopes:            req.SupportedModelScopes,
-		LegacyProtocolInput:             legacyProtocolInput,
-		AllowedProtocols:                req.AllowedProtocols,
-		ProtocolFallbacks:               req.ProtocolFallbacks,
-		ResponsesImagePolicy:            req.ResponsesImagePolicy,
-		AllowMessagesDispatch:           req.AllowMessagesDispatch,
-		AllowLive:                       req.AllowLive,
-		ForceOpenAIFast:                 req.ForceOpenAIFast,
-		OpenAIFastPolicy:                req.OpenAIFastPolicy,
-		OpenAIFastAllowedTiers:          req.OpenAIFastAllowedTiers,
-		OpenAIFastDisallowedAction:      req.OpenAIFastDisallowedAction,
-		AnthropicFastPolicy:             req.AnthropicFastPolicy,
-		AnthropicContext1MPolicy:        req.AnthropicContext1MPolicy,
-		RequireOAuthOnly:                req.RequireOAuthOnly,
-		RequirePrivacySet:               req.RequirePrivacySet,
-		DefaultMappedModel:              req.DefaultMappedModel,
-		ModelsListConfig:                req.ModelsListConfig,
-		AvailabilityProbeConfig:         req.AvailabilityProbeConfig,
-		RPMLimit:                        req.RPMLimit,
-		MaxReasoningEffort:              req.MaxReasoningEffort,
-		MaxReasoningEffortOverLimit:     req.MaxReasoningEffortOverLimit,
-		ReasoningEffortMappings:         req.ReasoningEffortMappings,
-		CopyProvidersFromGroupIDs:       req.CopyProvidersFromGroupIDs,
+		Localization:                   req.Localization,
+		Name:                           req.Name,
+		Description:                    req.Description,
+		SchedulerType:                  req.SchedulerType,
+		AdvancedSchedulerOverrides:     req.AdvancedSchedulerOverrides,
+		DisplayBrand:                   req.DisplayBrand,
+		SortOrder:                      req.SortOrder,
+		RateMultiplier:                 req.RateMultiplier,
+		IdentityDiscountExempt:         req.IdentityDiscountExempt,
+		IsExclusive:                    req.IsExclusive,
+		SessionIsolationEnabled:        req.SessionIsolationEnabled,
+		RoutingPolicy:                  req.RoutingPolicy,
+		AllowImageGeneration:           req.AllowImageGeneration,
+		ClaudeCodeOnly:                 req.ClaudeCodeOnly,
+		ClaudeCodeAllowedClients:       req.ClaudeCodeAllowedClients,
+		FallbackGroupID:                req.FallbackGroupID,
+		UnavailableFallbackGroupID:     req.UnavailableFallbackGroupID,
+		ModelRouting:                   req.ModelRouting,
+		ModelRoutingEnabled:            req.ModelRoutingEnabled,
+		MCPXMLInject:                   req.MCPXMLInject,
+		SupportedModelScopes:           req.SupportedModelScopes,
+		LegacyProtocolInput:            legacyProtocolInput,
+		AllowedProtocols:               req.AllowedProtocols,
+		ProtocolFallbacks:              req.ProtocolFallbacks,
+		ResponsesImagePolicy:           req.ResponsesImagePolicy,
+		DefaultImageModel:              req.DefaultImageModel,
+		AllowMessagesDispatch:          req.AllowMessagesDispatch,
+		ForceOpenAIFast:                req.ForceOpenAIFast,
+		OpenAIFastPolicy:               req.OpenAIFastPolicy,
+		OpenAIFastAllowedTiers:         req.OpenAIFastAllowedTiers,
+		OpenAIFastDisallowedAction:     req.OpenAIFastDisallowedAction,
+		AnthropicFastPolicy:            req.AnthropicFastPolicy,
+		AnthropicContext1MPolicy:       req.AnthropicContext1MPolicy,
+		AnthropicCacheBreakpointPolicy: req.AnthropicCacheBreakpointPolicy,
+		AnthropicCacheBreakpointMode:   req.AnthropicCacheBreakpointMode,
+		AnthropicCacheTTLPolicy:        req.AnthropicCacheTTLPolicy,
+		RequireOAuthOnly:               req.RequireOAuthOnly,
+		RequirePrivacySet:              req.RequirePrivacySet,
+		DefaultMappedModel:             req.DefaultMappedModel,
+		ModelsListConfig:               req.ModelsListConfig,
+		AvailabilityProbeConfig:        req.AvailabilityProbeConfig,
+		RPMLimit:                       req.RPMLimit,
+		OpenAIPersistentEnabled:        req.OpenAIPersistentEnabled,
+		MaxReasoningEffort:             req.MaxReasoningEffort,
+		MaxReasoningEffortOverLimit:    req.MaxReasoningEffortOverLimit,
+		ReasoningEffortMappings:        req.ReasoningEffortMappings,
+		CopyProvidersFromGroupIDs:      req.CopyProvidersFromGroupIDs,
 	})
 	if err != nil {
 		httpx.ErrorFrom(c, err)
@@ -635,7 +645,7 @@ func (h *GroupHandler) Duplicate(c *gin.Context) {
 		}{GroupID: groupID},
 		h.DefaultWriteIdempotencyTTL(),
 		func(ctx context.Context) (any, error) {
-			group, execErr := h.adminService.DuplicateGroup(ctx, groupID, actorScope, c.GetHeader("Idempotency-Key"))
+			group, execErr := h.adminService.DuplicateGroup(ctx, groupID, actorScope, c.GetHeader(httpx.HeaderIdempotencyKey))
 			if execErr != nil {
 				return nil, execErr
 			}
@@ -648,7 +658,7 @@ func (h *GroupHandler) Duplicate(c *gin.Context) {
 		// completion; use its persisted source/actor/key identity before returning
 		// the executor error.
 		if reason == infraerrors.Reason(idempotency.ErrIdempotencyInProgress) || reason == infraerrors.Reason(idempotency.ErrIdempotencyStoreUnavail) {
-			recovered, recoverErr := h.adminService.RecoverDuplicateGroup(c.Request.Context(), groupID, actorScope, c.GetHeader("Idempotency-Key"))
+			recovered, recoverErr := h.adminService.RecoverDuplicateGroup(c.Request.Context(), groupID, actorScope, c.GetHeader(httpx.HeaderIdempotencyKey))
 			if recoverErr != nil {
 				// A failed recovery read cannot confirm completion. Keep the executor's
 				// original error so the client sees the unresolved idempotency state.
@@ -698,51 +708,54 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	}
 
 	group, err := h.adminService.UpdateGroup(c.Request.Context(), groupID, &routing.UpdateGroupInput{
-		Localization:                    req.Localization,
-		Name:                            req.Name,
-		Description:                     req.Description,
-		SchedulerType:                   req.SchedulerType,
-		AdvancedSchedulerOverrides:      req.AdvancedSchedulerOverrides,
-		DisplayBrand:                    req.DisplayBrand,
-		SortOrder:                       req.SortOrder,
-		RateMultiplier:                  req.RateMultiplier,
-		IdentityDiscountExempt:          req.IdentityDiscountExempt,
-		IsExclusive:                     req.IsExclusive,
-		SessionIsolationEnabled:         req.SessionIsolationEnabled,
-		Status:                          req.Status,
-		RoutingPolicy:                   req.RoutingPolicy,
-		AllowImageGeneration:            req.AllowImageGeneration,
-		AllowBatchImageGeneration:       req.AllowBatchImageGeneration,
-		ClaudeCodeOnly:                  req.ClaudeCodeOnly,
-		FallbackGroupID:                 req.FallbackGroupID,
-		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
-		UnavailableFallbackGroupID:      req.UnavailableFallbackGroupID,
-		ModelRouting:                    req.ModelRouting,
-		ModelRoutingEnabled:             req.ModelRoutingEnabled,
-		MCPXMLInject:                    req.MCPXMLInject,
-		SupportedModelScopes:            req.SupportedModelScopes,
-		LegacyProtocolInput:             legacyProtocolInput,
-		AllowedProtocols:                req.AllowedProtocols,
-		ProtocolFallbacks:               req.ProtocolFallbacks,
-		ResponsesImagePolicy:            req.ResponsesImagePolicy,
-		AllowMessagesDispatch:           req.AllowMessagesDispatch,
-		AllowLive:                       req.AllowLive,
-		ForceOpenAIFast:                 req.ForceOpenAIFast,
-		OpenAIFastPolicy:                req.OpenAIFastPolicy,
-		OpenAIFastAllowedTiers:          req.OpenAIFastAllowedTiers,
-		OpenAIFastDisallowedAction:      req.OpenAIFastDisallowedAction,
-		AnthropicFastPolicy:             req.AnthropicFastPolicy,
-		AnthropicContext1MPolicy:        req.AnthropicContext1MPolicy,
-		RequireOAuthOnly:                req.RequireOAuthOnly,
-		RequirePrivacySet:               req.RequirePrivacySet,
-		DefaultMappedModel:              req.DefaultMappedModel,
-		ModelsListConfig:                req.ModelsListConfig,
-		AvailabilityProbeConfig:         req.AvailabilityProbeConfig,
-		RPMLimit:                        req.RPMLimit,
-		MaxReasoningEffort:              req.MaxReasoningEffort,
-		MaxReasoningEffortOverLimit:     req.MaxReasoningEffortOverLimit,
-		ReasoningEffortMappings:         req.ReasoningEffortMappings,
-		CopyProvidersFromGroupIDs:       req.CopyProvidersFromGroupIDs,
+		Localization:                   req.Localization,
+		Name:                           req.Name,
+		Description:                    req.Description,
+		SchedulerType:                  req.SchedulerType,
+		AdvancedSchedulerOverrides:     req.AdvancedSchedulerOverrides,
+		DisplayBrand:                   req.DisplayBrand,
+		SortOrder:                      req.SortOrder,
+		RateMultiplier:                 req.RateMultiplier,
+		IdentityDiscountExempt:         req.IdentityDiscountExempt,
+		IsExclusive:                    req.IsExclusive,
+		SessionIsolationEnabled:        req.SessionIsolationEnabled,
+		Status:                         req.Status,
+		RoutingPolicy:                  req.RoutingPolicy,
+		AllowImageGeneration:           req.AllowImageGeneration,
+		ClaudeCodeOnly:                 req.ClaudeCodeOnly,
+		ClaudeCodeAllowedClients:       req.ClaudeCodeAllowedClients,
+		FallbackGroupID:                req.FallbackGroupID,
+		UnavailableFallbackGroupID:     req.UnavailableFallbackGroupID,
+		ModelRouting:                   req.ModelRouting,
+		ModelRoutingEnabled:            req.ModelRoutingEnabled,
+		MCPXMLInject:                   req.MCPXMLInject,
+		SupportedModelScopes:           req.SupportedModelScopes,
+		LegacyProtocolInput:            legacyProtocolInput,
+		AllowedProtocols:               req.AllowedProtocols,
+		ProtocolFallbacks:              req.ProtocolFallbacks,
+		ResponsesImagePolicy:           req.ResponsesImagePolicy,
+		DefaultImageModel:              req.DefaultImageModel,
+		AllowMessagesDispatch:          req.AllowMessagesDispatch,
+		ForceOpenAIFast:                req.ForceOpenAIFast,
+		OpenAIFastPolicy:               req.OpenAIFastPolicy,
+		OpenAIFastAllowedTiers:         req.OpenAIFastAllowedTiers,
+		OpenAIFastDisallowedAction:     req.OpenAIFastDisallowedAction,
+		AnthropicFastPolicy:            req.AnthropicFastPolicy,
+		AnthropicContext1MPolicy:       req.AnthropicContext1MPolicy,
+		AnthropicCacheBreakpointPolicy: req.AnthropicCacheBreakpointPolicy,
+		AnthropicCacheBreakpointMode:   req.AnthropicCacheBreakpointMode,
+		AnthropicCacheTTLPolicy:        req.AnthropicCacheTTLPolicy,
+		RequireOAuthOnly:               req.RequireOAuthOnly,
+		RequirePrivacySet:              req.RequirePrivacySet,
+		DefaultMappedModel:             req.DefaultMappedModel,
+		ModelsListConfig:               req.ModelsListConfig,
+		AvailabilityProbeConfig:        req.AvailabilityProbeConfig,
+		RPMLimit:                       req.RPMLimit,
+		OpenAIPersistentEnabled:        req.OpenAIPersistentEnabled,
+		MaxReasoningEffort:             req.MaxReasoningEffort,
+		MaxReasoningEffortOverLimit:    req.MaxReasoningEffortOverLimit,
+		ReasoningEffortMappings:        req.ReasoningEffortMappings,
+		CopyProvidersFromGroupIDs:      req.CopyProvidersFromGroupIDs,
 	})
 	if err != nil {
 		httpx.ErrorFrom(c, err)

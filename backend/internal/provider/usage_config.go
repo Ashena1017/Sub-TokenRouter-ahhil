@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // usage_config.go resolves and validates provider usage-query settings and
@@ -39,8 +41,7 @@ const (
 // EffectiveUpstreamUsageConfig resolves stored query choices over defaults for
 // the supplied provider. Nil input uses enabled Sub2API defaults, and Jev
 // defaults to disabled. A missing or nil configuration object inherits those
-// defaults. Derouter and OpenCode Go use their official management roots when
-// the query address is empty.
+// defaults. An empty query address inherits the adapter's management root when defined.
 //
 // Present fields require their expected types, and unknown fields are rejected.
 // Providers with a platform-selected adapter keep it even when a generic
@@ -49,7 +50,7 @@ const (
 // flag is supplied. Unsupported adapters and invalid query-root formats return
 // structured errors instead of replacing configured choices.
 func EffectiveUpstreamUsageConfig(provider *Record) (UpstreamUsageQueryConfig, error) {
-	config := UpstreamUsageQueryConfig{Enabled: provider == nil || provider.Platform != PlatformJev, Adapter: UpstreamUsageDefaultAdapter}
+	config := UpstreamUsageQueryConfig{Enabled: provider == nil || provider.Platform != capability.PlatformJev, Adapter: UpstreamUsageDefaultAdapter}
 	platformAdapter, fixed := PlatformUsageAdapter(provider)
 	if fixed {
 		config.Adapter = platformAdapter
@@ -67,7 +68,7 @@ func EffectiveUpstreamUsageConfig(provider *Record) (UpstreamUsageQueryConfig, e
 	if fixed && config.Adapter == "" {
 		config.Enabled = false
 	} else if !IsKnownUpstreamUsageAdapter(config.Adapter) {
-		return UpstreamUsageQueryConfig{}, ErrUpstreamUsageUnsupported
+		return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageUnsupported
 	}
 	// Adapters whose management host differs from model forwarding declare their
 	// default root in usageAdapterCatalog; resolve it here so execution and query
@@ -77,7 +78,7 @@ func EffectiveUpstreamUsageConfig(provider *Record) (UpstreamUsageQueryConfig, e
 	}
 	if config.BaseURL != "" {
 		if err := egress.ValidateUsageBaseURLFormat(config.BaseURL); err != nil {
-			return UpstreamUsageQueryConfig{}, ErrUpstreamUsageConfigInvalid.WithCause(err)
+			return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageConfigInvalid.WithCause(err)
 		}
 	}
 	return config, nil
@@ -92,19 +93,19 @@ func EffectiveUpstreamUsageConfig(provider *Record) (UpstreamUsageQueryConfig, e
 func mergeStoredUpstreamUsageConfig(config UpstreamUsageQueryConfig, raw any, fixed bool) (UpstreamUsageQueryConfig, error) {
 	object, ok := UpstreamUsageConfigMap(raw)
 	if !ok {
-		return UpstreamUsageQueryConfig{}, ErrUpstreamUsageConfigInvalid
+		return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageConfigInvalid
 	}
 	if value, exists := object["enabled"]; exists {
 		parsed, ok := value.(bool)
 		if !ok {
-			return UpstreamUsageQueryConfig{}, ErrUpstreamUsageConfigInvalid
+			return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageConfigInvalid
 		}
 		config.Enabled = parsed
 	}
 	if value, exists := object["adapter"]; exists {
 		parsed, ok := value.(string)
 		if !ok || strings.TrimSpace(parsed) == "" {
-			return UpstreamUsageQueryConfig{}, ErrUpstreamUsageConfigInvalid
+			return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageConfigInvalid
 		}
 		// Platform-selected formats own adapter selection; a supplied generic name
 		// cannot change them, though its input type is still checked.
@@ -115,13 +116,13 @@ func mergeStoredUpstreamUsageConfig(config UpstreamUsageQueryConfig, raw any, fi
 	if value, exists := object["base_url"]; exists {
 		parsed, ok := value.(string)
 		if !ok {
-			return UpstreamUsageQueryConfig{}, ErrUpstreamUsageConfigInvalid
+			return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageConfigInvalid
 		}
 		config.BaseURL = strings.TrimSpace(parsed)
 	}
 	for key := range object {
 		if key != "enabled" && key != "adapter" && key != "base_url" {
-			return UpstreamUsageQueryConfig{}, ErrUpstreamUsageConfigInvalid
+			return UpstreamUsageQueryConfig{}, usageview.ErrUpstreamUsageConfigInvalid
 		}
 	}
 	return config, nil
@@ -146,7 +147,7 @@ func NormalizeUpstreamUsageExtra(extra map[string]any) error {
 	}
 	object, ok := UpstreamUsageConfigMap(raw)
 	if !ok {
-		return ErrUpstreamUsageConfigInvalid
+		return usageview.ErrUpstreamUsageConfigInvalid
 	}
 	normalized := map[string]any{
 		"enabled": true,
@@ -155,26 +156,26 @@ func NormalizeUpstreamUsageExtra(extra map[string]any) error {
 	if value, exists := object["enabled"]; exists {
 		parsed, ok := value.(bool)
 		if !ok {
-			return ErrUpstreamUsageConfigInvalid
+			return usageview.ErrUpstreamUsageConfigInvalid
 		}
 		normalized["enabled"] = parsed
 	}
 	if value, exists := object["adapter"]; exists {
 		parsed, ok := value.(string)
 		if !ok || !IsKnownUpstreamUsageAdapter(strings.TrimSpace(parsed)) {
-			return ErrUpstreamUsageConfigInvalid
+			return usageview.ErrUpstreamUsageConfigInvalid
 		}
 		normalized["adapter"] = strings.TrimSpace(parsed)
 	}
 	if value, exists := object["base_url"]; exists {
 		parsed, ok := value.(string)
 		if !ok {
-			return ErrUpstreamUsageConfigInvalid
+			return usageview.ErrUpstreamUsageConfigInvalid
 		}
 		parsed = strings.TrimSpace(parsed)
 		if parsed != "" {
 			if err := egress.ValidateUsageBaseURLFormat(parsed); err != nil {
-				return ErrUpstreamUsageConfigInvalid.WithCause(err)
+				return usageview.ErrUpstreamUsageConfigInvalid.WithCause(err)
 			}
 			normalized["base_url"] = parsed
 		}
@@ -183,7 +184,7 @@ func NormalizeUpstreamUsageExtra(extra map[string]any) error {
 	// configuration cannot carry credentials, arbitrary headers or request templates.
 	for key := range object {
 		if key != "enabled" && key != "adapter" && key != "base_url" {
-			return ErrUpstreamUsageConfigInvalid
+			return usageview.ErrUpstreamUsageConfigInvalid
 		}
 	}
 	extra[UpstreamUsageQueryExtraKey] = normalized
@@ -234,12 +235,8 @@ func UpstreamUsageConfigMap(raw any) (map[string]any, bool) {
 // IsKnownUpstreamUsageAdapter reports whether name exactly matches a registered
 // query format.
 func IsKnownUpstreamUsageAdapter(name string) bool {
-	for _, registration := range usageAdapterCatalog {
-		if registration.Name == name {
-			return true
-		}
-	}
-	return false
+	_, ok := lookupUsageAdapter(name)
+	return ok
 }
 
 // PlatformUsageAdapter reports the query format selected by a provider's

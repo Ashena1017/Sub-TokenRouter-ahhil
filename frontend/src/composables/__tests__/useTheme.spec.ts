@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 
-import { initTheme, setTheme, useLightTheme, useTheme } from '../useTheme'
+import { initTheme, setThemeMode, useLightTheme, useTheme } from '../useTheme'
 
 // useTheme.spec.ts checks document theme application and temporary transition suppression
 // using controlled frame callbacks. System-following behavior reloads the module against a
@@ -35,7 +35,7 @@ describe('useTheme', () => {
   // dark colors immediately while transition suppression remains until the second callback
   // finishes.
   it('temporarily disables transitions while switching themes', () => {
-    setTheme(true)
+    setThemeMode('dark')
 
     expect(document.documentElement.classList.contains('dark')).toBe(true) // check-ui-allow: theme primitive tests assert the document class
     expect(document.documentElement.classList.contains('theme-switching')).toBe(true)
@@ -48,7 +48,7 @@ describe('useTheme', () => {
   })
 
   it('uses light authentication layouts and restores the saved dark preference on exit', () => {
-    setTheme(true)
+    setThemeMode('dark')
     const layout = defineComponent({
       setup() {
         useLightTheme()

@@ -11,19 +11,19 @@ import (
 	"github.com/tidwall/sjson"
 	"go.uber.org/zap"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/antigravity"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/ollama"
@@ -46,16 +46,13 @@ import (
 // matching carriers or strip foreign carriers losslessly. Wire parameter policy
 // separately interprets client controls to activate conditional attributes,
 // applies clamping and effort aliases, validates named image-tool models before
-// removing input_fidelity, and binds Grok attributes to body patching.
+// removing unsupported input_fidelity and complexity controls, and binds Grok
+// attributes to body patching.
 
 const (
 	// Tool name byte caps bound converted function declarations and historical calls per upstream wire specification.
 	openAIToolNameMaxBytes   = 64  // OpenAI, Gemini, Antigravity, and Qoder function name byte limit
 	messagesToolNameMaxBytes = 128 // Anthropic Messages tool name byte limit
-
-	// antigravityNonClaudeOutputLimit caps converted non-Claude Messages and
-	// Responses output tokens on Antigravity routes, matching modelrules.antigravityPatch.
-	antigravityNonClaudeOutputLimit = 65000 // tokens
 )
 
 // ResolveModelAttributes resolves attributes for the final model, admitted
@@ -99,6 +96,27 @@ func ExecutionModelAttributes(value *ExecutionProvider, model string) modelcatal
 	return modelcatalog.Attributes{}
 }
 
+// ExecutionModelResolution returns value's cached attribute resolution when it
+// matches model (or when model is empty), resolving and caching a fresh
+// resolution when a context attribute session or service is available.
+func ExecutionModelResolution(ctx context.Context, value *ExecutionProvider, model string, service *routing.ModelAttributeService, protocols ...string) *modelrules.Resolution {
+	if value != nil && value.Capabilities != nil && (model == "" || value.Capabilities.Target.Model == model) {
+		return value.Capabilities
+	}
+	if ctx == nil || (service == nil && routing.ModelAttributesFromContext(ctx) == nil) {
+		return nil
+	}
+	resolved, err := ResolveModelAttributes(ctx, value, model, service, protocols...)
+	if err != nil {
+		return nil
+	}
+	if value != nil && value.Capabilities == nil {
+		cached := resolved
+		value.Capabilities = &cached
+	}
+	return &resolved
+}
+
 // ConversionDialect constructs the target convert.Dialect for one upstream
 // attempt from provider configuration, resolved model rules, and the selected
 // upstream protocol. Callers evaluate conditional request attributes through
@@ -113,7 +131,7 @@ func ExecutionModelAttributes(value *ExecutionProvider, model string) modelcatal
 // Claude signatures from Gemini models and omitting tokens on passback and
 // count_tokens routes. StripEffort consults the pre-mapped route model so
 // convert preserves Info().Effort for billing before clearing outgoing wire effort.
-func ConversionDialect(ctx context.Context, target *ExecutionProvider, result modelrules.Resolution, upstream protocol.ProtocolID) convert.Dialect {
+func ConversionDialect(ctx context.Context, target *ExecutionProvider, result modelrules.Resolution, upstream protocol.ProtocolID) ir.Dialect {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -169,7 +187,7 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 	shortModel := shortGoogleModel(routeTarget.Model)
 	antigravityModel := shortModel
 	if platform == "antigravity" {
-		antigravityModel = normalizeAntigravityModel(routeTarget.Model)
+		antigravityModel = modelrules.NormalizeAntigravityModel(routeTarget.Model)
 	}
 	countTokens := isCountTokensEndpoint(routeTarget.Endpoint)
 	convertedAntigravity := platform == "antigravity" &&
@@ -180,18 +198,18 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		toolNameMaxBytes = messagesToolNameMaxBytes
 	}
 
-	reasoningHistory := convert.HistoryNone
+	reasoningHistory := ir.HistoryNone
 	if upstream == protocol.ProtocolOpenAIChatCompletions ||
 		(upstream == protocol.ProtocolAnthropicMessages && result.Rules.SignatureMode == "passback") {
-		reasoningHistory = convert.HistoryToolTurns
+		reasoningHistory = ir.HistoryToolTurns
 	}
 
-	schemaDialect := convert.SchemaJSONSchema
+	schemaDialect := ir.SchemaJSONSchema
 	switch {
 	case platform == "antigravity":
-		schemaDialect = convert.SchemaAntigravity
+		schemaDialect = ir.SchemaAntigravity
 	case upstream == protocol.ProtocolGeminiGenerateContent || platform == "gemini":
-		schemaDialect = convert.SchemaGemini
+		schemaDialect = ir.SchemaGemini
 	}
 
 	attrs := result.Attributes
@@ -211,14 +229,14 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		// Normalize prefixed Antigravity Claude and Gemini variants so resource or
 		// author prefixes receive the same adaptive budget, padding, and output caps
 		// as bare model names resolved through modelrules.antigravityPatch.
-		if adaptiveBudget == 0 && isAntigravityAdaptiveClaudeModel(antigravityModel) {
+		if adaptiveBudget == 0 && modelrules.IsAntigravityAdaptiveClaudeModel(antigravityModel) {
 			adaptiveBudget = modelrules.AntigravityAdaptiveBudget
 		}
 		if budgetPadding == 0 {
 			budgetPadding = antigravity.MaxTokensBudgetPadding
 		}
 		if !isExplicitAttributeSource(result.Sources["output_limit"]) {
-			agLimit := antigravityNonClaudeOutputLimit
+			agLimit := modelrules.AntigravityNonClaudeOutputLimit
 			if strings.HasPrefix(antigravityModel, "claude-") ||
 				routeTarget.ClientProtocol == string(protocol.ProtocolOpenAIChatCompletions) {
 				agLimit = modelrules.AntigravityDefaultOutputLimit
@@ -229,7 +247,7 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		}
 	}
 
-	reasoning := (convert.ReasoningCapabilities{
+	reasoning := (ir.ReasoningCapabilities{
 		ControlsKnown:  attrs.ReasoningOptions != nil,
 		Supported:      attrs.Reasoning,
 		Toggle:         attrs.HasReasoningOption("toggle"),
@@ -275,7 +293,7 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		slices.Contains(dropFields, "stop") ||
 		slices.Contains(dropFields, "stop_sequences") ||
 		slices.Contains(dropFields, "stopSequences")
-	if convertedAntigravity && isAntigravityGeminiThinkingModel(antigravityModel) {
+	if convertedAntigravity && modelrules.IsAntigravityGeminiThinkingModel(antigravityModel) {
 		// Prefixed Antigravity Gemini reasoning variants miss antigravityPatch's raw
 		// name check; suppress non-overridden sampling controls and stop sequences.
 		if !isExplicitAttributeSource(result.Sources["temperature"]) {
@@ -294,16 +312,16 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		// thoughtSignature placeholders, whereas Gemini and Antigravity gemini-*
 		// routes need them on unsigned step-leading calls.
 		if platform != "antigravity" || strings.HasPrefix(antigravityModel, "gemini-") {
-			placeholderToken = gemini.DummyThoughtSignature
+			placeholderToken = protocol.DummyThoughtSignature
 		}
 	}
 
-	return convert.Dialect{
+	return ir.Dialect{
 		Name:                name,
 		ProviderID:          providerID,
 		Tools:               conversionTools(target, routeTarget.ServiceID(), platform, providerType, upstream),
 		ToolNameMaxBytes:    toolNameMaxBytes,
-		ReplayScheme:        conversionReplayScheme(routeTarget, result.Rules.SignatureMode, platform, shortModel, antigravityModel, upstream),
+		ReplayScheme:        conversionReplayScheme(routeTarget, result.CanonicalAuthor, result.ReferenceModel, result.Rules.SignatureMode, platform, shortModel, antigravityModel, upstream),
 		ReasoningHistory:    reasoningHistory,
 		SchemaDialect:       schemaDialect,
 		Reasoning:           reasoning,
@@ -315,6 +333,9 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		OmitStoreAndInclude: platform == "grok" && upstream == protocol.ProtocolOpenAIResponses,
 		AllowBillingHeader:  upstream == protocol.ProtocolQoderChat,
 		PlaceholderToken:    placeholderToken,
+
+		GoogleSearchStandaloneOnly: upstream == protocol.ProtocolGeminiGenerateContent && platform == capability.PlatformGemini && googleSearchStandaloneOnly(target, shortModel),
+		PreserveSearchToolMode:     upstream == protocol.ProtocolGeminiGenerateContent && (platform == capability.PlatformAntigravity || platform == capability.PlatformOpenCode),
 	}
 }
 
@@ -417,6 +438,37 @@ func PrepareNativeReplayWithResolution(
 	return rewritten, losses, err
 }
 
+// googleSearchStandaloneOnly applies the account override before considering
+// the mapped Google model. Relay aliases do not identify an official generation.
+// @project-doc docs/interfaces/gemini_upstream.md#gemini_mixed_tools
+func googleSearchStandaloneOnly(target *ExecutionProvider, model string) bool {
+	if target != nil {
+		if !target.Record.IsGeminiMixedToolsEnabled() {
+			return true
+		}
+		if target.Record.IsGeminiThirdPartyProvider() {
+			return false
+		}
+	}
+	version, ok := strings.CutPrefix(model, "gemini-")
+	if !ok {
+		return false
+	}
+	version, _, _ = strings.Cut(version, "-")
+	major, minor, hasMinor := strings.Cut(version, ".")
+	switch major {
+	case "1":
+		return true
+	case "2":
+		if !hasMinor {
+			return true
+		}
+		n, err := strconv.ParseUint(minor, 10, 32)
+		return err == nil && n <= 5
+	}
+	return false
+}
+
 // conversionTools selects the native ToolSupport bitmask for upstream from
 // provider authentication, service host identity, and platform client-tool rules.
 // OpenAI OAuth-like Responses endpoints and compatible endpoints without
@@ -429,23 +481,23 @@ func conversionTools(
 	platform string,
 	providerType string,
 	upstream protocol.ProtocolID,
-) convert.ToolSupport {
+) ir.ToolSupport {
 	switch upstream {
 	case protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket:
 		if platform == "openai" && (providerType == "oauth" || providerType == "setup-token") {
-			return convert.ToolSupportAllResponses
+			return ir.ToolSupportAllResponses
 		}
 		if platform == "grok" {
-			return convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch
+			return ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 		}
 		// Official OpenAI API Key, xAI, and generic OpenAI relays accept hosted
 		// {"type":"web_search"} while lowering custom, namespace, and tool_search items;
 		// DeepSeek and MiniMax hosts accept standard function declarations only.
 		if platform == "openai" {
 			if serviceID == "deepseek" || strings.HasPrefix(serviceID, "minimax") {
-				return convert.ToolSupportFunction
+				return ir.ToolSupportFunction
 			}
-			return convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch
+			return ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 		}
 		protoRecord := ExecutionProtocolRecord(target)
 		if protoRecord == nil && (platform != "" || providerType != "") {
@@ -455,15 +507,15 @@ func conversionTools(
 			Record:   protoRecord,
 			Protocol: protocol.ProtocolOpenAIResponses,
 		}).RequiresResponsesClientToolEncoding() {
-			return convert.ToolSupportFunction
+			return ir.ToolSupportFunction
 		}
-		return convert.ToolSupportAllResponses
+		return ir.ToolSupportAllResponses
 
 	case protocol.ProtocolAnthropicMessages, protocol.ProtocolGeminiGenerateContent:
-		return convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch
+		return ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 
 	default:
-		return convert.ToolSupportFunction
+		return ir.ToolSupportFunction
 	}
 }
 
@@ -479,6 +531,8 @@ func conversionTools(
 // AttributeModel rather than guessing an issuer from outbound alias names.
 func conversionReplayScheme(
 	route modelrules.Target,
+	resolvedAuthor string,
+	referenceModel string,
 	signatureMode string,
 	platform string,
 	shortModel string,
@@ -527,10 +581,24 @@ func conversionReplayScheme(
 		if serviceID == "openai" {
 			return ir.SchemeOpenAI
 		}
-		// Custom-URL OpenAI API Key relays without a recognized third-party host retain
-		// OpenAI continuity only when the outbound model is not a known non-OpenAI family.
-		if platform == "openai" && serviceID == "" && !isForeignOpenAIModel(shortModel) {
-			return ir.SchemeOpenAI
+		// Custom-URL OpenAI API Key relays without a recognized third-party host
+		// prefer verified catalog/reference authorship ("openai" keeps OpenAI
+		// continuity; any other verified author strips it) before falling back to
+		// family-prefix exclusions for uncatalogued deployment names.
+		if platform == "openai" && serviceID == "" {
+			if resolvedAuthor == "openai" {
+				return ir.SchemeOpenAI
+			}
+			if resolvedAuthor != "" {
+				return ""
+			}
+			effectiveModel := shortModel
+			if strings.TrimSpace(referenceModel) != "" {
+				effectiveModel = shortGoogleModel(referenceModel)
+			}
+			if !isForeignOpenAIModel(effectiveModel) {
+				return ir.SchemeOpenAI
+			}
 		}
 		return ""
 
@@ -593,92 +661,6 @@ func shortGoogleModel(model string) string {
 	return normalized
 }
 
-// normalizeAntigravityModel reduces recognized Google and Anthropic resource
-// paths, leading models/ prefixes, and single-segment Google or Anthropic
-// author qualifiers to a lowercase Antigravity model name. Unrecognized vendor
-// qualifiers, stacked prefixes, empty path segments, and nested custom relay
-// paths return normalized unchanged so unknown families do not match claude-*
-// or gemini-* rules.
-func normalizeAntigravityModel(model string) string {
-	normalized := strings.ToLower(strings.TrimSpace(model))
-	// Match complete path shapes in a single pass so custom relay paths,
-	// foreign publishers, and stacked qualifiers cannot collapse to a bare family name.
-	parts := strings.Split(normalized, "/")
-	switch len(parts) {
-	case 2:
-		if parts[1] != "" {
-			switch parts[0] {
-			case "models",
-				"anthropic",
-				"google",
-				"gemini",
-				"google-vertex",
-				"google-vertex-anthropic",
-				"antigravity":
-				return parts[1]
-			}
-		}
-	case 4:
-		if parts[0] == "publishers" &&
-			(parts[1] == "google" || parts[1] == "anthropic") &&
-			parts[2] == "models" &&
-			parts[3] != "" {
-			return parts[3]
-		}
-	case 8:
-		if parts[0] == "projects" &&
-			parts[1] != "" &&
-			parts[2] == "locations" &&
-			parts[3] != "" &&
-			parts[4] == "publishers" &&
-			(parts[5] == "google" || parts[5] == "anthropic") &&
-			parts[6] == "models" &&
-			parts[7] != "" {
-			return parts[7]
-		}
-	}
-	return normalized
-}
-
-// isAntigravityAdaptiveClaudeModel reports whether normalizedModel names one of
-// the registered Antigravity Claude Opus variants that encode adaptive thinking
-// with AntigravityAdaptiveBudget (24,576 tokens). Trailing @version suffixes
-// are stripped before matching so Vertex-style Claude identifiers resolve identically.
-func isAntigravityAdaptiveClaudeModel(normalizedModel string) bool {
-	base, _, _ := strings.Cut(normalizedModel, "@")
-	switch base {
-	case "claude-opus-4-6",
-		"claude-opus-4-6-thinking",
-		"claude-opus-4-7",
-		"claude-opus-4-7-thinking",
-		"claude-opus-4-8",
-		"claude-opus-4-8-thinking":
-		return true
-	default:
-		return false
-	}
-}
-
-// isAntigravityGeminiThinkingModel reports whether normalizedModel names one of
-// the registered Antigravity Gemini reasoning variants that suppress sampling
-// controls and stop sequences on converted requests. Trailing @version suffixes
-// are stripped before matching so versioned resource names follow the same rules.
-func isAntigravityGeminiThinkingModel(normalizedModel string) bool {
-	base, _, _ := strings.Cut(normalizedModel, "@")
-	switch base {
-	case "gemini-2.5-flash-thinking",
-		"gemini-3-pro-high",
-		"gemini-3.1-pro-high",
-		"gemini-3.6-flash-high",
-		"gemini-3.6-flash-low",
-		"gemini-3.6-flash-medium",
-		"gemini-3.6-flash-tiered":
-		return true
-	default:
-		return false
-	}
-}
-
 // isExplicitAttributeSource reports whether source identifies an administrator
 // profile override ("config") or immutable provider publication ("provider")
 // that takes precedence over platform defaults.
@@ -706,6 +688,9 @@ func isClaudeFamilyModel(model string) bool {
 // known passback or non-OpenAI vendor family. Unrecognized custom deployment
 // names return false so OpenAI API-key relays retain OpenAI encrypted continuity.
 func isForeignOpenAIModel(model string) bool {
+	if _, bare, qualified := strings.Cut(model, "/"); qualified && bare != "" && !strings.Contains(bare, "/") {
+		model = bare
+	}
 	switch {
 	case isClaudeFamilyModel(model),
 		strings.HasPrefix(model, "gemini-"),
@@ -754,11 +739,10 @@ func ApplyModelAttributeParameters(body []byte, result modelrules.Resolution) ([
 		inboundAnthropicEffort = mapped
 	}
 	remove := append([]string(nil), result.Rules.DropFields...)
-	if value := result.Attributes.Temperature; value != nil && !*value {
-		remove = append(remove, "temperature")
-	}
-	if value := result.Attributes.TopP; value != nil && !*value {
-		remove = append(remove, "top_p")
+	for _, field := range []string{"temperature", "top_p"} {
+		if !result.AllowsSampling(field) {
+			remove = append(remove, field)
+		}
 	}
 	// Output clamping belongs to the final resolved route, after conditional
 	// attributes have selected their restrictions; the Ollama helper retains bytes on declined edits.
@@ -800,17 +784,17 @@ func ApplyModelAttributeParameters(body []byte, result modelrules.Resolution) ([
 			}
 		}
 	}
-	// Final GLM options can differ from family defaults. Pass a nonnil empty
-	// effort set when controls are known but absent, preserving that configured distinction.
-	if strings.HasPrefix(strings.ToLower(result.Target.Model), "glm-") {
-		options := thinkingRequestOptions(result.Target.Model)
+	// Final GLM options can differ from family defaults and may arrive through a
+	// profile reference_model alias. Pass a nonnil empty effort set when controls
+	// are known but absent, preserving that configured distinction.
+	if glmOptions := thinkingRequestOptionsForResolution(&result, result.Target.Model); glmOptions.GLM {
 		if result.Attributes.ReasoningOptions != nil {
-			options.Efforts = append([]string{}, result.Attributes.Efforts()...)
+			glmOptions.Efforts = append([]string{}, result.Attributes.Efforts()...)
 		}
-		if result.Target.UpstreamProtocol == "anthropic_messages" && options.GLM53 {
-			body, _ = requeststate.NormalizeGLM53AnthropicThinking(body, options)
+		if result.Target.UpstreamProtocol == "anthropic_messages" && glmOptions.GLM53 {
+			body, _ = requeststate.NormalizeGLM53AnthropicThinking(body, glmOptions)
 		} else if result.Attributes.HasReasoningOption("effort") {
-			body, _ = requeststate.NormalizeGLMOpenAIReasoningEffort(body, options)
+			body, _ = requeststate.NormalizeGLMOpenAIReasoningEffort(body, glmOptions)
 		}
 	}
 	// Adaptive mode encodes control through thinking.type, so an enabled request
@@ -970,10 +954,7 @@ func ModelRequestState(body []byte) modelrules.RequestState {
 	state := modelrules.RequestState{}
 	for _, value := range []gjson.Result{reasoning, effort, output} {
 		if value.Type == gjson.String && strings.TrimSpace(value.String()) != "" {
-			effort := strings.Clone(strings.ToLower(strings.TrimSpace(value.String())))
-			state.Effort = &effort
-			thinking := effort != "none"
-			state.Thinking = &thinking
+			state = modelrules.StateForEffort(strings.Clone(value.String()))
 			break
 		}
 	}
@@ -994,10 +975,7 @@ func ModelRequestState(body []byte) modelrules.RequestState {
 			thinkingConfig := config.Get(thinkingName)
 			for _, key := range []string{"thinkingLevel", "thinking_level"} {
 				if level := thinkingConfig.Get(key); level.Type == gjson.String {
-					effort := strings.Clone(strings.ToLower(level.String()))
-					state.Effort = &effort
-					thinking := effort != "none"
-					state.Thinking = &thinking
+					state = modelrules.StateForEffort(strings.Clone(level.String()))
 				}
 			}
 			for _, key := range []string{"thinkingBudget", "thinking_budget"} {
@@ -1018,11 +996,12 @@ func ModelRequestState(body []byte) modelrules.RequestState {
 // adopt only on success.
 //
 // An image tool can name a different model from its text driver. Resolve that
-// tool's own media attributes before removing input_fidelity, so the driver's
-// restrictions cannot be mistaken for the image model's capabilities. Image
-// lookup or field-edit failures return nil and stop preparation. The provider
-// retains the main model's resolution; named and default image tool models are
-// validated independently against the same request attribute session.
+// tool's own media attributes before removing unsupported input_fidelity or
+// complexity controls, so the driver's restrictions cannot be mistaken for the
+// image model's capabilities. Image lookup or field-edit failures return nil
+// and stop preparation. The provider retains the main model's resolution; named
+// and default image tool models are validated independently against the same
+// request attribute session.
 func PrepareModelAttributeParameters(ctx context.Context, value *ExecutionProvider, model string, body []byte, service *routing.ModelAttributeService, protocols ...string) ([]byte, error) {
 	if err := upstream.ValidateGIFJSONControls(body); err != nil {
 		return nil, apperror.BadRequest("IMAGE_GIF_PARAMS_INVALID", err.Error())
@@ -1042,15 +1021,22 @@ func PrepareModelAttributeParameters(ctx context.Context, value *ExecutionProvid
 		return body, err
 	}
 	// Hosted image tools can target a different model from the text driver.
-	// Validate each tool's selected or default image model before removing a
-	// fidelity field rejected by that tool route's media declaration.
+	// Validate each tool's selected or default image model before removing
+	// fidelity or complexity fields rejected by that tool route's media declaration.
 	for index, tool := range gjson.GetBytes(body, "tools").Array() {
 		if tool.Get("type").String() != "image_generation" {
 			continue
 		}
 		toolModel := strings.TrimSpace(tool.Get("model").String())
 		if toolModel == "" {
-			toolModel = "gpt-image-2"
+			toolModel, err = DefaultImageToolModel(ctx, value)
+			if err != nil {
+				return nil, err
+			}
+			body, err = sjson.SetBytes(body, "tools."+strconv.Itoa(index)+".model", toolModel)
+			if err != nil {
+				return nil, err
+			}
 		}
 		image, err := ResolveModelAttributes(ctx, value, toolModel, service, protocols...)
 		if err != nil {
@@ -1062,7 +1048,9 @@ func PrepareModelAttributeParameters(ctx context.Context, value *ExecutionProvid
 		// Lifecycle streaming belongs to Responses, while frame controls belong
 		// to its image tool. Normalize only the tool so OAuth event delivery remains intact.
 		if strings.EqualFold(tool.Get("output_format").String(), "gif") || tool.Get("frame_count").Exists() || tool.Get("frame_duration_ms").Exists() {
-			parsed := &upstream.ImageRequest{OutputFormat: tool.Get("output_format").String(), Size: tool.Get("size").String(), HasMask: tool.Get("input_image_mask").Exists()}
+			parsed := &ir.ImageOptions{}
+			parsed.OutputFormat = tool.Get("output_format").String()
+			parsed.Size = tool.Get("size").String()
 			for _, field := range []struct {
 				name   string // numeric image control name
 				target **int  // parsed optional integer destination
@@ -1079,7 +1067,7 @@ func PrepareModelAttributeParameters(ctx context.Context, value *ExecutionProvid
 			if raw := tool.Get("partial_images"); raw.Exists() && raw.Raw != "0" {
 				return nil, apperror.BadRequest("IMAGE_GIF_PARAMS_INVALID", "GIF output does not support partial images")
 			}
-			if err := parsed.NormalizeGIF(); err != nil {
+			if err := upstream.NormalizeImageGIF(parsed, false, tool.Get("input_image_mask").Exists()); err != nil {
 				return nil, apperror.BadRequest("IMAGE_GIF_PARAMS_INVALID", err.Error())
 			}
 			if err := RequireImageGIF(value, protocol.ProtocolOpenAIResponses, image.Attributes); err != nil {
@@ -1098,6 +1086,14 @@ func PrepareModelAttributeParameters(ctx context.Context, value *ExecutionProvid
 		media := image.Attributes.Media
 		if media != nil && media.InputFidelity != nil && !*media.InputFidelity {
 			body, err = sjson.DeleteBytes(body, "tools."+strconv.Itoa(index)+".input_fidelity")
+			if err != nil {
+				return nil, err
+			}
+		}
+		// Remove complexity only when the resolved tool model explicitly clears
+		// complexities, leaving GPT Image 2.6 and uncatalogued models untouched.
+		if media != nil && media.Complexities != nil && len(media.Complexities) == 0 && tool.Get("complexity").Exists() {
+			body, err = sjson.DeleteBytes(body, "tools."+strconv.Itoa(index)+".complexity")
 			if err != nil {
 				return nil, err
 			}
@@ -1124,6 +1120,31 @@ func PrepareGrokResponses(ctx context.Context, provider *ExecutionProvider, mode
 	return codec.PatchGrokResponsesBody(body, model)
 }
 
+// DefaultImageToolModel selects an omitted hosted tool identity using the
+// admitted group and the current provider. Explicit tool IDs are never
+// replaced by the text driver. Mapping happens once, before validation.
+func DefaultImageToolModel(ctx context.Context, value *ExecutionProvider) (string, error) {
+	group, _ := requeststate.GroupFromContext(ctx)
+	requested := group.EffectiveImageModel()
+	policy := routing.BuildGroupPolicyView(group)
+	mapped := policy.ResolveModel(requested)
+	model := mapped
+	if value != nil {
+		model = ExecutionModelPolicy(value).OpenAIUpstream(mapped, false)
+	}
+	check := mapped
+	switch policy.RestrictionSource() {
+	case routing.BillingModelSourceRequested:
+		check = requested
+	case routing.BillingModelSourceUpstream:
+		check = model
+	}
+	if policy.IsModelRestricted(check) {
+		return "", apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "Default image model is not allowed for this group")
+	}
+	return model, nil
+}
+
 // ValidateResponsesImageModels checks every selected hosted image model on one route.
 // Empty identities select the hosted default. Callers retain a request
 // attribute session so candidate filtering and outgoing preparation share overrides.
@@ -1133,7 +1154,11 @@ func ValidateResponsesImageModels(ctx context.Context, value *ExecutionProvider,
 	}
 	for _, model := range models {
 		if model == "" {
-			model = "gpt-image-2"
+			var err error
+			model, err = DefaultImageToolModel(ctx, value)
+			if err != nil {
+				return err
+			}
 		}
 		resolution, err := ResolveModelAttributes(ctx, value, model, service, protocols...)
 		if err != nil {
@@ -1150,7 +1175,7 @@ func ValidateResponsesImageModels(ctx context.Context, value *ExecutionProvider,
 // image identity and validates its output capability. Text-driver names never
 // supply a billing hint; a native tool without a model uses its registered
 // default, which undergoes the same route attribute validation.
-func ResolveResponsesImageBilling(ctx context.Context, value *ExecutionProvider, body []byte, service *routing.ModelAttributeService) (media.OpenAIResponsesImageBillingConfig, error) {
+func ResolveResponsesImageBilling(ctx context.Context, value *ExecutionProvider, body []byte, service *routing.ModelAttributeService) (gatewayimage.OpenAIResponsesImageBillingConfig, error) {
 	if routing.ModelAttributesFromContext(ctx) == nil {
 		ctx = routing.WithModelAttributes(ctx, service)
 	}
@@ -1158,12 +1183,23 @@ func ResolveResponsesImageBilling(ctx context.Context, value *ExecutionProvider,
 	if value != nil && value.Route.Protocol() != "" {
 		protocol = string(value.Route.Protocol())
 	}
-	if err := ValidateResponsesImageModels(ctx, value, media.ResponsesImageModels(body), service, protocol); err != nil {
-		return media.OpenAIResponsesImageBillingConfig{}, err
-	}
+	models := gatewayimage.ResponsesImageModels(body)
 	confirmed := ""
 	if value != nil && value.Capabilities != nil && value.Capabilities.Attributes.OutputOnly("image") {
 		confirmed = value.Capabilities.Target.Model
+	}
+	if len(models) > 0 && models[0] == "" {
+		if confirmed == "" {
+			var err error
+			confirmed, err = DefaultImageToolModel(ctx, value)
+			if err != nil {
+				return gatewayimage.OpenAIResponsesImageBillingConfig{}, err
+			}
+		}
+		models[0] = confirmed
+	}
+	if err := ValidateResponsesImageModels(ctx, value, models, service, protocol); err != nil {
+		return gatewayimage.OpenAIResponsesImageBillingConfig{}, err
 	}
 	config, err := ImageIntent().ResolveOpenAIResponsesImageBillingConfigDetailedFromBody(body, confirmed)
 	if err != nil || config.Model == "" {

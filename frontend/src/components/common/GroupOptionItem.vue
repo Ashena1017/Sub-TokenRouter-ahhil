@@ -35,7 +35,7 @@
         size="sm"
         :animate-on-hover="false"
         v-if="showCheckmark && selected"
-        class="h-4 w-4 shrink-0 self-center text-primary-600 dark:text-primary-400"
+        class="h-4 w-4 shrink-0 self-center text-primary-700 dark:text-primary-500"
       />
 
       <span
@@ -186,7 +186,7 @@ const ratePillClass = computed(() => {
    * Groups with no configured display brand use a neutral multiplier pill, leaving
    * amber available to identify the separate peak schedule badge.
    */
-  return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-200'
+  return 'bg-surface-badge text-gray-700 dark:text-gray-200'
 })
 </script>
 

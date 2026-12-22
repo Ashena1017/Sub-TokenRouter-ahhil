@@ -57,7 +57,7 @@ func TestCheckoutIdentitySnapshotAndRebatePostgres(t *testing.T) {
 
 	store := settings.New(settingspostgres.NewSettingRepository(client))
 	keys := []string{
-		promotion.SettingKeyAffiliateEnabled, promotion.SettingKeyAffiliateRebateRate,
+		settings.SettingKeyAffiliateEnabled, promotion.SettingKeyAffiliateRebateRate,
 		promotion.SettingKeyAffiliateRebatePerInviteeCap, promotion.SettingKeyAffiliateRebateFreezeHours,
 		promotion.SettingKeyAffiliateRebateDurationDays,
 	}
@@ -72,7 +72,7 @@ func TestCheckoutIdentitySnapshotAndRebatePostgres(t *testing.T) {
 		require.NoError(t, store.SetMultiple(context.Background(), original))
 	})
 	require.NoError(t, store.SetMultiple(ctx, map[string]string{
-		promotion.SettingKeyAffiliateEnabled:             "true",
+		settings.SettingKeyAffiliateEnabled:              "true",
 		promotion.SettingKeyAffiliateRebateRate:          "10",
 		promotion.SettingKeyAffiliateRebatePerInviteeCap: "0",
 		promotion.SettingKeyAffiliateRebateFreezeHours:   "0",
@@ -135,7 +135,7 @@ func TestCheckoutRejectsUndeliverableCreditsPostgres(t *testing.T) {
 		SetPasswordHash("fixture").SetUsername("buyer").Save(ctx)
 	require.NoError(t, err)
 	settingsStore := settings.New(settingspostgres.NewSettingRepository(client))
-	keys := []string{payment.SettingPaymentEnabled, payment.SettingBalanceRechargeMult}
+	keys := []string{settings.SettingKeyPaymentEnabled, payment.SettingBalanceRechargeMult}
 	original, err := settingsStore.GetMultiple(ctx, keys)
 	require.NoError(t, err)
 	// Restore shared settings after validation so subsequent payment fixtures observe
@@ -158,7 +158,7 @@ func TestCheckoutRejectsUndeliverableCreditsPostgres(t *testing.T) {
 	request := payment.CreateOrderRequest{UserID: buyer.ID, Amount: 100, PaymentType: payment.TypeAlipay, OrderType: payment.OrderTypeBalance}
 	for _, rate := range []float64{1e-8, 1e11, 1e308} {
 		require.NoError(t, settingsStore.SetMultiple(ctx, map[string]string{
-			payment.SettingPaymentEnabled: "true", payment.SettingBalanceRechargeMult: fmt.Sprint(rate),
+			settings.SettingKeyPaymentEnabled: "true", payment.SettingBalanceRechargeMult: fmt.Sprint(rate),
 		}))
 		_, err := checkout.CreateOrder(ctx, request)
 		require.Equal(t, "INVALID_CREDITED_AMOUNT", apperror.Reason(err))

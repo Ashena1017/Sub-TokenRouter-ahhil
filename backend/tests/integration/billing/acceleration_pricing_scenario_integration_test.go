@@ -13,7 +13,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
@@ -87,7 +87,7 @@ func TestAccelerationPricingPersistsConfiguredCharge(t *testing.T) {
 			recorder.Dependencies.Calculator = billing.NewCalculator(accelerationPricingFixture{}, billing.CalculatorOptions{})
 			recorder.Dependencies.Prices = billing.NewPriceResolver(accelerationPricingFixture{}, recorder.Dependencies.Calculator, nil, nil)
 			capture := &provider.OpenAICapture{
-				Result: &forward.OpenAIResult{
+				Result: &execution.Observation{
 					RequestID: uuid.NewString(), Model: "gpt-6.2-astra", UpstreamModel: "gpt-6.2-astra", ServiceTier: &tier,
 					Usage:    openai.ForwardUsage{InputTokens: 100000, OutputTokens: 10000, CacheReadInputTokens: 10000},
 					Duration: time.Second,

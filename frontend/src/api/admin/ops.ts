@@ -25,14 +25,14 @@ import type {
   OpsRequestDetailsParams,
   OpsRequestDetailsResponse,
   OpsRequestOptions,
+  OpsTokenStatsParams,
+  OpsTokenStatsResponse,
   OpsRuntimeLogConfig,
   OpsSystemLogCleanupRequest,
   OpsSystemLogListResponse,
   OpsSystemLogQuery,
   OpsSystemLogSinkHealth,
   OpsThroughputTrendResponse,
-  OpsTokenStatsParams,
-  OpsTokenStatsResponse,
   OpsUserConcurrencyStatsResponse,
 } from './ops.types'
 
@@ -42,8 +42,6 @@ import type {
  * query serialization and forwards caller AbortSignal instances to dashboard
  * and realtime traffic endpoints.
  */
-
-export type * from './ops.types'
 
 /**
  * getConcurrencyStats retrieves observed concurrency for an optional platform
@@ -243,22 +241,6 @@ export async function getErrorDistribution(
       signal: options.signal,
     },
   )
-  return data
-}
-
-/**
- * getTokenStats retrieves token stats and returns the server response data.
- * Options defaults to {}; the caller may cancel through the supplied
- * AbortSignal.
- */
-export async function getTokenStats(
-  params: OpsTokenStatsParams,
-  options: OpsRequestOptions = {},
-): Promise<OpsTokenStatsResponse> {
-  const { data } = await apiClient.get<OpsTokenStatsResponse>('/admin/ops/dashboard/token-stats', {
-    params,
-    signal: options.signal,
-  })
   return data
 }
 
@@ -563,21 +545,20 @@ export async function updateMetricThresholds(thresholds: OpsMetricThresholds): P
 
 /**
  * opsAPI groups operations dashboards, error records and alerts for callers
- * using the module's named or default API object.
+ * using the module's named API object.
  */
 export const opsAPI = {
+  getTokenStats,
   getDashboardSnapshotV2,
   getDashboardOverview,
   getThroughputTrend,
   getLatencyHistogram,
   getErrorTrend,
   getErrorDistribution,
-  getTokenStats,
   getConcurrencyStats,
   getUserConcurrencyStats,
   getProviderAvailabilityStats,
   getRealtimeTrafficSummary,
-  listErrorLogs,
   listRequestErrors,
   listUpstreamErrors,
   getRequestErrorDetail,
@@ -608,4 +589,13 @@ export const opsAPI = {
   getSystemLogSinkHealth,
 }
 
-export default opsAPI
+export async function getTokenStats(
+  params: OpsTokenStatsParams,
+  options: OpsRequestOptions = {},
+): Promise<OpsTokenStatsResponse> {
+  const { data } = await apiClient.get<OpsTokenStatsResponse>('/admin/ops/dashboard/token-stats', {
+    params,
+    signal: options.signal,
+  })
+  return data
+}

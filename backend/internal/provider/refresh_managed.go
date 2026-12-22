@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
 // refresh_managed.go coordinates administrator refresh callbacks against
 // current provider identity under shared refresh locks.
 // An administrator can refresh disabled OAuth, Setup Token or Qoder COSY
-// credentials, while Spark shadows delegate authentication to their parent. The
+// credentials. The
 // management entry point validates that provider role before registering work,
 // then shares the ordinary coordinator's refresh key and shutdown lifecycle.
 //
@@ -45,7 +46,7 @@ func (api *OAuthRefreshAPI) WithManagedRefresh(ctx context.Context, observed *Re
 		return nil, "", errors.New("oauth refresh provider repository is not configured")
 	}
 	if observed == nil {
-		return nil, "", ErrProviderNotFound
+		return nil, "", billing.ErrProviderNotFound
 	}
 	ctx, finish, err := api.beginRefresh(ctx)
 	if err != nil {
@@ -83,17 +84,13 @@ func (api *OAuthRefreshAPI) WithManagedRefresh(ctx context.Context, observed *Re
 
 // ValidateManagedRefreshTarget accepts OAuth, Setup Token and Qoder COSY records
 // for administrative refresh. Missing records return ErrProviderNotFound, other
-// credential kinds return NOT_OAUTH, and Spark shadows return their dedicated
-// rejection before exchange.
+// credential kinds return NOT_OAUTH before exchange.
 func ValidateManagedRefreshTarget(value *Record) error {
 	if value == nil {
-		return ErrProviderNotFound
+		return billing.ErrProviderNotFound
 	}
 	if !value.IsOAuth() && !value.IsQoderCosy() {
 		return apperror.BadRequest("NOT_OAUTH", "cannot refresh non-OAuth provider")
-	}
-	if value.IsCredentialShadow() {
-		return apperror.BadRequest("SPARK_SHADOW_NO_REFRESH", "cannot refresh spark shadow provider; its credentials are managed by the parent provider")
 	}
 	return nil
 }

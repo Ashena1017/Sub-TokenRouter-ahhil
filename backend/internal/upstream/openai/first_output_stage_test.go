@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,24 +19,28 @@ func TestOpenAIFirstOutputEventQueueSizeBackpressuresGuardedStreams(t *testing.T
 	require.Equal(t, 16, OpenAIFirstOutputEventQueueSize(false))
 }
 
-// TestOpenAIFirstOutputDynamicScannerLimitsOnlyWhileGuardIsActive supplies an
-// undelimited token at the guarded limit. The active splitter must reject it,
-// while deactivating the flag permits the same bytes to await a delimiter.
-func TestOpenAIFirstOutputDynamicScannerLimitsOnlyWhileGuardIsActive(t *testing.T) {
-	var guardActive atomic.Bool
-	guardActive.Store(true)
-	split := OpenAIFirstOutputDynamicScanLines(&guardActive)
-	guardLimit := OpenAIFirstOutputStageMaxBytes + OpenAIFirstOutputScannerFramingAllowance
-	undelimited := bytes.Repeat([]byte("x"), guardLimit)
-
-	_, _, err := split(undelimited, false)
-	require.ErrorIs(t, err, ErrOpenAIFirstOutputScannerLimit)
-
-	guardActive.Store(false)
-	advance, token, err := split(undelimited, false)
+// TestFirstOutputReservationSharesStageBudget fills the process allowance
+// without allocating large frames. HTTP writes must fail atomically until the
+// frame reservation is released, and repeated cleanup must preserve other owners.
+func TestFirstOutputReservationSharesStageBudget(t *testing.T) {
+	var frames FirstOutputReservation
+	defer frames.Release()
+	stage := NewDefaultOpenAIFirstOutputStage()
+	defer func() { _ = stage.Close() }()
+	require.True(t, frames.Reserve(OpenAIFirstOutputStageProcessBytes/2))
+	require.False(t, frames.Reserve(1))
+	_, err := stage.WriteString("ready")
+	require.ErrorIs(t, err, ErrOpenAIFirstOutputStageLimit)
+	require.Zero(t, stage.Buffered())
+	frames.Release()
+	_, err = stage.WriteString("ready")
 	require.NoError(t, err)
-	require.Zero(t, advance)
-	require.Nil(t, token)
+	frames.Release()
+	require.EqualValues(t, 10, firstOutputMemory.Load())
+	var output bytes.Buffer
+	require.NoError(t, stage.CommitTo(&output))
+	require.Equal(t, "ready", output.String())
+	require.Zero(t, firstOutputMemory.Load())
 }
 
 // TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool stages a
@@ -166,11 +169,12 @@ func TestDefaultFirstOutputStageUsesBoundedMemory(t *testing.T) {
 	before := firstOutputMemory.Load()
 	stage := NewDefaultOpenAIFirstOutputStage()
 	defer func() { _ = stage.Close() }()
-	_, err := stage.Write(bytes.Repeat([]byte("x"), 128<<10))
+	const payloadSize = (8 << 20) + 1
+	_, err := stage.Write(bytes.Repeat([]byte("x"), payloadSize))
 	require.NoError(t, err)
 	require.Nil(t, stage.tempFile)
 	require.Empty(t, stage.tempPath)
-	require.Equal(t, before+(256<<10), firstOutputMemory.Load())
+	require.Equal(t, before+2*payloadSize, firstOutputMemory.Load())
 	require.NoError(t, stage.Close())
 	require.Equal(t, before, firstOutputMemory.Load())
 }

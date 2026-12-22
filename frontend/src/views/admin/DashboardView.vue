@@ -348,9 +348,10 @@
               />
               <div
                 v-else
-                class="flex h-full items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+                class="flex h-full flex-col items-center justify-center gap-2 text-sm text-gray-500 dark:text-dark-400"
               >
-                {{ t('admin.dashboard.noDataAvailable') }}
+                <Icon name="chart" size="lg" class="text-gray-300 dark:text-dark-600" />
+                <span>{{ t('admin.dashboard.noDataAvailable') }}</span>
               </div>
             </div>
           </div>
@@ -403,9 +404,16 @@ import {
   Filler,
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
+import {
+  getGranularityForRange,
+  isRollingRangePreset,
+  resolveRollingRange,
+  type RollingRangePreset,
+} from '@/utils/dateRange'
 import { formatTokens } from '@/utils/format'
 import {
   useChartTheme,
+  CHART_PALETTE,
   CHART_TICK_FONT_SIZE,
   CHART_LEGEND_FONT_SIZE,
 } from '@/composables/useChartTheme'
@@ -462,34 +470,13 @@ let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
 const rankingLimit = 12
 
-// formatLocalDate returns a calendar date using the browser's local timezone.
-const formatLocalDate = (date: Date): string => {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-// getLast24HoursRangeDates returns local calendar dates spanning the previous 24 hours.
-// The result truncates clock time because the date controls and dashboard endpoints
-// receive date strings for their selected range.
-const getLast24HoursRangeDates = (): {
-  start: string // first local date
-  end: string // last local date
-} => {
-  const end = new Date()
-  // Subtract one fixed 24-hour interval before reducing the endpoints to local
-  // calendar dates for the date picker.
-  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return {
-    start: formatLocalDate(start),
-    end: formatLocalDate(end),
-  }
-}
-
-// Date inputs start with the previous 24 hours represented as local calendar dates and
-// hourly chart granularity.
+// Date inputs start with a trailing 24-hour local timestamp window and hourly chart
+// granularity; activeRollingPreset tracks whether manual refreshes resample from now.
 const granularity = ref<'day' | 'hour'>('hour')
-const defaultRange = getLast24HoursRangeDates()
-const startDate = ref(defaultRange.start)
-const endDate = ref(defaultRange.end)
+const defaultRange = resolveRollingRange('last24Hours')
+const startDate = ref(defaultRange.startDate)
+const endDate = ref(defaultRange.endDate)
+const activeRollingPreset = ref<RollingRangePreset | null>('last24Hours')
 
 // The granularity selector maps supported day and hour bucket values to translated
 // labels for chart requests.
@@ -618,20 +605,7 @@ const userTrendChartData = computed(() => {
   })
 
   const sortedDates = Array.from(allDates).sort()
-  const colors = [
-    '#3b82f6',
-    '#10b981',
-    '#f59e0b',
-    '#ef4444',
-    '#8b5cf6',
-    '#ec4899',
-    '#00D2FF',
-    '#f97316',
-    '#6366f1',
-    '#84cc16',
-    '#06b6d4',
-    '#a855f7',
-  ]
+  const colors = CHART_PALETTE
 
   const datasets = Array.from(userGroups.values()).map((group, idx) => ({
     label: group.name,
@@ -703,26 +677,17 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
   })
 }
 
-// onDateRangeChange chooses hourly granularity for ranges of at most one day. Longer
-// ranges select daily buckets, and all chart request families reload using the date
-// refs updated by the picker.
+// onDateRangeChange records whether a rolling preset is active, chooses hourly or daily
+// chart granularity from the selected endpoints, and reloads all chart request families.
 const onDateRangeChange = (range: {
-  startDate: string // first selected date
-  endDate: string // last selected date
+  startDate: string // first selected date or timestamp
+  endDate: string // last selected date or timestamp
   preset: string | null // selected date preset
 }) => {
-  const start = new Date(range.startDate)
-  const end = new Date(range.endDate)
-  // Round the selected interval upward to whole days before choosing the hourly or
-  // daily chart bucket size.
-  const daysDiff = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
-
-  if (daysDiff <= 1) {
-    granularity.value = 'hour'
-  } else {
-    granularity.value = 'day'
-  }
-
+  activeRollingPreset.value = isRollingRangePreset(range.preset) ? range.preset : null
+  startDate.value = range.startDate
+  endDate.value = range.endDate
+  granularity.value = getGranularityForRange(range.startDate, range.endDate)
   loadChartData()
 }
 
@@ -854,10 +819,15 @@ const loadUserSpendingRanking = async () => {
   }
 }
 
-// loadDashboardStats starts the snapshot, user trend, and ranking requests together. It
-// includes summary statistics and waits for all three request wrappers, each of which
-// handles its own errors and loading state.
+// loadDashboardStats resamples an active rolling preset, then starts the snapshot, user
+// trend, and ranking requests together. It includes summary statistics and waits for all
+// three request wrappers, each of which handles its own errors and loading state.
 const loadDashboardStats = async () => {
+  if (activeRollingPreset.value) {
+    const refreshed = resolveRollingRange(activeRollingPreset.value)
+    startDate.value = refreshed.startDate
+    endDate.value = refreshed.endDate
+  }
   await Promise.all([loadDashboardSnapshot(true), loadUsersTrend(), loadUserSpendingRanking()])
 }
 

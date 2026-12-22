@@ -7,10 +7,13 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // public.go provisions personal image tasks, resolves creation pricing, and
@@ -25,22 +28,27 @@ import (
 // failures request release recovery for the persisted task while preserving
 // prompt and media privacy by storing only SHA-256 digests in PostgreSQL.
 
-// Platform names select image routes and adapters; MIME and input-size limits
-// govern task defaults, PNG masks, and encoded Gemini request admission.
+// MIME and input-size limits govern task defaults, PNG masks, and encoded
+// Gemini request admission.
 const (
-	PlatformOpenAI = "openai"
-	PlatformGemini = "gemini"
-	PlatformGrok   = "grok"
-
 	DefaultCreativeResponseMime = "image/png"
 
 	MaxCreativeMaskBytes         = 4 << 20
 	MaxCreativeGeminiInlineBytes = 20 << 20
 )
 
-// ErrCreativeContentBlocked identifies a returned content denial that blocks
-// submission before hidden Key creation and task funds reservation are attempted.
-var ErrCreativeContentBlocked = infraerrors.New(infraerrors.CategoryForbidden, "CREATIVE_CONTENT_BLOCKED", "creative content failed moderation")
+var (
+	// ErrCreativeTokenPricingUnsupported prevents a Grok image request from
+	// reserving arbitrary token costs when its card needs a fixed image price.
+	ErrCreativeTokenPricingUnsupported = infraerrors.BadRequest(
+		"CREATIVE_TOKEN_PRICING_UNSUPPORTED",
+		"Grok Imagine requires image or per-request pricing in Creative Studio",
+	)
+
+	// ErrCreativeContentBlocked identifies a returned content denial that blocks
+	// submission before hidden Key creation and task funds reservation are attempted.
+	ErrCreativeContentBlocked = infraerrors.New(infraerrors.CategoryForbidden, "CREATIVE_CONTENT_BLOCKED", "creative content failed moderation")
+)
 
 type (
 	// UserAccess supplies current user group-binding permission for
@@ -72,21 +80,21 @@ type GroupView struct {
 	// client restricted group flag
 	ClaudeCodeOnly bool
 	// IsExclusive supplies the user binding check, while Active and
-	// AllowImageGeneration gate creative admission. Discovery and submission
-	// require these current group flags before a model can create funded work.
-	// IsExclusive is exclusive group binding flag; AllowImageGeneration is group
-	// image admission enabled flag; Active is current group active flag
-	IsExclusive, AllowImageGeneration, Active bool
-	RateMultiplier                            float64 // group default price multiplier
+	// AllowsProtocol gate creative admission. Discovery and submission require
+	// an active group admitting an image-capable protocol before a model can
+	// create funded work.
+	IsExclusive, Active bool
+	RateMultiplier      float64 // group default price multiplier
 	// Operations and ProtocolFallbacks retain the supplied route maps;
 	// RoutingPolicy is cloned by each query. Callers keep the supplied maps
 	// stable while model and operation eligibility is resolved.
 	// admitted operations by platform
-	Operations map[string][]string
+	Operations     map[string][]string
+	AllowsProtocol func(protocol.ProtocolID) bool // optional entry permission check
 	// group protocol conversion route rules
 	ProtocolFallbacks map[protocol.ProtocolID][]protocol.ProtocolID
 	// current group model routing policy
-	RoutingPolicy routing.GroupRoutingPolicy
+	RoutingPolicy accessview.GroupRoutingPolicy
 	// ModelsList contains enabled custom request names included in finite
 	// administrator candidates. Queries keep this supplied slice stable while
 	// combining it with provider and policy names.
@@ -106,50 +114,13 @@ type GroupReader interface {
 	ListActive(context.Context) ([]GroupView, error)
 }
 
-// CatalogProvider supplies a provider scheduling state, platform, model
-// mappings, and protocol capabilities.
-type CatalogProvider interface {
-	// SupportsImageGIF reports the provider's animation switch and endpoint mode.
-	// Model format support is resolved separately; this method cannot grant a
-	// model capability missing from its final-route attributes.
-	SupportsImageGIF(protocol.ProtocolID) bool
-
-	// PlatformID returns the provider platform used to select creative image
-	// adapter rules.
-	PlatformID() string
-	// AllowsProtocol checks a creative operation protocol against provider
-	// capabilities and group fallback routes. Model resolution applies this check
-	// before adding that provider operation to the advertised route.
-	AllowsProtocol(protocol.ProtocolID, map[protocol.ProtocolID][]protocol.ProtocolID) bool
-	// IsSchedulable reports whether the provider current scheduling state permits
-	// creative route discovery.
-	IsSchedulable() bool
-	// GetModelMapping returns configured provider mapping names used for finite
-	// candidate generation. Actual admission still resolves each candidate and
-	// checks provider support, protocols, group restrictions, and image output.
-	GetModelMapping() map[string]string
-	// GetConfiguredRequestModels returns concrete provider candidate names from
-	// prepared execution rules. A candidate contributes discovery input, while
-	// model resolution separately verifies scheduling, support, protocol routing,
-	// and image capability.
-	GetConfiguredRequestModels() []string
-	// ResolveMappedModel applies one provider model mapping and reports whether
-	// it matched. Creative route construction retains nonblank mapped spelling
-	// and uses the requested name when that spelling is blank.
-	ResolveMappedModel(string) (string, bool)
-	// IsModelSupported reports provider admission for a group-mapped request
-	// name. A rejected provider contributes no operation or parameter
-	// observations to the resolved creative model route for that name.
-	IsModelSupported(string) bool
-}
-
 // ProviderReader reads eligible group/platform candidates for creative model
 // and image capability resolution.
 type ProviderReader interface {
 	// ListSchedulableByGroupIDAndPlatform returns candidates for one selected
 	// group and platform. A creative query reads each enabled platform list once
 	// and reuses it across concrete model resolution.
-	ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]CatalogProvider, error)
+	ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]gatewayimage.CatalogProvider, error)
 }
 
 // UserRateReader supplies optional user-specific balance rates used by
@@ -175,8 +146,7 @@ type SettingReader interface {
 	GetCreativeModelSettings(context.Context) []CreativeModelSetting
 }
 
-// ModerationInput pairs request identity and scope with the temporary review
-// request body.
+// ModerationInput pairs request identity and scope with validated review content.
 type ModerationInput struct {
 	RequestID string // local request ID value
 	// UserID is authenticated request owner identifier; BillingUserID is request
@@ -190,11 +160,8 @@ type ModerationInput struct {
 	// endpoint label; Platform is selected image route platform; Model is public
 	// request model name; Protocol is review request protocol label
 	GroupName, Endpoint, Platform, Model, Protocol string
-	// Body holds freshly encoded prompt and media data for Check. The review
-	// consumer treats these bytes as immutable while evaluating or retaining them.
-	// temporary JSON review request bytes
-	Body []byte
-	// review input retention exclusion flag
+	Prompt                                         string   // validated user text
+	Images                                         []string // source data URLs in order, followed by the optional mask
 	// NoMediaRetention requests review logging without media snapshots or body
 	// excerpts. ModerateCreativeRequest sets it true before delegating to the
 	// configured moderation implementation.
@@ -206,17 +173,14 @@ type (
 	ModerationDecision struct {
 		Allowed bool // review permitted request flag
 	}
-	// Moderator evaluates a temporary creative prompt and media body before
+	// Moderator evaluates a temporary creative prompt and media before
 	// task creation.
 	Moderator interface {
+		RequestModerationEnabled(context.Context) bool
 		// Check reviews a temporary creative request and returns an optional
 		// permission decision. Public requests NoMediaRetention, allows service
 		// errors, and blocks a successful nonnil denial before creating a task.
 		Check(context.Context, ModerationInput) (*ModerationDecision, error)
-		// RequestModerationEnabled reports whether cached ordinary policy permits entering review.
-		// False skips review input construction, including image encoding, and allows
-		// task submission to continue through its remaining validation and funding checks.
-		RequestModerationEnabled(context.Context) bool
 	}
 )
 
@@ -234,7 +198,7 @@ type PublicOptions struct {
 // task metadata and transient inputs.
 type Public struct {
 	// Repo, UserRepo, GroupRepo, ProviderRepo, Queue, TransientStore, Results,
-	// Settings, EnsureKey, and ImageQuote are configured before serving. Keep
+	// Settings, EnsureKey, and ImageUnitPrice are configured before serving. Keep
 	// these shared dependencies and optional callbacks stable while concurrent
 	// requests use them.
 	// shared attribute query service
@@ -269,10 +233,22 @@ type Public struct {
 	// GroupMapping optionally supplies linked pricing model selection. A nil
 	// callback leaves the resolved upstream name as the quote identity.
 	GroupMapping func(context.Context, int64, string) routing.GroupMappingResult
-	// ImageQuote returns a unit amount, independent pricing flag, and quote availability.
-	// Configure it before discovery or creation so a valid zero quote remains
-	// distinct from missing pricing.
-	ImageQuote func(context.Context, *GroupView, string, string) (billing.ImageQuote, bool)
+	// ImageUnitPrice returns a unit amount and independent quote availability.
+	// Configure it or ModelPricing before discovery or creation so a valid zero
+	// quote remains distinct from missing pricing.
+	ImageUnitPrice func(context.Context, *GroupView, string, string) (float64, bool)
+	// ModelPricing optionally resolves the unified image, per_request, or token
+	// pricing mode and unmultiplied base rates for a group and billing model.
+	// When nil, Public falls back to ImageUnitPrice in image mode.
+	ModelPricing func(context.Context, *GroupView, string, []string) (CreativeModelPricingQuote, bool)
+	// EstimateTokenBaseCost optionally prices an estimated multimodal token hold
+	// through the unified billing calculator (honoring context tiers, calendar
+	// and time pricing, service tier, and reasoning effort). When nil or false,
+	// ResolveCreativePricing falls back to EstimateCreativeTokenBaseCostUSD.
+	EstimateTokenBaseCost func(ctx context.Context, group *GroupView, billingModel, serviceTier, thinkingLevel string, usage gatewayimage.TokenUsage, outputCount int) (float64, bool)
+	// ModelDisplayName optionally returns the catalog display title for a
+	// resolved model identity when route attributes omit DisplayName.
+	ModelDisplayName func(string) string
 	// SubscriptionMultiplier optionally supplies the effective reservation rate.
 	// A nil callback or false result keeps the selected balance rate as the
 	// estimate multiplier while both source rates remain saved.
@@ -289,18 +265,28 @@ type Public struct {
 	Observe func(string, ...any)
 }
 
-// CreativePricingSnapshot records image base price, source multipliers, and
-// estimated amount at task creation.
+// CreativePricingSnapshot records selected pricing mode, base unit/estimated
+// hold amount, source multipliers, and estimated user cost at task creation.
 type CreativePricingSnapshot struct {
-	// BaseUnitPrice, SubscriptionRateMultiplier, BalanceRateMultiplier, and
-	// EstimatedCost retain the quote selected at creation. An effective
-	// subscription quote can change the estimate while later funds commands
-	// retain both separate source rates.
-	BaseUnitPrice              float64 // USD per image
-	SubscriptionRateMultiplier float64 // saved subscription price multiplier
-	BalanceRateMultiplier      float64 // saved balance price multiplier
-	PlanGroupRateEnabled       bool    // plan group multiplier enabled flag
-	EstimatedCost              float64 // USD
+	ImageUsage                 *pricing.ImageUsage // Frozen quality and source prices.
+	PricingMode                string              // image, per_request, or token
+	BillingModel               string              // resolved pricing model identity
+	BaseUnitPrice              float64             // USD per image/request, or estimated token base USD
+	SubscriptionRateMultiplier float64             // saved subscription price multiplier
+	BalanceRateMultiplier      float64             // saved balance price multiplier
+	PlanGroupRateEnabled       bool                // plan group multiplier enabled flag
+	EstimatedCost              float64             // USD
+}
+
+// AllowsImageGeneration reports whether the group's explicit protocol policy
+// admits an image-capable client protocol.
+func (g *GroupView) AllowsImageGeneration() bool {
+	if g == nil || g.AllowsProtocol == nil {
+		return false
+	}
+	return g.AllowsProtocol(protocol.ProtocolImagesGenerations) ||
+		g.AllowsProtocol(protocol.ProtocolImagesEdits) ||
+		g.AllowsProtocol(protocol.ProtocolGeminiGenerateContent)
 }
 
 // warn sends a creative request event and attributes to Observe synchronously.
@@ -421,25 +407,28 @@ func (s *Public) CreateRun(ctx context.Context, scope CreativeRunScope, params C
 	holdAmount := pricing.EstimatedCost
 	run, err := s.Repo.CreateCreativeRun(ctx, CreateCreativeRunParams{
 		FrameCount: validated.FrameCount, FrameDurationMS: validated.FrameDurationMS,
-		RunID:                      runID,
-		UserID:                     userID,
-		WorkspaceID:                scope.WorkspaceID,
-		GroupID:                    validated.Group.ID,
-		APIKeyID:                   managedKey,
-		Model:                      validated.Model,
-		RequestedModel:             params.Model,
-		Operation:                  validated.Operation,
-		Platform:                   validated.Platform,
-		RequestedOutputCount:       validated.OutputCount,
-		ImageSize:                  validated.ImageSize,
-		AspectRatio:                validated.AspectRatio,
-		ResponseMIMEType:           creativeRequestedMIME(validated.OutputFormat),
-		PromptHash:                 validated.PromptHash,
-		RequestFingerprint:         validated.Fingerprint,
-		IdempotencyKey:             CreativeStringPtr(idempotencyKey),
-		EstimatedCost:              pricing.EstimatedCost,
-		HoldAmount:                 holdAmount,
-		BaseUnitPrice:              pricing.BaseUnitPrice,
+		RunID:                runID,
+		UserID:               userID,
+		WorkspaceID:          scope.WorkspaceID,
+		GroupID:              validated.Group.ID,
+		APIKeyID:             managedKey,
+		Model:                validated.Model,
+		RequestedModel:       params.Model,
+		PricingMode:          pricing.PricingMode,
+		BillingModel:         pricing.BillingModel,
+		Operation:            validated.Operation,
+		Platform:             validated.Platform,
+		InputCount:           len(validated.Sources),
+		RequestedOutputCount: validated.OutputCount,
+		ImageSize:            validated.ImageSize,
+		AspectRatio:          validated.AspectRatio,
+		ResponseMIMEType:     creativeRequestedMIME(validated.OutputFormat),
+		PromptHash:           validated.PromptHash,
+		RequestFingerprint:   validated.Fingerprint,
+		IdempotencyKey:       CreativeStringPtr(idempotencyKey),
+		EstimatedCost:        pricing.EstimatedCost,
+		HoldAmount:           holdAmount,
+		ImageUsage:           pricing.ImageUsage, BaseUnitPrice: pricing.BaseUnitPrice,
 		SubscriptionRateMultiplier: pricing.SubscriptionRateMultiplier,
 		BalanceRateMultiplier:      pricing.BalanceRateMultiplier,
 		PlanGroupRateEnabled:       pricing.PlanGroupRateEnabled,
@@ -495,8 +484,21 @@ func (s *Public) CreateRun(ctx context.Context, scope CreativeRunScope, params C
 		return nil, err
 	}
 	if err := s.Repo.SetCreativeRunProvisioningPhase(ctx, run.RunID, CreativeProvisioningPhaseEnqueued); err != nil {
-		s.FailRunAfterCreateError(ctx, run, "PROVISIONING_PHASE_FAILED", err)
+		// Queue admission already succeeded, so do not force release_pending; leave
+		// the pending provision outbox to advance the phase idempotently once claimed.
+		s.warn("creative.provisioning_phase_enqueued_failed",
+			"run_id", run.RunID,
+			"error", err,
+		)
 		return nil, err
+	}
+	if err := s.Results.CompleteCreativeOutbox(ctx, run.RunID, CreativeRunOutboxProvision); err != nil {
+		// Best-effort completion: the task is already enqueued and a remaining
+		// pending provision row converges safely when claimed after the grace window.
+		s.warn("creative.provision_outbox_complete_failed",
+			"run_id", run.RunID,
+			"error", err,
+		)
 	}
 	out, err := s.Results.GetRunPublic(ctx, run.RunID)
 	if err != nil {
@@ -519,11 +521,12 @@ func (s *Public) FailRunAfterCreateError(ctx context.Context, run *CreativeRun, 
 	if run == nil {
 		return
 	}
-	message := SanitizeCreativeMessage(cause.Error())
+	message := gatewayimage.SanitizeMessage(cause.Error())
 	if err := s.Repo.TransitionCreativeRunStatus(ctx, run.RunID, CreativeRunStatusReleasePending, CreativeRunTransitionOptions{
 		ErrorCode:           &code,
 		ErrorMessage:        &message,
 		ReleaseTargetStatus: CreativeRunStatusFailed,
+		ClearIdempotencyKey: true,
 	}); err != nil {
 		s.warn("creative.create_failure_mark_failed",
 			"run_id", run.RunID,
@@ -550,7 +553,7 @@ func (s *Public) SaveRunTransient(ctx context.Context, run *CreativeRun, validat
 	if s.TransientStore == nil {
 		return errors.New("creative transient store is not configured")
 	}
-	payload := &CreativeRunPayload{
+	payload := &gatewayimage.TaskPayload{
 		FrameCount: run.FrameCount, FrameDurationMS: run.FrameDurationMS,
 		RunID:              run.RunID,
 		UserID:             run.UserID,
@@ -564,6 +567,11 @@ func (s *Public) SaveRunTransient(ctx context.Context, run *CreativeRun, validat
 		Background:         validated.Background,
 		ThinkingLevel:      validated.ThinkingLevel,
 		Quality:            validated.Quality,
+		Complexity:         validated.Complexity,
+		OutputFormat:       validated.OutputFormat,
+		OutputCompression:  validated.OutputCompression,
+		Style:              validated.Style,
+		InputFidelity:      validated.InputFidelity,
 		SourceCount:        len(validated.Sources),
 		HasMask:            validated.Mask != nil,
 		RequestFingerprint: run.RequestFingerprint,
@@ -588,16 +596,64 @@ func (s *Public) SaveRunTransient(ctx context.Context, run *CreativeRun, validat
 	return nil
 }
 
-// ResolveCreativePricing returns image base price, separate funding-source
-// rates, and estimated task amount. Missing unit quotes fail before
-// reservation, while an explicit zero quote remains valid.
+// ResolveModelPricingQuote resolves the group and model pricing mode and base
+// rates through ModelPricing when configured, or falls back to ImageUnitPrice
+// across declared imageSizes for legacy fixtures. Nil receivers, nil groups, or
+// unpriced models return a zero quote and false.
+func (s *Public) ResolveModelPricingQuote(ctx context.Context, group *GroupView, billingModel string, imageSizes []string) (CreativeModelPricingQuote, bool) {
+	if s == nil || group == nil {
+		return CreativeModelPricingQuote{}, false
+	}
+	if s.ModelPricing != nil {
+		quote, ok := s.ModelPricing(ctx, group, billingModel, imageSizes)
+		if ok && quote.BillingModel == "" {
+			quote.BillingModel = billingModel
+		}
+		return quote, ok
+	}
+	if s.ImageUnitPrice == nil {
+		return CreativeModelPricingQuote{}, false
+	}
+	firstSize := "1K"
+	if len(imageSizes) > 0 && strings.TrimSpace(imageSizes[0]) != "" {
+		firstSize = imageSizes[0]
+	}
+	unit, ok := s.ImageUnitPrice(ctx, group, billingModel, firstSize)
+	if !ok {
+		return CreativeModelPricingQuote{}, false
+	}
+	prices := make(map[string]float64, len(imageSizes)+5)
+	for _, tier := range []string{"512", "1K", "2K", "4K", "8K"} {
+		if p, tierOK := s.ImageUnitPrice(ctx, group, billingModel, tier); tierOK {
+			prices[tier] = p
+		}
+	}
+	for _, size := range imageSizes {
+		if _, exists := prices[size]; !exists {
+			if p, sizeOK := s.ImageUnitPrice(ctx, group, billingModel, size); sizeOK {
+				prices[size] = p
+			}
+		}
+	}
+	return CreativeModelPricingQuote{
+		Mode:         string(pricing.BillingModeImage),
+		BillingModel: billingModel,
+		UnitPrice:    unit,
+		ImagePrices:  prices,
+	}, true
+}
+
+// ResolveCreativePricing returns pricing mode, base unit or estimated token
+// hold amount, separate funding-source rates, and estimated user task cost.
+// Missing quotes fail before reservation, while an explicit zero quote remains
+// valid. An unsupported Grok token card fails before any managed key or
+// task is provisioned. Only estimate parameters substitute for auto controls,
+// so provider dispatch retains the validated request.
 //
-// The nonnegative group rate supplies subscription and default balance rates.
-// A successful user override replaces balance rate, while read failure keeps
-// the group default. A subscription quote can change the effective estimate
-// multiplier while both source rates stay saved for later allocation.
-// BillingModel selects quote identity separately from admission, and count
-// scales the unit quote for the selected image size.
+// In token mode, active group peak-hour multipliers scale both subscription and
+// balance rates (matching gateway completion.RatesForMode), and PlanGroupRateEnabled
+// is cleared when peak scaling already folded a resolved subscription plan rate
+// into SubscriptionRateMultiplier.
 func (s *Public) ResolveCreativePricing(ctx context.Context, userID int64, validated *ValidatedCreativeParams) (*CreativePricingSnapshot, error) {
 	group := validated.Group
 	groupDefault := group.RateMultiplier
@@ -617,33 +673,145 @@ func (s *Public) ResolveCreativePricing(ctx context.Context, userID int64, valid
 	}
 	effective := balanceRate
 	planGroupRateEnabled := true
+	hasSubscriptionOverride := false
+	var subscriptionOverrideValue float64
 	if s.SubscriptionMultiplier != nil {
 		if value, ok := s.SubscriptionMultiplier(ctx, userID, group, groupDefault); ok {
 			effective = value
+			hasSubscriptionOverride = true
+			subscriptionOverrideValue = value
 		}
 	}
-	baseUnitPrice := 0.0
-	estimatedCost := 0.0
+
 	pricingModel := s.BillingModel(ctx, group, validated.Model, validated.FinalModel)
-	if quote, ok := s.ImageQuote(ctx, group, pricingModel, validated.ImageSize); ok {
-		if quote.IndependentPricing {
-			subscriptionRate = 1
-			balanceRate = 1
-			effective = 1
-			planGroupRateEnabled = false
-		}
-		baseUnitPrice = quote.UnitPrice
-		estimatedCost = quote.UnitPrice * float64(validated.OutputCount) * float64(max(1, validated.FrameCount)) * effective
-	} else {
+	quote, ok := s.ResolveModelPricingQuote(ctx, group, pricingModel, []string{validated.ImageSize})
+	if !ok {
 		return nil, billing.ErrImageTaskPricingMissing
 	}
+	if quote.IndependentPricing {
+		subscriptionRate, balanceRate, effective = 1, 1, 1
+		planGroupRateEnabled = false
+	}
+	mode := NormalizeCreativePricingMode(quote.Mode)
+	baseUnitPrice := 0.0
+	estimatedCost := 0.0
+	var image *pricing.ImageUsage
+
+	switch mode {
+	case string(pricing.BillingModeToken):
+		peak := 1.0
+		if quote.TokenRates != nil && quote.TokenRates.PeakMultiplier > 0 {
+			peak = quote.TokenRates.PeakMultiplier
+		}
+		if peak != 1.0 {
+			balanceRate *= peak
+			effective *= peak
+			if hasSubscriptionOverride {
+				subscriptionRate = subscriptionOverrideValue * peak
+				planGroupRateEnabled = false
+			} else {
+				subscriptionRate *= peak
+			}
+		}
+		rule := tokenEstimationFor(validated.ReferenceModel, validated.FinalModel, validated.Model)
+		if rule == nil {
+			return nil, ErrCreativeTokenPricingUnsupported
+		}
+		reserveTokens := rule.Estimate(CreativeTokenEstimateInput{
+			Prompt:        validated.Prompt,
+			ImageSize:     validated.ImageSize,
+			Width:         validated.Width,
+			Height:        validated.Height,
+			Quality:       validated.Quality,
+			ThinkingLevel: validated.ThinkingLevel,
+			SourceCount:   len(validated.Sources),
+			HasMask:       validated.Mask != nil,
+			OutputCount:   validated.OutputCount,
+			FrameCount:    validated.FrameCount,
+		})
+		baseUnitPrice = EstimateCreativeTokenBaseCostUSD(quote.TokenRates, reserveTokens)
+		if s.EstimateTokenBaseCost != nil {
+			if estimated, ok := s.EstimateTokenBaseCost(ctx, group, pricingModel, "", validated.ThinkingLevel, reserveTokens, validated.OutputCount); ok {
+				baseUnitPrice = estimated
+			}
+		}
+		estimatedCost = baseUnitPrice * effective
+
+	case string(pricing.BillingModePerRequest):
+		baseUnitPrice = quote.UnitPrice
+		estimatedCost = baseUnitPrice * effective
+
+	default:
+		resolvedUnitPrice := lookupCreativeImageUnitPrice(ctx, s, group, pricingModel, validated.ImageSize, quote)
+		if len(quote.ImagePricesByQuality) > 0 || quote.InputPricePerImage != nil {
+			selection := pricing.ImageSelection(validated.Operation, validated.ImageSize, validated.Quality, "", len(validated.Sources))
+			if len(quote.ImagePricesByQuality) > 0 {
+				selection.OutputRates = map[string]float64{}
+				for q, row := range quote.ImagePricesByQuality {
+					if amount, ok := row[selection.Resolution]; ok {
+						selection.OutputRates[q] = amount
+					}
+				}
+				var found bool
+				resolvedUnitPrice, found = selection.OutputRates[selection.Quality]
+				if !found {
+					return nil, billing.ErrImageTaskPricingMissing
+				}
+			}
+			if quote.InputPricePerImage != nil {
+				selection.InputUnit = *quote.InputPricePerImage
+			}
+			image = &selection
+		}
+		baseUnitPrice = resolvedUnitPrice
+		estimatedCost = ComputeImageBaseAmountUSD(ImageBaseCostInput{
+			ImageUsage:          image,
+			BaseUnitPrice:       resolvedUnitPrice,
+			OutputCount:         validated.OutputCount,
+			RequestedFrameCount: validated.FrameCount,
+			UseRequestedFrames:  true,
+		}).BaseAmountUSD * effective
+	}
 	return &CreativePricingSnapshot{
+		ImageUsage:                 image,
+		PricingMode:                mode,
+		BillingModel:               pricingModel,
 		BaseUnitPrice:              baseUnitPrice,
 		SubscriptionRateMultiplier: subscriptionRate,
 		BalanceRateMultiplier:      balanceRate,
 		PlanGroupRateEnabled:       planGroupRateEnabled,
 		EstimatedCost:              estimatedCost,
 	}, nil
+}
+
+// lookupCreativeImageUnitPrice resolves the per-image base USD price for size
+// against quote.ImagePrices. Exact size spellings take precedence over the
+// normalized canonical image billing tier (with 512 falling back to 1K), and
+// unmatched entries consult s.ImageUnitPrice before returning quote.UnitPrice.
+func lookupCreativeImageUnitPrice(ctx context.Context, s *Public, group *GroupView, pricingModel, size string, quote CreativeModelPricingQuote) float64 {
+	trimmed := strings.TrimSpace(size)
+	if len(quote.ImagePrices) > 0 {
+		if trimmed != "" {
+			if sizePrice, exists := quote.ImagePrices[trimmed]; exists {
+				return sizePrice
+			}
+		}
+		tier := pricing.NormalizeImageBillingTierOrDefault(trimmed)
+		if tierPrice, exists := quote.ImagePrices[tier]; exists {
+			return tierPrice
+		}
+		if tier == pricing.ImageBillingSize512 {
+			if oneK, exists := quote.ImagePrices[pricing.ImageBillingSize1K]; exists {
+				return oneK
+			}
+		}
+	}
+	if s != nil && s.ImageUnitPrice != nil {
+		if direct, directOK := s.ImageUnitPrice(ctx, group, pricingModel, trimmed); directOK {
+			return direct
+		}
+	}
+	return quote.UnitPrice
 }
 
 // BillingModel selects a linked pricing model or the final upstream identity

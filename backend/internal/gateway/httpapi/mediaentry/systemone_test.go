@@ -15,14 +15,16 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/openaiattempt"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -58,10 +60,10 @@ func TestSystemOneFailoverRules(t *testing.T) {
 			rule.SkipMonitoring = true
 			rules := gatewaytestkit.ErrorRules([]*errorpolicy.ErrorPassthroughRule{rule})
 			defer rules.Stop()
-			runtime := New(Bindings{Common: openaiattempt.Bindings{Support: &openaiattempt.Support{Rules: rules}}})
+			runtime := New(Bindings{Common: attemptsupport.Bindings{Support: &attemptsupport.Support{Rules: rules}}})
 			(mediaHTTPAdapter{runtime}).BindErrors(c)
 			run := &systemOneRun{h: runtime, c: c}
-			run.End(&forward.UpstreamFailoverError{StatusCode: 503, ResponseBody: []byte(`{"error":{"message":"busy"}}`), ResponseHeaders: http.Header{"Retry-After": []string{"17"}}})
+			run.End(&failover.UpstreamFailoverError{StatusCode: 503, ResponseBody: []byte(`{"error":{"message":"busy"}}`), ResponseHeaders: http.Header{"Retry-After": []string{"17"}}})
 			require.Equal(t, "17", recorder.Header().Get("Retry-After"))
 			if platform == "openai" {
 				require.Equal(t, 502, recorder.Code)
@@ -86,7 +88,7 @@ func TestSystemOneMissingUsageRetainsSuccessfulRequest(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, gatewayhttp.EndpointSystemOne, nil).WithContext(ctx)
 	c.Data(200, "application/json", []byte(`{"answers":{"available":{"type":"noul","noul":1}}}`))
-	run := &systemOneRun{c: c, log: zap.NewNop(), selection: &gatewayprovider.SelectionResult{Provider: gatewayprovider.NewExecutionProvider(&provider.Record{ID: 42, Platform: provider.PlatformJev, Type: provider.ProviderTypeAPIKey})}}
+	run := &systemOneRun{c: c, log: zap.NewNop(), selection: &gatewayprovider.SelectionResult{Provider: gatewayprovider.NewExecutionProvider(&provider.Record{ID: 42, Platform: capability.PlatformJev, Type: capability.ProviderTypeAPIKey})}}
 	ctx = telemetry.BeginRequestAttempt(telemetry.WithRequestProvider(ctx, 42, "X-Client-Request-ID"), 1)
 	c.Request = c.Request.WithContext(ctx)
 	telemetry.ObserveRequestHeaders(ctx, telemetry.RequestAttemptFromContext(ctx), http.Header{"X-Client-Request-Id": {"upstream"}}, 200)
@@ -127,12 +129,12 @@ func TestSystemOneConsumesOneRPM(t *testing.T) {
 		called++
 		return upstream.AttemptResult{Served: true, HasUsage: true}, nil
 	}}})
-	key := &apikey.APIKey{ID: 1, User: &apikey.User{ID: 1, RPMLimit: 1}}
+	key := &apikey.APIKey{ID: 1, User: &identity.User{ID: 1, RPMLimit: 1}}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/systemone", nil)
 	c.Set(string(keyhttp.ContextKeyAPIKey), key)
 	require.Nil(t, (mediaHTTPAdapter{runtime}).Billing(c))
-	run := &systemOneRun{h: runtime, c: c, key: key, selection: &gatewayprovider.SelectionResult{Provider: gatewayprovider.NewExecutionProvider(&provider.Record{ID: 1, Platform: provider.PlatformJev, Type: provider.ProviderTypeAPIKey})}}
+	run := &systemOneRun{h: runtime, c: c, key: key, selection: &gatewayprovider.SelectionResult{Provider: gatewayprovider.NewExecutionProvider(&provider.Record{ID: 1, Platform: capability.PlatformJev, Type: capability.ProviderTypeAPIKey})}}
 	for range 2 {
 		result := run.Forward(c.Request.Context())
 		require.NoError(t, result.Err)

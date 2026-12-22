@@ -16,8 +16,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
 
-// admin_test.go verifies administrator order responses, dashboard ranges,
-// and refund recovery. Administrator displays retain invoice/billing values while
+// admin_test.go verifies provider schemas, administrator order responses,
+// dashboard ranges and refund recovery. Displays retain invoice/billing values while
 // withholding internal merchant snapshot data. These tests also use the
 // injected calendar across a daylight-saving date and verify that missing
 // refund recovery evidence reaches HTTP as a conflict requiring manual
@@ -30,6 +30,24 @@ type missingRefundRecovery struct {
 	// Calling an unimplemented promoted operation would panic, keeping this fake
 	// limited to its tested recovery path.
 	payment.RefundStore
+}
+
+// TestPaymentProviderManagementSchema compares the creation enum derived from
+// HTTP binding with registered provider keys. The draft probe must advertise
+// only the adapter that can query an unsaved configuration.
+func TestPaymentProviderManagementSchema(t *testing.T) {
+	create := ManagementOperations["payment.providers.create"]
+	properties := create.Input.Properties["body"].Properties
+	enum := properties["provider_key"].Enum
+	require.Len(t, enum, len(payment.ConfigValidProviderKeys))
+	for providerKey := range payment.ConfigValidProviderKeys {
+		require.Contains(t, enum, providerKey)
+		require.Contains(t, properties["config"].Description, providerKey+":")
+		require.NoError(t, create.Validate(map[string]any{"body": map[string]any{"provider_key": providerKey, "name": "test"}}))
+	}
+	require.Error(t, create.Validate(map[string]any{"body": map[string]any{"provider_key": "unsupported", "name": "test"}}))
+	draft := ManagementOperations["payment.providers.test.create"].Input.Properties["body"].Properties
+	require.Equal(t, "Supported draft connectivity test adapter key: easypay.", draft["provider_key"].Description)
 }
 
 // TestPaymentDashboardRangeInjectedCalendar parses the spring-transition date
@@ -134,7 +152,7 @@ func TestSanitizeAdminPaymentOrderForResponseAddsCurrencyAndKeepsForkFields(t *t
 // administrator-visible recovery decision.
 func TestRefundRecoveryErrorIsVisibleToAdministrator(t *testing.T) {
 	runtime := &payment.Runtime{RefundWorkflow: payment.NewRefundWorkflow(missingRefundRecovery{}, payment.RefundRuntime{})}
-	handler := NewAdminHandler(runtime, nil, nil, timezone.NewCalendar(time.Local))
+	handler := NewAdminHandler(runtime, nil, timezone.NewCalendar(time.Local))
 	router := gin.New()
 	router.POST("/orders/:id/refund/query", handler.QueryAndFinalizeRefund)
 	recorder := httptest.NewRecorder()

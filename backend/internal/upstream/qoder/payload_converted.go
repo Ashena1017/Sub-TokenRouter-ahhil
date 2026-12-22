@@ -14,6 +14,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	protocolqoder "github.com/TokenFlux/TokenRouter/internal/protocol/qoder"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -21,10 +22,11 @@ import (
 // payload_converted.go executes Qoder attempts through protocol/convert and
 // codec/qoderchat while preserving Qoder's desktop payload envelope,
 // conversation fingerprinting, model capability gating, and local request error
-// classification. Client requests from Anthropic Messages, OpenAI Responses, and
-// OpenAI Chat Completions (including input-shaped Cursor Chat bodies) decode
-// through a single convert.Exchange into protocol/qoder's normalized
-// PayloadRequest before withEffectiveControls and conversation planning run.
+// classification. Client requests from Anthropic Messages, OpenAI Responses,
+// OpenAI Chat Completions (including input-shaped Cursor Chat bodies), and
+// Gemini GenerateContent decode through a single convert.Exchange into
+// protocol/qoder's normalized PayloadRequest before withEffectiveControls and
+// conversation planning run.
 //
 // Translating protocol/qoder RequestError and APIError values into upstream
 // qoder error types keeps local HTTP 400 capability rejections free of provider
@@ -35,17 +37,17 @@ import (
 // upstream aliases before convert raises lowered custom, namespaced, and search
 // tool identities.
 
-// newQoderExchangeRuntime wraps convert.DefaultRuntime so OpenAI Responses
+// newQoderExchangeRuntime wraps ir.DefaultRuntime so OpenAI Responses
 // conversions emit the exact pre-allocated resp_ identifier recorded on
 // AttemptResult.RequestID. Empty responseID inputs return DefaultRuntime
 // directly, and subsequent or non-"resp_" prefixes delegate to the base source.
-func newQoderExchangeRuntime(responseID string) convert.Runtime {
-	base := convert.DefaultRuntime()
+func newQoderExchangeRuntime(responseID string) ir.Runtime {
+	base := ir.DefaultRuntime()
 	if responseID == "" {
 		return base
 	}
 	var usedRespID atomic.Bool
-	return convert.Runtime{
+	return ir.Runtime{
 		Now: base.Now,
 		NewID: func(prefix string) string {
 			if prefix == "resp_" && usedRespID.CompareAndSwap(false, true) {
@@ -202,7 +204,8 @@ func (e *Executor) executeConverted(
 	switch input.Protocol {
 	case protocol.ProtocolOpenAIChatCompletions,
 		protocol.ProtocolOpenAIResponses,
-		protocol.ProtocolAnthropicMessages:
+		protocol.ProtocolAnthropicMessages,
+		protocol.ProtocolGeminiGenerateContent:
 	default:
 		return upstream.AttemptResult{}, errors.New("unsupported qoder client protocol")
 	}
@@ -211,15 +214,27 @@ func (e *Executor) executeConverted(
 		return upstream.AttemptResult{}, translateClientRequestError(target.IngressError)
 	}
 
-	dialect := convert.Dialect{AllowBillingHeader: true}
-	if target.Dialect != nil {
-		if rawModel, validObj := ExtractTopLevelModelJSON(input.Body); validObj && rawModel != "" {
-			resolvedDialect, dialectErr := target.Dialect(ctx, rawModel, input.Protocol)
-			if dialectErr != nil {
-				return upstream.AttemptResult{}, translateProtocolQoderError(dialectErr)
-			}
-			dialect = resolvedDialect
+	var rawModel string
+	var validObj bool
+	// Ignore any stray top-level JSON model field on Gemini GenerateContent
+	// requests so URL-routed ResponseModel and MappedModel always govern routing.
+	if input.Protocol == protocol.ProtocolGeminiGenerateContent {
+		_, validObj = ExtractTopLevelModelJSON(input.Body)
+	} else {
+		rawModel, validObj = ExtractTopLevelModelJSON(input.Body)
+	}
+	effectiveModel := rawModel
+	if validObj && effectiveModel == "" {
+		effectiveModel = FirstNonEmptyQoder(strings.TrimSpace(target.MappedModel), strings.TrimSpace(input.ResponseModel))
+	}
+
+	dialect := ir.Dialect{AllowBillingHeader: true}
+	if target.Dialect != nil && validObj && effectiveModel != "" {
+		resolvedDialect, dialectErr := target.Dialect(ctx, effectiveModel, input.Protocol)
+		if dialectErr != nil {
+			return upstream.AttemptResult{}, translateProtocolQoderError(dialectErr)
 		}
+		dialect = resolvedDialect
 	}
 
 	if strings.TrimSpace(dialect.Name) == "" {
@@ -231,6 +246,8 @@ func (e *Executor) executeConverted(
 		responseID = QoderResponsesID()
 	}
 
+	clientModel := FirstNonEmptyQoder(strings.TrimSpace(input.ResponseModel), effectiveModel)
+	clientStream := input.Stream
 	var toolNameMapper QoderToolNameMapper
 	exchange, err := convert.NewExchange(input.Body, convert.Options{
 		Route: convert.Route{
@@ -238,8 +255,9 @@ func (e *Executor) executeConverted(
 			Upstream: protocol.ProtocolQoderChat,
 			Dialect:  dialect,
 		},
-		ClientModel: strings.TrimSpace(input.ResponseModel),
-		Runtime:     newQoderExchangeRuntime(responseID),
+		ClientModel:  clientModel,
+		ClientStream: &clientStream,
+		Runtime:      newQoderExchangeRuntime(responseID),
 		MapUpstreamToolName: func(name string) string {
 			if toolNameMapper == nil {
 				return name
@@ -259,6 +277,11 @@ func (e *Executor) executeConverted(
 	protoReq, err := protocolqoder.DecodePayload(upBytes)
 	if err != nil {
 		return upstream.AttemptResult{}, translateClientRequestError(err)
+	}
+	// Apply out-of-band provider model mapping after decoding when the raw client
+	// body carried no top-level model field, leaving clientModel intact on responses.
+	if rawModel == "" && strings.TrimSpace(target.MappedModel) != "" {
+		protoReq.Model = strings.TrimSpace(target.MappedModel)
 	}
 	request, err := PayloadRequestFromIR(protoReq)
 	if err != nil {
@@ -347,7 +370,7 @@ func (e *Executor) executeConverted(
 		WriteRawTerminalSSE:          target.WriteRawTerminalSSE,
 	}
 
-	var nativeUsage upstream.TokenUsage
+	var nativeUsage protocol.TokenUsage
 	commitComplete := true
 
 	if input.Stream {

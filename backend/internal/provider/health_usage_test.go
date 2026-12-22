@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // usageHealthFailureStore records a failed temporary-pause write after runtime
@@ -36,13 +37,13 @@ func TestKimiConcurrencyRepositoryFailureKeepsRuntimeBlock(t *testing.T) {
 	var order []string
 	var blocked *Record
 	now := time.Now()
-	core := NewHealthService(usageHealthFailureStore{order: &order}, nil, HealthOptions{Now: func() time.Time { return now }, Block: func(v *Record, until time.Time, reason string) {
+	core := NewHealthService(usageHealthFailureStore{order: &order}, HealthOptions{Now: func() time.Time { return now }, Block: func(v *Record, until time.Time, reason string) {
 		order = append(order, "block")
 		blocked = v
 		require.Equal(t, now.Add(10*time.Minute), until)
 		require.Equal(t, "cn_concurrency_limit", reason)
 	}})
-	original := &Record{ID: 406, Platform: PlatformKimi, Type: ProviderTypeAPIKey}
+	original := &Record{ID: 406, Platform: capability.PlatformKimi, Type: capability.ProviderTypeAPIKey}
 	core.ApplyKimiConcurrencyLimit(context.Background(), original, "fixture concurrency")
 	require.Equal(t, []string{"block", "store"}, order)
 	require.Same(t, original, blocked)
@@ -62,7 +63,7 @@ func TestCodingPlanQuotaSnapshotReset(t *testing.T) {
 	// The future 5h reset wins when the weekly reset has expired.
 	used := 100.0
 	provider := codingPlanTestProvider(capability.PlatformKimi)
-	attachUsageMonitorLimits(provider, now, []UpstreamUsageLimit{
+	attachUsageMonitorLimits(provider, now, []usageview.UpstreamUsageLimit{
 		{Name: "5h", Used: &used, ResetAt: &future5h},
 		{Name: "7d", Used: &used, ResetAt: &pastWeekly},
 	})
@@ -72,7 +73,7 @@ func TestCodingPlanQuotaSnapshotReset(t *testing.T) {
 
 	// When both resets are in the future, choose the earlier one.
 	both := codingPlanTestProvider(capability.PlatformKimi)
-	attachUsageMonitorLimits(both, now, []UpstreamUsageLimit{
+	attachUsageMonitorLimits(both, now, []usageview.UpstreamUsageLimit{
 		{Name: "5h", Used: &used, ResetAt: &future5h},
 		{Name: "7d", Used: &used, ResetAt: &futureWeekly},
 	})
@@ -82,7 +83,7 @@ func TestCodingPlanQuotaSnapshotReset(t *testing.T) {
 
 	// Both resets have expired.
 	expired := codingPlanTestProvider(capability.PlatformKimi)
-	attachUsageMonitorLimits(expired, now, []UpstreamUsageLimit{
+	attachUsageMonitorLimits(expired, now, []usageview.UpstreamUsageLimit{
 		{Name: "5h", Used: &used, ResetAt: &pastWeekly},
 		{Name: "7d", Used: &used, ResetAt: &pastWeekly},
 	})

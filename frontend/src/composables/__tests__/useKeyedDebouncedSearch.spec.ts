@@ -1,5 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
+import { mount } from '@vue/test-utils'
+import { defineComponent } from 'vue'
 
 // useKeyedDebouncedSearch.spec.ts checks per-key scheduling and completion publication
 // using fake timers and manually resolved requests. Separate keys must remain independent,
@@ -15,6 +17,32 @@ describe('useKeyedDebouncedSearch', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('cancels queued searches and rejects late results after the table unmounts', async () => {
+    const pending = Promise.withResolvers<string[]>()
+    const search = vi.fn().mockReturnValue(pending.promise)
+    const onSuccess = vi.fn()
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          return useKeyedDebouncedSearch<string[]>({ delay: 300, search, onSuccess })
+        },
+        render: () => null,
+      }),
+    )
+    wrapper.vm.trigger('model', 'old')
+    wrapper.vm.trigger('model', 'latest')
+    await vi.advanceTimersByTimeAsync(300)
+    const signal = search.mock.calls[0][1].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    wrapper.vm.trigger('group', 'queued')
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    pending.resolve(['late'])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(search).toHaveBeenCalledExactlyOnceWith('latest', { key: 'model', signal })
+    expect(onSuccess).not.toHaveBeenCalled()
   })
 
   // Two different keys receive keywords before their shared debounce duration elapses.

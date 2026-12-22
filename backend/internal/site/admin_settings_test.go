@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // TestPrepareAdminSettingsPreservesReferencedLogo submits a version reference while
@@ -18,7 +20,7 @@ func TestPrepareAdminSettingsPreservesReferencedLogo(t *testing.T) {
 	require.NotContains(t, updates, SettingKeySiteLogo)
 	maps.Copy(values, updates)
 	require.Equal(t, stored, values[SettingKeySiteLogo])
-	require.Equal(t, "updated", values[SettingKeySiteName])
+	require.Equal(t, "updated", values[settings.SettingKeySiteName])
 	for _, value := range []string{"", "https://example.com/new.png", "data:image/png;base64,bmV3"} {
 		updates, err = PrepareAdminSettings(&AdminSettings{SiteLogo: value})
 		require.NoError(t, err)

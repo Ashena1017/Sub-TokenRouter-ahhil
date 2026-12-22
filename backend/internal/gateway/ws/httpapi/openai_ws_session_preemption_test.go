@@ -89,20 +89,14 @@ func (c *openAIWSSessionPreemptCacheStub) CompareAndDeleteOpenAIResponsesSession
 	return true, nil
 }
 
-// openAIWSSessionPreemptCacheHash returns the core's Key-scoped hash for
-// remote owner fixtures.
-func openAIWSSessionPreemptCacheHash(apiKeyID int64, sessionHash string) string {
-	return ws.CacheHash(apiKeyID, sessionHash)
-}
-
 // TestOpenAIWSSessionPreemptRegistryCancelsSameScopedSessionOnly registers
 // equal session hashes under two Keys and replaces one scope. Only that
 // scope's prior context is canceled, and its stale cleanup leaves the
 // replacement context live.
 func TestOpenAIWSSessionPreemptRegistryCancelsSameScopedSessionOnly(t *testing.T) {
 	var registry openAIWSSessionPreemptRegistry
-	key := openAIWSSessionPreemptKey{groupID: 7, apiKeyID: 11, sessionHash: "sess"}
-	other := openAIWSSessionPreemptKey{groupID: 7, apiKeyID: 12, sessionHash: "sess"}
+	key := ws.PreemptKey{GroupID: 7, APIKeyID: 11, SessionHash: "sess"}
+	other := ws.PreemptKey{GroupID: 7, APIKeyID: 12, SessionHash: "sess"}
 	firstCtx, firstCancel := context.WithCancel(context.Background())
 	firstCleanup, replaced := registry.Begin(key, firstCancel)
 	require.False(t, replaced)
@@ -278,7 +272,7 @@ func TestOpenAIWSSessionPreemptRemoteClaimAndStaleReleaseAreAtomic(t *testing.T)
 	svc.releaseOpenAIWSSessionPreemptOwner(context.Background(), key, "owner-a")
 
 	cache.mu.Lock()
-	current := string(cache.owners[cache.key(key.groupID, openAIWSSessionPreemptCacheHash(key.apiKeyID, key.sessionHash))])
+	current := string(cache.owners[cache.key(key.groupID, ws.CacheHash(key.apiKeyID, key.sessionHash))])
 	cache.mu.Unlock()
 	require.Equal(t, "owner-b", current, "stale cleanup must preserve the replacement owner")
 }

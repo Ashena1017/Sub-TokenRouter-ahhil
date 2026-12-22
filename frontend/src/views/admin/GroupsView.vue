@@ -59,6 +59,7 @@
               <button
                 class="btn btn-secondary shrink-0 btn-icon"
                 :title="t('admin.groups.columnSettings')"
+                :aria-expanded="showColumnDropdown"
                 @click="showColumnDropdown = !showColumnDropdown"
               >
                 <Icon name="grid" size="sm" />
@@ -82,7 +83,7 @@
                       v-if="isColumnVisible(col.key)"
                       name="check"
                       size="sm"
-                      class="text-primary-500"
+                      class="text-primary-700 dark:text-primary-500"
                       :stroke-width="2"
                       :animate-on-hover="false"
                     />
@@ -144,7 +145,14 @@
           </template>
 
           <template #cell-is_exclusive="{ value }">
-            <span :class="['badge', value ? 'badge-primary' : 'badge-gray']">
+            <span
+              :class="[
+                'badge',
+                value
+                  ? 'border border-black/8 bg-surface-badge text-gray-800 dark:border-dark-600 dark:text-dark-100'
+                  : 'badge-gray',
+              ]"
+            >
               {{ value ? t('admin.groups.exclusive') : t('admin.groups.public') }}
             </span>
           </template>
@@ -260,7 +268,7 @@
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1">
               <button
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 @click="handleEdit(row)"
               >
                 <Icon
@@ -280,7 +288,7 @@
                 :aria-controls="
                   actionMenuGroup?.id === row.id ? `group-action-menu-${row.id}` : undefined
                 "
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 @click="openGroupActionMenu(row, $event)"
               >
                 <Icon name="more" size="sm" />
@@ -359,7 +367,7 @@
           <div
             v-for="group in sortableGroups"
             :key="group.id"
-            class="flex cursor-grab items-center gap-3 rounded-surface border border-gray-200 bg-white p-3 transition-shadow hover:shadow-md active:cursor-grabbing dark:border-dark-600 dark:bg-dark-700"
+            class="flex cursor-grab items-center gap-3 rounded-surface border border-black/8 bg-surface-subtle p-3 transition-colors hover:bg-surface-hover active:cursor-grabbing dark:border-dark-600"
           >
             <!-- The icon must not take pointer events: Chromium starts no native
                  drag when the press lands on the animated SVG, which would leave
@@ -665,14 +673,6 @@ const openGroupActionMenu = (group: AdminGroupSummary, event: MouseEvent) => {
 const closeGroupActionMenu = () => {
   actionMenuGroup.value = null
   actionMenuPosition.value = null
-}
-
-// loadLiveCapability probes Live capability once on mount with conservative failure fallback.
-let liveCapabilityLoaded = false
-const loadLiveCapability = async () => {
-  if (liveCapabilityLoaded) return
-  liveCapabilityLoaded = true
-  await adminAPI.groups.getLiveCapability().catch(() => ({ supported: false }))
 }
 
 // loadGroups fetches the selected group page and cancels any superseded list request.
@@ -987,7 +987,6 @@ onMounted(() => {
   void loadProtocolCatalog().catch(() => appStore.showError(t('admin.protocols.loadError')))
   loadGroups()
   loadUnavailableFallbackGroups()
-  void loadLiveCapability()
   document.addEventListener('click', handleClickOutside)
 })
 

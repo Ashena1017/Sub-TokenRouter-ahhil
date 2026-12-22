@@ -63,12 +63,6 @@ func RegisterOpsRoutes(admin *gin.RouterGroup, endpoint *OpsHandler) {
 			adminapi.Register(settings, ManagementOperations["ops.settings.metric_thresholds.update"], endpoint.UpdateMetricThresholds)
 		}
 
-		// Realtime QPS/TPS over WebSocket.
-		ws := ops.Group("/ws")
-		{
-			adminapi.Register(ws, ManagementOperations["ops.ws.qps.list"], endpoint.QPSWSHandler)
-		}
-
 		// Legacy error log routes.
 		adminapi.Register(ops, ManagementOperations["ops.errors.list"], endpoint.GetErrorLogs)
 		adminapi.Register(ops, ManagementOperations["ops.errors.get"], endpoint.GetErrorLogByID)
@@ -115,16 +109,17 @@ func RegisterOpsRoutes(admin *gin.RouterGroup, endpoint *OpsHandler) {
 
 // RegisterSystemRoutes binds version reads and update, rollback, and restart
 // handlers below the supplied admin group. Callers provide its protected
-// middleware and usable SystemHandler before registration; command checks
-// remain with that handler. Register once for the prefix before serving.
-func RegisterSystemRoutes(admin *gin.RouterGroup, endpoint *SystemHandler) {
+// middleware, step-up guard for mutating system operations, and usable
+// SystemHandler before registration; command checks remain with that handler.
+// Register once for the prefix before serving.
+func RegisterSystemRoutes(admin *gin.RouterGroup, endpoint *SystemHandler, stepUpAuth gin.HandlerFunc) {
 	system := admin.Group("/system")
 	{
 		adminapi.Register(system, ManagementOperations["system.version.list"], endpoint.GetVersion)
 		adminapi.Register(system, ManagementOperations["system.check_updates.list"], endpoint.CheckUpdates)
 		adminapi.Register(system, ManagementOperations["system.rollback_versions.list"], endpoint.GetRollbackVersions)
-		adminapi.Register(system, ManagementOperations["system.update.create"], endpoint.PerformUpdate)
-		adminapi.Register(system, ManagementOperations["system.rollback.create"], endpoint.Rollback)
-		adminapi.Register(system, ManagementOperations["system.restart.create"], endpoint.RestartService)
+		adminapi.Register(system, ManagementOperations["system.update.create"], stepUpAuth, endpoint.PerformUpdate)
+		adminapi.Register(system, ManagementOperations["system.rollback.create"], stepUpAuth, endpoint.Rollback)
+		adminapi.Register(system, ManagementOperations["system.restart.create"], stepUpAuth, endpoint.RestartService)
 	}
 }

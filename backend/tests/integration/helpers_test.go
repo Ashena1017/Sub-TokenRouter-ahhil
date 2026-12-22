@@ -70,7 +70,7 @@ func newIdentityAuthForTest(
 	}
 	if store != nil {
 		deps.Settings = authSettingsFixture{
-			RuntimeSettings: identity.NewRuntimeSettings(store, settings.ErrSettingNotFound),
+			RuntimeSettings: identity.NewRuntimeSettings(store),
 			GrantSettings: identity.NewGrantSettings(store, identity.GrantSettingsOptions{
 				DefaultBalance: options.Default.UserBalance, DefaultConcurrency: options.Default.UserConcurrency,
 			}),
@@ -90,7 +90,7 @@ func newIdentityAuthForTest(
 	deps.AliasLookup, _ = users.(identity.EmailAliasLookupRepository)
 	deps.AliasOwner, _ = users.(identity.EmailAliasOwnerLookupRepository)
 	state := identitypostgres.NewAuthState(client, deps)
-	core := identity.NewAuthService(deps, &identitypostgres.AuthRepository{State: state})
+	core := identity.NewAuthService(deps, state)
 	// AuthState needs the completed service for later business checks.
 	// Assign Rules after constructing core so both participants share this
 	// assembled dependency object.

@@ -11,7 +11,6 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	billingprovider "github.com/TokenFlux/TokenRouter/internal/billing/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelidentity"
 )
 
@@ -148,6 +147,12 @@ func newBillingFixture(catalog *Service) *billing.Calculator {
 	}
 	return billing.NewCalculator(source, billing.CalculatorOptions{
 		Now:          time.Now,
-		LoadLocation: billingprovider.LoadPricingLocation,
+		LoadLocation: pricing.LoadPricingLocation,
 	})
+}
+
+// readOnlySnapshot constructs a standalone Service view from s's current
+// options and published snapshot for test assertions.
+func readOnlySnapshot(s *Service) *Service {
+	return NewServiceFromSnapshot(s.currentOptions(), nil, s.Snapshot())
 }

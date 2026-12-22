@@ -116,7 +116,7 @@ func KeyApiKeyFastModePolicyForPersistence(value string) string {
 // the shared validator accepts it. Empty input selects auto; unsupported text
 // passes through unchanged so this helper supplies no independent rejection.
 func KeyApiKeyBillingModeForPersistence(value string) string {
-	mode, ok := keycore.NormalizeAPIKeyBillingMode(value)
+	mode, ok := billing.NormalizeAPIKeyBillingMode(value)
 	if ok {
 		return mode
 	}
@@ -220,16 +220,16 @@ func (r *KeyStore) KeyLockAPIKeyOwnerAndCount(ctx context.Context, sqlq SQLExecu
 	}
 
 	var limit int
-	if err := scanSingleRow(ctx, sqlq, lockQuery, []any{userID}, &limit); err != nil {
+	if err := postgresinfra.ScanSingleRow(ctx, sqlq, lockQuery, []any{userID}, &limit); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, 0, keycore.ErrUserNotFound
+			return 0, 0, billing.ErrUserNotFound
 		}
 		return 0, 0, err
 	}
 
 	var current int64
 	const countQuery = `SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND deleted_at IS NULL`
-	if err := scanSingleRow(ctx, sqlq, countQuery, []any{userID}, &current); err != nil {
+	if err := postgresinfra.ScanSingleRow(ctx, sqlq, countQuery, []any{userID}, &current); err != nil {
 		return 0, 0, err
 	}
 	return current, limit, nil
@@ -345,7 +345,7 @@ func (r *KeyStore) GetByID(ctx context.Context, id int64) (*keycore.APIKey, erro
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return nil, keycore.ErrAPIKeyNotFound
+			return nil, billing.ErrAPIKeyNotFound
 		}
 		return nil, err
 	}
@@ -367,7 +367,7 @@ func (r *KeyStore) GetManagedKeyByUserAndGroup(ctx context.Context, userID, grou
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return nil, keycore.ErrAPIKeyNotFound
+			return nil, billing.ErrAPIKeyNotFound
 		}
 		return nil, err
 	}
@@ -391,7 +391,7 @@ func (r *KeyStore) GetKeyAndOwnerID(ctx context.Context, id int64) (string, int6
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return "", 0, keycore.ErrAPIKeyNotFound
+			return "", 0, billing.ErrAPIKeyNotFound
 		}
 		return "", 0, err
 	}
@@ -414,7 +414,7 @@ func (r *KeyStore) GetByKey(ctx context.Context, key string) (*keycore.APIKey, e
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return nil, keycore.ErrAPIKeyNotFound
+			return nil, billing.ErrAPIKeyNotFound
 		}
 		return nil, err
 	}
@@ -423,10 +423,10 @@ func (r *KeyStore) GetByKey(ctx context.Context, key string) (*keycore.APIKey, e
 
 // GetByKeyForAuth loads the selected Key, creator-user and ordinary-group columns
 // used for authentication, plus ordered composite groups. Missing records
-// return ErrAPIKeyNotFound. Ordinary-group fields outside its select list
-// retain zero values during view conversion, while composite group
-// relationships use their full load path. In particular, ordinary queries leave
-// UnavailableFallbackGroupID unset because it is outside this select list.
+// return ErrAPIKeyNotFound. Ordinary groups are projected through
+// keyAuthGroupSelectFields (including UnavailableFallbackGroupID) and mapped by
+// authGroupEntityToKeyView, while composite group relationships use their full
+// load path.
 func (r *KeyStore) GetByKeyForAuth(ctx context.Context, key string) (*keycore.APIKey, error) {
 	m, err := r.KeyActiveQuery().
 		Where(apikey.KeyEQ(key)).
@@ -482,43 +482,7 @@ func (r *KeyStore) GetByKeyForAuth(ctx context.Context, key string) (*keycore.AP
 			})
 		}).
 		WithGroup(func(q *dbent.GroupQuery) {
-			q.Select(
-				group.FieldID,
-				group.FieldName,
-
-				group.FieldSchedulerType,
-				group.FieldAdvancedSchedulerOverrides,
-				group.FieldIsExclusive,
-				group.FieldStatus,
-				group.FieldRateMultiplier,
-				group.FieldAllowImageGeneration,
-				group.FieldAllowBatchImageGeneration,
-				group.FieldRoutingPolicy,
-				group.FieldClaudeCodeOnly,
-				group.FieldFallbackGroupID,
-				group.FieldFallbackGroupIDOnInvalidRequest,
-				group.FieldModelRoutingEnabled,
-				group.FieldModelRouting,
-				group.FieldMcpXMLInject,
-				group.FieldSupportedModelScopes,
-				group.FieldAllowedProtocols,
-				group.FieldProtocolFallbacks,
-				group.FieldResponsesImagePolicy,
-				group.FieldAllowLive,
-				group.FieldForceOpenaiFast,
-				group.FieldOpenaiFastPolicy,
-				group.FieldOpenaiFastAllowedTiers,
-				group.FieldOpenaiFastDisallowedAction,
-				group.FieldAnthropicFastPolicy,
-				group.FieldAnthropicContext1mPolicy,
-				group.FieldDefaultMappedModel,
-				group.FieldModelsListConfig,
-				group.FieldRpmLimit,
-				group.FieldMaxReasoningEffort,
-				group.FieldMaxReasoningEffortOverLimit,
-				group.FieldReasoningEffortMappings,
-				group.FieldSessionIsolationEnabled,
-			)
+			q.Select(keyAuthGroupSelectFields...)
 		}).
 		WithCompositeGroups(func(q *dbent.APIKeyCompositeGroupQuery) {
 			q.Order(dbent.Asc(apikeycompositegroup.FieldSortOrder), dbent.Asc(apikeycompositegroup.FieldID)).
@@ -527,11 +491,11 @@ func (r *KeyStore) GetByKeyForAuth(ctx context.Context, key string) (*keycore.AP
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return nil, keycore.ErrAPIKeyNotFound
+			return nil, billing.ErrAPIKeyNotFound
 		}
 		return nil, err
 	}
-	return KeyApiKeyEntityToService(m), nil
+	return keyEntityToService(m, true), nil
 }
 
 // Update writes the configuration and reset columns selected by fields on a
@@ -660,7 +624,7 @@ func (r *KeyStore) Update(ctx context.Context, key *keycore.APIKey, fields keyco
 	}
 	if affected == 0 {
 		// The update predicate found no current nondeleted credential record.
-		return keycore.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	if fields.CompositeConfiguration {
 		if err := KeyReplaceCompositeGroupRecords(ctx, client, key.ID, key.CompositeGroups); err != nil {
@@ -718,7 +682,7 @@ func (r *KeyStore) Delete(ctx context.Context, id int64) error {
 		Save(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return keycore.ErrAPIKeyNotFound
+			return billing.ErrAPIKeyNotFound
 		}
 		return err
 	}
@@ -732,7 +696,7 @@ func (r *KeyStore) Delete(ctx context.Context, id int64) error {
 		if exists {
 			return nil
 		}
-		return keycore.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	return nil
 }
@@ -802,7 +766,7 @@ func (r *KeyStore) KeyDeleteWithTombstone(ctx context.Context, exec *dbent.Clien
 		if exists {
 			return nil
 		}
-		return keycore.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	return nil
 }
@@ -1285,7 +1249,7 @@ func (r *KeyStore) UpdateLastUsed(ctx context.Context, id int64, usedAt time.Tim
 		return err
 	}
 	if affected == 0 {
-		return keycore.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	return nil
 }
@@ -1301,6 +1265,10 @@ func (r *KeyStore) UpdateLastUsed(ctx context.Context, id int64, usedAt time.Tim
 // data. Missing or unloaded composite edges leave the default slice, while
 // loaded empty edges produce an allocated empty binding list.
 func KeyApiKeyEntityToService(m *dbent.APIKey) *keycore.APIKey {
+	return keyEntityToService(m, false)
+}
+
+func keyEntityToService(m *dbent.APIKey, authGroupOnly bool) *keycore.APIKey {
 	if m == nil {
 		return nil
 	}
@@ -1365,7 +1333,11 @@ func KeyApiKeyEntityToService(m *dbent.APIKey) *keycore.APIKey {
 		}
 	}
 	if m.Edges.Group != nil {
-		out.Group = groupEntityToKeyView(m.Edges.Group)
+		if authGroupOnly {
+			out.Group = authGroupEntityToKeyView(m.Edges.Group)
+		} else {
+			out.Group = groupEntityToKeyView(m.Edges.Group)
+		}
 	}
 	if rows, err := m.Edges.CompositeGroupsOrErr(); err == nil {
 		out.CompositeGroups = make([]keycore.APIKeyCompositeGroup, 0, len(rows))
@@ -1439,37 +1411,9 @@ func translatePersistenceError(err error, notFound, conflict *infraerrors.Applic
 
 	// Use the caller-supplied conflict identity for recognized unique failures,
 	// retaining their cause so higher-level error matching and diagnostics remain usable.
-	if conflict != nil && isUniqueConstraintViolation(err) {
+	if conflict != nil && postgresinfra.IsUniqueConstraintViolation(err) {
 		return conflict.WithCause(err)
 	}
 
 	return err
-}
-
-// isUniqueConstraintViolation delegates PostgreSQL unique-constraint error
-// classification to the shared storage helper.
-func isUniqueConstraintViolation(err error) bool {
-	return postgresinfra.IsUniqueConstraintViolation(err)
-}
-
-// scanSingleRow delegates first-row scanning and result closure to the shared
-// SQL helper. Callers supply destination pointers and arguments; a failed query
-// returns directly before row cleanup is registered. After query success,
-// deferred Close errors are joined with any scan, no-row or iteration error.
-func scanSingleRow(ctx context.Context, q SQLExecutor, query string, args []any, dest ...any) error {
-	return postgresinfra.ScanSingleRow(ctx, q, query, args, dest...)
-}
-
-// HasBatchImageKey reports whether the user has an active visible key whose undeleted
-// group allows image batches. The EXISTS query excludes managed and deleted keys; request
-// execution still applies gateway authorization independently.
-func (r *KeyStore) HasBatchImageKey(ctx context.Context, userID int64) (bool, error) {
-	var allowed bool
-	err := scanSingleRow(ctx, r.sql, `SELECT EXISTS (
-        SELECT 1 FROM api_keys k JOIN groups g ON g.id = k.group_id
-        WHERE k.user_id = $1 AND k.deleted_at IS NULL AND k.managed_by IS NULL
-          AND k.status = 'active' AND g.deleted_at IS NULL
-          AND g.allowed_protocols @> '["image_batches"]'::jsonb
-    )`, []any{userID}, &allowed)
-	return allowed, err
 }

@@ -2,14 +2,14 @@
   <div :class="flat ? '' : 'card overflow-hidden'">
     <div
       v-if="showIpGeoToolbar"
-      class="flex items-center justify-end gap-2 border-b border-gray-200 px-4 py-2 dark:border-dark-700"
+      class="flex items-center justify-end gap-2 border-b border-black/6 px-4 py-2 dark:border-dark-700"
     >
       <span v-if="pendingIpCount > 0" class="text-xs text-gray-500 dark:text-gray-400">
         {{ t('usage.ipGeo.pending', { count: pendingIpCount }) }}
       </span>
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-primary-600 transition-colors hover:bg-primary-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-400 dark:hover:bg-primary-900/30"
+        class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white"
         :disabled="ipGeoBatchLoading || pendingIpCount === 0"
         @click="handleBatchFetchIpGeo"
       >
@@ -39,7 +39,7 @@
             </span>
             <button
               v-else-if="usageUserDisplayName(row) && userClickable && row.user_id"
-              class="font-medium text-primary-600 underline decoration-dashed underline-offset-2 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+              class="font-medium text-link"
               :class="compactUserColumn ? 'min-w-0 truncate' : ''"
               @click="$emit('userClick', row.user_id, row.user?.email)"
               :title="compactUserColumn ? usageUserTitle(row) : t('admin.usage.clickToViewBalance')"
@@ -70,7 +70,9 @@
         </template>
 
         <template #cell-api_key="{ row }">
-          <span class="text-sm text-gray-900 dark:text-white">{{ row.api_key?.name || '-' }}</span>
+          <span class="text-sm text-gray-900 dark:text-white">{{
+            usageApiKeyDisplayName(row)
+          }}</span>
         </template>
 
         <template #cell-provider="{ row }">
@@ -144,7 +146,7 @@
         <template #cell-endpoint="{ row }">
           <!-- Override DataTable's td whitespace-nowrap so long upstream paths wrap inside max-w instead of overlapping adjacent columns. -->
           <div class="flex max-w-[320px] items-center gap-1.5 whitespace-normal text-xs">
-            <div class="min-w-0 flex-1 space-y-1">
+            <div class="min-w-0 space-y-1">
               <div class="break-all text-gray-700 dark:text-gray-300">
                 <span class="font-medium text-gray-500 dark:text-gray-400"
                   >{{ t('usage.inbound') }}:</span
@@ -162,7 +164,7 @@
               v-if="showProtocolConversion && row.protocol_conversion"
               type="button"
               data-testid="protocol-conversion-info-button"
-              class="group relative flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-gray-100 text-gray-400 transition-colors hover:bg-primary-100 hover:text-primary-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:bg-dark-700 dark:text-gray-500 dark:hover:bg-primary-500/8 dark:hover:text-primary-500"
+              class="group relative flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-surface-subtle text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:text-white"
               :aria-label="t('requests.protocolConversion.title')"
               :title="t('requests.protocolConversion.title')"
               @mouseenter="showConversionTooltip($event, row)"
@@ -311,12 +313,12 @@
               @mouseleave="hideTokenTooltip"
             >
               <div
-                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-100 transition-colors group-hover:bg-primary-100 dark:bg-gray-700 dark:group-hover:bg-primary-500/8"
+                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-surface-subtle transition-colors group-hover:bg-surface-hover"
               >
                 <Icon
                   name="infoCircle"
                   size="xs"
-                  class="text-gray-400 group-hover:text-primary-500 dark:text-gray-500 dark:group-hover:text-primary-500"
+                  class="text-gray-400 group-hover:text-gray-900 dark:text-gray-500 dark:group-hover:text-white"
                 />
               </div>
             </div>
@@ -340,64 +342,66 @@
         </template>
 
         <template #cell-cost="{ row }">
-          <div class="text-sm">
-            <div class="flex items-center gap-1.5">
-              <span
-                v-if="row.system_usage?.cost_state === 'unknown'"
-                class="text-gray-500 dark:text-gray-400"
-              >
-                {{ t('usage.costUnknown') }}
-              </span>
-              <!-- System costs and customer charges share amount styling while retaining their recorded USD or configured balance unit. -->
-              <span
-                v-else
-                class="font-medium text-green-600 dark:text-green-400"
-                :title="row.system_usage ? t('usage.providerCost') : undefined"
-              >
-                {{
-                  row.system_usage
-                    ? formatDetailedUsdAmount(providerBilled(row))
-                    : formatDetailedBalance(row.actual_cost)
-                }}
-              </span>
-              <!-- The recorded surcharge marker explains the long-context charge beside its amount. -->
-              <span
-                v-if="row.long_context_billing_applied"
-                data-testid="long-context-billing-marker"
-                :title="t('usage.longContextSurchargeHint')"
-                class="inline-flex items-center rounded-compact px-1 py-px text-xs font-semibold leading-tight bg-amber-100 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/30"
-                >{{ t('usage.longContextSurcharge') }}</span
-              >
-              <!-- Cost details -->
-              <div
-                class="group relative"
-                @mouseenter="showTooltip($event, row)"
-                @mouseleave="hideTooltip"
-              >
-                <div
-                  class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-100 transition-colors group-hover:bg-primary-100 dark:bg-gray-700 dark:group-hover:bg-primary-500/8"
+          <div class="flex items-center gap-1.5">
+            <div class="space-y-0.5 text-sm">
+              <div class="flex items-center gap-1.5">
+                <span
+                  v-if="row.system_usage?.cost_state === 'unknown'"
+                  class="text-gray-500 dark:text-gray-400"
                 >
-                  <Icon
-                    name="infoCircle"
-                    size="xs"
-                    class="text-gray-400 group-hover:text-primary-500 dark:text-gray-500 dark:group-hover:text-primary-500"
-                  />
-                </div>
+                  {{ t('usage.costUnknown') }}
+                </span>
+                <!-- System costs and customer charges share amount styling while retaining their recorded USD or configured balance unit. -->
+                <span
+                  v-else
+                  class="font-medium text-green-600 dark:text-green-400"
+                  :title="row.system_usage ? t('usage.providerCost') : undefined"
+                >
+                  {{
+                    row.system_usage
+                      ? formatDetailedUsdAmount(providerBilled(row))
+                      : formatDetailedBalance(row.actual_cost)
+                  }}
+                </span>
+                <!-- The recorded surcharge marker explains the long-context charge beside its amount. -->
+                <span
+                  v-if="row.long_context_billing_applied"
+                  data-testid="long-context-billing-marker"
+                  :title="t('usage.longContextSurchargeHint')"
+                  class="inline-flex items-center rounded-compact px-1 py-px text-xs font-semibold leading-tight bg-amber-100 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/30"
+                  >{{ t('usage.longContextSurcharge') }}</span
+                >
+              </div>
+              <div
+                v-if="row.system_usage?.cost_state === 'partial'"
+                class="text-xs text-gray-500 dark:text-gray-400"
+              >
+                {{ t('usage.costPartial') }}
+              </div>
+              <div
+                v-else-if="
+                  !row.system_usage && showProviderBilling && row.provider_rate_multiplier != null
+                "
+                class="text-xs text-orange-500 dark:text-orange-400"
+              >
+                A {{ formatDetailedUsdAmount(providerBilled(row)) }}
               </div>
             </div>
+            <!-- Cost details -->
             <div
-              v-if="row.system_usage?.cost_state === 'partial'"
-              class="mt-0.5 text-xs text-gray-500 dark:text-gray-400"
+              class="group relative"
+              @mouseenter="showTooltip($event, row)"
+              @mouseleave="hideTooltip"
             >
-              {{ t('usage.costPartial') }}
-            </div>
-            <div
-              v-else-if="
-                !row.system_usage && showProviderBilling && row.provider_rate_multiplier != null
-              "
-              class="mt-0.5 text-xs text-orange-500 dark:text-orange-400"
-            >
-              A {{ formatDetailedUsdAmount(providerBilled(row)) }}
+              <div
+                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-surface-subtle transition-colors group-hover:bg-surface-hover"
+              >
+                <Icon
+                  name="infoCircle"
+                  size="xs"
+                  class="text-gray-400 group-hover:text-gray-900 dark:text-gray-500 dark:group-hover:text-white"
+                />
+              </div>
             </div>
           </div>
         </template>
@@ -443,18 +447,11 @@
                 >{{ formatDuration(row.duration_ms) }}</span
               >
             </div>
-            <button
+            <RequestTimingDetails
               v-if="row.detailed_timing"
-              type="button"
-              class="group relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-400 transition-colors hover:bg-primary-100 hover:text-primary-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:bg-dark-700 dark:text-gray-500 dark:hover:bg-primary-500/8 dark:hover:text-primary-500"
-              :aria-label="t('usage.detailedTiming')"
-              :title="t('usage.detailedTiming')"
-              @mouseenter="showTimingTooltip($event, row)"
-              @mouseleave="hideTimingTooltip"
-              @click.stop="toggleTimingTooltip($event, row)"
-            >
-              <Icon name="infoCircle" size="xs" />
-            </button>
+              :timing="row.detailed_timing"
+              :stream="row.stream"
+            />
           </div>
         </template>
 
@@ -485,7 +482,7 @@
             </span>
             <button
               type="button"
-              class="shrink-0 rounded-compact p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-gray-300"
+              class="shrink-0 rounded-compact p-0.5 text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-600 dark:hover:text-gray-300"
               :class="
                 copiedRequestId === row.upstream_request_id
                   ? 'text-green-500 hover:text-green-500'
@@ -717,78 +714,6 @@
             v-else-if="tokenTooltipPosition.placement === 'left'"
             class="tooltip-caret -right-1 -translate-y-1/2 border-r border-t"
             :style="{ top: tokenTooltipPosition.arrowY + 'px' }"
-          ></div>
-        </div>
-      </div>
-    </MotionTransition>
-  </Teleport>
-
-  <!-- Timing details render in a portal; pointer hover opens inspection and click pins it for touch use. -->
-  <Teleport to="body">
-    <MotionTransition name="fade">
-      <div
-        v-if="timingTooltipVisible"
-        :inert="!timingTooltipVisible || undefined"
-        ref="timingTooltipRef"
-        data-testid="timing-detail-tooltip"
-        class="pointer-events-none fixed z-teleport-tooltip"
-        :class="{ invisible: !timingTooltipReady }"
-        :style="{
-          left: timingTooltipPosition.x + 'px',
-          top: timingTooltipPosition.y + 'px',
-        }"
-      >
-        <div
-          class="w-max max-w-[calc(100vw-1.5rem)] break-words whitespace-normal tooltip-panel rounded-control px-3 py-2.5 text-xs shadow-xl md:whitespace-nowrap"
-        >
-          <div class="text-xs font-semibold text-gray-300 mb-1.5">
-            {{ t('usage.detailedTiming') }}
-          </div>
-          <RequestTimingDetails
-            v-if="timingTooltipData"
-            :timing="timingTooltipData.detailed_timing ?? {}"
-            :stream="timingTooltipData.stream"
-          >
-            <span class="text-gray-400">{{ t('usage.timingRequestSize') }}</span>
-            <span class="font-medium tabular-nums text-right">{{
-              formatRequestSize(
-                timingTooltipData.detailed_timing?.request_raw_bytes ??
-                  timingTooltipData.detailed_timing?.request_body_received_bytes ??
-                  timingTooltipData.detailed_timing?.request_content_length,
-              )
-            }}</span>
-            <span class="text-gray-400">{{ t('usage.timingAttempts') }}</span>
-            <span class="font-medium tabular-nums text-right">{{
-              timingTooltipData.detailed_timing?.upstream_attempt_count ?? '-'
-            }}</span>
-          </RequestTimingDetails>
-          <div
-            v-if="
-              timingTooltipData?.detailed_timing?.upstream_connection_reused ||
-              timingTooltipData?.detailed_timing?.upstream_wrote_request_error
-            "
-            class="mt-1.5 flex flex-wrap gap-x-2 text-xs"
-          >
-            <span
-              v-if="timingTooltipData.detailed_timing?.upstream_connection_reused"
-              class="text-emerald-400"
-              >{{ t('usage.timingReused') }}</span
-            >
-            <span
-              v-if="timingTooltipData.detailed_timing?.upstream_wrote_request_error"
-              class="text-rose-400"
-              >{{ t('usage.timingWriteError') }}</span
-            >
-          </div>
-          <div
-            v-if="timingTooltipPosition.placement === 'right'"
-            class="tooltip-caret -left-1 -translate-y-1/2 border-b border-l"
-            :style="{ top: timingTooltipPosition.arrowY + 'px' }"
-          ></div>
-          <div
-            v-else-if="timingTooltipPosition.placement === 'left'"
-            class="tooltip-caret -right-1 -translate-y-1/2 border-r border-t"
-            :style="{ top: timingTooltipPosition.arrowY + 'px' }"
           ></div>
         </div>
       </div>
@@ -1073,10 +998,10 @@
                 getUsageServiceTierLabel(tooltipData?.service_tier, t)
               }}</span>
             </div>
-            <div class="flex items-center justify-between gap-6">
+            <div v-if="showUsageRate" class="flex items-center justify-between gap-6">
               <span class="text-gray-400">{{ t('usage.rate') }}</span>
               <span class="font-semibold text-blue-400"
-                >{{ formatMultiplier(tooltipData?.rate_multiplier || 1) }}x</span
+                >{{ formatMultiplier(tooltipData?.rate_multiplier ?? 1) }}x</span
               >
             </div>
             <div v-if="showStandardCost" class="flex items-center justify-between gap-6">
@@ -1250,10 +1175,14 @@ import { useI18n } from 'vue-i18n'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
-import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
-import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
+import {
+  formatCacheTokens,
+  formatDateTime,
+  formatMultiplier,
+  formatReasoningEffort,
+  reasoningEffortValuesEqual,
+} from '@/utils/format'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
-import { formatRequestSize } from '@/utils/requestTiming'
 import { getUsageServiceTierLabel } from '@/utils/usageServiceTier'
 import { resolveUsageRequestType } from '@/utils/usageRequestType'
 import { formatUsageTps } from '@/utils/usageTps'
@@ -1405,6 +1334,8 @@ interface Props {
   serverSideSort?: boolean // server sorting event flag
   defaultSortKey?: string // initial sorted column key
   defaultSortOrder?: 'asc' | 'desc' // initial sort direction value
+  // Only the administrator usage page may show rates hidden by the recorded group.
+  showHiddenRates?: boolean
   showProviderBilling?: boolean // provider charge visibility flag
   // showStandardCost controls detailed standard charge visibility; user pages disable it
   // when presenting only actual user charges.
@@ -1434,6 +1365,7 @@ const props = withDefaults(defineProps<Props>(), {
   serverSideSort: false,
   defaultSortKey: '',
   defaultSortOrder: 'asc',
+  showHiddenRates: false,
   showProviderBilling: true,
   showStandardCost: true,
   showUpstreamEndpoint: true,
@@ -1502,6 +1434,21 @@ const usageUserDisplayName = (row: AdminUsageLog): string => {
   if (username) return username
   const email = row.user?.email?.trim() || ''
   return email ? maskEmailLocalPart(email) : ''
+}
+
+// usageApiKeyDisplayName maps hidden creative-studio execution keys to the localized
+// Creative Studio label so internal key prefixes do not appear in usage tables.
+const usageApiKeyDisplayName = (row: AdminUsageLog): string => {
+  const keyName = row.api_key?.name?.trim() || ''
+  const endpoint = row.inbound_endpoint?.trim() || ''
+  if (
+    row.api_key?.managed_by === 'creative_studio' ||
+    endpoint === '/v1/creative/runs' ||
+    (!endpoint && keyName.startsWith('creative-studio:'))
+  ) {
+    return t('creative.title')
+  }
+  return keyName || '-'
 }
 
 // usageUserTitle joins a distinct username and email for the hover title. If only one
@@ -1586,6 +1533,15 @@ const tooltipReady = ref(false)
 const tooltipRef = ref<HTMLElement | null>(null)
 const tooltipPosition = ref<TooltipPosition>({ x: 0, y: 0, arrowY: 0, placement: 'overlay' })
 const tooltipData = ref<AdminUsageLog | null>(null)
+
+// showUsageRate follows the group recorded for this request. When that group
+// cannot be resolved, only administrators can see the historical rate.
+const showUsageRate = computed(() => {
+  const row = tooltipData.value
+  if (!row) return false
+  if (props.showHiddenRates) return true
+  return row.group ? !row.group.hide_rate_multiplier : row.group_id == null
+})
 
 // tokenTooltipVisible, tokenTooltipReady, tokenTooltipRef, tokenTooltipPosition, and
 // tokenTooltipData coordinate the token panel: selection and mounting precede measured
@@ -1708,19 +1664,6 @@ function formatCacheWriteAnomalyText(
   return t('admin.usage.cacheWriteAnomalyExceeds', { raw })
 }
 
-// timingTooltipVisible, timingTooltipReady, timingTooltipRef, timingTooltipPosition, and
-// timingTooltipData coordinate the timing panel: selection and mounting precede measured
-// positioning, then readiness reveals its content.
-const timingTooltipVisible = ref(false)
-const timingTooltipReady = ref(false)
-const timingTooltipRef = ref<HTMLElement | null>(null)
-const timingTooltipPosition = ref<TooltipPosition>({ x: 0, y: 0, arrowY: 0, placement: 'overlay' })
-const timingTooltipData = ref<AdminUsageLog | null>(null)
-// timingTooltipAnchor identifies the click target exempt from outside-click dismissal,
-// while timingTooltipPinned keeps inspection open after pointer exit.
-const timingTooltipAnchor = ref<HTMLElement | null>(null)
-const timingTooltipPinned = ref(false)
-
 // conversionTooltipVisible, conversionTooltipReady, conversionTooltipRef,
 // conversionTooltipPosition, and conversionTooltipData coordinate the administrator
 // protocol-conversion floating panel across render measurement and viewport clamping.
@@ -1734,7 +1677,7 @@ const conversionTooltipPosition = ref<TooltipPosition>({
   placement: 'overlay',
 })
 const conversionTooltipData = ref<AdminUsageLog | null>(null)
-// conversionTooltipAnchor and conversionTooltipPinned mirror timing-panel touch pinning so
+// conversionTooltipAnchor and conversionTooltipPinned support touch inspection so
 // administrators can tap a conversion badge to keep its loss breakdown open.
 const conversionTooltipAnchor = ref<HTMLElement | null>(null)
 const conversionTooltipPinned = ref(false)
@@ -1842,7 +1785,7 @@ const getRequestTypeBadgeClass = (row: AdminUsageLog): string => {
     return 'bg-violet-100 text-violet-800 dark:bg-violet-900 dark:text-violet-200'
   if (requestType === 'stream')
     return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'
-  if (requestType === 'sync') return 'bg-gray-100 text-gray-800 dark:bg-dark-700 dark:text-dark-100'
+  if (requestType === 'sync') return 'bg-surface-badge text-gray-800 dark:text-dark-100'
   return 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200'
 }
 
@@ -1944,80 +1887,9 @@ const hideTokenTooltip = () => {
   tokenTooltipData.value = null
 }
 
-// updateTimingTooltip opens timing details only for a row carrying detailed timing
-// observations. It records the triggering anchor and row before rendering the panel and
-// measuring its dimensions.
-//
-// After nextTick, visibility, row identity, and the mounted element must still match the
-// pending opening. A close or another row selection therefore prevents stale positioning.
-// Accepted measurements set the panel coordinates and readiness; the caller separately
-// decides whether this timing inspection remains pinned during pointer movement.
-const updateTimingTooltip = async (event: MouseEvent, row: AdminUsageLog) => {
-  if (!row.detailed_timing) return
-  // Keep the timing row and anchor together across rendering; visibility and row
-  // checks reject obsolete measurements before position and readiness publish.
-  const target = event.currentTarget as HTMLElement
-  const rect = target.getBoundingClientRect()
-  timingTooltipAnchor.value = target
-  timingTooltipData.value = row
-  timingTooltipReady.value = false
-  timingTooltipVisible.value = true
-  await nextTick()
-
-  if (!timingTooltipVisible.value || timingTooltipData.value !== row || !timingTooltipRef.value)
-    return
-  timingTooltipPosition.value = calculateTooltipPosition(
-    rect,
-    timingTooltipRef.value.getBoundingClientRect(),
-  )
-  timingTooltipReady.value = true
-}
-
-// showTimingTooltip starts the timing-panel opening flow for the supplied usage row.
-const showTimingTooltip = (event: MouseEvent, row: AdminUsageLog) => {
-  void updateTimingTooltip(event, row)
-}
-
-// closeTimingTooltip closes timing details and clears the selected row, anchor, readiness,
-// and pinned state.
-const closeTimingTooltip = () => {
-  timingTooltipVisible.value = false
-  timingTooltipReady.value = false
-  timingTooltipData.value = null
-  timingTooltipAnchor.value = null
-  timingTooltipPinned.value = false
-}
-
-// hideTimingTooltip closes transient timing inspection after pointer exit. A pinned panel
-// stays open so touch or click users can inspect its content until a separate close action.
-const hideTimingTooltip = () => {
-  if (timingTooltipPinned.value) return
-  closeTimingTooltip()
-}
-
-// toggleTimingTooltip closes an already pinned panel for the same row or pins a new
-// opening. It awaits timing-panel positioning after pinning so the click interaction
-// survives hover exit.
-const toggleTimingTooltip = async (event: MouseEvent, row: AdminUsageLog) => {
-  if (timingTooltipVisible.value && timingTooltipPinned.value && timingTooltipData.value === row) {
-    closeTimingTooltip()
-    return
-  }
-  timingTooltipPinned.value = true
-  await updateTimingTooltip(event, row)
-}
-
-// handleTimingTooltipDocumentClick ignores clicks contained by the current timing or
-// protocol-conversion anchor and closes pinned inspection panels on outside clicks.
-const handleTimingTooltipDocumentClick = (event: MouseEvent) => {
+// Clicks outside the conversion badge close its pinned panel.
+const handleConversionDocumentClick = (event: MouseEvent) => {
   const target = event.target
-  const inTimingAnchor =
-    timingTooltipAnchor.value &&
-    target instanceof Node &&
-    timingTooltipAnchor.value.contains(target)
-  if (!inTimingAnchor) {
-    closeTimingTooltip()
-  }
   const inConversionAnchor =
     conversionTooltipAnchor.value &&
     target instanceof Node &&
@@ -2091,12 +1963,12 @@ const toggleConversionTooltip = async (event: MouseEvent, row: AdminUsageLog) =>
 }
 
 onMounted(() => {
-  document.addEventListener('click', handleTimingTooltipDocumentClick)
+  document.addEventListener('click', handleConversionDocumentClick)
 })
 
-// Remove the document-level timing listener when this table unmounts so later clicks
+// Remove the document-level conversion listener when this table unmounts so later clicks
 // cannot operate on its stored anchor state.
 onUnmounted(() => {
-  document.removeEventListener('click', handleTimingTooltipDocumentClick)
+  document.removeEventListener('click', handleConversionDocumentClick)
 })
 </script>

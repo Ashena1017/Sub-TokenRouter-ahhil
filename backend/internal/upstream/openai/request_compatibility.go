@@ -757,16 +757,11 @@ func DetectOpenAIPassthroughInstructionsRejectReason(reqModel string, body []byt
 	return ""
 }
 
-// IsOpenAICodexModel reports whether OAuth passthrough requires instructions
-// for the model. It accepts Codex names and the GPT-6 families recognized by
-// the embedded prompt lookup, including their supported aliases.
+// IsOpenAICodexModel reports whether OAuth passthrough applies the Codex
+// instruction rule. It shares alias handling with prompt selection so an
+// unknown GPT-6 minor release still receives validation and fallback guidance.
 func IsOpenAICodexModel(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(model, "codex") {
-		return true
-	}
-	_, matched := gpt6CodexInstructions(model)
-	return matched
+	return codexProfileForModel(model).requireOnPassthrough
 }
 
 // HasResponsesLiteDeveloperInstructions reports whether Lite input carries
@@ -831,23 +826,6 @@ func RefreshCodexDefaultInstructions(body []byte, previous, model string) ([]byt
 	// Patch just the generated segment to preserve promoted client text, tool
 	// guidance, and raw representations of unrelated Compact request fields.
 	return sjson.SetBytes(body, "instructions", before+next+after)
-}
-
-// OpenAIRequestBodyMayContainImageInput probes Responses input and the
-// messages.#-1 path for image content. Under gjson v1.18.0, ordinary Chat
-// message arrays produce no value for that path, so their image parts are
-// outside this probe. Empty bodies return false; request-mode callers need
-// separate Chat media validation when that input affects admission.
-func OpenAIRequestBodyMayContainImageInput(body []byte) bool {
-	if len(body) == 0 {
-		return false
-	}
-	root := wirejson.ParseView(body)
-	input := root.Get("input")
-	// This path yields no element for ordinary Chat arrays in the pinned gjson
-	// parser, leaving their image content outside this request-mode probe.
-	messages := root.Get("messages.#-1")
-	return wire.JSONValueMayContainImageInput(input) || wire.JSONValueMayContainImageInput(messages)
 }
 
 // OpenAIRequestBodyMayContainEmptyBase64InputImage probes input for an

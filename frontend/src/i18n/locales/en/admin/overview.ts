@@ -1,5 +1,5 @@
 // overview.ts supplies English labels for administrator dashboards, users, and
-// groups. These namespaces cover activity summaries, account changes, group
+// groups. These namespaces cover activity summaries, backup settings, group
 // permissions, and form validation so related administration pages resolve their
 // labels through the assembled administrator catalog.
 
@@ -127,7 +127,7 @@ export default {
       auditLogs: {
         title: 'Audit and Risk History',
         description:
-          'Includes payment audits, moderation logs, announcement read history, and migration reports.',
+          'Includes system audit logs, moderation logs and media, announcement read history, and migration archives. Payment audit logs are always backed up as core data.',
       },
       runtimeData: {
         title: 'Runtime Jobs and Temporary Data',
@@ -142,13 +142,22 @@ export default {
       descriptionSuffix: ')',
       enabled: 'Enable S3 Storage',
       endpoint: 'Endpoint',
+      endpointHint: 'Enter the S3 API endpoint. Specify the bucket name separately below.',
       region: 'Region',
+      regionHint: 'Enter the bucket region. Leave blank to use auto.',
       bucket: 'Bucket',
+      bucketHint: 'Enter the name of an existing bucket for backups.',
       prefix: 'Key Prefix',
+      prefixHint: 'Use a common prefix such as backups/ to group backup files.',
       accessKeyId: 'Access Key ID',
+      accessKeyIdHint: 'Use an access key ID with access to this bucket.',
       secretAccessKey: 'Secret Access Key',
+      secretAccessKeyHint:
+        'Use the secret paired with the access key ID. Leave blank to keep the saved secret.',
       secretConfigured: 'Already configured, leave empty to keep',
       forcePathStyle: 'Force Path Style',
+      forcePathStyleHint:
+        'Put the bucket name in the URL path. Enable this if the storage service cannot use bucket names as subdomains.',
       uploadMode: 'Backup Upload Mode',
       uploadModeMultipart: 'Low-memory Multipart',
       uploadModeSpooled: 'Compatibility Spool',
@@ -163,6 +172,8 @@ export default {
       title: 'Scheduled Backup',
       description: 'Configure automatic scheduled backups',
       enabled: 'Enable Scheduled Backup',
+      enabledHint:
+        'Back up the selected data on the schedule below. You can still create manual backups when this is off.',
       cronExpr: 'Cron Expression',
       cronHint: 'e.g. "0 2 * * *" means every day at 2:00 AM',
       retainDays: 'Backup Expire Days',
@@ -172,7 +183,8 @@ export default {
     },
     operations: {
       title: 'Backup Records',
-      description: 'Create manual backups and manage existing backup records',
+      description:
+        'Expiration applies to the manual backup you create here. Enter 0 for no expiration date.',
       createBackup: 'Create Backup',
       backing: 'Backing up...',
       backupCreated: 'Backup created successfully',
@@ -664,17 +676,21 @@ export default {
         'Use the default multiplier for this group for members with 10% or 5% identity discounts. Personal multipliers and AHHilAI pricing still apply.',
       marketplace: 'Model marketplace display',
       showMaxDiscount: 'Show maximum discount tag',
+      codexModelCatalog: 'Codex model catalog',
+      codexModelCatalogHint:
+        'Let Codex discover this group’s coding models, reasoning levels and context windows. You can still specify models manually when this is off.',
       showMaxDiscountHint:
         'Show the maximum discount in the marketplace group header when a discount is available.',
-      showRateMultiplier: 'Show multiplier tag',
-      showRateMultiplierHint: 'Show the group multiplier in the marketplace group header.',
+      showRateMultiplier: 'Show multipliers to users',
+      showRateMultiplierHint:
+        'Turn off to hide group and personal multipliers in the marketplace, group labels, usage details and user CSV exports. Billing stays the same.',
       showRuntimeMetrics: 'Show model runtime metrics',
       showRuntimeMetricsHint:
         'Let visitors load on-demand performance charts for models in this group. Disabled by default; hides request counts.',
       runtimeMetricTtft: 'Time to first token (TTFT)',
       runtimeMetricTtftHint: 'Show streaming first-token latency trends and weighted average.',
       runtimeMetricTps: 'Output speed (TPS)',
-      runtimeMetricTpsHint: 'Show streaming output token speed trends and average.',
+      runtimeMetricTpsHint: 'Show output speed trends and averages for streamed and buffered text.',
       runtimeMetricCacheHitRate: 'Cache hit rate',
       runtimeMetricCacheHitRateHint:
         'Show input-side cache hit percentage trends and token-weighted average.',
@@ -709,7 +725,6 @@ export default {
       identity: 'Basic information',
       scheduling: 'Scheduling & recovery',
       imageCapabilities: 'Image capabilities',
-      batchPricing: 'Batch image billing',
     },
     title: 'Group Management',
     description: 'Manage API key groups and rate multipliers',
@@ -790,16 +805,19 @@ export default {
         'Max requests per minute for each user in this group; 0 = unlimited. Once set, it takes over per-user rate limiting in this group (overrides the user-level rpm_limit fallback).',
       maxReasoningEffort: 'Max reasoning effort',
       maxReasoningEffortUnlimited: 'Unlimited (follow request)',
+      openaiPersistent: 'Allow Persistent mode',
+      openaiPersistentHint:
+        'Applies only to native Responses routes on the OpenAI platform. Persistent reasoning can run across tool calls and use more tokens. It is independent of fixed effort mappings and limits. Turning it off rejects Persistent requests.',
       maxReasoningEffortHint:
-        'Limits explicit OpenAI or Anthropic reasoning effort requests only. Omitted effort stays omitted. The ceiling takes precedence over reasoning effort mappings.',
+        'Applies to all providers in this group. The limit is checked after mapping an explicit effort. Omitted effort keeps the model default.',
       maxReasoningEffortOverLimit: 'Over-limit access control',
       maxReasoningEffortOverLimitDowngrade: 'Automatically downgrade when over limit',
       maxReasoningEffortOverLimitDeny: 'Deny access',
       maxReasoningEffortOverLimitHint:
-        'Applies after a ceiling is set. Downgrade rewrites values above the ceiling to the ceiling. Deny rejects the request.',
+        'When the mapped effort exceeds the limit, lower it to the limit or reject the request before provider selection.',
       reasoningEffortMappings: 'Reasoning effort mappings',
       reasoningEffortMappingsHint:
-        'Type and model can both be left empty to match every model. One type and model can hold multiple request mappings, for example prefix gpt mapping both high and xhigh to medium. Exact matches beat affixes, and longer affixes beat shorter ones.',
+        'Matches the model name after group model mapping for all providers. Leave type and model empty to match all models. Exact matches take priority, followed by the longest prefix or suffix. Each effort is mapped once.',
       addReasoningEffortMapping: 'Add mapping',
       reasoningEffortMappingIndex: 'Mapping #{index}',
       reasoningEffortMappingsEmpty: 'No reasoning effort mappings configured',
@@ -1040,10 +1058,6 @@ export default {
     },
     imagePricing: {
       allowImageGeneration: 'Allow image generation for this group',
-      batchDiscountMultiplier: 'Batch image discount',
-      batchHoldMultiplier: 'Batch hold price ratio',
-      batchSectionHint:
-        'Batch image settings only apply to batch jobs: settlement applies the batch discount, and the upfront hold is normal image price × batch hold price ratio. Reference images also create upstream input-token usage, so a batch image discount above 0.5 is recommended.',
     },
     explicitPricing: {
       title: 'Grok Search & Voice Pricing',
@@ -1114,12 +1128,40 @@ export default {
     claudeCode: {
       title: 'Claude Code Client Restriction',
       tooltip:
-        'When enabled, this group only allows official Claude Code clients. Non-Claude Code requests will be rejected or fallback to the specified group.',
-      enabled: 'Claude Code Only',
-      disabled: 'Allow All Clients',
+        'When enabled, this group only admits the selected official Claude Code clients. Unmatched requests are rejected or routed to the fallback group.',
+      enabled: 'Selected Claude Code clients only',
+      disabled: 'Allow all clients',
+      allowedClientsLabel: 'Allowed official client types',
+      allowedClientsHint:
+        'Select at least one official client surface. The gateway verifies headers, system prompts, and billing entrypoints together.',
+      clientsRequired:
+        'Select at least one client type when Claude Code client restriction is enabled',
       fallbackGroup: 'Fallback Group',
-      fallbackHint: 'Non-Claude Code requests will use this group. Leave empty to reject directly.',
+      fallbackHint:
+        'Requests outside the selected client list fall back to this group, including multi-hop chains across client types. Leave empty to reject directly.',
       noFallback: 'No Fallback (Reject)',
+      clientTypes: {
+        cli: {
+          label: 'Claude Code CLI',
+          desc: 'Interactive terminal CLI and SSH sessions (cli, ssh-remote)',
+        },
+        desktop: {
+          label: 'Claude Code Desktop',
+          desc: 'Desktop app and local agent sessions (claude-desktop, local-agent, coworker)',
+        },
+        vscode: {
+          label: 'IDE Extensions (VS Code / JetBrains)',
+          desc: 'Official editor extension sessions (claude-vscode, jetbrains)',
+        },
+        sdk: {
+          label: 'Claude Agent SDK',
+          desc: 'Print mode and SDK integrations (claude -p / sdk-cli, sdk-ts, sdk-py)',
+        },
+        other: {
+          label: 'Other Official Integrations',
+          desc: 'GitHub Actions, MCP, Slack, Teams, and hosted remote entrypoints',
+        },
+      },
     },
     clientProtocols: {
       title: 'Client Protocols',
@@ -1130,15 +1172,6 @@ export default {
         openai_chat_completions: 'OpenAI Chat Completions',
         gemini_generate_content: 'Gemini GenerateContent',
       },
-    },
-    openaiLive: {
-      title: 'OpenAI Live',
-      allow: 'Allow Live access',
-      hint: 'When enabled, API keys in this group can create and control Live voice sessions. Disabled by default. The TokenRouter server must run on Apple Silicon macOS with the official ChatGPT app installed; client platforms are unrestricted.',
-      unsupportedTitle: 'Current server does not support Live',
-      unsupportedMessage:
-        'This TokenRouter server cannot generate the required Live attestation. Live will not work even if enabled. Continue anyway?',
-      enableAnyway: 'Enable anyway',
     },
     openaiFast: {
       title: 'OpenAI Fast',
@@ -1176,11 +1209,24 @@ export default {
       context1mPass: 'Pass (default)',
       context1mFilter: 'Filter (remove)',
       context1mBlock: 'Block (HTTP 400)',
-    },
-    invalidRequestFallback: {
-      title: 'Invalid Request Fallback Group',
-      hint: 'Triggered only when upstream explicitly returns prompt too long. Leave empty to disable fallback.',
-      noFallback: 'No Fallback',
+      cacheBreakpointPolicy: 'Prompt cache breakpoints',
+      cacheBreakpointPolicyHint:
+        'Controls whether the gateway adds or rewrites Claude cache_control breakpoints. Converted requests only adds caching for OpenAI-to-Anthropic requests (including Responses and Chat Completions).',
+      cacheBreakpointPassthrough: 'Passthrough (default)',
+      cacheBreakpointConvertedOnly: 'Converted requests only',
+      cacheBreakpointInjectIfMissing: 'Inject if missing',
+      cacheBreakpointRewrite: 'Rewrite all breakpoints',
+      cacheBreakpointMode: 'Breakpoint placement mode',
+      cacheBreakpointModeHint:
+        'Explicit adds block-level breakpoints on tools, system, and messages (widest compatibility, including Bedrock and compatible relays). Top-level uses Anthropic automatic prompt caching and consumes 1 of the 4 breakpoint slots.',
+      cacheBreakpointModeExplicit: 'Explicit breakpoints (default)',
+      cacheBreakpointModeTopLevel: 'Top-level automatic cache',
+      cacheTTLPolicy: 'Cache TTL override',
+      cacheTTLPolicyHint:
+        'Overrides the lifetime of ephemeral Claude cache blocks and takes precedence over API key forced 1h cache. Billing follows the actual 5m/1h usage returned by upstream; add a pricing config if you want 1h writes billed at 5m rates.',
+      cacheTTLFollowRequest: 'Follow request (default)',
+      cacheTTL5m: 'Force 5m',
+      cacheTTL1h: 'Force 1h',
     },
     copyProviders: {
       title: 'Copy Providers from Groups',

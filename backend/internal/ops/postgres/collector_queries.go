@@ -261,15 +261,14 @@ func usageTTFTSQL(alias string) string {
 	return usageTTFTWithOffsetsSQL(column+"->>'upstream_stream'", start, end)
 }
 
-// usageTPSSQL derives average output speed from attempt start to last useful content.
-// Alias is a trusted internal table alias, never user input. Eligibility and rounding
-// match timing.Performance.TPS so model averages use the same estimates as usage DTOs.
+// usageTPSSQL derives average text output speed over a completed upstream
+// attempt. Alias is a trusted internal table alias. The start and finish
+// timestamps cover the wait for the first output and the final response, so
+// streamed and buffered text use the same denominator.
 //
-// Single-chunk output qualifies when the attempt has a positive observed interval.
-// Missing endpoints, nonstreaming exchanges, incomplete usage or nonpositive output
-// tokens produce SQL NULL, keeping unavailable estimates out of averages rather than
-// counting them as zero speed. First-event and first-output timestamps do not select
-// this interval, so changing the TTFT mode cannot alter throughput.
+// Missing timestamps, incomplete usage and nonpositive output or duration
+// produce SQL NULL. Generated media and historical Live sessions also stay
+// out of model averages. The TTFT mode affects only first-event latency.
 func usageTPSSQL(alias string) string {
 	prefix := ""
 	if alias != "" {

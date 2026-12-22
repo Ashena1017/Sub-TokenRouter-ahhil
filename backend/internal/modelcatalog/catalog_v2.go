@@ -63,8 +63,11 @@ type catalogModelV2 struct {
 
 // catalogCapabilitiesV2 retains declared controls while permitting future fields.
 type catalogCapabilitiesV2 struct {
-	Temperature      *bool `json:"temperature"`       // temperature control support
-	StructuredOutput *bool `json:"structured_output"` // schema output support
+	ServiceTiers     *[]string       `json:"service_tier"`      // allowed service tiers when explicitly declared
+	Temperature      *bool           `json:"temperature"`       // temperature control support
+	TopP             *bool           `json:"top_p"`             // top_p control support
+	StructuredOutput *bool           `json:"structured_output"` // schema output support
+	Cache            json.RawMessage `json:"cache"`             // prompt cache capability declaration
 	Tools            struct {
 		Supported *bool `json:"supported"` // model tool support
 	} `json:"tools"` // tool declarations
@@ -72,7 +75,11 @@ type catalogCapabilitiesV2 struct {
 		Supported *bool     `json:"supported"` // reasoning capability
 		Toggle    bool      `json:"toggle"`    // explicit on/off support
 		Effort    *[]string `json:"effort"`    // selectable effort values
-		Budget    *struct {
+		Default   *struct {
+			Type  string          `json:"type"`  // reasoning control kind
+			Value json.RawMessage `json:"value"` // declared default control value
+		} `json:"default"` // declared default reasoning control
+		Budget *struct {
 			Min *int `json:"min"` // minimum reasoning tokens
 			Max *int `json:"max"` // maximum reasoning tokens
 		} `json:"budget"` // budget control limits
@@ -231,6 +238,7 @@ func projectV2Model(raw catalogModelV2, service string) (sourceModel, error) {
 	capabilities := raw.Capabilities
 	protocol, interleaved := projectV2API(raw.API)
 	model := sourceModel{
+		ExplicitCacheTTL: projectV2ExplicitCacheTTL(capabilities.Cache),
 		Protocol:         protocol,
 		Operation:        operation,
 		Name:             raw.Name,
@@ -239,6 +247,8 @@ func projectV2Model(raw catalogModelV2, service string) (sourceModel, error) {
 		ToolCall:         capabilities.Tools.Supported,
 		StructuredOutput: capabilities.StructuredOutput,
 		Temperature:      capabilities.Temperature,
+		TopP:             capabilities.TopP,
+		ServiceTiers:     capabilities.ServiceTiers,
 		Limit:            raw.Limit,
 		Interleaved:      interleaved,
 	}
@@ -271,6 +281,16 @@ func projectV2Model(raw catalogModelV2, service string) (sourceModel, error) {
 	if len(options) > 0 || reasoning.Effort != nil || reasoning.Supported != nil && *reasoning.Supported {
 		model.ReasoningOptions = &options
 	}
+	if reasoning.Default != nil && reasoning.Default.Type == "effort" {
+		if def := optionalCatalogString(reasoning.Default.Value); def != "" && def != "default" {
+			model.DefaultReasoningEffort = &def
+		}
+	}
+	if raw.Type == "image" && (service == "openai" || strings.HasPrefix(raw.Canonical, "openai/")) {
+		if formats := projectV2SelectableImageOutputFormats(raw.Modalities.Output); len(formats) > 0 {
+			model.Media = &MediaCapabilities{OutputFormats: formats}
+		}
+	}
 	if model.Canonical != "" {
 		if author, id, ok := strings.Cut(model.Canonical, "/"); !ok || author == "" || id == "" {
 			return sourceModel{}, fmt.Errorf("invalid canonical model ID %q", model.Canonical)
@@ -298,6 +318,22 @@ func projectV2Model(raw catalogModelV2, service string) (sourceModel, error) {
 	model.ImagePrices, err = projectV2MediaPrices(raw.Cost.Image.Output, "image", "")
 	if err != nil {
 		return sourceModel{}, err
+	}
+	if raw.Cost.Image.Input.Unit == "image" {
+		model.InputPricePerImage = raw.Cost.Image.Input.Price
+		if err := validateCost(Cost{PerImage: model.InputPricePerImage}); err != nil {
+			return sourceModel{}, err
+		}
+	}
+	if rate := raw.Cost.Image.Output; rate.Unit == "image" && len(rate.Overrides) > 0 {
+		// A conditional base amount is never an unconditional per-image price.
+		model.Cost.PerImage = nil
+		if len(model.ImagePrices) == 0 {
+			model.ImagePricesByQuality, err = projectImageQualityPrices(rate)
+			if err != nil {
+				return sourceModel{}, err
+			}
+		}
 	}
 	model.ServicePrices, err = projectV2ServicePrices(raw, service)
 	return model, err
@@ -342,10 +378,66 @@ func projectV2API(raw json.RawMessage) (string, *Interleaved) {
 	return "", nil
 }
 
+// projectV2ExplicitCacheTTL extracts unique explicit prompt-cache TTL labels
+// from a v2 cache capability declaration. Boolean, null, implicit-only, or
+// malformed cache fields return nil so callers receive TTL values only when an
+// explicit cache object declares them.
+func projectV2ExplicitCacheTTL(raw json.RawMessage) []string {
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var cache struct {
+		Explicit json.RawMessage `json:"explicit"` // boolean or explicit cache settings
+	}
+	if json.Unmarshal(raw, &cache) != nil || len(cache.Explicit) == 0 || cache.Explicit[0] != '{' {
+		return nil
+	}
+	var explicit struct {
+		TTL []string `json:"ttl"` // advertised explicit cache lifetimes
+	}
+	if json.Unmarshal(cache.Explicit, &explicit) != nil || len(explicit.TTL) == 0 {
+		return nil
+	}
+	var out []string
+	for _, value := range explicit.TTL {
+		label := strings.ToLower(strings.TrimSpace(value))
+		if label != "" && !slices.Contains(out, label) {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
 // isVertexAnthropic identifies a declared Vertex Anthropic Messages offering.
 func isVertexAnthropic(raw json.RawMessage) bool {
 	var apis map[string]catalogAPIV2
 	return json.Unmarshal(raw, &apis) == nil && apis["messages"].SDK.AISDK == "@ai-sdk/google-vertex/anthropic"
+}
+
+// projectV2SelectableImageOutputFormats extracts request-selectable OpenAI
+// image output_format values from declared output MIME types in catalog order.
+func projectV2SelectableImageOutputFormats(raw *[]string) []string {
+	if raw == nil {
+		return nil
+	}
+	var out []string
+	for _, value := range *raw {
+		var format string
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "image/png":
+			format = "png"
+		case "image/jpeg":
+			format = "jpeg"
+		case "image/webp":
+			format = "webp"
+		case "image/gif":
+			format = "gif"
+		}
+		if format != "" && !slices.Contains(out, format) {
+			out = append(out, format)
+		}
+	}
+	return out
 }
 
 // projectV2Modalities reduces MIME declarations to gateway modality labels.
@@ -454,7 +546,7 @@ func projectV2MediaPrices(rate catalogRateV2, unit, defaultResolution string) (m
 		}
 		label := strings.ToLower(resolution.Equals)
 		if unit == "image" {
-			if !slices.Contains([]string{"1k", "2k", "4k"}, label) {
+			if !slices.Contains([]string{"512", "1k", "1.5k", "2k", "4k", "8k"}, label) {
 				continue
 			}
 			label = strings.ToUpper(label)
@@ -721,4 +813,50 @@ func normalizeV2Tier(tier string) string {
 	default:
 		return ""
 	}
+}
+
+// projectImageQualityPrices compiles only exact quality and resolution pairs.
+// The low 1K base is the single omitted cell of the xAI v2 rate matrix;
+// partially understood override sets cannot safely expose a flat unit price.
+func projectImageQualityPrices(rate catalogRateV2) (map[string]map[string]float64, error) {
+	table := map[string]map[string]float64{}
+	for _, rule := range rate.Overrides {
+		var terms []map[string]struct {
+			Equals string `json:"equals"`
+		}
+		if len(rule.When) != 1 || json.Unmarshal(rule.When["all"], &terms) != nil || len(terms) != 2 || rule.Price == nil {
+			return nil, nil
+		}
+		var quality, size string
+		for _, term := range terms {
+			if len(term) != 1 {
+				return nil, nil
+			}
+			if q, ok := term["quality"]; ok {
+				quality = strings.ToLower(q.Equals)
+			}
+			if r, ok := term["resolution"]; ok {
+				size = strings.ToUpper(r.Equals)
+			}
+		}
+		if quality == "" || size == "" {
+			return nil, nil
+		}
+		if table[quality] == nil {
+			table[quality] = map[string]float64{}
+		}
+		if _, dup := table[quality][size]; dup {
+			return nil, fmt.Errorf("duplicate image rate %s/%s", quality, size)
+		}
+		if err := validateCost(Cost{PerImage: rule.Price}); err != nil {
+			return nil, err
+		}
+		table[quality][size] = *rule.Price
+	}
+	if rate.Price != nil && table["low"] != nil {
+		if _, set := table["low"]["1K"]; !set {
+			table["low"]["1K"] = *rate.Price
+		}
+	}
+	return table, nil
 }

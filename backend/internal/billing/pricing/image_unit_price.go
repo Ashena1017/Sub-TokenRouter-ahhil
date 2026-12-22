@@ -3,6 +3,7 @@ package pricing
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // image_unit_price.go resolves and validates fixed image reservation prices.
@@ -17,14 +18,42 @@ import (
 // data. Per-request mode keeps missing prices unavailable, and a found invalid
 // price produces an error instead of restarting source selection.
 
+// AllowsCatalogCompositeImageFallback reports whether settlement and display
+// may fall back to the catalog's composite quality-matrix and per-input-image
+// rate table. Configured image cards (including partial per-size cards) return
+// false so quoted and settled rates stay aligned via flat per-size fallback.
+func AllowsCatalogCompositeImageFallback(resolved *ResolvedPricing) bool {
+	return resolved == nil || resolved.ConfigPricing == nil
+}
+
 // ConfiguredImageUnitPrice returns a fixed card price and its presence for
 // size. Image and per-request modes are eligible; nil or other modes return
-// false. A matched label or safe explicit default may be zero.
+// false. Empty image-mode size hints normalize to the shared 2K tier before
+// request-tier lookup, and dimension-only per-request cards accept normalized
+// pixel dimensions when exact labels miss.
 func ConfiguredImageUnitPrice(resolved *ResolvedPricing, size string) (float64, bool) {
 	if resolved == nil || resolved.Mode != BillingModeImage && resolved.Mode != BillingModePerRequest {
 		return 0, false
 	}
-	return ResolveRequestUnitPrice(resolved, size, nil)
+	lookupSize := strings.TrimSpace(size)
+	if resolved.Mode == BillingModeImage && lookupSize == "" {
+		// Treat omitted image size hints identically to auto so tiered image cards
+		// resolve their 2K tier before falling back to any card-wide default.
+		lookupSize = ImageBillingSize2K
+	}
+	if value, found := ResolveRequestUnitPrice(resolved, lookupSize, nil); found {
+		return value, true
+	}
+	if resolved.Mode == BillingModePerRequest && isImageDimensionRequestCard(resolved.RequestTiers) {
+		tier := NormalizeImageBillingTierOrDefault(lookupSize)
+		if value, found := GetRequestTierPriceValue(resolved, tier); found {
+			return value, true
+		}
+		if tier == ImageBillingSize512 {
+			return GetRequestTierPriceValue(resolved, ImageBillingSize1K)
+		}
+	}
+	return 0, false
 }
 
 // ValidateImageUnitPrice returns price when it is finite and nonnegative.

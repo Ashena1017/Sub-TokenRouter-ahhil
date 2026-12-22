@@ -337,7 +337,7 @@
             </Collapse>
             <div class="space-y-2">
               <div>
-                <span class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
+                <span class="text-sm font-medium text-ink-ui">{{
                   t('admin.providers.quotaControl.rpmLimit.userMsgQueue')
                 }}</span>
                 <p class="input-hint">
@@ -372,6 +372,24 @@
             />
           </BulkApplyField>
 
+          <BulkApplyField
+            v-if="allGemini"
+            id="bulk-edit-gemini-mixed-tools"
+            v-model="enableGeminiMixedTools"
+            :label="t('admin.providers.gemini.mixedTools.title')"
+            :hint="t('admin.providers.gemini.mixedTools.hint')"
+            apply-testid="bulk-edit-gemini-mixed-tools-apply"
+          >
+            <template #control>
+              <Toggle
+                id="bulk-edit-gemini-mixed-tools-toggle"
+                v-model="geminiMixedToolsEnabled"
+                data-testid="bulk-edit-gemini-mixed-tools-toggle"
+                :aria-label="t('admin.providers.gemini.mixedTools.title')"
+              />
+            </template>
+          </BulkApplyField>
+
           <template
             v-if="
               targetSelectedPlatforms.length === 1 &&
@@ -396,6 +414,31 @@
               />
             </BulkApplyField>
           </template>
+
+          <BulkApplyField
+            v-if="allClaudeCodeRestrictionCapable"
+            id="bulk-edit-claude-code-restriction"
+            v-model="enableClaudeCodeRestriction"
+            :label="t('admin.providers.claudeCodeRestriction.title')"
+            :hint="t('admin.providers.claudeCodeRestriction.hint')"
+          >
+            <template #control>
+              <Toggle
+                id="bulk-edit-claude-code-restriction-toggle"
+                v-model="claudeCodeOnlyEnabled"
+                :aria-label="t('admin.providers.claudeCodeRestriction.title')"
+              />
+            </template>
+            <SettingsSubpanel v-if="claudeCodeOnlyEnabled">
+              <ClaudeCodeClientTypesSelector
+                id-prefix="bulk-edit-provider"
+                v-model="claudeCodeAllowedClients"
+              />
+            </SettingsSubpanel>
+            <p v-else class="input-hint">
+              {{ t('admin.providers.claudeCodeRestriction.bulkDisableHint') }}
+            </p>
+          </BulkApplyField>
 
           <BulkApplyField
             v-if="allHeaderOverrideCapable"
@@ -444,6 +487,24 @@
               </template>
             </BulkApplyField>
           </template>
+
+          <BulkApplyField
+            v-if="allDeepSeekAPIKey"
+            id="bulk-edit-deepseek-user-id"
+            v-model="enableDeepSeekUserId"
+            :label="t('admin.providers.deepseekUserId.title')"
+            :hint="t('admin.providers.deepseekUserId.hint')"
+            apply-testid="bulk-edit-deepseek-user-id-apply"
+          >
+            <template #control>
+              <Toggle
+                id="bulk-edit-deepseek-user-id-toggle"
+                v-model="deepseekUserIdEnabled"
+                data-testid="bulk-edit-deepseek-user-id-toggle"
+                :aria-label="t('admin.providers.deepseekUserId.title')"
+              />
+            </template>
+          </BulkApplyField>
 
           <BulkApplyField
             v-if="allOpenAIOAuth"
@@ -736,6 +797,18 @@ import { vContentReveal } from '@/directives/contentReveal'
 import Collapse from '@/components/common/Collapse.vue'
 
 import ProviderProtocolSelector from '../../../../components/provider/ProviderProtocolSelector.vue'
+import ClaudeCodeClientTypesSelector from '@/components/admin/ClaudeCodeClientTypesSelector.vue'
+import { loadProtocolCatalog, nativeProtocolOptions } from '@/api/admin/protocolCapabilities'
+import {
+  supportsTLSFingerprint,
+  supportsTLSFingerprintCapability,
+} from '../form-model/providerFormDraft'
+import {
+  ALL_CLAUDE_CODE_CLIENT_TYPES,
+  normalizeClaudeCodeClientTypes,
+  type ClaudeCodeClientType,
+  type ResponsesImagePolicy,
+} from '@/api/groups.types'
 import {
   IMAGE_MODE_FIELDS,
   imageStreamModeOptions,
@@ -806,11 +879,7 @@ import {
 import GrokBaseUrlPresets from '@/components/provider/GrokBaseUrlPresets.vue'
 import { RESPONSES_WS_POOLED, responsesWSConnectionHint } from '@/utils/responsesWsConnection'
 import type { ResponsesWSConnectionMode } from '@/utils/responsesWsConnection'
-import {
-  applyCodexImageToolMode,
-  applyCodexImageResponsesModel,
-  type CodexImageToolMode,
-} from '@/utils/codexImageToolMode'
+import { applyCodexImageToolMode, applyCodexImageResponsesModel } from '@/utils/codexImageToolMode'
 
 /**
  * BulkEditProviderModal.vue constructs opt-in patches for explicitly selected providers or a
@@ -932,6 +1001,40 @@ const allOpenAIAPIKey = computed(() => {
 })
 
 /**
+ * allClaudeCodeRestrictionCapable gates provider-level Claude Code client filtering to all-Anthropic
+ * targets or all-API-Key targets whose effective protocols include Anthropic Messages.
+ */
+const allClaudeCodeRestrictionCapable = computed(() => {
+  const platforms = targetSelectedPlatforms.value
+  const types = targetSelectedTypes.value
+  if (platforms.length === 0 || types.length === 0) return false
+  if (platforms.every((platform) => platform === 'anthropic')) {
+    return true
+  }
+  if (!types.every((type) => type === 'apikey')) {
+    return false
+  }
+  if (enableUpstreamProtocols.value && upstreamProtocols.value !== undefined) {
+    return upstreamProtocols.value.includes('anthropic_messages')
+  }
+  if (targetMode.value === 'selected' && props.selectedProviders?.length) {
+    return props.selectedProviders.every((provider) => {
+      if (provider.platform === 'anthropic') return true
+      if (provider.type !== 'apikey') return false
+      if (Array.isArray(provider.credentials?.upstream_protocols)) {
+        return provider.credentials.upstream_protocols.includes('anthropic_messages')
+      }
+      return nativeProtocolOptions(provider.platform, 'apikey', '*').includes('anthropic_messages')
+    })
+  }
+  return platforms.every(
+    (platform) =>
+      platform === 'anthropic' ||
+      nativeProtocolOptions(platform, 'apikey', '*').includes('anthropic_messages'),
+  )
+})
+
+/**
  * Header override eligibility checks every platform/type combination in the target summaries,
  * conservatively requiring support even for combinations absent from actual selected records.
  */
@@ -957,44 +1060,48 @@ const allAnthropicOAuthOrSetupToken = computed(() => {
   )
 })
 
-/**
- * isTLSFingerprintCapableTarget identifies supported platform/authentication pairs for
- * fingerprint configuration in the bulk editor.
- */
-const isTLSFingerprintCapableTarget = (platform: ProviderPlatform, type: ProviderType) => {
-  // The bulk fingerprint control supports the listed authentication pairs; API-key OpenAI
-  // records remain outside this transport configuration selector.
-  return (
-    (platform === 'anthropic' && (type === 'oauth' || type === 'setup-token')) ||
-    (platform === 'openai' && type === 'oauth') ||
-    (platform === 'qoder' && type === 'cosy')
-  )
-}
+// allGemini accepts mixed Gemini credential types, including filter selections.
+const allGemini = computed(
+  () => targetSelectedPlatforms.value.length === 1 && targetSelectedPlatforms.value[0] === 'gemini',
+)
 
 /**
- * TLS capability accepts supported single-platform combinations and the recognized mixed
- * Anthropic/OpenAI OAuth selection, excluding unsupported platform or type summaries.
+ * allDeepSeekAPIKey gates DeepSeek user_id isolation controls when the active
+ * selection or filter summary resolves exclusively to DeepSeek API Key providers.
+ */
+const allDeepSeekAPIKey = computed(() => {
+  return (
+    targetSelectedPlatforms.value.length === 1 &&
+    targetSelectedPlatforms.value[0] === 'deepseek' &&
+    targetSelectedTypes.value.length > 0 &&
+    targetSelectedTypes.value.every((t) => t === 'apikey')
+  )
+})
+
+/**
+ * allTLSFingerprintCapable checks every concrete selected provider when the full
+ * selection is loaded so mixed compatible pairs (such as Qoder COSY with OpenAI OAuth)
+ * remain eligible while unsupported pairs (such as OpenAI setup-token with Anthropic
+ * OAuth) are rejected. For filtered or partially loaded targets it conservatively
+ * checks every summarized (platform, type) combination.
  */
 const allTLSFingerprintCapable = computed(() => {
+  if (
+    targetMode.value === 'selected' &&
+    props.selectedProviders &&
+    props.selectedProviders.length > 0 &&
+    (props.providerIds.length === 0 || props.selectedProviders.length >= props.providerIds.length)
+  ) {
+    return props.selectedProviders.every((provider) => supportsTLSFingerprint(provider))
+  }
   const platforms = targetSelectedPlatforms.value
   const types = targetSelectedTypes.value
-  if (platforms.length === 0 || types.length === 0) return false
-  if (
-    !platforms.every(
-      (platform) => platform === 'anthropic' || platform === 'openai' || platform === 'qoder',
-    )
-  )
-    return false
-  if (!types.every((type) => type === 'oauth' || type === 'setup-token' || type === 'cosy'))
-    return false
-  if (platforms.length === 1) {
-    return types.every((type) => isTLSFingerprintCapableTarget(platforms[0], type))
-  }
   return (
-    platforms.every((platform) => platform === 'anthropic' || platform === 'openai') &&
-    platforms.includes('openai') &&
-    platforms.includes('anthropic') &&
-    types.every((type) => type === 'oauth' || type === 'setup-token')
+    platforms.length > 0 &&
+    types.length > 0 &&
+    platforms.every((platform) =>
+      types.every((type) => supportsTLSFingerprintCapability(platform, type)),
+    )
   )
 })
 
@@ -1049,9 +1156,11 @@ const codexAllowClaudeCodeLocked = computed(
 const formTabs = computed(() => {
   const hasRequest =
     (targetSelectedPlatforms.value.length === 1 && targetSelectedTypes.value.length === 1) ||
+    allGemini.value ||
     allHeaderOverrideCapable.value ||
     allOpenAIPassthroughCapable.value ||
-    allTLSFingerprintCapable.value
+    allTLSFingerprintCapable.value ||
+    allClaudeCodeRestrictionCapable.value
   return [
     { key: 'basic', label: t('admin.providers.tabs.basic') },
     { key: 'models', label: t('admin.providers.tabs.models') },
@@ -1108,16 +1217,46 @@ const imagesGIFEnabled = ref(true)
 const codexImageResponsesModel = ref('')
 const enableUpstreamProtocols = ref(false)
 const upstreamProtocols = ref<ProtocolID[] | undefined>(undefined)
+const enableClaudeCodeRestriction = ref(false)
+const claudeCodeOnlyEnabled = ref(false)
+const claudeCodeAllowedClients = ref<ClaudeCodeClientType[]>([...ALL_CLAUDE_CODE_CLIENT_TYPES])
+// Keep opting into a patch separate from the default-on capability.
+const enableGeminiMixedTools = ref(false)
+const geminiMixedToolsEnabled = ref(true)
+// DeepSeek user_id isolation bulk-apply checkbox and default-on target value.
+const enableDeepSeekUserId = ref(false)
+const deepseekUserIdEnabled = ref(true)
+watch(
+  () => props.show,
+  (visible) => {
+    if (visible) {
+      void loadProtocolCatalog()
+    }
+  },
+  { immediate: true },
+)
 // Image modes and their application flags are independent per endpoint. Selection
 // changes clear application flags so hidden fields cannot affect another provider type.
 const imageModes = ref(readImageStreamModes())
 const applyImageModes = reactive({ images_generations_mode: false, images_edits_mode: false })
 const imageModeOptions = computed(() => imageStreamModeOptions(t))
+watch(claudeCodeOnlyEnabled, (enabled) => {
+  if (enabled && claudeCodeAllowedClients.value.length === 0) {
+    claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  }
+})
 watch(
   () => [targetSelectedPlatforms.value.join(','), targetSelectedTypes.value.join(',')],
   () => {
     enableUpstreamProtocols.value = false
     upstreamProtocols.value = undefined
+    enableClaudeCodeRestriction.value = false
+    claudeCodeOnlyEnabled.value = false
+    claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+    enableGeminiMixedTools.value = false
+    geminiMixedToolsEnabled.value = true
+    enableDeepSeekUserId.value = false
+    deepseekUserIdEnabled.value = true
     imageModes.value = readImageStreamModes()
     applyImageModes.images_generations_mode = false
     applyImageModes.images_edits_mode = false
@@ -1171,7 +1310,7 @@ const openaiPassthroughEnabled = ref(false)
  * explicitly applied to eligible OpenAI OAuth targets.
  */
 const openaiFlattenNamespacesEnabled = ref(false)
-const codexImageToolMode = ref<CodexImageToolMode>('inherit')
+const codexImageToolMode = ref<ResponsesImagePolicy>('inherit')
 
 /**
  * Continuation support, WebSocket modes, client policy, and auto-pause drafts remain distinct
@@ -1697,6 +1836,25 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     credentialsChanged = true
   }
 
+  if (enableClaudeCodeRestriction.value && allClaudeCodeRestrictionCapable.value) {
+    const extra = ensureExtra()
+    extra.claude_code_only = claudeCodeOnlyEnabled.value
+    if (claudeCodeOnlyEnabled.value) {
+      extra.claude_code_allowed_clients = normalizeClaudeCodeClientTypes(
+        claudeCodeAllowedClients.value,
+      )
+    }
+  }
+
+  if (enableGeminiMixedTools.value && allGemini.value) {
+    ensureExtra().gemini_mixed_tools_enabled = geminiMixedToolsEnabled.value
+  }
+
+  if (enableDeepSeekUserId.value && allDeepSeekAPIKey.value) {
+    const extra = ensureExtra()
+    extra.deepseek_user_id_enabled = deepseekUserIdEnabled.value
+  }
+
   if (enableResponsesWSConnectionMode.value) {
     const extra = ensureExtra()
     extra.responses_ws_connection_mode = openaiOAuthResponsesWebSocketV2Mode.value
@@ -1895,7 +2053,10 @@ const handleSubmit = async () => {
     enableOpenAICompactMode.value ||
     enableOpenAINativeCompactionV2Mode.value ||
     enableOpenAICompactModelMapping.value ||
-    enableRpmLimit.value
+    enableRpmLimit.value ||
+    (enableClaudeCodeRestriction.value && allClaudeCodeRestrictionCapable.value) ||
+    (enableGeminiMixedTools.value && allGemini.value) ||
+    (enableDeepSeekUserId.value && allDeepSeekAPIKey.value)
 
   if (!hasAnyFieldEnabled) {
     appStore.showError(t('admin.providers.bulkEdit.noFieldsSelected'))
@@ -1932,6 +2093,16 @@ const handleSubmit = async () => {
       appStore.showError(t(`admin.providers.headerOverride.${headerError}`))
       return
     }
+  }
+
+  if (
+    enableClaudeCodeRestriction.value &&
+    allClaudeCodeRestrictionCapable.value &&
+    claudeCodeOnlyEnabled.value &&
+    claudeCodeAllowedClients.value.length === 0
+  ) {
+    appStore.showError(t('admin.providers.claudeCodeRestriction.clientsRequired'))
+    return
   }
 
   const built = buildUpdatePayload()
@@ -2011,6 +2182,13 @@ const resetBulkEditFormState = () => {
   codexImageResponsesModel.value = ''
   enableUpstreamProtocols.value = false
   upstreamProtocols.value = undefined
+  enableClaudeCodeRestriction.value = false
+  claudeCodeOnlyEnabled.value = false
+  claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  enableGeminiMixedTools.value = false
+  geminiMixedToolsEnabled.value = true
+  enableDeepSeekUserId.value = false
+  deepseekUserIdEnabled.value = true
   imageModes.value = readImageStreamModes()
   applyImageModes.images_generations_mode = false
   applyImageModes.images_edits_mode = false

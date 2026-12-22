@@ -5,14 +5,13 @@ import type { BillingSettings } from '@/api/admin/pricing.types'
 // and numeric inputs may temporarily contain empty strings. Submission converts those input
 // values in a separate record before validation.
 //
-// Validation checks finite nonnegative numbers before comparing the image-batch reservation
-// multiplier with the settlement multiplier. Enabled peak pricing then requires valid
-// increasing same-day clock endpoints. The returned string is a localization key for the first
-// failed rule; null means that the numeric, reservation, and enabled peak-period checks passed.
+// Validation checks finite nonnegative numbers before checking enabled peak-pricing same-day
+// clock endpoints. The returned string is a localization key for the first failed rule; null
+// means that the numeric and enabled peak-period checks passed.
 
 // defaultBillingSettings returns a fresh shared billing draft. Peak pricing starts disabled,
-// its multiplier starts at one, batch settlement and reservation use 0.5 and 0.6, and optional
-// service prices begin unconfigured.
+// its multiplier starts at one, long-context pricing starts enabled, and optional service
+// prices begin unconfigured.
 export const defaultBillingSettings = (): BillingSettings => ({
   peak_rate_enabled: false,
   peak_start: '',
@@ -20,8 +19,6 @@ export const defaultBillingSettings = (): BillingSettings => ({
   peak_rate_multiplier: 1,
   long_context_pricing_enabled: true,
   free_openai_fast: false,
-  batch_image_discount_multiplier: 0.5,
-  batch_image_hold_multiplier: 0.6,
   web_search_price_per_call: null,
   search_price_per_1k: null,
   audio_realtime_price_per_min: null,
@@ -29,6 +26,9 @@ export const defaultBillingSettings = (): BillingSettings => ({
   audio_stt_price_per_hour: null,
   deepseek_search_price_per_1k: null,
   deepseek_fetch_price_per_1k: null,
+  deepseek_ocr_price_per_1k_pages: null,
+  deepseek_tts_price_per_10k_chars: null,
+  deepseek_asr_price_per_hour: null,
   deepseek_model_tool_billing_enabled: false,
 })
 
@@ -75,25 +75,38 @@ export function billingSettingsToAPI(value: BillingSettings): BillingSettings {
     (value.deepseek_fetch_price_per_1k as unknown) === ''
       ? null
       : Number(value.deepseek_fetch_price_per_1k)
+  result.deepseek_ocr_price_per_1k_pages =
+    value.deepseek_ocr_price_per_1k_pages === null ||
+    (value.deepseek_ocr_price_per_1k_pages as unknown) === ''
+      ? null
+      : Number(value.deepseek_ocr_price_per_1k_pages)
+  result.deepseek_tts_price_per_10k_chars =
+    value.deepseek_tts_price_per_10k_chars === null ||
+    (value.deepseek_tts_price_per_10k_chars as unknown) === ''
+      ? null
+      : Number(value.deepseek_tts_price_per_10k_chars)
+  result.deepseek_asr_price_per_hour =
+    value.deepseek_asr_price_per_hour === null ||
+    (value.deepseek_asr_price_per_hour as unknown) === ''
+      ? null
+      : Number(value.deepseek_asr_price_per_hour)
   return result
 }
 
 // validateBillingSettings returns the first validation key for the submitted billing form. It
-// normalizes optional prices before checking finite nonnegative rates and amounts. Batch
-// reservation must cover the configured settlement multiplier, and an enabled peak period needs
-// valid increasing HH:mm endpoints.
+// normalizes optional prices before checking finite nonnegative rates and amounts, and an
+// enabled peak period needs valid increasing HH:mm endpoints.
 //
-// Numeric failures take precedence over reservation and peak failures, so the form receives one
-// predictable error to display. A null result means these checks passed; the original draft is
-// not mutated by validation.
+// Numeric failures take precedence over peak failures, so the form receives one predictable
+// error to display. A null result means these checks passed; the original draft is not mutated
+// by validation.
 export function validateBillingSettings(value: BillingSettings): string | null {
   const s = billingSettingsToAPI(value)
-  const rates = [
-    s.peak_rate_multiplier,
-    s.batch_image_discount_multiplier,
-    s.batch_image_hold_multiplier,
-  ]
-  if (rates.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0))
+  if (
+    typeof s.peak_rate_multiplier !== 'number' ||
+    !Number.isFinite(s.peak_rate_multiplier) ||
+    s.peak_rate_multiplier < 0
+  )
     return 'invalidNumber'
   if (
     s.web_search_price_per_call !== null &&
@@ -131,7 +144,21 @@ export function validateBillingSettings(value: BillingSettings): string | null {
     (!Number.isFinite(s.deepseek_fetch_price_per_1k) || s.deepseek_fetch_price_per_1k < 0)
   )
     return 'invalidNumber'
-  if (s.batch_image_hold_multiplier < s.batch_image_discount_multiplier) return 'invalidHold'
+  if (
+    s.deepseek_ocr_price_per_1k_pages !== null &&
+    (!Number.isFinite(s.deepseek_ocr_price_per_1k_pages) || s.deepseek_ocr_price_per_1k_pages < 0)
+  )
+    return 'invalidNumber'
+  if (
+    s.deepseek_tts_price_per_10k_chars !== null &&
+    (!Number.isFinite(s.deepseek_tts_price_per_10k_chars) || s.deepseek_tts_price_per_10k_chars < 0)
+  )
+    return 'invalidNumber'
+  if (
+    s.deepseek_asr_price_per_hour !== null &&
+    (!Number.isFinite(s.deepseek_asr_price_per_hour) || s.deepseek_asr_price_per_hour < 0)
+  )
+    return 'invalidNumber'
   if (
     s.peak_rate_enabled &&
     (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s.peak_start) ||

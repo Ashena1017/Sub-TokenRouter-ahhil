@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Usage observations compare the queried credential identity before Extra or
@@ -32,7 +33,7 @@ func TestUsageObservationDatabaseIdentity(t *testing.T) {
 					// Use stable rate-limit instants for the observed-window SQL comparisons.
 					now := time.Now().UTC().Truncate(time.Millisecond)
 					until := now.Add(time.Hour)
-					row, err := client.Provider.Create().SetName("test-observation").SetPlatform(provider.PlatformQoder).SetType(provider.ProviderTypeCosy).SetStatus(provider.StatusActive).SetCredentials(map[string]any{"security_oauth_token": "observed"}).SetRateLimitedAt(now).SetRateLimitResetAt(until).Save(ctx)
+					row, err := client.Provider.Create().SetName("test-observation").SetPlatform(capability.PlatformQoder).SetType(capability.ProviderTypeCosy).SetStatus(provider.StatusActive).SetCredentials(map[string]any{"security_oauth_token": "observed"}).SetRateLimitedAt(now).SetRateLimitResetAt(until).Save(ctx)
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, client.Provider.DeleteOneID(row.ID).Exec(context.Background())) })
 					store := newProviderStoreContract(client, integrationDB, nil)
@@ -78,12 +79,15 @@ func TestUsageObservationDatabaseIdentity(t *testing.T) {
 					case "clear":
 						applied, err = store.ClearUsageRateLimitIfUnchanged(ctx, version)
 					}
-					if change == "cancelled" {
+					switch change {
+					case "cancelled":
 						require.ErrorIs(t, err, context.Canceled)
-					} else {
+					case "outbox_failure":
+						require.Error(t, err)
+					default:
 						require.NoError(t, err)
 					}
-					want := change == "none" || change == "name" || change == "outbox_failure" || (action != "clear" && (change == "window" || change == "overload"))
+					want := change == "none" || change == "name" || (action != "clear" && (change == "window" || change == "overload"))
 					require.Equal(t, want, applied)
 					after, err := client.Provider.Get(context.Background(), row.ID)
 					require.NoError(t, err)
@@ -102,7 +106,7 @@ func TestUsageObservationDatabaseIdentity(t *testing.T) {
 						case "extra":
 							require.Contains(t, after.Extra, provider.QoderUsageQuotaSnapshotExtraKey)
 							require.Equal(t, before.RateLimitResetAt, after.RateLimitResetAt)
-							require.Equal(t, eventsBefore, eventsAfter, "观测型 Extra 仍不新增 outbox")
+							require.Equal(t, eventsBefore+1, eventsAfter, "MetaOnly Extra updates must enqueue a scheduler outbox row")
 						case "limit":
 							// Compare the extended persisted deadline at this fixture's millisecond tolerance.
 							require.WithinDuration(t, until.Add(2*time.Hour), *after.RateLimitResetAt, time.Millisecond)

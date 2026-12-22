@@ -18,7 +18,7 @@ import (
 
 // Independent provider cache instances share failure counters and temporary
 // suspension in Redis. These scenarios cover health_counter.go and
-// temp_unsched_cache.go, checking stable key names, first-count expiry,
+// openai_apikey_health_cache.go, checking stable key names, first-count expiry,
 // concurrent count allocation, extend-only deadlines, malformed state errors,
 // and rolling-threshold cleanup against a real server.
 
@@ -125,29 +125,9 @@ func TestProviderHealthRedisCompatibility(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, n)
 	})
-	t.Run("temporary_state_extends_only", func(t *testing.T) {
-		old := NewTempUnschedCache(client)
-		current := NewTempUnschedCache(client)
-		now := time.Now().Unix()
-		longer := &provider.TempUnschedState{UntilUnix: now + 300, StatusCode: 429, ErrorMessage: "long"}
-		require.NoError(t, old.SetTempUnsched(ctx, 903, longer))
-		require.NoError(t, current.SetTempUnsched(ctx, 903, &provider.TempUnschedState{UntilUnix: now + 100, StatusCode: 403}))
-		observed, err := current.GetTempUnsched(ctx, 903)
-		require.NoError(t, err)
-		require.Equal(t, longer, observed)
-		require.NoError(t, current.DeleteTempUnsched(ctx, 903))
-		observed, err = old.GetTempUnsched(ctx, 903)
-		require.NoError(t, err)
-		require.Nil(t, observed)
-		require.NoError(t, client.Set(ctx, "temp_unsched:provider:903", "broken", time.Minute).Err())
-		_, err = current.GetTempUnsched(ctx, 903)
-		require.Error(t, err)
-	})
 	t.Run("rolling_threshold_keeps_legacy_keys", func(t *testing.T) {
-		old, ok := NewTempUnschedCache(client).(provider.OpenAIAPIKeyHealthCache)
-		require.True(t, ok)
-		current, ok := NewTempUnschedCache(client).(provider.OpenAIAPIKeyHealthCache)
-		require.True(t, ok)
+		old := NewOpenAIAPIKeyHealthCache(client)
+		current := NewOpenAIAPIKeyHealthCache(client)
 		for i := 1; i <= 3; i++ {
 			store := old
 			if i == 2 {

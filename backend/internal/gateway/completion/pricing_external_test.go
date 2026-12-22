@@ -12,7 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
@@ -23,39 +23,33 @@ import (
 // for upstream or unmapped group evidence and overrides from requested or changed group models.
 func TestOpenAIUsageBillingModelPreservesImagePricingModel(t *testing.T) {
 	tests := []struct {
-		name   string                     // billing-source scenario label
-		result forwardcore.OpenAIResult   // captured execution result
-		fields routing.PricingUsageFields // configured model source
-		want   string                     // expected billing identity
+		name   string                       // billing-source scenario label
+		result gatewayexecution.Observation // captured execution result
+		fields routing.PricingUsageFields   // configured model source
+		want   string                       // expected billing identity
 	}{
 		{
 			name: "上游计费保留图片模型",
-			result: forwardcore.OpenAIResult{
-				Model:         "gpt-5.6-sol",
-				UpstreamModel: "gpt-5.6-sol",
-				BillingModel:  "gpt-image-2",
-				ImageCount:    1,
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{Model: "gpt-5.6-sol", UpstreamModel: "gpt-5.6-sol", BillingModel: "gpt-image-2"},
+				ImageResult:   gatewayexecution.ImageResult{ImageCount: 1},
 			},
 			fields: routing.PricingUsageFields{BillingModelSource: routing.BillingModelSourceUpstream},
 			want:   "gpt-image-2",
 		},
 		{
 			name: "普通上游计费使用最终模型",
-			result: forwardcore.OpenAIResult{
-				Model:         "public-alias",
-				UpstreamModel: "gpt-5.6-sol",
-				BillingModel:  "group-model",
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{Model: "public-alias", UpstreamModel: "gpt-5.6-sol", BillingModel: "group-model"},
 			},
 			fields: routing.PricingUsageFields{BillingModelSource: routing.BillingModelSourceUpstream},
 			want:   "gpt-5.6-sol",
 		},
 		{
 			name: "分组未映射时的计费保留图片模型",
-			result: forwardcore.OpenAIResult{
-				Model:         "gpt-5.6-sol",
-				UpstreamModel: "gpt-5.6-sol",
-				BillingModel:  "gpt-image-2",
-				ImageCount:    1,
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{Model: "gpt-5.6-sol", UpstreamModel: "gpt-5.6-sol", BillingModel: "gpt-image-2"},
+				ImageResult:   gatewayexecution.ImageResult{ImageCount: 1},
 			},
 			fields: routing.PricingUsageFields{
 				BillingModelSource: routing.BillingModelSourceGroupMapped,
@@ -66,9 +60,9 @@ func TestOpenAIUsageBillingModelPreservesImagePricingModel(t *testing.T) {
 		},
 		{
 			name: "请求模型来源覆盖图片模型",
-			result: forwardcore.OpenAIResult{
-				BillingModel: "gpt-image-2",
-				ImageCount:   1,
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{BillingModel: "gpt-image-2"},
+				ImageResult:   gatewayexecution.ImageResult{ImageCount: 1},
 			},
 			fields: routing.PricingUsageFields{
 				BillingModelSource: routing.BillingModelSourceRequested,
@@ -78,9 +72,9 @@ func TestOpenAIUsageBillingModelPreservesImagePricingModel(t *testing.T) {
 		},
 		{
 			name: "分组映射计费来源覆盖图片模型",
-			result: forwardcore.OpenAIResult{
-				BillingModel: "gpt-image-2",
-				ImageCount:   1,
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{BillingModel: "gpt-image-2"},
+				ImageResult:   gatewayexecution.ImageResult{ImageCount: 1},
 			},
 			fields: routing.PricingUsageFields{
 				BillingModelSource: routing.BillingModelSourceGroupMapped,
@@ -88,6 +82,43 @@ func TestOpenAIUsageBillingModelPreservesImagePricingModel(t *testing.T) {
 				GroupMappedModel:   "priced-group-model",
 			},
 			want: "priced-group-model",
+		},
+		{
+			name: "无分组映射且提供商改写时按分组模型计费",
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{Model: "muse-ember-1.1-free", BillingModel: "meta/muse-ember-1.1:free", UpstreamModel: "meta/muse-ember-1.1:free"},
+			},
+			fields: routing.PricingUsageFields{
+				BillingModelSource: routing.BillingModelSourceGroupMapped,
+				OriginalModel:      "muse-ember-1.1-free",
+				GroupMappedModel:   "muse-ember-1.1-free",
+			},
+			want: "muse-ember-1.1-free",
+		},
+		{
+			name: "直接图片路由提供商改写时按分组模型计费",
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{Model: "public-image-alias", BillingModel: "vendor/image-model:v1", UpstreamModel: "vendor/image-model:v1"},
+				ImageResult:   gatewayexecution.ImageResult{ImageCount: 1},
+			},
+			fields: routing.PricingUsageFields{
+				BillingModelSource: routing.BillingModelSourceGroupMapped,
+				OriginalModel:      "public-image-alias",
+				GroupMappedModel:   "public-image-alias",
+			},
+			want: "public-image-alias",
+		},
+		{
+			name: "模型自身带厂商前缀且无分组映射时保留完整模型名",
+			result: gatewayexecution.Observation{
+				ModelIdentity: gatewayexecution.ModelIdentity{Model: "meta/muse-ember-1.1-free", BillingModel: "meta/muse-ember-1.1:free", UpstreamModel: "meta/muse-ember-1.1:free"},
+			},
+			fields: routing.PricingUsageFields{
+				BillingModelSource: routing.BillingModelSourceGroupMapped,
+				OriginalModel:      "meta/muse-ember-1.1-free",
+				GroupMappedModel:   "meta/muse-ember-1.1-free",
+			},
+			want: "meta/muse-ember-1.1-free",
 		},
 	}
 
@@ -110,7 +141,7 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingUsesIma
 	}, completion.RecorderOptions{DefaultMultiplier: 1})
 
 	cost := svc.CalculateRecordUsageCost(
-		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&forwardcore.MessagesResult{Model: "gemini-image", ImageCount: 2, ImageSize: "1K"},
+		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&gatewayexecution.NativeResult{Model: "gemini-image", ImageCount: 2, ImageSize: "1K"},
 
 			nil), gatewaycapture.ProjectCompletionKey(&apikey.APIKey{GroupID: i64p(groupID), Group: &routing.Group{ID: groupID}}), gatewaycapture.ProjectCompletionProvider(nil), "gemini-image",
 		"gemini-image",
@@ -122,7 +153,7 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingUsesIma
 	)
 
 	require.NotNil(t, cost)
-	require.Equal(t, string(routing.BillingModeImage), cost.BillingMode)
+	require.Equal(t, string(pricing.BillingModeImage), cost.BillingMode)
 	// Allow arithmetic rounding in the configured image-charge comparison.
 	require.InDelta(t, 0.5, cost.TotalCost, 1e-12)
 	require.InDelta(t, 0.5, cost.ActualCost, 1e-12)
@@ -136,10 +167,10 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingUsesSiz
 	defaultPrice := 0.10
 	price4K := 0.40
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Model: "gemini-image"}] = &routing.ModelPricingEntry{
-		BillingMode:     routing.BillingModeImage,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Model: "gemini-image"}] = &pricing.ModelPricingEntry{
+		BillingMode:     pricing.BillingModeImage,
 		PerRequestPrice: &defaultPrice,
-		Intervals: []routing.PricingInterval{{
+		Intervals: []pricing.PricingInterval{{
 			TierLabel:       "4K",
 			PerRequestPrice: &price4K,
 		}},
@@ -155,7 +186,7 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingUsesSiz
 	}, completion.RecorderOptions{DefaultMultiplier: 1})
 
 	cost := svc.CalculateRecordUsageCost(
-		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&forwardcore.MessagesResult{Model: "gemini-image", ImageCount: 2, ImageSize: "4K"},
+		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&gatewayexecution.NativeResult{Model: "gemini-image", ImageCount: 2, ImageSize: "4K"},
 
 			nil), gatewaycapture.ProjectCompletionKey(&apikey.APIKey{GroupID: i64p(groupID), Group: &routing.Group{ID: groupID}}), gatewaycapture.ProjectCompletionProvider(nil), "gemini-image",
 		"gemini-image",
@@ -167,7 +198,7 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingUsesSiz
 	)
 
 	require.NotNil(t, cost)
-	require.Equal(t, string(routing.BillingModeImage), cost.BillingMode)
+	require.Equal(t, string(pricing.BillingModeImage), cost.BillingMode)
 	// Allow arithmetic rounding in the configured image-charge comparison.
 	require.InDelta(t, 0.80, cost.TotalCost, 1e-12)
 	require.InDelta(t, 0.80, cost.ActualCost, 1e-12)
@@ -186,7 +217,7 @@ func TestGatewayServiceCalculateRecordUsageCost_UsesSharedImagePrice(t *testing.
 	}, completion.RecorderOptions{DefaultMultiplier: 1})
 
 	cost := svc.CalculateRecordUsageCost(
-		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&forwardcore.MessagesResult{Model: "gemini-image", ImageCount: 2, ImageSize: pricing.ImageBillingSize2K},
+		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&gatewayexecution.NativeResult{Model: "gemini-image", ImageCount: 2, ImageSize: pricing.ImageBillingSize2K},
 
 			nil), gatewaycapture.ProjectCompletionKey(&apikey.APIKey{
 			GroupID: i64p(groupID),
@@ -201,7 +232,7 @@ func TestGatewayServiceCalculateRecordUsageCost_UsesSharedImagePrice(t *testing.
 	)
 
 	require.NotNil(t, cost)
-	require.Equal(t, string(routing.BillingModeImage), cost.BillingMode)
+	require.Equal(t, string(pricing.BillingModeImage), cost.BillingMode)
 	// Allow arithmetic rounding in the configured image-charge comparison.
 	require.InDelta(t, 0.50, cost.TotalCost, 1e-12)
 	require.InDelta(t, 0.50, cost.ActualCost, 1e-12)
@@ -215,10 +246,10 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingNormali
 	defaultPrice := 0.10
 	price2K := 0.22
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Model: "gemini-image"}] = &routing.ModelPricingEntry{
-		BillingMode:     routing.BillingModeImage,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Model: "gemini-image"}] = &pricing.ModelPricingEntry{
+		BillingMode:     pricing.BillingModeImage,
 		PerRequestPrice: &defaultPrice,
-		Intervals: []routing.PricingInterval{{
+		Intervals: []pricing.PricingInterval{{
 			TierLabel:       "2K",
 			PerRequestPrice: &price2K,
 		}},
@@ -234,7 +265,7 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingNormali
 	}, completion.RecorderOptions{DefaultMultiplier: 1})
 
 	cost := svc.CalculateRecordUsageCost(
-		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&forwardcore.MessagesResult{Model: "gemini-image", ImageCount: 2, ImageSize: ""},
+		context.Background(), gatewaycapture.ProjectMessagesCompletionResult(&gatewayexecution.NativeResult{Model: "gemini-image", ImageCount: 2, ImageSize: ""},
 
 			nil), gatewaycapture.ProjectCompletionKey(&apikey.APIKey{GroupID: i64p(groupID), Group: &routing.Group{ID: groupID}}), gatewaycapture.ProjectCompletionProvider(nil), "gemini-image",
 		"gemini-image",
@@ -246,7 +277,7 @@ func TestGatewayServiceCalculateRecordUsageCost_PricingConfigImageBillingNormali
 	)
 
 	require.NotNil(t, cost)
-	require.Equal(t, string(routing.BillingModeImage), cost.BillingMode)
+	require.Equal(t, string(pricing.BillingModeImage), cost.BillingMode)
 	// Allow arithmetic rounding in the configured image-charge comparison.
 	require.InDelta(t, 0.44, cost.TotalCost, 1e-12)
 	require.InDelta(t, 0.44, cost.ActualCost, 1e-12)

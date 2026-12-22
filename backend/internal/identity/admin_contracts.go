@@ -17,17 +17,6 @@ import (
 // assembly retains shared dependencies and callbacks across those separate
 // account, billing and cache effects.
 
-// These billing aliases identify administrator adjustment history entries,
-// separating balance deltas from concurrent-request limit differences
-// recorded after account mutations.
-const (
-	// AdjustmentTypeAdminConcurrency identifies account concurrent-request
-	// deltas recorded as administrator adjustment history after the account
-	// mutation.
-	AdjustmentTypeAdminConcurrency = billing.AdjustmentTypeAdminConcurrency
-	AdjustmentTypeAdminBalance     = billing.AdjustmentTypeAdminBalance // USD account balance adjustment kind
-)
-
 // ErrRPMStatusUnavailable reports an unavailable administrator RPM display
 // when the assembled service lacks its current-minute usage cache reader.
 var ErrRPMStatusUnavailable = infraerrors.New(501, "RPM_STATUS_UNAVAILABLE", "RPM cache not available")
@@ -283,9 +272,7 @@ type (
 		// this dependency from assembly before use.
 		Transactions AdminTransactions
 		Observer     Observer // administrator diagnostic event callbacks
-		// Background selects the callback runner when configured. RunBackground
-		// otherwise invokes the function synchronously; a configured runner's false
-		// result supplies no automatic fallback.
+		// Background selects the callback runner when configured.
 		Background func(string, func()) bool
 	}
 )
@@ -309,7 +296,7 @@ type AdminUserSettings interface {
 	// administrator-created account grants. Creation invokes the assigner after
 	// account persistence and diagnoses individual plan failures; changing this
 	// default leaves existing grants to their own lifecycle.
-	GetDefaultSubscriptions(context.Context) []DefaultSubscriptionSetting
+	GetDefaultSubscriptions(context.Context) []billing.DefaultSubscriptionSetting
 	// IsAffiliateAdminRechargeEnabled reports whether positive administrator add
 	// operations request affiliate rebate accrual.
 	IsAffiliateAdminRechargeEnabled(context.Context) bool
@@ -524,18 +511,3 @@ type PreparedAdminIdentityBinding struct {
 // callers assemble the dependencies required by their selected creation,
 // mutation, display or background path before invoking it.
 func NewUserAdmin(d AdminDependencies) *UserAdmin { return &UserAdmin{d} }
-
-// RunBackground delegates to the configured runner and returns its admission
-// result, including false without a synchronous retry. A nil runner invokes
-// the required callback immediately and returns true; callback panic handling
-// belongs to that chosen execution path.
-func (s *UserAdmin) RunBackground(name string, fn func()) bool {
-	if s.Background != nil {
-		return s.Background(name, fn)
-	}
-	// With no configured runner, execute cleanup synchronously so callers still
-	// request the post-write effect; a rejected configured runner returns
-	// earlier with its own outcome.
-	fn()
-	return true
-}

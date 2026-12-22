@@ -19,9 +19,11 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaysearch "github.com/TokenFlux/TokenRouter/internal/gateway/search"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/querycache"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -89,7 +91,7 @@ func TestAlphaSearchFailoverClosesOriginalResponse(t *testing.T) {
 	result, err := service.ForwardAlphaSearch(context.Background(), c, provider, body)
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 	require.Empty(t, failoverErr.Stage)
@@ -151,7 +153,7 @@ func TestForwardAlphaSearchOAuthPreservesWire(t *testing.T) {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search?feature=standalone", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Request.Header.Set("User-Agent", openai.CodexCLIUserAgent)
+	c.Request.Header.Set("User-Agent", clientmeta.CodexCLIUserAgent)
 	c.Request.Header.Set("Originator", "codex_cli_rs")
 	c.Request.Header.Set("Version", "0.144.1")
 	c.Request.Header.Set("X-Codex-Turn-Metadata", `{"session_id":"search-session","turn_id":"search-turn"}`)
@@ -225,7 +227,7 @@ func TestForwardAlphaSearchPATUsesResponsesWebSearchFallback(t *testing.T) {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Request.Header.Set("User-Agent", openai.CodexCLIUserAgent)
+	c.Request.Header.Set("User-Agent", clientmeta.CodexCLIUserAgent)
 	c.Request.Header.Set("Originator", "codex_cli_rs")
 	c.Request.Header.Set("Version", "0.144.1")
 	c.Request.Header.Set("OpenAI-Beta", "responses=experimental")
@@ -235,7 +237,7 @@ func TestForwardAlphaSearchPATUsesResponsesWebSearchFallback(t *testing.T) {
 	c.Request.Header.Set("Conversation_ID", "conversation-client")
 	c.Request.Header.Set("X-Codex-Beta-Features", "feature-a")
 	c.Request.Header.Set("X-Codex-Turn-State", "turn-state")
-	c.Request.Header.Set(media.ResponsesLiteHeaderKey, "true")
+	c.Request.Header.Set(gatewayimage.ResponsesLiteHeaderKey, "true")
 	c.Request.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"turn-1"}`)
 
 	upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
@@ -255,7 +257,7 @@ func TestForwardAlphaSearchPATUsesResponsesWebSearchFallback(t *testing.T) {
 			Concurrency: 1,
 			Credentials: map[string]any{
 				"access_token":               "at-test-token",
-				"auth_mode":                  providercore.OpenAIAuthModePersonalAccessToken,
+				"auth_mode":                  capability.OpenAIAuthModePersonalAccessToken,
 				"chatgpt_account_id":         "chatgpt-provider",
 				"chatgpt_account_is_fedramp": true,
 			},
@@ -293,7 +295,7 @@ func TestForwardAlphaSearchPATUsesResponsesWebSearchFallback(t *testing.T) {
 	require.Equal(t, openai.ScopeCodexProviderIdentityValue(provideradapter.CodexIdentityNamespace(provider.View()), 0, "turn", "turn-1"), gjson.Get(upstream.lastReq.Header.Get("X-Codex-Turn-Metadata"), "turn_id").String())
 	require.Empty(t, upstream.lastReq.Header.Get("X-Codex-Beta-Features"))
 	require.Empty(t, upstream.lastReq.Header.Get("X-Codex-Turn-State"))
-	require.Empty(t, upstream.lastReq.Header.Get(media.ResponsesLiteHeaderKey))
+	require.Empty(t, upstream.lastReq.Header.Get(gatewayimage.ResponsesLiteHeaderKey))
 	require.Empty(t, upstream.lastReq.Header.Get("Accept-Language"))
 	require.False(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").Exists())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_retention").Exists())
@@ -336,7 +338,7 @@ func TestForwardAlphaSearchPATBackfillsMissingChatGPTAccountMetadata(t *testing.
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(`{"output":"search result"}`)),
 	}}
-	oauthService := providercore.NewOpenAIAuthorization(providercore.NewOpenAISessionStore(), provideradapter.OpenAIAuthorizationOptions(&provideradapter.OpenAIAuthorizationDependencies{WhoamiURL: whoamiServer.URL}))
+	oauthService := providercore.NewOpenAIAuthorization(provideradapter.OpenAIAuthorizationOptions(&provideradapter.OpenAIAuthorizationDependencies{WhoamiURL: whoamiServer.URL}))
 	t.Cleanup(func() { require.NoError(t, oauthService.StopContext(context.Background())) })
 	oauthService.Start()
 	repo := &alphaSearchProviderStateRepo{}
@@ -354,7 +356,7 @@ func TestForwardAlphaSearchPATBackfillsMissingChatGPTAccountMetadata(t *testing.
 			Concurrency: 1,
 			Credentials: map[string]any{
 				"access_token": "at-test-token",
-				"auth_mode":    providercore.OpenAIAuthModePersonalAccessToken,
+				"auth_mode":    capability.OpenAIAuthModePersonalAccessToken,
 			},
 		},
 	}
@@ -368,9 +370,9 @@ func TestForwardAlphaSearchPATBackfillsMissingChatGPTAccountMetadata(t *testing.
 	require.Equal(t, "true", upstream.lastReq.Header.Get("X-OpenAI-Fedramp"))
 	require.Equal(t, "acct-123", provider.Record.Credentials["chatgpt_account_id"])
 	require.Equal(t, "user-123", provider.Record.Credentials["chatgpt_user_id"])
-	require.Equal(t, providercore.OpenAIAuthModePersonalAccessToken, provider.Record.Credentials["auth_mode"])
+	require.Equal(t, capability.OpenAIAuthModePersonalAccessToken, provider.Record.Credentials["auth_mode"])
 	require.Equal(t, "acct-123", repo.updatedCredentials["chatgpt_account_id"])
-	require.Equal(t, providercore.OpenAIAuthModePersonalAccessToken, repo.updatedCredentials["auth_mode"])
+	require.Equal(t, capability.OpenAIAuthModePersonalAccessToken, repo.updatedCredentials["auth_mode"])
 }
 
 // TestForwardAlphaSearchAPIKeyMapsModelAndPassesThroughError returns a
@@ -451,7 +453,7 @@ func TestForwardAlphaSearchReturnsFailoverBeforeWriting(t *testing.T) {
 	result, err := service.ForwardAlphaSearch(context.Background(), c, provider, body)
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 	require.Empty(t, failoverErr.Stage)
@@ -502,10 +504,10 @@ func TestForwardAlphaSearchSetupToken429CarriesSameProviderRetryWindow(t *testin
 	result, err := service.ForwardAlphaSearch(context.Background(), c, provider, body)
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.True(t, failoverErr.RetryableOnSameProvider)
-	require.Equal(t, time.Second, failoverErr.SameProviderRetryDelay)
+	require.Equal(t, time.Second, failoverErr.RetryFailure().SameProviderRetryDelay)
 	require.WithinDuration(t, startedAt.Add(providercore.RuntimeRetryWindow), failoverErr.SameProviderRetryDeadline, time.Second)
 	require.Equal(t, "req_alpha_oauth_429", http.Header(failoverErr.ResponseHeaders).Get("x-request-id"))
 	require.False(t, c.Writer.Written())
@@ -578,7 +580,7 @@ func TestForwardAlphaSearchPATFallbackAccessStateUsesTypedFailover(t *testing.T)
 			Concurrency: 1,
 			Credentials: map[string]any{
 				"access_token":       "at-test-token",
-				"auth_mode":          providercore.OpenAIAuthModePersonalAccessToken,
+				"auth_mode":          capability.OpenAIAuthModePersonalAccessToken,
 				"chatgpt_account_id": "chatgpt-provider",
 			},
 		},
@@ -598,13 +600,13 @@ func TestForwardAlphaSearchPATFallbackAccessStateUsesTypedFailover(t *testing.T)
 // fixtures.
 func assertOpenAIAlphaSearchAccessStateFailover(t *testing.T, err error, requestID string) {
 	t.Helper()
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusForbidden, failoverErr.StatusCode)
-	require.Equal(t, forwardcore.GatewayFailureStageProviderAuth, failoverErr.Stage)
-	require.Equal(t, forwardcore.GatewayFailureScopeProvider, failoverErr.Scope)
-	require.Equal(t, forwardcore.OpenAIUpstreamAccessStateReason, failoverErr.Reason)
-	require.Equal(t, forwardcore.NextProviderRetry, failoverErr.NextProviderAction)
+	require.Equal(t, failover.GatewayFailureStageProviderAuth, failoverErr.Stage)
+	require.Equal(t, failover.GatewayFailureScopeProvider, failoverErr.Scope)
+	require.Equal(t, failover.OpenAIUpstreamAccessStateReason, failoverErr.Reason)
+	require.Equal(t, failover.NextProviderRetry, failoverErr.NextProviderAction)
 	require.Equal(t, http.StatusBadGateway, failoverErr.ClientStatusCode)
 	require.Equal(t, "Upstream access is temporarily unavailable, please retry later", failoverErr.ClientMessage)
 	require.False(t, failoverErr.RetryableOnSameProvider)
@@ -653,7 +655,7 @@ func TestForwardAlphaSearchUnauthorizedDoesNotMarkProviderError(t *testing.T) {
 	result, err := service.ForwardAlphaSearch(context.Background(), c, provider, body)
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusUnauthorized, failoverErr.StatusCode)
 	require.Zero(t, repo.setErrorCalls)
@@ -691,7 +693,7 @@ func TestForwardAlphaSearchPATResponsesFallbackUnauthorizedDoesNotMarkProviderEr
 			Concurrency: 1,
 			Credentials: map[string]any{
 				"access_token":       "at-test-token",
-				"auth_mode":          providercore.OpenAIAuthModePersonalAccessToken,
+				"auth_mode":          capability.OpenAIAuthModePersonalAccessToken,
 				"chatgpt_account_id": "chatgpt-provider",
 			},
 		},
@@ -700,7 +702,7 @@ func TestForwardAlphaSearchPATResponsesFallbackUnauthorizedDoesNotMarkProviderEr
 	result, err := service.ForwardAlphaSearch(context.Background(), c, provider, body)
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusUnauthorized, failoverErr.StatusCode)
 	require.Equal(t, ChatgptCodexURL, upstream.lastReq.URL.String())
@@ -748,7 +750,7 @@ func TestForwardAlphaSearchAPIKeyEndpointNotFoundFailsOver(t *testing.T) {
 	result, err := service.ForwardAlphaSearch(context.Background(), c, provider, body)
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusNotFound, failoverErr.StatusCode)
 	require.Zero(t, repo.setErrorCalls)
@@ -799,11 +801,11 @@ func TestForwardAlphaSearchOAuthNotFoundPassesThrough(t *testing.T) {
 // 401/404/405 skip effects, while 403 and 429 permit the shared search
 // provider-health path.
 func TestShouldApplyOpenAIAlphaSearchProviderErrorSideEffects(t *testing.T) {
-	require.False(t, media.AlphaProviderErrorSideEffects(http.StatusUnauthorized))
-	require.False(t, media.AlphaProviderErrorSideEffects(http.StatusNotFound))
-	require.False(t, media.AlphaProviderErrorSideEffects(http.StatusMethodNotAllowed))
-	require.True(t, media.AlphaProviderErrorSideEffects(http.StatusForbidden))
-	require.True(t, media.AlphaProviderErrorSideEffects(http.StatusTooManyRequests))
+	require.False(t, gatewaysearch.AlphaProviderErrorSideEffects(http.StatusUnauthorized))
+	require.False(t, gatewaysearch.AlphaProviderErrorSideEffects(http.StatusNotFound))
+	require.False(t, gatewaysearch.AlphaProviderErrorSideEffects(http.StatusMethodNotAllowed))
+	require.True(t, gatewaysearch.AlphaProviderErrorSideEffects(http.StatusForbidden))
+	require.True(t, gatewaysearch.AlphaProviderErrorSideEffects(http.StatusTooManyRequests))
 }
 
 // TestOpenAIAlphaSearchSchedulingModelUsesCanonicalProviderMapping configures

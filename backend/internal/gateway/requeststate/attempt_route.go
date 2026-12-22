@@ -6,6 +6,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // attempt_route.go resolves provider protocol attempts from request routing
@@ -27,22 +28,30 @@ import (
 // AttemptRoute records one candidate's protocol and optional admitted model
 // plan.
 type AttemptRoute struct {
-	// candidate is meaningful when planned is true; an unplanned compatibility
-	// attempt can retain protocol alone. Captured candidate values are returned
-	// by value when an admitted route supplied them.
-	protocol  protocol.ProtocolID   // resolved upstream protocol identifier
+	// Only admitted routes expose a model chain. Compatibility calls can
+	// use the resolved operation and protocol without claiming model ownership.
 	candidate routing.CandidatePlan // captured admitted candidate plan
 	planned   bool                  // candidate plan presence flag
 }
 
 // Protocol returns the upstream protocol selected for this attempt.
-func (a AttemptRoute) Protocol() protocol.ProtocolID { return a.protocol }
+func (a AttemptRoute) Protocol() protocol.ProtocolID { return a.candidate.UpstreamProtocol }
+
+// Execution returns the immutable protocol pair and operation even for
+// compatibility calls that do not own the full candidate model chain.
+func (a AttemptRoute) Execution() capability.ExecutionPlan { return a.candidate.ExecutionPlan }
+
+// Operation identifies the selected work even for protocol-only callers.
+func (a AttemptRoute) Operation() capability.Operation { return a.candidate.Operation }
 
 // Candidate returns the captured candidate by value and reports whether an
 // admitted plan supplied it. An unplanned compatibility route can still have a
 // protocol while this result remains absent.
 func (a AttemptRoute) Candidate() (routing.CandidatePlan, bool) {
-	return a.candidate, a.planned
+	if !a.planned {
+		return routing.CandidatePlan{}, false
+	}
+	return a.candidate, true
 }
 
 // EffortMappingMatched reports whether this attempt's admitted candidate
@@ -86,7 +95,7 @@ func (s RoutingState) resolveAttempt(snapshot provider.ProviderSnapshot, previou
 	}
 	// Compatibility callers may already have selected a protocol before an
 	// admitted model plan exists; keep that established route for their attempt.
-	if previous.protocol != "" && !planned {
+	if previous.Protocol() != "" && !planned {
 		return previous, false, nil
 	}
 	if s.clientProtocol == "" {
@@ -100,22 +109,14 @@ func (s RoutingState) resolveAttempt(snapshot provider.ProviderSnapshot, previou
 			plan = plan.WithReasoningEffort(effort)
 		}
 	}
+	if s.imageIntent.Explicit || s.imageIntent.Infer {
+		plan = plan.WithImageIntent(s.imageIntent)
+	}
 	candidate, ok := plan.ResolveCandidate(snapshot)
 	if !ok {
 		return AttemptRoute{}, false, fmt.Errorf("provider %d has no enabled route for %s", snapshot.ID, s.clientProtocol)
 	}
-	result := AttemptRoute{protocol: candidate.UpstreamProtocol, planned: planned}
-	if planned {
-		result.candidate = candidate
-	}
-	return result, true, nil
-}
-
-// ResolveModel returns the captured final identity for an admitted model
-// attempt or resolves ordinary mapping without an effort override.
-func (a AttemptRoute) ResolveModel(id int64, mapping map[string]string, requested string) (string, bool) {
-	mapped, matched, _ := a.ResolveModelForEffort(id, provider.NewModelRoutingSnapshot(mapping), requested, "")
-	return mapped, matched
+	return AttemptRoute{candidate: candidate, planned: planned}, true, nil
 }
 
 // ResolveModelForEffort returns the captured final identity for an admitted

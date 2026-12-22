@@ -54,15 +54,15 @@
             <div class="flex items-center gap-1">
               <button
                 @click="showOrderDetail(row)"
-                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-dark-700"
+                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 hover:bg-surface-hover dark:text-gray-400"
               >
                 <Icon name="eye" size="sm" />
                 {{ t('common.view') }}
               </button>
               <button
-                v-if="canOpenInvoice(row)"
+                v-if="canOpenOrderInvoice(row)"
                 @click="openInvoice(row)"
-                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-500 dark:hover:bg-primary-500/8"
+                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-dark-300 dark:hover:text-white"
               >
                 <Icon name="document" size="sm" />
                 {{ t('payment.orders.invoice') }}
@@ -86,7 +86,7 @@
               <button
                 v-if="row.status === 'FAILED'"
                 @click="handleRetryOrder(row)"
-                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-500 dark:hover:bg-primary-500/8"
+                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-dark-300 dark:hover:text-white"
               >
                 <Icon name="refresh" size="sm" />
                 {{ t('payment.admin.retry') }}
@@ -194,14 +194,12 @@
               formatGatewayAmount(selectedOrder.pay_amount, selectedOrder.currency)
             }}</p></div
           >
-          <div
-            ><p class="text-xs text-gray-500 dark:text-gray-400">{{
+          <div class="min-w-0">
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{
               t('payment.orders.paymentMethod')
-            }}</p
-            ><p class="text-sm text-gray-700 dark:text-gray-300">{{
-              t('payment.methods.' + selectedOrder.payment_type, selectedOrder.payment_type)
-            }}</p></div
-          >
+            }}</p>
+            <PaymentMethodBadge :method="selectedOrder.payment_type" />
+          </div>
           <div
             ><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.fee') }}</p
             ><p class="text-sm text-gray-700 dark:text-gray-300"
@@ -292,7 +290,7 @@
         </div>
         <div class="flex justify-end border-t border-gray-200 pt-4 dark:border-dark-600">
           <button
-            v-if="canOpenInvoice(selectedOrder)"
+            v-if="canOpenOrderInvoice(selectedOrder)"
             class="btn btn-secondary"
             @click="openInvoice(selectedOrder)"
           >
@@ -311,7 +309,7 @@
             <div
               v-for="log in orderAuditLogs"
               :key="log.id"
-              class="rounded-control border border-gray-100 bg-gray-50 p-2.5 dark:border-dark-600 dark:bg-dark-800"
+              class="rounded-control border border-gray-100 bg-surface-subtle p-2.5 dark:border-dark-600"
             >
               <div class="flex items-center justify-between">
                 <span class="text-xs font-medium text-gray-700 dark:text-gray-300">{{
@@ -345,10 +343,7 @@
         >
           {{ t('payment.admin.forceExpireWarning') }}
         </div>
-        <div
-          v-if="forceExpireTarget"
-          class="rounded-control bg-gray-50 p-3 text-sm dark:bg-dark-700"
-        >
+        <div v-if="forceExpireTarget" class="rounded-control bg-surface-subtle p-3 text-sm">
           <div class="flex justify-between gap-3">
             <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</span>
             <span class="font-mono text-gray-900 dark:text-white">#{{ forceExpireTarget.id }}</span>
@@ -466,7 +461,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI } from '@/api/admin/payment'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
-import { formatOrderDateTime } from '@/utils/payment/orderUtils'
+import { canOpenOrderInvoice, formatOrderDateTime } from '@/utils/payment/orderUtils'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import type { PaymentOrder } from '@/api/payment.types'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -480,6 +475,7 @@ import FilterField from '@/components/common/FilterField.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AdminRefundDialog from '@/components/admin/payment/AdminRefundDialog.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
+import PaymentMethodBadge from '@/components/payment/PaymentMethodBadge.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 import { formatPaymentAmount } from '@/utils/payment/currency'
 
@@ -686,18 +682,20 @@ const selectedOrderFeeAmount = computed(() => {
 // option used when constructing list query parameters.
 const statusFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allStatuses') },
-  { value: 'PENDING', label: t('payment.status.pending') },
-  { value: 'PROCESSING', label: t('payment.status.processing') },
-  { value: 'PAID', label: t('payment.status.paid') },
-  { value: 'COMPLETED', label: t('payment.status.completed') },
-  { value: 'EXPIRED', label: t('payment.status.expired') },
-  { value: 'CANCELLED', label: t('payment.status.cancelled') },
-  { value: 'FAILED', label: t('payment.status.failed') },
-  { value: 'REFUNDED', label: t('payment.status.refunded') },
-  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested') },
-  { value: 'REFUNDING', label: t('payment.status.refunding') },
-  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending') },
-  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed') },
+  { value: 'PENDING', label: t('payment.status.pending'), dot: 'yellow' },
+  { value: 'PROCESSING', label: t('payment.status.processing'), dot: 'cyan' },
+  { value: 'PAID', label: t('payment.status.paid'), dot: 'blue' },
+  { value: 'RECHARGING', label: t('payment.status.recharging'), dot: 'blue' },
+  { value: 'COMPLETED', label: t('payment.status.completed'), dot: 'green' },
+  { value: 'EXPIRED', label: t('payment.status.expired'), dot: 'gray' },
+  { value: 'CANCELLED', label: t('payment.status.cancelled'), dot: 'gray' },
+  { value: 'FAILED', label: t('payment.status.failed'), dot: 'red' },
+  { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), dot: 'purple' },
+  { value: 'REFUNDED', label: t('payment.status.refunded'), dot: 'purple' },
+  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), dot: 'orange' },
+  { value: 'REFUNDING', label: t('payment.status.refunding'), dot: 'orange' },
+  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), dot: 'orange' },
+  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), dot: 'red' },
 ])
 
 // paymentTypeFilterOptions supplies supported payment-method filters and an empty option
@@ -708,6 +706,7 @@ const paymentTypeFilterOptions = computed(() => [
   { value: 'wxpay', label: t('payment.methods.wxpay') },
   { value: 'stripe', label: t('payment.methods.stripe') },
   { value: 'airwallex', label: t('payment.methods.airwallex') },
+  { value: 'epusdt', label: t('payment.methods.epusdt') },
 ])
 
 // orderTypeFilterOptions offers balance and subscription purchase filters with an empty
@@ -811,16 +810,6 @@ async function handleRetryOrder(order: PaymentOrder) {
   } catch (err: unknown) {
     appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
   }
-}
-
-// canOpenInvoice reports whether a Stripe order has a status eligible for document
-// retrieval. Null orders, other payment types, and statuses outside the listed paid or
-// refunded states return false.
-function canOpenInvoice(order: PaymentOrder | null): boolean {
-  if (!order || (order.payment_type || '').trim() !== 'stripe') return false
-  return ['PAID', 'RECHARGING', 'COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(
-    order.status,
-  )
 }
 
 // openInvoice requests the available payment document for an order and opens its URL. It

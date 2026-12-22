@@ -6,9 +6,9 @@ import { normalizeProviderSchedulingThresholdsMap } from './settingsFormHelpers'
 import type {
   SystemSettings,
   OpenAIQuotaAutoPauseSettings,
-  UsageRankingSortBy,
   CreativeModelSetting,
 } from '@/api/admin/settings.types'
+import type { UsageRankingSortBy } from '@/api/usage.types'
 import type { NotifyEmailEntry } from '@/api/notifications.types'
 import {
   tablePageSizeDefault,
@@ -139,6 +139,8 @@ export function createSettingsForm() {
     reasoning_point_rmb_unit_price: 0,
     usd_exchange_rate: 0,
     marketplace_availability_window_days: marketplaceAvailabilityWindowDaysDefault,
+    marketplace_metrics_min_samples: 5,
+    marketplace_metrics_min_input_tokens: 10_000,
     marketplace_availability_bucket_minutes: marketplaceAvailabilityBucketMinutesDefault,
     force_email_on_third_party_signup: false,
     default_user_rpm_limit: 0,
@@ -329,11 +331,6 @@ export function createSettingsForm() {
     google_oauth_redirect_url: '',
     google_oauth_frontend_redirect_url: '/auth/oauth/callback',
     // Model fallback
-    enable_model_fallback: false,
-    fallback_model_anthropic: 'claude-3-5-sonnet-20241022',
-    fallback_model_openai: 'gpt-4o',
-    fallback_model_gemini: 'gemini-2.5-pro',
-    fallback_model_antigravity: 'gemini-2.5-pro',
     grok_default_text_model: 'grok-4.5',
     grok_default_base_url_mode: 'cli',
     // Identity patch (Claude -> Gemini)
@@ -376,8 +373,6 @@ export function createSettingsForm() {
     enable_claude_oauth_system_prompt_injection: true,
     claude_oauth_system_prompt: '',
     claude_oauth_system_prompt_blocks: '',
-    enable_anthropic_cache_ttl_1h_injection: false,
-    rewrite_message_cache_control: false,
     enable_client_dateline_normalization: true,
     bstats_enabled: true,
     bstats_log_errors: false,
@@ -401,6 +396,10 @@ export function createSettingsForm() {
     balance_low_notify_threshold: 0,
     balance_low_notify_recharge_url: '',
     subscription_expiry_notify_enabled: true,
+    chat_cost_guard_enabled: true,
+    chat_cost_guard_max_request_cost: 0,
+    chat_cost_guard_overdraft_tolerance: 10,
+    chat_cost_guard_estimate_multiplier: 1,
     provider_quota_notify_enabled: false,
     provider_quota_notify_emails: [] as NotifyEmailEntry[],
     allow_user_view_error_requests: false,

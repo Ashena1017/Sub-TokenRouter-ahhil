@@ -23,7 +23,7 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 | 微信官方 | Native 扫码、H5、公众号和 JSAPI 支付 | 直接对接微信支付 APIv3，按终端环境自动选择 |
 | Stripe | 银行卡、支付宝、微信支付、Link 等 | 国际支付，支持多币种 |
 | Airwallex（空中云汇） | Airwallex 托管收银台支持的支付方式 | 国际支付，支持测试和生产 API、多币种和可选的平台提供商 |
-| Infini | 加密货币、银行卡、Binance Pay、Apple Pay、Google Pay | 对接 Infini Acquiring v2 托管收银台，支持 USD、EUR、GBP、JPY 等多币种计价 |
+| EPUSDT / GMPay | 加密货币 | 通过 EPay 协议创建订单，用户在收银台选择币种和网络 |
 
 支付宝官方、微信官方和易支付可以同时作为后台的服务商实例存在，但前台只展示"支付宝"和"微信支付"两个按钮。管理员需要为每个按钮选择一个支付来源：官方或易支付。官方渠道直接对接 API，资金直接进入商户账户，手续费较低；易支付通过第三方平台聚合，接入门槛较低。
 
@@ -46,24 +46,23 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 | 设置项 | 说明 | 默认值 |
 | --- | --- | --- |
 | 启用支付 | 开启或关闭支付系统 | 关闭 |
-| 计价基准币种 | 余额充值本金、全局限额及未指定币种套餐默认使用的三字母 ISO 币种（如 `CNY`、`USD`） | `CNY` |
-| 多币种结算汇率 | 按 `1 外币 = X 基准币种` 配置外币渠道折算汇率（如 `1 USD = 7.25 CNY`） | 空 |
+| 订阅 CNY 换算汇率 | 订阅使用人民币渠道支付时，每 1 USD 套餐价格对应的 CNY 金额 | 0（不换算） |
 | 商品名前缀 | 支付页面显示的商品名前缀 | 无 |
-| 商品名后缀 | 商品名后缀（留空默认显示结算币种代码） | 无 |
-| 最低金额 | 单笔最低充值本金（按计价基准币种计算） | 1 |
-| 最高金额 | 单笔最高充值本金（按计价基准币种计算，留空表示不限） | 无 |
-| 每日限额 | 每个用户每天累计购买本金上限（按计价基准币种折算汇总，留空表示不限） | 无 |
+| 商品名后缀 | 支付页面显示的商品名后缀 | 无 |
+| 最低金额 | 单笔最低充值金额 | 1 |
+| 最高金额 | 单笔最高充值金额，留空表示不限 | 无 |
+| 每日限额 | 每个用户每天的累计购买限额，留空表示不限 | 无 |
 | 订单超时时间 | 订单超时的分钟数，至少 1 分钟 | 30 |
 | 最大待支付订单数 | 同一用户同时存在的待支付订单上限 | 3 |
 | 负载均衡策略 | 有多个服务商实例时的选择策略 | 轮询 |
 
-### 多币种计价与结算汇率
+### 支付币种与订阅换算
 
-站点同时使用多种币种的服务商实例（例如套餐和余额按 `CNY` 定价，同时接入 `CNY` 支付宝和 `USD` 结算的 Infini 或 Stripe）时，系统通过「计价基准币种 + 多币种结算汇率」统一换算：
+同一支付方式启用多个实例时，请将它们设为相同的支付币种，否则该方式无法下单。Stripe 和 Airwallex 可按实例设置支付币种，EPUSDT 可选 `CNY` 或 `USD`。
 
-1. 计价基准币种默认 `CNY`，余额充值输入、充值倍率、全局最低/最高金额与全局每日限额均以该币种为准；订阅套餐留空「计价币种」时同样跟随该基准币种，也可为单个套餐单独指定 `USD`、`HKD` 等币种。
-2. 在「多币种结算汇率」中按 `1 外币 = X 基准币种` 填写汇率（例如基准为 `CNY` 时添加 `1 USD = 7.25 CNY`、`1 JPY = 0.048 CNY`）。如果已启用外币服务商但尚未配置对应汇率，页面顶部会显示黄色提醒，点击快捷按钮即可一键添加该币种行。
-3. 下单时系统先将计价本金按十进制精度折算为所选渠道的结算币种，再按该渠道结算币种叠加固定手续费与比例手续费。未配置目标外币汇率时，结账页会自动置灰该支付方式，避免按 1:1 错收币种。
+「订阅 CNY 换算汇率」留空或填 `0` 时，系统直接按套餐价格数值收款。开启换算前，先确认所有套餐都按 USD 定价。只有 CNY 渠道的订阅订单会先换算再计算手续费。例如套餐价格为 10，汇率填 7.15，手续费前的支付金额是 71.50 CNY。
+
+余额充值不使用订阅汇率。到账余额按充值金额乘以用户专属倍率计算；未设置专属倍率时使用全局倍率。不同支付币种使用相同的倍率规则。
 
 ### 支付宝移动端当面付唤起
 
@@ -103,10 +102,12 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 
 ### 帮助信息
 
+余额充值和确认订阅时，帮助信息显示在订单摘要下方。用户选择套餐前，也能在套餐列表下方看到同一份帮助信息。
+
 | 设置项 | 说明 |
 | --- | --- |
-| 帮助图片 | 充值页面显示的客服二维码等图片（支持上传） |
-| 帮助文本 | 充值页面显示的说明文字 |
+| 帮助图片 | 可上传联系二维码等图片或填写图片链接，用户可点击放大 |
+| 帮助文本 | 支付说明，支持 Markdown 格式 |
 
 ## 服务商配置
 
@@ -116,7 +117,7 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 
 ### EasyPay（易支付）
 
-兼容任何遵循 EasyPay 协议的支付服务商。
+保存实例前可使用「测试连接」验证 EasyPay 查询配置。此操作不保存草稿，也不会创建支付或退款订单。其他渠道不支持草稿连通性测试。
 
 | 参数 | 说明 | 必填 |
 | --- | --- | --- |
@@ -193,30 +194,6 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 
 网关明确返回验签或已知的配置、参数校验错误时，本地订单会标为失败，可修正实例配置后重新下单。商品名称中的 `&` 和 `=` 仅在传给网关时改为全角字符，本地仍显示原名称。
 
-### Infini
-
-对接 [Infini Acquiring OpenAPI v2](https://developer.infini.money) 托管收银台，使用 Ed25519 PKCS#8 私钥对请求签名，并通过 HMAC-SHA256 校验异步 Webhook。
-
-可以先用 OpenSSL 在本地生成未加密的 Ed25519 密钥对，把公钥上传到 Infini 开发者控制台获取 32 位 Base58 `Key ID`，再把私钥填入 TokenRouter：
-
-```bash
-openssl genpkey -algorithm Ed25519 -out infini_private.pem
-openssl pkey -in infini_private.pem -pubout -out infini_public.pem
-```
-
-| 参数 | 说明 | 必填 |
-| --- | --- | --- |
-| API 基础地址 | 生产环境填 `https://openapi.infini.money`，沙盒环境填 `https://openapi-sandbox.infini.money` | 是 |
-| Key ID | Infini 开发者控制台生成的 32 位 Base58 Key ID | 是 |
-| 私钥 | 未加密的 Ed25519 PKCS#8 PEM 私钥（`-----BEGIN PRIVATE KEY-----`） | 是 |
-| Webhook 密钥 | Infini Webhook 端点的 HMAC-SHA256 签名密钥 | 是 |
-| 支付币种 | 默认 `USD`，支持 `USD`、`EUR`、`GBP`、`CAD`、`SGD`、`AUD`、`HKD`、`JPY`、`KRW` | 是 |
-| 商户显示别名 | 在 Infini 收银台显示的商户名称，留空使用账户默认名称 | 否 |
-| 允许的收银台渠道 | 可勾选加密货币、银行卡、Binance Pay、Apple Pay、Google Pay；全部不选时继承 Infini 后台默认渠道 | 否 |
-| 允许超时到账自动恢复 | 默认开启；链上延迟确认的足额付款（`order.late_payment`）仍可恢复过期订单并发放权益 | 否 |
-
-Infini 暂不提供自动退款接口，退款请在 Infini 商户后台操作。如果已在 Infini 后台开启异常付款自动退款，请关闭实例中的「允许超时到账自动恢复」开关，避免自动退款订单在本地被恢复入账。保存前可点击弹窗底部的「测试连接」验证签名与环境配置。
-
 ## 服务商实例管理
 
 同一种服务商可以创建多个实例，用于分流和风控：
@@ -253,7 +230,7 @@ Infini 暂不提供自动退款接口，退款请在 Infini 商户后台操作�
 | 微信官方 | `https://your-domain.com/api/v1/payment/webhook/wxpay` |
 | Stripe | `https://your-domain.com/api/v1/payment/webhook/stripe` |
 | Airwallex | `https://your-domain.com/api/v1/payment/webhook/airwallex` |
-| Infini | `https://your-domain.com/api/v1/payment/webhook/infini` |
+| EPUSDT / GMPay | `https://your-domain.com/api/v1/payment/webhook/epusdt` |
 
 把 `your-domain.com` 换成实际的域名。EasyPay、支付宝和微信的回调地址，在添加服务商时自动填入，不需要手动配置。
 
@@ -271,12 +248,6 @@ Infini 暂不提供自动退款接口，退款请在 Infini 商户后台操作�
 2. 订阅支付成功和支付失败相关的事件。
 3. 把 Webhook 签名密钥填进对应的 TokenRouter 服务商实例。
 4. 先用 Demo API 和测试凭据完成下单、回调和补单的验证，再切换到生产 API。
-
-### Infini 回调设置
-
-1. 在 Infini 商户后台创建 Webhook 端点，填写 `https://your-domain.com/api/v1/payment/webhook/infini`。
-2. 勾选事件：`order.processing`、`order.completed`、`order.late_payment`。
-3. 复制生成的 Webhook 签名密钥，填入对应的 TokenRouter Infini 实例并核对无误。「测试连接」仅验证 OpenAPI 地址、`Key ID` 与 Ed25519 私钥签名，无法在线校验 Webhook 密钥。
 
 ### 注意事项
 
@@ -303,7 +274,6 @@ Infini 暂不提供自动退款接口，退款请在 Infini 商户后台操作�
   ├─ 微信官方    → 桌面 Native 扫码 / 非微信 H5 / 微信内 JSAPI
   ├─ Stripe     → Payment Element（银行卡/支付宝/微信等）
   ├─ Airwallex  → 托管收银台
-  ├─ Infini     → 托管收银台
   └─ EPUSDT     → 托管收银台
        │
        ▼
@@ -351,7 +321,7 @@ Infini 暂不提供自动退款接口，退款请在 Infini 商户后台操作�
 | 对比项 | Sub2ApiPay | 内置支付 |
 | --- | --- | --- |
 | 部署方式 | 独立服务（Next.js + PostgreSQL） | 内置在 TokenRouter 里，不需要另外部署 |
-| 支付方式 | EasyPay、支付宝、微信、Stripe | EasyPay、支付宝、微信、Stripe、Airwallex、Infini、EPUSDT |
+| 支付方式 | EasyPay、支付宝、微信、Stripe | EasyPay、支付宝、微信、Stripe、Airwallex、EPUSDT |
 | 配置方式 | 环境变量加独立的管理后台 | 在 TokenRouter 管理后台统一配置 |
 | 充值对接 | 通过 Admin API 回调 | 内部直接处理，少一次跨服务调用 |
 | 订阅套餐 | 支持 | 支持内置套餐和订阅权益 |

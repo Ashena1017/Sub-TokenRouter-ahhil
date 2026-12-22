@@ -22,6 +22,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // usageDecisionRepo rotates the selected identity immediately before monitor
@@ -170,7 +171,7 @@ func TestUsageMonitorRunOncePersistsUnifiedSnapshotWithoutLegacyWrites(t *testin
 	require.Len(t, repo.writes, 1)
 	snapshot := repo.writes[0]
 	require.Equal(t, acctcore.UsageMonitorSnapshotVersion, snapshot.Version)
-	require.Equal(t, acctcore.UpstreamUsageAdapterKimiBalance, snapshot.Adapter)
+	require.Equal(t, usageview.UpstreamUsageAdapterKimiBalance, snapshot.Adapter)
 	require.Equal(t, capability.PlatformKimi, snapshot.Provider)
 	require.Equal(t, "balance", snapshot.Mode)
 	require.NotNil(t, snapshot.Balance)
@@ -199,7 +200,7 @@ func TestUsageMonitorFailurePreservesLastSuccess(t *testing.T) {
 		Provider:      capability.PlatformDeepseek,
 		Mode:          "balance",
 		Unit:          "CNY",
-		Balance:       &acctcore.UpstreamUsageAmount{Remaining: &remaining},
+		Balance:       &usageview.UpstreamUsageAmount{Remaining: &remaining},
 		ObservedAt:    &observed,
 		LastAttemptAt: observed,
 	}
@@ -315,7 +316,7 @@ func TestUsageBalanceThresholdUsesAllCurrenciesAndIdentityReason(t *testing.T) {
 	result := &acctcore.UpstreamUsageQueryResult{
 		Mode:      "balance",
 		Available: &available,
-		Balances: []acctcore.UpstreamUsageBalanceEntry{
+		Balances: []usageview.UpstreamUsageBalanceEntry{
 			{Currency: "CNY", Remaining: 0.1},
 			{Currency: "USD", Remaining: 2},
 		},
@@ -355,7 +356,7 @@ func TestPlatformUsageAdaptersPreserveConfiguredHostAndNormalizeResults(t *testi
 				Credentials: map[string]any{"api_key": "kimi-key", "provider_mode": acctcore.ProviderModeCoding, "base_url": "https://relay.example/coding/v1"},
 			},
 			response:    `{"limits":[{"detail":{"limit":100,"remaining":25,"resetTime":"2026-08-24T00:00:00Z"}}],"usage":{"limit":1000,"remaining":800,"resetTime":"2026-08-30T00:00:00Z"}}`,
-			wantAdapter: acctcore.UpstreamUsageAdapterKimiCoding,
+			wantAdapter: usageview.UpstreamUsageAdapterKimiCoding,
 			wantPath:    "/coding/v1/usages",
 			wantAuth:    "Bearer kimi-key",
 			assert: func(t *testing.T, result *acctcore.UpstreamUsageQueryResult) {
@@ -371,7 +372,7 @@ func TestPlatformUsageAdaptersPreserveConfiguredHostAndNormalizeResults(t *testi
 				Credentials: map[string]any{"api_key": "zhipu-key", "provider_mode": acctcore.ProviderModeCoding, "base_url": "https://relay.example/api/coding/paas/v4"},
 			},
 			response:    `{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":32,"nextResetTime":1787529600000}]}}`,
-			wantAdapter: acctcore.UpstreamUsageAdapterZhipuCoding,
+			wantAdapter: usageview.UpstreamUsageAdapterZhipuCoding,
 			wantPath:    "/api/monitor/usage/quota/limit",
 			wantQuery:   "",
 			wantAuth:    "zhipu-key",
@@ -387,7 +388,7 @@ func TestPlatformUsageAdaptersPreserveConfiguredHostAndNormalizeResults(t *testi
 				Credentials: map[string]any{"api_key": "zhipu-team-key", "provider_mode": acctcore.ProviderModeCoding, "base_url": "https://relay.example/api/coding/paas/v4", "zhipu_organization": "org-demo", "zhipu_project": "proj-demo"},
 			},
 			response:    `{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":12,"nextResetTime":1787529600000}]}}`,
-			wantAdapter: acctcore.UpstreamUsageAdapterZhipuCoding,
+			wantAdapter: usageview.UpstreamUsageAdapterZhipuCoding,
 			wantPath:    "/api/monitor/usage/quota/limit",
 			wantQuery:   "2",
 			wantAuth:    "zhipu-team-key",
@@ -405,7 +406,7 @@ func TestPlatformUsageAdaptersPreserveConfiguredHostAndNormalizeResults(t *testi
 				Credentials: map[string]any{"api_key": "kimi-payg", "base_url": "https://relay.example/v1"},
 			},
 			response:    `{"code":0,"data":{"available_balance":"6.25"}}`,
-			wantAdapter: acctcore.UpstreamUsageAdapterKimiBalance,
+			wantAdapter: usageview.UpstreamUsageAdapterKimiBalance,
 			wantPath:    "/v1/users/me/balance",
 			wantAuth:    "Bearer kimi-payg",
 			assert: func(t *testing.T, result *acctcore.UpstreamUsageQueryResult) {
@@ -420,7 +421,7 @@ func TestPlatformUsageAdaptersPreserveConfiguredHostAndNormalizeResults(t *testi
 				Credentials: map[string]any{"api_key": "deepseek-key", "base_url": "https://relay.example/anthropic", "api_protocol": acctcore.APIProtocolAnthropic},
 			},
 			response:    `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"3.5"},{"currency":"USD","total_balance":"1.25"}]}`,
-			wantAdapter: acctcore.UpstreamUsageAdapterDeepseekBalance,
+			wantAdapter: usageview.UpstreamUsageAdapterDeepseekBalance,
 			wantPath:    "/user/balance",
 			wantAuth:    "Bearer deepseek-key",
 			assert: func(t *testing.T, result *acctcore.UpstreamUsageQueryResult) {
@@ -473,7 +474,7 @@ func TestUpstreamUsageUnsupportedPayGDoesNotSendRequest(t *testing.T) {
 			upstream := &upstreamUsageHTTPStub{}
 			service := newUsageContractService(repo, upstream, testUpstreamUsageConfig())
 			_, err := service.QueryProvider(context.Background(), provider.ID)
-			require.ErrorIs(t, err, acctcore.ErrUpstreamUsageUnsupported)
+			require.ErrorIs(t, err, usageview.ErrUpstreamUsageUnsupported)
 			require.Empty(t, upstream.requests)
 		})
 	}
@@ -486,7 +487,7 @@ func TestZivvUsageQueryUsesVersionedBalanceEndpoint(t *testing.T) {
 	provider := &acctcore.Record{
 		ID: 17, Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeAPIKey, Status: acctcore.StatusActive, Concurrency: 1,
 		Credentials: map[string]any{"api_key": "sk-zivv", "base_url": "https://zivv.example/"},
-		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterZivv}},
+		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterZivv}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -498,7 +499,7 @@ func TestZivvUsageQueryUsesVersionedBalanceEndpoint(t *testing.T) {
 	service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: provider}, upstream, testUpstreamUsageConfig())
 	result, err := service.QueryProvider(context.Background(), provider.ID)
 	require.NoError(t, err)
-	require.Equal(t, acctcore.UpstreamUsageAdapterZivv, result.Adapter)
+	require.Equal(t, usageview.UpstreamUsageAdapterZivv, result.Adapter)
 	require.Equal(t, 900.49, *result.Balance.Remaining)
 
 	upstream.mu.Lock()
@@ -521,7 +522,7 @@ func TestNewAPIUsageQueryUsesTokenQuotaEndpoint(t *testing.T) {
 			"header_override_enabled": true,
 			"header_overrides":        map[string]any{"x-custom": "usage-query", "authorization": "Bearer wrong-key"},
 		},
-		Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterNewAPI}},
+		Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterNewAPI}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -562,7 +563,7 @@ func TestNewAPIUsageEndpointMissingIsUnsupported(t *testing.T) {
 	provider := &acctcore.Record{
 		ID: 12, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Status: acctcore.StatusActive,
 		Credentials: map[string]any{"api_key": "sk-new-api", "base_url": "https://new-api.example/v1"},
-		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterNewAPI}},
+		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterNewAPI}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -574,7 +575,7 @@ func TestNewAPIUsageEndpointMissingIsUnsupported(t *testing.T) {
 	}}
 	service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: provider}, upstream, testUpstreamUsageConfig())
 	_, err := service.QueryProvider(context.Background(), provider.ID)
-	require.ErrorIs(t, err, acctcore.ErrUpstreamUsageUnsupported)
+	require.ErrorIs(t, err, usageview.ErrUpstreamUsageUnsupported)
 }
 
 // TestDeepSeekBalanceAdapterRejectsMalformedPayloads supplies missing,
@@ -604,7 +605,7 @@ func TestDeepSeekBalanceAdapterRejectsMalformedPayloads(t *testing.T) {
 			}{{status: http.StatusOK, body: tc.body}}}
 			svc := newUsageContractService(&upstreamUsageProviderRepoStub{provider: provider}, upstream, testUpstreamUsageConfig())
 			_, err := svc.QueryProvider(context.Background(), provider.ID)
-			require.ErrorIs(t, err, acctcore.ErrUpstreamUsageInvalidResponse)
+			require.ErrorIs(t, err, usageview.ErrUpstreamUsageInvalidResponse)
 		})
 	}
 }
@@ -640,7 +641,7 @@ func TestNewAPIUsageContinuesWhenStatusProbeFails(t *testing.T) {
 	provider := &acctcore.Record{
 		ID: 13, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Status: acctcore.StatusActive,
 		Credentials: map[string]any{"api_key": "sk-new-api", "base_url": "https://new-api.example/v1"},
-		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterNewAPI}},
+		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterNewAPI}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -674,7 +675,7 @@ func TestNewAPIUsageUsesConfiguredUserWalletToken(t *testing.T) {
 			"api_key": "sk-new-api", "base_url": "https://new-api.example/v1",
 			acctcore.NewAPIUserAccessTokenCredentialKey: "pat-secret", acctcore.NewAPIUserIDCredentialKey: "42",
 		},
-		Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterNewAPI}},
+		Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterNewAPI}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -711,7 +712,7 @@ func TestNewAPIUsageUsesWalletTokenWithoutConfiguredUserID(t *testing.T) {
 			"api_key": "sk-new-api", "base_url": "https://new-api.example/v1",
 			acctcore.NewAPIUserAccessTokenCredentialKey: "pat-secret",
 		},
-		Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterNewAPI}},
+		Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterNewAPI}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -745,7 +746,7 @@ func TestNewAPIUsageRequiresWalletInsteadOfTokenQuota(t *testing.T) {
 	provider := &acctcore.Record{
 		ID: 15, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Status: acctcore.StatusActive,
 		Credentials: map[string]any{"api_key": "sk-new-api", "base_url": "https://new-api.example/v1"},
-		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterNewAPI}},
+		Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterNewAPI}},
 	}
 	upstream := &upstreamUsageHTTPStub{responses: []struct {
 		status int    // scripted HTTP response code
@@ -758,7 +759,7 @@ func TestNewAPIUsageRequiresWalletInsteadOfTokenQuota(t *testing.T) {
 	}}
 	service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: provider}, upstream, testUpstreamUsageConfig())
 	_, err := service.QueryProvider(context.Background(), provider.ID)
-	require.ErrorIs(t, err, acctcore.ErrUpstreamUsageWalletUnavailable)
+	require.ErrorIs(t, err, usageview.ErrUpstreamUsageWalletUnavailable)
 }
 
 // TestUpstreamUsageServiceQueriesAPIKeyWithoutMutatingProvider queries a
@@ -791,11 +792,10 @@ func TestUpstreamUsageServiceQueriesAPIKeyWithoutMutatingProvider(t *testing.T) 
 	result, err := service.QueryProvider(context.Background(), provider.ID)
 	require.NoError(t, err)
 	require.Equal(t, provider.ID, result.ProviderID)
-	require.Equal(t, acctcore.UpstreamUsageAdapterSub2API, result.Adapter)
+	require.Equal(t, usageview.UpstreamUsageAdapterSub2API, result.Adapter)
 	require.Equal(t, 12.5, *result.Usage.Balance.Remaining)
 	require.Equal(t, original.Credentials, provider.Credentials)
 	require.Equal(t, original.Extra, provider.Extra)
-	require.Equal(t, int64(1), service.SnapshotMetrics().Counts[acctcore.UpstreamUsageAdapterSub2API+":success"])
 
 	upstream.mu.Lock()
 	require.Len(t, upstream.requests, 1)
@@ -832,7 +832,7 @@ func TestUpstreamUsageServiceReportsMissingProxyAsRequestFailure(t *testing.T) {
 	}
 	service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: provider}, &upstreamUsageHTTPStub{}, testUpstreamUsageConfig())
 	_, err := service.QueryProvider(context.Background(), provider.ID)
-	require.ErrorIs(t, err, acctcore.ErrUpstreamUsageRequestFailed)
+	require.ErrorIs(t, err, usageview.ErrUpstreamUsageRequestFailed)
 }
 
 // TestUpstreamUsageServiceTimeoutError injects a transport deadline failure
@@ -849,7 +849,7 @@ func TestUpstreamUsageServiceTimeoutError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, err := service.QueryProvider(ctx, provider.ID)
-	require.ErrorIs(t, err, acctcore.ErrUpstreamUsageTimeout)
+	require.ErrorIs(t, err, usageview.ErrUpstreamUsageTimeout)
 }
 
 // TestUpstreamUsageServiceRejectsDisabledQueryAndOversizedResponse first
@@ -875,7 +875,7 @@ func TestUpstreamUsageServiceRejectsDisabledQueryAndOversizedResponse(t *testing
 		err    error  // scripted transport failure result
 	}{status: http.StatusOK, body: strings.Repeat("x", 512*1024+1)})
 	_, err = service.QueryProvider(context.Background(), provider.ID)
-	require.ErrorIs(t, err, acctcore.ErrUpstreamUsageInvalidResponse)
+	require.ErrorIs(t, err, usageview.ErrUpstreamUsageInvalidResponse)
 }
 
 // TestUpstreamUsageServiceSingleflightWaitersCancelIndependently holds one
@@ -1102,7 +1102,7 @@ func (r *usageMonitorRepo) GetByID(_ context.Context, id int64) (*acctcore.Recor
 	defer r.mu.Unlock()
 	provider := r.providers[id]
 	if provider == nil {
-		return nil, acctcore.ErrProviderNotFound
+		return nil, billing.ErrProviderNotFound
 	}
 	copy := *provider
 	return &copy, nil
@@ -1358,7 +1358,7 @@ func (s *upstreamUsageProviderRepoStub) GetByID(_ context.Context, _ int64) (*ac
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.provider == nil {
-		return nil, acctcore.ErrProviderNotFound
+		return nil, billing.ErrProviderNotFound
 	}
 	// Lookup notifications coordinate test waiters rather than storage itself.
 	// Send without waiting so a full assertion channel cannot block provider
@@ -1474,7 +1474,7 @@ func TestDerouterUsageQuerySeparatesManagementAndForwarding(t *testing.T) {
 			value := &acctcore.Record{
 				ID: 17, Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeAPIKey,
 				Credentials: map[string]any{"api_key": "account-key", "base_url": "https://forward.example.test/anthropic"},
-				Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": acctcore.UpstreamUsageAdapterDerouter, "base_url": override}},
+				Extra:       map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": usageview.UpstreamUsageAdapterDerouter, "base_url": override}},
 			}
 			original := acctcore.CloneRecord(value)
 			upstream := &upstreamUsageHTTPStub{responses: []struct {
@@ -1485,7 +1485,7 @@ func TestDerouterUsageQuerySeparatesManagementAndForwarding(t *testing.T) {
 			service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: value}, upstream, testUpstreamUsageConfig())
 			result, err := service.QueryProvider(context.Background(), value.ID)
 			require.NoError(t, err)
-			require.Equal(t, acctcore.UpstreamUsageAdapterDerouter, result.Adapter)
+			require.Equal(t, usageview.UpstreamUsageAdapterDerouter, result.Adapter)
 			require.Equal(t, 80.0, *result.Balance.Remaining)
 			require.Nil(t, result.Balance.Used)
 			require.Equal(t, original, value)
@@ -1512,16 +1512,72 @@ func TestDerouterUsageQueryValidatesManagementHost(t *testing.T) {
 				ID: 18, Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeAPIKey,
 				Credentials: map[string]any{"api_key": "fixture-account-key", "base_url": "https://forward.example.test"},
 				Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{
-					"adapter": acctcore.UpstreamUsageAdapterDerouter, "base_url": override,
+					"adapter": usageview.UpstreamUsageAdapterDerouter, "base_url": override,
 				}},
 			}
 			upstream := &upstreamUsageHTTPStub{}
 			policy := egress.UsageURLPolicy{Configured: true, Enabled: true, UpstreamHosts: []string{"forward.example.test"}}
 			service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: value}, upstream, policy)
 			result, err := service.QueryProvider(context.Background(), value.ID)
-			require.ErrorIs(t, err, acctcore.ErrUpstreamUsageConfigInvalid)
+			require.ErrorIs(t, err, usageview.ErrUpstreamUsageConfigInvalid)
 			require.Nil(t, result)
 			require.Empty(t, upstream.requests)
+		})
+	}
+}
+
+// TestGeTokenUsageQuery isolates the selected balance key and destination
+// from model forwarding and previously saved New API wallet credentials.
+func TestGeTokenUsageQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, endpoint string
+		key                  any
+	}{
+		{"default", "", "https://www.getoken.tech/api/user/balance", " balance-key "},
+		{"override", "https://management.example.test/prefix/v1/", "https://management.example.test/prefix/api/user/balance", "balance-key"},
+		{"missing", "", "", nil},
+		{"empty", "", "", " "},
+		{"model key", "", "", " model-key "},
+		{"invalid type", "", "", 42},
+		{"invalid header", "", "", "balance\r\nkey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := &acctcore.Record{
+				ID: 21, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey,
+				Credentials: map[string]any{
+					"api_key": "model-key", "base_url": "https://forward.example.test/v1",
+					acctcore.NewAPIUserAccessTokenCredentialKey: "other-wallet-token", acctcore.NewAPIUserIDCredentialKey: "42",
+					acctcore.GeTokenBalanceQueryCredentialKey: tc.key,
+				},
+				Extra: map[string]any{acctcore.UpstreamUsageQueryExtraKey: map[string]any{"adapter": "getoken", "base_url": tc.base}},
+			}
+			original := acctcore.CloneRecord(record)
+			upstream := &upstreamUsageHTTPStub{responses: []struct {
+				status int
+				body   string
+				err    error
+			}{{status: http.StatusOK, body: `{"data":{"balance":"8.25","currency":"USD"}}`}}}
+			service := newUsageContractService(&upstreamUsageProviderRepoStub{provider: record}, upstream, testUpstreamUsageConfig())
+			result, err := service.QueryProvider(context.Background(), record.ID)
+			require.Equal(t, original, record)
+			if tc.endpoint == "" {
+				require.ErrorIs(t, err, usageview.ErrUpstreamUsageConfigInvalid)
+				require.Nil(t, result)
+				require.Empty(t, upstream.requests)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, usageview.UpstreamUsageAdapterGeToken, result.Adapter)
+			require.Equal(t, 8.25, *result.Balance.Remaining)
+			require.True(t, acctcore.BalanceAlertSupported(record))
+			require.Len(t, upstream.requests, 1)
+			request := upstream.requests[0]
+			require.Equal(t, http.MethodGet, request.Method)
+			require.Equal(t, tc.endpoint, request.URL.String())
+			require.Equal(t, []string{"Bearer balance-key"}, request.Header.Values("Authorization"))
+			require.Empty(t, request.Header.Get("New-Api-User"))
+			require.True(t, upstreamcore.HTTPUpstreamRedirectsDisabled(request.Context()))
+			require.NotContains(t, string(mustJSONMarshal(t, result)), "balance-key")
 		})
 	}
 }

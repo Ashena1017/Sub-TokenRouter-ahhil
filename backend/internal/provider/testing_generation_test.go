@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // testing_generation_test.go checks bounded provider text collection and private
@@ -16,7 +18,7 @@ import (
 // selected output budget. Successful content is retained and oversized output produces a failure.
 func TestGenerationCollectsBoundedText(t *testing.T) {
 	for _, limit := range []int{100, 8} {
-		loader := &testLoaderStub{target: testTargetStub{info: TestTargetInfo{ProviderSnapshot: ProviderSnapshot{Platform: PlatformOpenAI, Type: ProviderTypeAPIKey}}, run: func(ctx context.Context, request PreparedTestRequest, sink TestEventSink) error {
+		loader := &testLoaderStub{target: testTargetStub{info: TestTargetInfo{ProviderSnapshot: ProviderSnapshot{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey}}, run: func(ctx context.Context, request PreparedTestRequest, sink TestEventSink) error {
 			require.Equal(t, 16384, request.OutputTokens)
 			require.Equal(t, 16384, TestOutputBudget(ctx))
 			require.Equal(t, "exact prompt", request.Prompt)
@@ -44,7 +46,7 @@ func TestGenerationCollectsBoundedText(t *testing.T) {
 // request through the normal test service. The loader receives group routing and validation errors avoid diagnostic callbacks.
 func TestGenerationRequestRetainsRoutingAndSuppressesDiagnostics(t *testing.T) {
 	diagnostics := 0
-	loader := &testLoaderStub{target: testTargetStub{info: TestTargetInfo{ProviderSnapshot: ProviderSnapshot{Platform: PlatformOpenAI, Type: ProviderTypeAPIKey}}, run: func(ctx context.Context, request PreparedTestRequest, sink TestEventSink) error {
+	loader := &testLoaderStub{target: testTargetStub{info: TestTargetInfo{ProviderSnapshot: ProviderSnapshot{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey}}, run: func(ctx context.Context, request PreparedTestRequest, sink TestEventSink) error {
 		require.Equal(t, int64(12), request.GroupID)
 		require.Equal(t, "private scene", request.Prompt)
 		require.NotContains(t, TextGenerationDiagnostic(ctx, "echoed private scene"), "private scene")

@@ -216,24 +216,6 @@ describe('useSubscriptionStore', () => {
     })
   })
 
-  describe('invalidateCache', () => {
-    // A fresh subscription response is explicitly invalidated before another ordinary
-    // read. The next call requests data again rather than reusing the previous freshness
-    // timestamp.
-    it('失效缓存后下次请求重新获取数据', async () => {
-      mockGetActiveSubscriptions.mockResolvedValue(fakeSubscriptions)
-      const store = useSubscriptionStore()
-
-      await store.fetchActiveSubscriptions()
-      expect(mockGetActiveSubscriptions).toHaveBeenCalledTimes(1)
-
-      store.invalidateCache()
-
-      await store.fetchActiveSubscriptions()
-      expect(mockGetActiveSubscriptions).toHaveBeenCalledTimes(2)
-    })
-  })
-
   describe('clear', () => {
     // A store containing two active subscription records is cleared. Its displayed list
     // becomes empty and the presence selector immediately reflects that no records
@@ -250,9 +232,32 @@ describe('useSubscriptionStore', () => {
       expect(store.activeSubscriptions).toHaveLength(0)
       expect(store.hasActiveSubscriptions).toBe(false)
     })
+
+    // Clearing while a fetch is in flight synchronously resets loading to false and
+    // prevents the detached stale response from restoring records or flipping loading.
+    it('clears loading synchronously when called mid-flight', async () => {
+      let resolvePending!: (value: typeof fakeSubscriptions) => void
+      mockGetActiveSubscriptions.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePending = resolve
+          }),
+      )
+      const store = useSubscriptionStore()
+      const pending = store.fetchActiveSubscriptions()
+      expect(store.loading).toBe(true)
+
+      store.clear()
+      expect(store.loading).toBe(false)
+
+      resolvePending(fakeSubscriptions)
+      await pending
+      expect(store.loading).toBe(false)
+      expect(store.activeSubscriptions).toEqual([])
+    })
   })
 
-  describe('startPolling / stopPolling', () => {
+  describe('startPolling / clear', () => {
     // Polling startup is requested twice for the same store. Advancing one polling
     // interval produces a single API request, protecting the single-owned-timer
     // behavior.
@@ -265,17 +270,17 @@ describe('useSubscriptionStore', () => {
       vi.advanceTimersByTime(5 * 60 * 1000)
       expect(mockGetActiveSubscriptions).toHaveBeenCalledTimes(1)
 
-      store.stopPolling()
+      store.clear()
     })
 
-    // Polling starts and is stopped before its first interval elapses. Advancing time
+    // Polling starts and is cleared before its first interval elapses. Advancing time
     // afterward produces no API request, proving the owned timer has been released.
-    it('stopPolling 停止定期刷新', () => {
+    it('clear 停止定期刷新', () => {
       const store = useSubscriptionStore()
       mockGetActiveSubscriptions.mockResolvedValue([])
 
       store.startPolling()
-      store.stopPolling()
+      store.clear()
 
       vi.advanceTimersByTime(10 * 60 * 1000)
       expect(mockGetActiveSubscriptions).not.toHaveBeenCalled()

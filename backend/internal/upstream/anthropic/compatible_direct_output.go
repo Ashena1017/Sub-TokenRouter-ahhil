@@ -1,0 +1,263 @@
+package anthropic
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
+)
+
+// compatible_direct_output.go delivers native Anthropic output while collecting
+// model and usage observations.
+// Native Anthropic output can forward body bytes while independently collecting
+// model and usage evidence for completion. Buffered output validates the
+// response as JSON before usage parsing and tool restoration.
+// Streaming output preserves SSE lines, records terminal evidence, and
+// continues collecting usage after client writes fail.
+//
+// A scanner goroutine owns the pooled buffer until input ends, while the
+// consumer monitors last upstream reads for idle expiry. Downstream heartbeats
+// belong to the HTTP boundary and do not alter that read clock. Return signals stop channel
+// publication, and the execution caller closes the body to release a scanner
+// blocked on upstream input; partial usage remains available beside incomplete-
+// stream errors.
+
+// NativeAnthropicOptions binds direct Messages output to request observations and HTTP effects.
+type NativeAnthropicOptions struct {
+	ProviderID int64 // selected provider diagnostic identifier
+	// response-header session-window observer
+	UpdateWindow func(context.Context, http.Header)
+	// bounded response-body byte reader
+	ReadBody func(io.Reader) ([]byte, error)
+	// non-JSON upstream failure presenter
+	InvalidJSON  func(context.Context, *http.Response, []byte, error, string) error
+	CopyHeaders  func(http.Header, http.Header) // filtered response header copier
+	ReverseTools func([]byte) []byte            // request-bound tool name restorer
+	MaxLineSize  func() int                     // configured scanner growth limit
+	// StreamInterval governs upstream idle checks from the last scanner read.
+	// Nonpositive durations disable that timer; HTTP middleware independently
+	// supplies downstream heartbeats without renewing upstream activity.
+	StreamInterval func() time.Duration // upstream idle timeout duration
+	Log            func(string, ...any) // native output diagnostic writer
+	// provider stream-timeout policy observer
+	HandleTimeout func(context.Context, string)
+}
+
+// NativeOutput is the evidence added by a direct Messages reader. A nil
+// Usage indicates that the reader failed before observing the response.
+// Keeping only reader-owned fields avoids retaining an entire attempt behind
+// a pointer to its token counters.
+type NativeOutput struct {
+	UsageState protocol.UsageState // validated native counters
+	StreamResult
+	UpstreamResponseModel string
+}
+
+// NativeAnthropicBuffered validates one JSON response and observes the
+// upstream model and usage before restoring client tool names.
+func NativeAnthropicBuffered(ctx context.Context, resp *http.Response, c *upstream.OutputContext, o NativeAnthropicOptions, billingModel string) (NativeOutput, error) {
+	var modelObserver protocol.ResponseModelObserver
+	o.UpdateWindow(ctx, resp.Header)
+
+	body, err := o.ReadBody(resp.Body)
+	if err != nil {
+		return NativeOutput{}, err
+	}
+	modelObserver.ObserveAnthropic(body)
+
+	// Valid payloads can stay in the original buffer. Obtain the exact
+	// syntax error for malformed responses without copying valid JSON.
+	if !json.Valid(body) {
+		var raw json.RawMessage
+		err := json.Unmarshal(body, &raw)
+		return NativeOutput{}, o.InvalidJSON(ctx, resp, body, err, billingModel)
+	}
+
+	usage, state := protocolanthropic.ReadMessageUsage(body)
+
+	o.CopyHeaders(c.Writer.Header(), resp.Header)
+	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	body = o.ReverseTools(body)
+	c.Data(resp.StatusCode, contentType, body)
+
+	return NativeOutput{
+		UsageState:            state,
+		StreamResult:          StreamResult{Usage: usage},
+		UpstreamResponseModel: modelObserver.Model(),
+	}, nil
+}
+
+// NativeAnthropicStreaming forwards native SSE lines while collecting vendor
+// model, token usage, and terminal evidence. It requires an output writer with
+// Flush; the execution caller closes the response body on every return so an
+// abandoned scanner can finish and release pooled storage.
+//
+// The scanner publishes lines independently and atomically records the latest
+// read time. Consumer idle checks use that read time independently of
+// downstream heartbeat activity. Client write
+// failure stops output but continues usage collection. EOF or scanner failure
+// succeeds after terminal evidence; incomplete input and idle expiry return the
+// accumulated result beside an error.
+func NativeAnthropicStreaming(ctx context.Context, resp *http.Response, c *upstream.OutputContext, o NativeAnthropicOptions, upstreamModel string) (NativeOutput, error) {
+	var modelObserver protocol.ResponseModelObserver
+	o.UpdateWindow(ctx, resp.Header)
+
+	o.CopyHeaders(c.Writer.Header(), resp.Header)
+
+	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if contentType == "" {
+		contentType = "text/event-stream"
+	}
+	c.Header("Content-Type", contentType)
+	if c.Writer.Header().Get("Cache-Control") == "" {
+		c.Header("Cache-Control", "no-cache")
+	}
+	if c.Writer.Header().Get("Connection") == "" {
+		c.Header("Connection", "keep-alive")
+	}
+	c.Header("X-Accel-Buffering", "no")
+	if v := resp.Header.Get("x-request-id"); v != "" {
+		c.Header("x-request-id", v)
+	}
+
+	w := c.Writer
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return NativeOutput{}, errors.New("streaming not supported")
+	}
+
+	usage := &protocol.TokenUsage{}
+	var state protocol.UsageState
+
+	clientDisconnected := false
+	result := func() NativeOutput {
+		return NativeOutput{
+			UsageState:            state,
+			StreamResult:          StreamResult{Usage: usage, ClientDisconnect: clientDisconnected},
+			UpstreamResponseModel: modelObserver.Model(),
+		}
+	}
+	sawTerminalEvent := false
+
+	maxLineSize := o.MaxLineSize()
+	var lastReadAt atomic.Int64
+	events, stopScanner := startSSELineScanner(resp.Body, maxLineSize, &lastReadAt)
+	// Signal abandoned channel publication on return; this releases sends but not
+	// a blocked Scan, which remains tied to the execution caller's body cleanup.
+	defer stopScanner()
+
+	streamInterval := o.StreamInterval()
+	var intervalTicker *time.Ticker
+	if streamInterval > 0 {
+		intervalTicker = time.NewTicker(streamInterval)
+		defer intervalTicker.Stop()
+	}
+	var intervalCh <-chan time.Time
+	if intervalTicker != nil {
+		intervalCh = intervalTicker.C
+	}
+
+	var heartbeatFilter upstream.SSEHeartbeatLineFilter
+	// Filtered lines retain their delimiters; only complete forwarded frames flush.
+	// A write failure stops delivery while the scanner continues collecting usage.
+	writeFilteredLines := func(lines [][]byte) {
+		for _, raw := range lines {
+			if clientDisconnected {
+				return
+			}
+			if _, err := w.Write(o.ReverseTools(raw)); err != nil {
+				clientDisconnected = true
+				o.Log("[Messages passthrough] Client disconnected during streaming, continue draining upstream for usage: provider=%d", o.ProviderID)
+				return
+			}
+			if string(raw) == "\n" {
+				flusher.Flush()
+			}
+		}
+	}
+
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				writeFilteredLines(heartbeatFilter.Flush())
+				if !clientDisconnected {
+					flusher.Flush()
+				}
+				if !sawTerminalEvent {
+					return result(), fmt.Errorf("stream usage incomplete: missing terminal event")
+				}
+				return result(), nil
+			}
+			if ev.err != nil {
+				writeFilteredLines(heartbeatFilter.Flush())
+				// Terminal evidence makes a later scanner failure a completed stream;
+				// return the collected observation before incomplete-usage handling can
+				// replace that conclusion.
+				if sawTerminalEvent {
+					return result(), nil
+				}
+				if clientDisconnected {
+					return result(), fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err)
+				}
+				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+					return result(), fmt.Errorf("stream usage incomplete: %w", ev.err)
+				}
+				if errors.Is(ev.err, bufio.ErrTooLong) {
+					o.Log("[Messages passthrough] SSE line too long: provider=%d max_size=%d error=%v", o.ProviderID, maxLineSize, ev.err)
+					return result(), ev.err
+				}
+				return result(), fmt.Errorf("stream read error: %w", ev.err)
+			}
+
+			line := ev.line
+			if data, ok := ExtractSSEDataLine(line); ok {
+				modelObserver.ObserveAnthropic([]byte(data))
+				trimmed := strings.TrimSpace(data)
+				if StreamEventIsTerminal("", trimmed) {
+					sawTerminalEvent = true
+				}
+
+				state = max(state, protocolanthropic.ParseSSEUsagePassthrough(data, usage))
+			} else {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "event:") && StreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
+					sawTerminalEvent = true
+				}
+			}
+
+			// Output failure changes the client-disconnect flag while the scanner
+			// continues publishing; later data still updates usage and terminal evidence
+			// for completion handling.
+			writeFilteredLines(heartbeatFilter.Push([]byte(line + "\n")))
+
+		// Check elapsed upstream silence from the atomically published scanner
+		// timestamp; queued consumer work alone does not reset the vendor read
+		// interval.
+		case <-intervalCh:
+			lastRead := time.Unix(0, lastReadAt.Load())
+			if time.Since(lastRead) < streamInterval {
+				continue
+			}
+			if clientDisconnected {
+				return result(), fmt.Errorf("stream usage incomplete after timeout")
+			}
+			o.Log("[Messages passthrough] Stream data interval timeout: provider=%d model=%s interval=%s", o.ProviderID, upstreamModel, streamInterval)
+			o.HandleTimeout(ctx, upstreamModel)
+			return result(), fmt.Errorf("stream data interval timeout")
+		}
+	}
+}

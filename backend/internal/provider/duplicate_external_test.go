@@ -21,7 +21,7 @@ import (
 // duplicateProviderRepoStub records group-aware creation and operation-key
 // recovery for duplicate tests.
 type duplicateProviderRepoStub struct {
-	*sparkShadowRepoStub // underlying shadow record fixture
+	*editorRepoStub // underlying provider record fixture
 	// atomicCreateErr stops group-aware fixture creation before any write. The
 	// failure test uses it to assert that no duplicate record is added.
 	atomicCreateErr  error
@@ -32,8 +32,8 @@ type duplicateProviderRepoStub struct {
 // for duplicate fixtures.
 func newDuplicateProviderRepoStub() *duplicateProviderRepoStub {
 	return &duplicateProviderRepoStub{
-		sparkShadowRepoStub: newSparkShadowRepoStub(),
-		providerGroupsOf:    make(map[int64][]providercore.GroupMembership),
+		editorRepoStub:   newEditorRepoStub(),
+		providerGroupsOf: make(map[int64][]providercore.GroupMembership),
 	}
 }
 
@@ -191,6 +191,8 @@ func TestDuplicateProviderCopiesConfigurationAndResetsRuntimeState(t *testing.T)
 	source.Extra[providercore.UpstreamBalanceAlertExtraKey] = map[string]any{"enabled": true, "threshold": 1000, "interval_minutes": 60, "recipient_email": "alerts@example.com"}
 	source.Extra["upstream_billing_probe_enabled"] = true
 	source.Extra["upstream_billing_probe"] = map[string]any{"status": "ok"}
+	source.Extra["cache_ttl_override_enabled"] = true
+	source.Extra["cache_ttl_override_target"] = "5m"
 	require.NoError(t, repo.Create(ctx, source))
 
 	duplicate, err := svc.DuplicateProvider(ctx, source.ID, "admin:1", "")
@@ -255,31 +257,6 @@ func TestDuplicateProviderCopiesConfigurationAndResetsRuntimeState(t *testing.T)
 	require.Equal(t, 120, storedSource.Extra["quota_monthly_used"])
 	require.Equal(t, "2026-07-01T00:00:00Z", storedSource.Extra["quota_monthly_start"])
 	require.Equal(t, "2026-08-01T00:00:00Z", storedSource.Extra["quota_monthly_reset_at"])
-}
-
-// TestDuplicateProviderRejectsCredentialShadow attempts duplication of a linked
-// Spark shadow. The call returns the shadow-specific bad-request reason and
-// leaves the fixture with its existing record count.
-func TestDuplicateProviderRejectsCredentialShadow(t *testing.T) {
-	ctx := context.Background()
-	repo := newDuplicateProviderRepoStub()
-	svc := newProviderEditorForTest(repo)
-	parentID := int64(99)
-	shadow := &providercore.Record{
-		Name:             "shadow",
-		Platform:         capability.PlatformOpenAI,
-		Type:             capability.ProviderTypeOAuth,
-		ParentProviderID: &parentID,
-		QuotaDimension:   providercore.QuotaDimensionSpark,
-	}
-	require.NoError(t, repo.Create(ctx, shadow))
-
-	_, err := svc.DuplicateProvider(ctx, shadow.ID, "admin:1", "")
-
-	require.Error(t, err)
-	require.Equal(t, http.StatusBadRequest, httpx.ErrorCode(err))
-	require.Equal(t, "PROVIDER_DUPLICATE_SHADOW_UNSUPPORTED", apperror.Reason(err))
-	require.Len(t, repo.providers, 1)
 }
 
 // TestDuplicateProviderRejectsRotatingOrUnknownCredentialTypes tries OAuth,
@@ -389,4 +366,17 @@ func TestDuplicateProviderReturnsExistingCopyForSameOperationKey(t *testing.T) {
 	require.NotEqual(t, first.ID, otherAdminCopy.ID)
 	require.Len(t, repo.providers, 3)
 	require.NotEmpty(t, first.Extra["duplicate_operation_id"])
+}
+
+// TestDuplicateProviderGeminiSearchPolicy keeps a relay's opt-out on the copy.
+func TestDuplicateProviderGeminiSearchPolicy(t *testing.T) {
+	repo := newDuplicateProviderRepoStub()
+	source := &providercore.Record{
+		Name: "relay", Platform: capability.PlatformGemini, Type: capability.ProviderTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test"}, Extra: map[string]any{providercore.GeminiMixedToolsEnabledExtraKey: false},
+	}
+	require.NoError(t, repo.Create(t.Context(), source))
+	copy, err := newProviderEditorForTest(repo).DuplicateProvider(t.Context(), source.ID, "admin:1", "")
+	require.NoError(t, err)
+	require.Equal(t, false, copy.Extra[providercore.GeminiMixedToolsEnabledExtraKey])
 }

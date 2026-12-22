@@ -54,7 +54,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/dashboard",
-		Input:       adminapi.Arguments("/api/v1/admin/dashboard/groups", []string{"api_key_id", "billing_type", "end_date", "group_id", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/dashboard/groups", []string{"api_key_id", "billing_type", "end_date", "group_id", "native_compaction_v2", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
 	}),
 	"dashboard.models.list": adminapi.Define(adminapi.Operation{
 		ID:     "dashboard.models.list",
@@ -69,7 +69,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/dashboard",
-		Input:       adminapi.Arguments("/api/v1/admin/dashboard/models", []string{"api_key_id", "billing_type", "end_date", "group_id", "model_source", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/dashboard/models", []string{"api_key_id", "billing_type", "end_date", "group_id", "model_source", "native_compaction_v2", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
 	}),
 	"dashboard.realtime.list": adminapi.Define(adminapi.Operation{
 		ID:     "dashboard.realtime.list",
@@ -103,7 +103,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/dashboard",
-		Input:       adminapi.Arguments("/api/v1/admin/dashboard/snapshot-v2", []string{"api_key_id", "billing_type", "end_date", "granularity", "group_id", "include_group_stats", "include_model_stats", "include_stats", "include_trend", "include_users_trend", "model", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id", "users_trend_limit"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/dashboard/snapshot-v2", []string{"api_key_id", "billing_type", "end_date", "granularity", "group_id", "include_group_stats", "include_model_stats", "include_stats", "include_trend", "include_users_trend", "model", "native_compaction_v2", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id", "users_trend_limit"}, nil),
 	}),
 	"dashboard.stats.list": adminapi.Define(adminapi.Operation{
 		ID:     "dashboard.stats.list",
@@ -133,7 +133,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/dashboard",
-		Input:       adminapi.Arguments("/api/v1/admin/dashboard/trend", []string{"api_key_id", "billing_type", "end_date", "granularity", "group_id", "model", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/dashboard/trend", []string{"api_key_id", "billing_type", "end_date", "granularity", "group_id", "model", "native_compaction_v2", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
 	}),
 	"dashboard.user_breakdown.list": adminapi.Define(adminapi.Operation{
 		ID:     "dashboard.user_breakdown.list",
@@ -147,7 +147,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/dashboard",
-		Input:       adminapi.Arguments("/api/v1/admin/dashboard/user-breakdown", []string{"api_key_id", "billing_type", "end_date", "endpoint", "endpoint_type", "group_id", "limit", "model", "model_source", "provider_id", "request_type", "sort_by", "start_date", "stream", "timezone", "user_id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/dashboard/user-breakdown", []string{"api_key_id", "billing_type", "end_date", "endpoint", "endpoint_type", "group_id", "limit", "model", "model_source", "native_compaction_v2", "provider_id", "request_type", "sort_by", "start_date", "stream", "timezone", "user_id"}, nil),
 	}),
 	"dashboard.users_ranking.list": adminapi.Define(adminapi.Operation{
 		ID:     "dashboard.users_ranking.list",
@@ -321,7 +321,19 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/usage",
-		Input:       adminapi.Arguments("/api/v1/admin/usage", []string{"api_key_id", "billing_mode", "billing_type", "end_date", "exact_total", "group_id", "model", "native_compaction_v2", "page", "page_size", "provider_id", "request_id", "request_source", "request_type", "sort_by", "sort_order", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/usage", []string{"api_key_id", "billing_mode", "billing_type", "cursor", "end_date", "exact_total", "group_id", "model", "native_compaction_v2", "page", "page_size", "provider_id", "request_id", "request_source", "request_type", "sort_by", "sort_order", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
+	}),
+	"usage.performance_trend.list": adminapi.Define(adminapi.Operation{
+		ID:          "usage.performance_trend.list",
+		Module:      "usage",
+		Title:       "Usage performance trend",
+		Description: "Returns average first-event or first-output latency, total duration, output tokens per second and independent sample counts by local hour or day. Uses usage statistics filters and defaults to all request sources. Set nocache to bypass the shared snapshot.",
+		Method:      "GET",
+		Path:        "/api/v1/admin/usage/performance-trend",
+		ReadOnly:    true,
+		Response:    "json",
+		BrowserPath: "/admin/usage",
+		Input:       adminapi.Arguments("/api/v1/admin/usage/performance-trend", []string{"api_key_id", "billing_mode", "billing_type", "end_date", "granularity", "group_id", "model", "native_compaction_v2", "nocache", "period", "provider_id", "request_source", "request_type", "start_date", "stream", "team_id", "timezone", "user_id"}, nil),
 	}),
 	"usage.search_api_keys.list": adminapi.Define(adminapi.Operation{
 		ID:     "usage.search_api_keys.list",

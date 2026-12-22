@@ -26,7 +26,7 @@ import (
 // thresholds run before model-window checks so their rejection reasons remain
 // distinct from model cooldowns. Compatible providers then evaluate mapped
 // model rules, quota pauses, Grok team and Free OAuth limits, credential
-// blocks, proxy quarantine, shadow parent health, cost/RPM windows, and
+// blocks, proxy quarantine, cost/RPM windows, and
 // upstream group restrictions; non-compatible targets apply the generic
 // selector's model, window, and group rules.
 
@@ -70,6 +70,9 @@ func (s *Diagnostics) effectiveSettingsForDiagnosticGroup(ctx context.Context, g
 // group exists. Group policy is stored in request state even when the generic
 // selector is absent or the group is unhydrated in tests.
 func (s *Diagnostics) prepareEligibilityContext(ctx context.Context, group *routing.Group, providers []gatewayprovider.ExecutionProvider) context.Context {
+	// Static score diagnostics run outside live client HTTP traffic. Bypass
+	// per-surface Claude Code checks so restricted providers remain evaluable.
+	ctx = requeststate.WithClaudeCodeRestrictionBypass(ctx, true)
 	if group != nil {
 		ctx = requeststate.WithGroup(ctx, group)
 	}
@@ -96,7 +99,7 @@ func (s *Diagnostics) prepareEligibilityContext(ctx context.Context, group *rout
 // scheduling thresholds precede ModelPolicy.Schedulable so they are not
 // misreported as model cooldowns. Compatible and generic branches then check
 // model support, quota pauses, Grok team and Free OAuth limits, runtime blocks,
-// proxy quarantine, shadow health, window-cost/RPM gates, and upstream group
+// proxy quarantine, window-cost/RPM gates, and upstream group
 // restrictions without mutating provider state.
 func (s *Diagnostics) diagnosticPlatformFilterReason(
 	ctx context.Context,
@@ -108,6 +111,7 @@ func (s *Diagnostics) diagnosticPlatformFilterReason(
 	if provider == nil {
 		return ""
 	}
+	ctx = requeststate.WithClaudeCodeRestrictionBypass(ctx, true)
 	if group != nil {
 		if _, ok := requeststate.GroupFromContext(ctx); !ok {
 			ctx = requeststate.WithGroup(ctx, group)
@@ -149,11 +153,8 @@ func (s *Diagnostics) diagnosticPlatformFilterReason(
 		if routingModel != "" && !diagnosticSupportsGroupProtocols(ctx, provider, group, routingModel) {
 			return "protocol_unavailable"
 		}
-		if routingModel != "" && provider.View().IsGrokOAuth() {
-			upstreamModel := gatewayprovider.ExecutionModelPolicy(provider).WithContext(ctx).CanonicalSchedulingModel(routingModel)
-			if isGrokTeamModelRateLimited(provider, upstreamModel, now) {
-				return "model_runtime_blocked"
-			}
+		if reason := grokModelCooldownRejection(ctx, provider, routingModel, now); reason != "" {
+			return reason
 		}
 		if s.isBlockedByDiagnosticGrokFreeQuota(provider) {
 			return "grok_free_quota_exceeded"
@@ -165,12 +166,6 @@ func (s *Diagnostics) diagnosticPlatformFilterReason(
 			if s.openAIGateway.isOpenAIProxyStreamQuarantined(ctx, provider) {
 				return "proxy_stream_quarantined"
 			}
-			scheduler := &compatiblePicker{service: s.openAIGateway}
-			if !providercore.ParentHealthyForShadow(gatewayprovider.ExecutionRecord(provider), func(id int64) *providercore.Record {
-				return gatewayprovider.ExecutionRecord(scheduler.lookupShadowParentProvider(ctx, id))
-			}) {
-				return "shadow_parent_unhealthy"
-			}
 			if group != nil {
 				groupID := group.ID
 				if s.openAIGateway.NeedsUpstreamGroupRestriction(ctx, &groupID) &&
@@ -179,13 +174,9 @@ func (s *Diagnostics) diagnosticPlatformFilterReason(
 				}
 			}
 		}
-		if s != nil && s.gatewayService != nil {
-			isSticky := provider.Record.ID == request.StickyProviderID
-			if !s.gatewayService.isProviderSchedulableForWindowCost(ctx, provider, isSticky) {
-				return "window_cost_exceeded"
-			}
-			if !s.gatewayService.isProviderSchedulableForRPM(ctx, provider, isSticky) {
-				return "rpm_exceeded"
+		if s != nil {
+			if reason := windowCostAndRPMRejection(ctx, s.gatewayService, provider, provider.Record.ID == request.StickyProviderID); reason != "" {
+				return reason
 			}
 		}
 		return ""
@@ -201,12 +192,8 @@ func (s *Diagnostics) diagnosticPlatformFilterReason(
 		if !gatewayprovider.ExecutionModelPolicy(provider).Schedulable(ctx, routingModel) {
 			return "model_runtime_blocked"
 		}
-		isSticky := provider.Record.ID == request.StickyProviderID
-		if !s.gatewayService.isProviderSchedulableForWindowCost(ctx, provider, isSticky) {
-			return "window_cost_exceeded"
-		}
-		if !s.gatewayService.isProviderSchedulableForRPM(ctx, provider, isSticky) {
-			return "rpm_exceeded"
+		if reason := windowCostAndRPMRejection(ctx, s.gatewayService, provider, provider.Record.ID == request.StickyProviderID); reason != "" {
+			return reason
 		}
 		if s.isBlockedByDiagnosticGrokFreeQuota(provider) {
 			return "grok_free_quota_exceeded"

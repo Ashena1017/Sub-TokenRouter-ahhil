@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"io"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	creativepg "github.com/TokenFlux/TokenRouter/internal/creative/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/creative/rediscache"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
@@ -120,7 +122,7 @@ func TestCreativeGIFActualFramesSettlement(t *testing.T) {
 			estimate := float64(max(1, test.requested)) * test.unitPrice * test.balanceRate
 			params := creative.CreateCreativeRunParams{
 				RunID: "crun_" + uuid.NewString(), UserID: user.ID, GroupID: group.ID, APIKeyID: key.ID,
-				Model: "gpt-image-2.6-flare", RequestedModel: "gpt-image-2.6-flare", Operation: creative.CreativeOperationGenerate,
+				Model: "gpt-image-2.6-flare", RequestedModel: "gpt-image-2.6-flare", Operation: gatewayimage.OperationGenerate,
 				RequestedOutputCount: 1, ImageSize: "1K", ResponseMIMEType: "image/gif", FrameCount: test.requested, FrameDurationMS: 200,
 				PromptHash: "hash", RequestFingerprint: "gif-snapshot", EstimatedCost: estimate, HoldAmount: estimate,
 				BaseUnitPrice: test.unitPrice, SubscriptionRateMultiplier: 1, BalanceRateMultiplier: test.balanceRate, PlanGroupRateEnabled: true,
@@ -157,9 +159,9 @@ func TestCreativeGIFActualFramesSettlement(t *testing.T) {
 			usageStore := usagepg.NewUsageLogRepositoryWithSQL(client, directUsageExecutor{integrationDB}, timezone.NewCalendar(time.UTC))
 			results := &creative.Results{
 				Repo: repo, Funding: funding, TransientStore: transient, TransientTTL: time.Minute,
-				RecordUsage: func(ctx context.Context, record *usage.UsageLog) {
+				RecordUsage: func(ctx context.Context, record *usage.UsageLog) error {
 					_, err := usageStore.Create(ctx, record)
-					require.NoError(t, err)
+					return err
 				},
 			}
 			data := creativeGIFBytes(t, test.actual)
@@ -263,9 +265,11 @@ func TestCreativeGIFActualFramesSettlement(t *testing.T) {
 			require.Equal(t, 1, files)
 			require.Equal(t, test.actual, frames)
 			require.InDelta(t, test.wantCost, cost, 1e-10)
-			storedBytes, err := transient.LoadOutput(ctx, run.RunID, 0)
+			storedBytes, err := transient.OpenOutput(ctx, run.RunID, 0)
 			require.NoError(t, err)
-			require.Equal(t, data, storedBytes)
+			outputBytes, err := io.ReadAll(storedBytes.Content)
+			require.NoError(t, err)
+			require.Equal(t, data, outputBytes)
 		})
 	}
 }

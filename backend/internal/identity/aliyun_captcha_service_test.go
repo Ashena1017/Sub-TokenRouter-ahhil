@@ -42,11 +42,11 @@ func (s *aliyunVerifierSpy) VerifyCaptcha(_ context.Context, cred identity.Aliyu
 // aliyunEnabledSettings returns complete enabled Aliyun settings for authentication dispatch tests.
 func aliyunEnabledSettings() map[string]string {
 	return map[string]string{
-		identity.SettingKeyAliyunCaptchaEnabled:         "true",
+		settingscore.SettingKeyAliyunCaptchaEnabled:     "true",
 		identity.SettingKeyAliyunCaptchaAccessKeyID:     "ak-id",
 		identity.SettingKeyAliyunCaptchaAccessKeySecret: "ak-secret",
-		identity.SettingKeyAliyunCaptchaSceneID:         "scene-1",
-		identity.SettingKeyAliyunCaptchaPrefix:          "prefix-1",
+		settingscore.SettingKeyAliyunCaptchaSceneID:     "scene-1",
+		settingscore.SettingKeyAliyunCaptchaPrefix:      "prefix-1",
 	}
 }
 
@@ -197,7 +197,7 @@ func TestAuthServiceVerifyCaptchaDispatchesAliyun(t *testing.T) {
 // conflict and leave the Aliyun verifier uncalled.
 func TestAuthServiceVerifyCaptchaRejectsProviderConflict(t *testing.T) {
 	settings := aliyunEnabledSettings()
-	settings[identity.SettingKeyTurnstileEnabled] = "true"
+	settings[settingscore.SettingKeyTurnstileEnabled] = "true"
 	settings[identity.SettingKeyTurnstileSecretKey] = "secret"
 	spy := &aliyunVerifierSpy{}
 	authService := newAliyunAuthServiceForTest(&identity.AuthOptions{}, settings, spy)
@@ -244,8 +244,8 @@ func TestAuthServiceVerifyActionCaptchaIfEnabledDispatchesAliyun(t *testing.T) {
 func TestAuthServiceVerifyActionCaptchaIfEnabledSkipsWhenOnlyTurnstile(t *testing.T) {
 	spy := &aliyunVerifierSpy{}
 	authService := newAliyunAuthServiceForTest(&identity.AuthOptions{}, map[string]string{
-		identity.SettingKeyTurnstileEnabled:   "true",
-		identity.SettingKeyTurnstileSecretKey: "secret",
+		settingscore.SettingKeyTurnstileEnabled: "true",
+		identity.SettingKeyTurnstileSecretKey:   "secret",
 	}, spy)
 
 	// Extended OAuth and Passkey start actions dispatch Tencent or Aliyun; a
@@ -260,7 +260,7 @@ func TestAuthServiceVerifyActionCaptchaIfEnabledSkipsWhenOnlyTurnstile(t *testin
 // and an Aliyun spy. It also configures a Turnstile fixture and logging so tests
 // can exercise provider selection through the shared AuthService entry points.
 func newAliyunAuthServiceForTest(options *identity.AuthOptions, values map[string]string, verifier *aliyunVerifierSpy) *identity.AuthService {
-	runtime := identity.NewRuntimeSettings(&captchaSettingsStore{values: values}, settingscore.ErrSettingNotFound)
+	runtime := identity.NewRuntimeSettings(&captchaSettingsStore{values: values})
 	turnstile := identity.NewTurnstileService(runtime, &turnstileVerifierSpy{})
 	turnstile.SetObserver(logging.LegacyPrintf)
 	aliyun := identity.NewAliyunCaptchaService(runtime, verifier)

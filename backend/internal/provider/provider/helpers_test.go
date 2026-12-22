@@ -22,7 +22,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -757,7 +757,7 @@ func newGrokQuotaFixture(store GrokQuotaStore, proxy *grokQuotaProxyRepo, token 
 	Do(*http.Request, string, int64, int) (*http.Response, error)
 }, validator xai.BaseURLValidator, readers ...providercore.LocalUsageStats,
 ) *providercore.GrokQuotaService {
-	requests := &GrokQuotaTransport{OperatorValidator: validator, MapStatus: forward.MapStatus}
+	requests := &GrokQuotaTransport{OperatorValidator: validator, MapStatus: failover.MapStatus}
 	if proxy != nil {
 		requests.Proxy = proxy.GetByID
 	}
@@ -1013,7 +1013,7 @@ func newOpenAIAuthorizationForTest(t *testing.T, proxies egress.ProxyRepository,
 	}
 	deps.Proxies = proxies
 	deps.Client = client
-	authorization := providercore.NewOpenAIAuthorization(providercore.NewOpenAISessionStore(), OpenAIAuthorizationOptions(deps))
+	authorization := providercore.NewOpenAIAuthorization(OpenAIAuthorizationOptions(deps))
 	t.Cleanup(func() { stopOpenAIAuthorizationForTest(t, authorization) })
 	return authorization
 }
@@ -1443,10 +1443,10 @@ func (r *tokenRefresherStub) CacheKey(provider *providercore.Record) string {
 }
 
 // newRefreshAPI constructs production refresh coordination with the supplied
-// repository and optional cache. It installs platform refresh policy, leaving
+// repository and optional cache. It uses default coordinator options, leaving
 // locking, credential comparison, and exchange lifecycle to that coordinator.
 func newRefreshAPI(repo providercore.RefreshRepository, cache providercore.RefreshCache) *providercore.OAuthRefreshAPI {
-	return providercore.NewOAuthRefreshAPI(repo, cache, providercore.RefreshOptions{Platform: providercore.ProviderRefreshPlatformPolicy()})
+	return providercore.NewOAuthRefreshAPI(repo, cache, providercore.RefreshOptions{})
 }
 
 // GetByID returns the shared nonnil provider pointer stored under id. Missing

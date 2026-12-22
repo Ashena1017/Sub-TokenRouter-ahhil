@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // openai_token.go selects OpenAI access tokens through cache lookup, refresh
@@ -73,29 +75,9 @@ type OpenAITokenSource struct {
 	Debug, Warn func(string, ...any)
 }
 
-// OpenAITokenRuntimeMetrics contains separately observed counters for
-// request-side refresh and cache contention.
-type OpenAITokenRuntimeMetrics struct {
-	// RefreshRequests, RefreshSuccess and RefreshFailure count logical source
-	// observations. Callback entry and direct lease entry count as requests;
-	// Refreshed counts as success, while immediately propagated errors bypass failure counting.
-	RefreshRequests    int64 // entered refresh or lease paths
-	RefreshSuccess     int64 // callback reported refreshed results
-	RefreshFailure     int64 // errors permitting stored-token recovery
-	LockAcquireFailure int64 // direct lease acquisition errors
-	LockContention     int64 // entries choosing contention polling
-	LockWaitSamples    int64 // completed requested polling waits
-	// LockWaitTotalMs sums requested whole-millisecond timer durations after waits
-	// complete. It excludes Redis command time and actual timer scheduling delay.
-	LockWaitTotalMs    int64
-	LockWaitHit        int64 // polling returned nonblank token
-	LockWaitMiss       int64 // polling exhausted all attempts
-	LastObservedUnixMs int64 // Unix milliseconds; 0 when unobserved
-}
-
 // OpenAITokenMetricsStore holds independent atomic counters shared by
 // token-source calls. Keep its pointer shared and do not copy the store after
-// first use; snapshots load each field separately.
+// first use.
 type OpenAITokenMetricsStore struct {
 	refreshRequests    atomic.Int64 // entered refresh or lease paths
 	refreshSuccess     atomic.Int64 // callback reported refreshed results
@@ -113,52 +95,18 @@ type OpenAITokenMetricsStore struct {
 
 // OpenAITokenCacheKey returns the OpenAI-prefixed decimal provider-ID cache
 // identity. Supply a nonnil credential-owner record; the builder accepts zero
-// and other supplied IDs and does not resolve shadow parents.
+// and other supplied IDs.
 func OpenAITokenCacheKey(provider *Record) string {
 	return "openai:provider:" + strconv.FormatInt(provider.ID, 10)
 }
 
-// snapshot loads a value copy of each metric, returning all zeros for a nil
-// store. Fields are read independently, so concurrent operations can
-// contribute observations from different points during one snapshot.
-func (m *OpenAITokenMetricsStore) snapshot() OpenAITokenRuntimeMetrics {
-	if m == nil {
-		return OpenAITokenRuntimeMetrics{}
-	}
-	return OpenAITokenRuntimeMetrics{
-		RefreshRequests:    m.refreshRequests.Load(),
-		RefreshSuccess:     m.refreshSuccess.Load(),
-		RefreshFailure:     m.refreshFailure.Load(),
-		LockAcquireFailure: m.lockAcquireFailure.Load(),
-		LockContention:     m.lockContention.Load(),
-		LockWaitSamples:    m.lockWaitSamples.Load(),
-		LockWaitTotalMs:    m.lockWaitTotalMs.Load(),
-		LockWaitHit:        m.lockWaitHit.Load(),
-		LockWaitMiss:       m.lockWaitMiss.Load(),
-		LastObservedUnixMs: m.lastObservedUnixMs.Load(),
-	}
-}
-
 // touchNow records the current Unix-millisecond time for a metric-bearing
-// refresh or lock observation. Nil stores are skipped, and later updates
-// replace this timestamp independently of the counters sampled by snapshot.
+// refresh or lock observation. Nil stores are skipped.
 func (m *OpenAITokenMetricsStore) touchNow() {
 	if m == nil {
 		return
 	}
 	m.lastObservedUnixMs.Store(time.Now().UnixMilli())
-}
-
-// SnapshotRuntimeMetrics returns current metric observations, allocating the
-// store when absent and returning zeros for a nil source. Callers initialize
-// or synchronize Metrics before concurrent source use because EnsureMetrics
-// does not synchronize pointer publication.
-func (p *OpenAITokenSource) SnapshotRuntimeMetrics() OpenAITokenRuntimeMetrics {
-	if p == nil {
-		return OpenAITokenRuntimeMetrics{}
-	}
-	p.EnsureMetrics()
-	return p.Metrics.snapshot()
 }
 
 // EnsureMetrics installs an empty metric store when a nonnil source has none.
@@ -172,7 +120,7 @@ func (p *OpenAITokenSource) EnsureMetrics() {
 
 // GetAccessToken returns an OpenAI OAuth token from cache, refresh results or
 // stored credentials. Supply a nonnil context, initialized observers and a
-// stable credential-owner record; callers resolve shadows first and initialize
+// stable credential-owner record; callers initialize
 // Metrics before concurrent calls.
 //
 // A nonblank cache hit returns before expiry validation. On a miss, PAT mode
@@ -198,7 +146,7 @@ func (p *OpenAITokenSource) GetAccessToken(ctx context.Context, provider *Record
 	if provider == nil {
 		return "", errors.New("provider is nil")
 	}
-	if provider.Platform != PlatformOpenAI || provider.Type != ProviderTypeOAuth {
+	if provider.Platform != capability.PlatformOpenAI || provider.Type != capability.ProviderTypeOAuth {
 		return "", errors.New("not an openai oauth provider")
 	}
 

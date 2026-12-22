@@ -21,7 +21,7 @@ import (
 // and self-built image denials have separate handling before general policy.
 //
 // Explicit pool and custom-code choices precede image, model, temporary-rule,
-// and Spark cooldown observations. Default 429 handling can be suppressed
+// and cooldown observations. Default 429 handling can be suppressed
 // after the more precise model branches, and default health processing
 // receives a clone with model observation cleared to avoid applying that
 // branch again. Runtime blocks are shared with scheduling, while changed
@@ -58,7 +58,7 @@ type OpenAIResponseHealthInput struct {
 	// block.
 	Models []string
 	// SuppressDefaultRateLimit skips the ordinary image-limit and default 429
-	// paths. Model and Spark observations still run before the later default-429
+	// paths. Model observations still run before the later default-429
 	// suppression.
 	SuppressDefaultRateLimit bool
 	// ContentRejected, RequestScoped, SelfBuiltImage, and Transient describe
@@ -88,7 +88,7 @@ type OpenAIResponseHealthInput struct {
 //
 // Request rejection and request-scoped policy precede account access and
 // self-built image handling. Explicit custom or pool decisions then take
-// precedence over image, model, temporary-rule, and Spark observations, with
+// precedence over image, model, and temporary-rule observations, with
 // suppression affecting the later default 429 path. The default observation
 // clears its model flag because model health has already run.
 //
@@ -207,10 +207,6 @@ func (s *OpenAIResponseHealth) Apply(ctx context.Context, provider *providercore
 		}
 		return decision
 	}
-	if statusCode == http.StatusTooManyRequests && s.Health != nil && len(canonicalModel) > 0 &&
-		s.Health.Models.ObserveSparkRateLimitForEffort(stateCtx, providercore.CloneRecord(provider), canonicalModel[0], observation.Effort, statusCode, headers, responseBody, observation.Thinking) {
-		return decision
-	}
 	if suppressDefaultRateLimitState && statusCode == http.StatusTooManyRequests {
 		return decision
 	}
@@ -258,7 +254,7 @@ func (s *OpenAIResponseHealth) recordActivity(value *providercore.Record) {
 	}
 }
 
-// markOAuth429 installs a runtime cooldown for a nonshadow OpenAI OAuth-like
+// markOAuth429 installs a runtime cooldown for a OpenAI OAuth-like
 // record. A transient failure inside the recovery window leaves scheduling
 // available, while a quota reset bypasses that retry opportunity.
 //
@@ -268,7 +264,7 @@ func (s *OpenAIResponseHealth) recordActivity(value *providercore.Record) {
 // admission observes cooldown state rather than opening another window
 // immediately. Runtime must be configured for this update.
 func (s *OpenAIResponseHealth) markOAuth429(ctx context.Context, value *providercore.Record, headers http.Header, body []byte) {
-	if s == nil || value == nil || !value.IsOpenAIOAuthLike() || value.IsShadow() {
+	if s == nil || value == nil || !value.IsOpenAIOAuthLike() {
 		return
 	}
 	disposition, reset := ClassifyOpenAI429(headers, body)
@@ -305,11 +301,11 @@ func (s *OpenAIResponseHealth) RetryOAuth429(value *providercore.Record, status 
 	return CanRetryOpenAI429(s.Runtime, value, headers, body)
 }
 
-// RetryDeadline returns the runtime recovery deadline for a nonshadow OpenAI
+// RetryDeadline returns the runtime recovery deadline for a OpenAI
 // OAuth-like record. Nil receivers, unsupported records, and absent retry
 // windows return zero time; reading the deadline does not create a window.
 func (s *OpenAIResponseHealth) RetryDeadline(value *providercore.Record) time.Time {
-	if s == nil || value == nil || !value.IsOpenAIOAuthLike() || value.IsShadow() {
+	if s == nil || value == nil || !value.IsOpenAIOAuthLike() {
 		return time.Time{}
 	}
 	return s.Runtime.RetryDeadline(value.ID)

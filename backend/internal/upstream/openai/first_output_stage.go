@@ -1,7 +1,6 @@
 package openai
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -14,12 +13,13 @@ import (
 // first_output_stage.go buffers uncommitted upstream output with byte limits
 // and optional temporary-file storage.
 // An attempt can receive upstream events before downstream output is safe to
-// commit. First-output staging bounds that uncommitted data separately from the
-// post-commit scanner budget, and guarded streams use a smaller event queue so
+// commit. Staging bounds that uncommitted data separately from the configured
+// scanner line size, and guarded streams use a smaller event queue so
 // a fast producer cannot build a large backlog.
 //
-// Default stages use memory with a shared process cap. Explicit legacy stages
-// keep small bodies in memory; a larger write can move existing bytes
+// Standard and passthrough readers share a process memory cap with the
+// WebSocket HTTP bridge. Explicitly sized stages keep small bodies in memory;
+// a larger write can move existing bytes
 // to a temporary descriptor. On Unix the path is unlinked before request data
 // is written, allowing descriptor access while reducing named plaintext left
 // after a crash. A failed unlink selects memory for future writes and retains
@@ -27,32 +27,34 @@ import (
 // storage, so cleanup failure after delivery is recorded instead of turning
 // already-delivered output into an upstream failure.
 
-// Staging constants bound retained pre-output bytes, scanner framing overhead,
-// and event queues so guarded attempts cannot accumulate an unbounded producer backlog.
+// Staging constants bound shared pre-output memory, explicit-stage spool
+// thresholds and event queues while downstream delivery remains undecided.
 const (
-	OpenAIFirstOutputStageProcessBytes       = 512 * 1024 * 1024
-	OpenAIFirstOutputStageMemoryLimit        = 64 * 1024
-	OpenAIFirstOutputStageMaxBytes           = 8 * 1024 * 1024
-	OpenAIFirstOutputScannerFramingAllowance = 64
-	OpenAIFirstOutputGuardQueueSize          = 1
-	OpenAIDefaultStreamQueueSize             = 16
+	OpenAIFirstOutputStageProcessBytes = 512 * 1024 * 1024
+	OpenAIFirstOutputStageMemoryLimit  = 64 * 1024
+	OpenAIFirstOutputGuardQueueSize    = 1
+	OpenAIDefaultStreamQueueSize       = 16
 )
 
-// Staging sentinel errors identify byte-buffer overflow and pre-output line overflow
-// for response readers deciding whether an uncommitted attempt can be abandoned.
+// Process reservations and explicit stage limits reject writes before they
+// can expose a partial preamble to the downstream client.
 var (
-	firstOutputMemory                atomic.Int64 // shared default-stage memory reservations
-	ErrOpenAIFirstOutputStageLimit   = errors.New("openai first-output staging limit exceeded")
-	ErrOpenAIFirstOutputScannerLimit = errors.New("openai pre-output scanner token limit exceeded")
+	firstOutputMemory              atomic.Int64 // shared HTTP and WebSocket memory reservations
+	ErrOpenAIFirstOutputStageLimit = errors.New("openai first-output staging limit exceeded")
 )
+
+// FirstOutputReservation accounts for one attempt's staged bytes across HTTP
+// and WebSocket readers. Its zero value is ready to use. One owner serializes
+// access, never copies a live reservation and releases it on every exit.
+type FirstOutputReservation struct {
+	reserved int64 // charged bytes including buffer growth
+}
 
 // OpenAIFirstOutputStage owns bounded pre-commit bytes for one serialized
 // attempt.
 type OpenAIFirstOutputStage struct {
-	// processBound selects the shared budget used by production default stages.
-	// reserved tracks a twofold buffer allowance and is returned once by Close.
-	processBound bool  // shared memory admission enabled
-	reserved     int64 // process memory reservation bytes
+	processBound bool                   // production stages share process admission
+	reservation  FirstOutputReservation // released on commit or abandonment
 	// size records bytes in memory or tempFile under the same limit. Callers
 	// serialize writes, commit, and cleanup so storage movement and accounting
 	// remain consistent throughout the stage lifetime.
@@ -89,11 +91,11 @@ func NewOpenAIFirstOutputStage(limit int64) *OpenAIFirstOutputStage {
 	}
 }
 
-// NewDefaultOpenAIFirstOutputStage creates memory staging with an eight-MiB
-// per-attempt budget and a shared 512-MiB buffer allowance. Callers own the stage,
-// serialize writes and commit, and close it when the attempt completes or is abandoned.
+// NewDefaultOpenAIFirstOutputStage creates an in-memory stage governed by the
+// shared process allowance. Callers serialize writes and commit and close the
+// stage when the attempt completes or is abandoned.
 func NewDefaultOpenAIFirstOutputStage() *OpenAIFirstOutputStage {
-	stage := NewOpenAIFirstOutputStage(OpenAIFirstOutputStageMaxBytes)
+	stage := NewOpenAIFirstOutputStage(OpenAIFirstOutputStageProcessBytes)
 	stage.memoryOnly = true
 	stage.processBound = true
 	return stage
@@ -110,36 +112,31 @@ func OpenAIFirstOutputEventQueueSize(guardFirstOutput bool) int {
 	return OpenAIDefaultStreamQueueSize
 }
 
-// OpenAIFirstOutputDynamicScanLines returns a ScanLines splitter with a
-// pre-output token budget. A nil or false guardActive value delegates line
-// splitting unchanged. Callers update the atomic flag when the attempt leaves
-// guarded staging.
-//
-// While active, the splitter rejects complete oversized lines and undelimited
-// data that has reached the guarded limit, before Scanner grows toward its
-// larger maximum. The framing allowance keeps line framing separate from the
-// staged-byte cap. Deactivating the guard permits later response lines under
-// the owning Scanner budget without rebuilding the splitter.
-func OpenAIFirstOutputDynamicScanLines(guardActive *atomic.Bool) bufio.SplitFunc {
-	return func(data []byte, atEOF bool) (advance int, token []byte, err error) {
-		advance, token, err = bufio.ScanLines(data, atEOF)
-		if err != nil || guardActive == nil || !guardActive.Load() {
-			return advance, token, err
+// Reserve charges twice the incoming payload size for retained bytes and
+// buffer growth. Insufficient shared capacity leaves both counters unchanged.
+func (reservation *FirstOutputReservation) Reserve(incoming int) bool {
+	if incoming < 0 || incoming > OpenAIFirstOutputStageProcessBytes/2 {
+		return false
+	}
+	charge := int64(incoming) * 2
+	for {
+		used := firstOutputMemory.Load()
+		if charge > OpenAIFirstOutputStageProcessBytes-used {
+			return false
 		}
-		limit := OpenAIFirstOutputStageMaxBytes + OpenAIFirstOutputScannerFramingAllowance
-		if token != nil {
-			// Bound complete tokens before the owning Scanner can accept them.
-			if len(token) > limit {
-				return 0, nil, ErrOpenAIFirstOutputScannerLimit
-			}
-			return advance, token, nil
+		if firstOutputMemory.CompareAndSwap(used, used+charge) {
+			reservation.reserved += charge
+			return true
 		}
-		// With no delimiter at the budget limit, further scanner growth would exceed
-		// the guarded token budget. Fail before Scanner grows toward MaxLineSize.
-		if len(data) >= limit {
-			return 0, nil, ErrOpenAIFirstOutputScannerLimit
-		}
-		return advance, token, nil
+	}
+}
+
+// Release returns all charges after delivery or abandonment. Repeated calls
+// are safe so deferred cleanup can follow a successful early flush.
+func (reservation *FirstOutputReservation) Release() {
+	if reservation.reserved > 0 {
+		firstOutputMemory.Add(-reservation.reserved)
+		reservation.reserved = 0
 	}
 }
 
@@ -216,20 +213,8 @@ func (s *OpenAIFirstOutputStage) prepareWrite(incoming int) error {
 	if int64(incoming) > s.limit-s.size {
 		return fmt.Errorf("%w: buffered=%d incoming=%d limit=%d", ErrOpenAIFirstOutputStageLimit, s.size, incoming, s.limit)
 	}
-	if s.processBound {
-		// Reserve buffer growth before accepting bytes; a process-wide cap prevents
-		// many individually bounded preambles from exhausting the gateway heap.
-		charge := int64(incoming) * 2
-		for {
-			used := firstOutputMemory.Load()
-			if charge > OpenAIFirstOutputStageProcessBytes-used {
-				return ErrOpenAIFirstOutputStageLimit
-			}
-			if firstOutputMemory.CompareAndSwap(used, used+charge) {
-				break
-			}
-		}
-		s.reserved += charge
+	if s.processBound && !s.reservation.Reserve(incoming) {
+		return ErrOpenAIFirstOutputStageLimit
 	}
 	// Spill only when accepted and incoming bytes exceed memory storage.
 	if s.tempFile != nil || s.memoryOnly || s.size+int64(incoming) <= OpenAIFirstOutputStageMemoryLimit {
@@ -329,14 +314,9 @@ func (s *OpenAIFirstOutputStage) Close() error {
 		return nil
 	}
 	s.closed = true
-	if s.reserved > 0 {
-		// Return the process allowance once after writes have ended. Repeated
-		// cleanup can retry file removal without releasing another stage's reservation.
-		firstOutputMemory.Add(-s.reserved)
-		s.reserved = 0
-	}
 	s.size = 0
 	s.memory = bytes.Buffer{}
+	s.reservation.Release()
 	closeErr := s.cleanupErr
 	s.cleanupErr = nil
 	// End descriptor ownership before removing any retained path, and clear the
@@ -361,5 +341,5 @@ func (s *OpenAIFirstOutputStage) Close() error {
 // Closed reports whether staging has ended for this attempt.
 func (s *OpenAIFirstOutputStage) Closed() bool { return s.closed }
 
-// Limit returns the byte budget configured for this staging object.
+// Limit returns the storage ceiling before shared process admission.
 func (s *OpenAIFirstOutputStage) Limit() int64 { return s.limit }

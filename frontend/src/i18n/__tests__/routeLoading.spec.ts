@@ -17,7 +17,7 @@ import zhBase from '../locales/zh/base'
 // Locale publication reads route and account metadata after loading. These substitutes
 // keep that stage local while catalog requests still use their production loaders.
 vi.mock('@/router', () => ({ default: { currentRoute: { value: { path: '/dashboard' } } } }))
-vi.mock('@/router/title', () => ({ resolveRouteDocumentTitle: () => 'Localized page' }))
+vi.mock('@/router/title', () => ({ applyDocumentTitle: () => 'Localized page' }))
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({ siteName: 'TokenRouter', cachedPublicSettings: {} }),
 }))

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -17,8 +19,9 @@ import (
 //
 // Each task execution receives an isolated exportBatchReader that resolves
 // owned-team membership once and caches up to 4,096 User, APIKey, Provider, and
-// Group display views. User-scope exports hydrate only APIKey views because the
-// 19-column user CSV omits account emails, provider identities, and group names.
+// Group display views. Both scopes need key names and the group recorded on
+// each request. User exports consult the group's rate visibility even though
+// only administrator exports include group names, emails and provider details.
 
 // Keyset batch sizing and per-task association cache bounds protect memory
 // consumption during multi-hundred-thousand-row export scans.
@@ -30,16 +33,16 @@ const (
 // exportBatchReader streams keyset-paginated usage rows for one export task and
 // caches resolved team scope and display associations across batches.
 type exportBatchReader struct {
-	store                *Store                        // owning PostgreSQL usage store
-	scope                string                        // user or admin export scope
-	maxAssocCacheEntries int                           // per-entity association cache bound
-	teamResolved         bool                          // whether ownedTeamID was already resolved
-	ownedTeamUserID      int64                         // userID for which ownedTeamID was resolved
-	ownedTeamID          int64                         // cached owned team ID or zero
-	userCache            map[int64]*usage.UserView     // per-task acting user display cache
-	apiKeyCache          map[int64]*usage.KeyView      // per-task API key display cache
-	providerCache        map[int64]*usage.ProviderView // per-task provider display cache
-	groupCache           map[int64]*usage.GroupView    // per-task group display cache
+	store                *Store                            // owning PostgreSQL usage store
+	scope                string                            // user or admin export scope
+	maxAssocCacheEntries int                               // per-entity association cache bound
+	teamResolved         bool                              // whether ownedTeamID was already resolved
+	ownedTeamUserID      int64                             // userID for which ownedTeamID was resolved
+	ownedTeamID          int64                             // cached owned team ID or zero
+	userCache            map[int64]*usage.UserView         // per-task acting user display cache
+	apiKeyCache          map[int64]*usage.KeyView          // per-task API key display cache
+	providerCache        map[int64]*usage.ProviderView     // per-task provider display cache
+	groupCache           map[int64]*accessview.GroupConfig // per-task group display cache
 }
 
 // CountExportLogs returns the exact row count matching filters at export start
@@ -52,7 +55,7 @@ func (r *Store) CountExportLogs(ctx context.Context, filters usage.UsageExportFi
 	}
 	countQuery := "SELECT COUNT(*) FROM " + source + " " + whereClause
 	var total int64
-	if err := scanSingleRow(ctx, r.sql, countQuery, args, &total); err != nil {
+	if err := infrapostgres.ScanSingleRow(ctx, r.sql, countQuery, args, &total); err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -68,7 +71,7 @@ func (r *Store) NewExportBatchReader(scope string) usage.UsageExportBatchReader 
 		userCache:            make(map[int64]*usage.UserView),
 		apiKeyCache:          make(map[int64]*usage.KeyView),
 		providerCache:        make(map[int64]*usage.ProviderView),
-		groupCache:           make(map[int64]*usage.GroupView),
+		groupCache:           make(map[int64]*accessview.GroupConfig),
 	}
 }
 
@@ -135,7 +138,7 @@ func (b *exportBatchReader) resolveOwnedTeamIDOnce(ctx context.Context, userID i
 // when cursor is nonnil.
 func (r *Store) buildExportQueryParts(
 	ctx context.Context,
-	filters UsageLogFilters,
+	filters usage.UsageLogFilters,
 	cursor *usage.UsageExportCursor,
 	teamResolver func(context.Context, int64) (int64, error),
 ) (string, string, []any, error) {
@@ -235,9 +238,12 @@ func (r *Store) buildExportScopeSource(
 	return source, "", args, nil
 }
 
-// hydrateExportBatch attaches cached display associations required by b.scope,
-// querying Ent only for uncached positive identifiers while preserving all
-// current-batch hits across bounded cache eviction.
+// hydrateExportBatch attaches the display associations required by b.scope.
+// Both scopes resolve the recorded group independently of the key's current
+// binding because a key may have moved or selected a composite route. Only
+// administrator rows need user and provider identities. Each lookup queries
+// Ent for uncached positive identifiers and preserves current-batch hits
+// across bounded cache eviction.
 func (b *exportBatchReader) hydrateExportBatch(ctx context.Context, logs []usage.UsageLog) error {
 	if b.store == nil || b.store.client == nil || len(logs) == 0 {
 		return nil
@@ -255,10 +261,26 @@ func (b *exportBatchReader) hydrateExportBatch(ctx context.Context, logs []usage
 		return err
 	}
 
+	groupViews, err := resolveExportBatchRelations(
+		ctx,
+		logs,
+		b.groupCache,
+		b.maxAssocCacheEntries,
+		func(l *usage.UsageLog) int64 {
+			if l.GroupID == nil {
+				return 0
+			}
+			return *l.GroupID
+		},
+		b.store.loadGroups,
+	)
+	if err != nil {
+		return err
+	}
+
 	var (
 		userViews     map[int64]*usage.UserView
 		providerViews map[int64]*usage.ProviderView
-		groupViews    map[int64]*usage.GroupView
 	)
 	if b.scope == usage.UsageExportScopeAdmin {
 		userViews, err = resolveExportBatchRelations(
@@ -284,28 +306,14 @@ func (b *exportBatchReader) hydrateExportBatch(ctx context.Context, logs []usage
 		if err != nil {
 			return err
 		}
-
-		groupViews, err = resolveExportBatchRelations(
-			ctx,
-			logs,
-			b.groupCache,
-			b.maxAssocCacheEntries,
-			func(l *usage.UsageLog) int64 {
-				if l.GroupID == nil {
-					return 0
-				}
-				return *l.GroupID
-			},
-			b.store.loadGroups,
-		)
-		if err != nil {
-			return err
-		}
 	}
 
 	for i := range logs {
 		if logs[i].APIKeyID > 0 {
 			logs[i].APIKey = keyViews[logs[i].APIKeyID]
+		}
+		if logs[i].GroupID != nil && *logs[i].GroupID > 0 {
+			logs[i].Group = groupViews[*logs[i].GroupID]
 		}
 		if b.scope == usage.UsageExportScopeAdmin {
 			if logs[i].UserID > 0 {
@@ -313,9 +321,6 @@ func (b *exportBatchReader) hydrateExportBatch(ctx context.Context, logs []usage
 			}
 			if logs[i].ProviderID > 0 {
 				logs[i].Provider = providerViews[logs[i].ProviderID]
-			}
-			if logs[i].GroupID != nil && *logs[i].GroupID > 0 {
-				logs[i].Group = groupViews[*logs[i].GroupID]
 			}
 		}
 	}

@@ -5,7 +5,8 @@
 ## 章节导航
 
 - [信号流水线](#ops_signal_pipeline)：指标、错误与系统日志的采集与退避规则。
-- [实时与历史查询](#实时与历史查询)：dashboard、错误详情与 QPS WebSocket 的查询口径。
+- [实时与历史查询](#实时与历史查询)：dashboard、错误详情与实时流量接口的查询口径。
+- [流量速率](#traffic_rates)：QPS/TPS 的窗口、峰值、趋势与降级规则。
 - [告警评估](#告警评估)：告警规则、静默与通知投递边界。
 - [计划报告](#计划报告)：日报、周报、Cron 防重与生命周期。
 - [健康与失效](#健康与失效)：排查面板为空、漏报或后台任务故障。
@@ -17,7 +18,7 @@
 模块分工：`ops` 拥有观测规则与运行实例，`ops/postgres` 和 `ops/rediscache` 负责查询与锁缓存，`ops/provider` 采集主机、cgroup、连接池与发布信息，`ops/httpapi` 提供管理和实时协议。
 
 - 信号隔离：请求错误、单次上游 attempt 错误、入口拒绝、系统日志、并发、提供商可用性、实时流量和系统指标各自使用独立仓储与有界队列。一次最终客户端失败可能对应多个上游 attempt 错误，一次本地拒绝可能无上游 attempt，各类计数不可互代。
-- 周期指标采集：`OpsMetricsCollector` 在 Ops 与 monitoring 开关均开启时周期采集数据库、Redis、主机/容器、提供商负载及运行时指标，执行前竞争 Redis 任务锁（必要路径用 PostgreSQL advisory lock），结果写入 job heartbeat、耗时与错误。
+- 周期指标采集：在 Ops 与 monitoring 开关均开启时周期采集数据库、Redis、主机/容器、提供商负载及运行时指标，执行前竞争 Redis 任务锁（必要路径回退 PostgreSQL advisory lock），结果写入 job heartbeat、耗时与错误。
 - 队列拥塞与退避：日志 sink 和请求/错误采集队列满时按各自策略丢弃并累计 `dropped` 与健康计数，不阻塞网关转发。审计与系统日志 sink 多次 Start 合并生效、Stop 后不可重开。系统日志写库失败按 2 秒起、上限 60 秒指数退避，退避期间批次计入 `dropped` 且不访问数据库，成功后立即清零。
 - 脱敏与关联：敏感字段在落库前脱敏，按 request ID、平台、分组、提供商和 endpoint 关联。
 
@@ -26,20 +27,25 @@
 ## 实时与历史查询
 
 - 时间窗口：概览、错误列表和请求明细弹窗共用当前时间范围；自定义范围使用半开区间 `[start_time, end_time)`，缺任一端时回退 `1h`（不向后端传字面量 `custom`）。
-- 错误详情按摘要、请求信息、上游尝试、原始响应排列。摘要优先取上游消息，HTML 或无消息的 JSON 只标明格式。原始响应默认折叠，相同内容合并并保留来源标签。关联上游尝试按时间升序分页，单页失败可重试。
-- QPS WebSocket：仅作短窗口实时展示（需管理员鉴权，非长期审计数据源），按需采样并在空闲 30 秒后停止；HTTP 适配层校验 Origin、可信代理、关闭码与写超时。
+- 错误详情口径：摘要优先取上游错误消息，HTML 或无消息 JSON 仅标明格式；相同原始响应合并并保留来源标签；关联上游尝试按时间升序分页返回，支持单页独立重试。
+- 实时流量查询：仅作短窗口实时展示（需管理员鉴权，非长期审计数据源），经 `GET /api/v1/admin/ops/realtime-traffic` 提供；原 `GET /api/v1/admin/ops/ws/qps` WebSocket 端点已下线。
 - 平台与历史口径：实时分组指标汇总组内符合筛选的提供商（单提供商可计入多分组），不返回分组平台；历史记录读取保存时的平台快照，未选定提供商归为 `unknown`。历史 dashboard 按配置走预聚合或原始表，覆盖不足自动回退原始表，详见[使用记录与运维预聚合](pre_aggregation.md)。
 - 面板为空排查：依次区分 monitoring 关闭、筛选条件、采集丢弃、聚合覆盖不足、查询超时与真实无流量。
 
-概览在同一筛选条件下刷新失败时保留上次成功数据，显示失败提示和最近成功时间；首次加载失败保留可见的错误区域和重试入口。切换筛选条件后清空旧条件的数据，较早请求的结果不能覆盖新条件。合并快照接口返回 404、405 或 501 时调用兼容接口，服务端错误、限流和超时直接进入失败状态。
+<a id="traffic_rates"></a>
+### 流量速率
 
-Token 统计有独立的时间范围，默认近 30 天，不随顶部概览时间范围变化。切换其条件或离开页面会取消在途查询；同条件刷新失败时保留上次成功结果并提示，首次失败显示错误提示。浏览器超时显示“请求超时”，连接故障使用网络错误提示。
+运维 QPS 统计用户用量记录与最终失败请求（排除 count-token 探针），TPS 汇总用户请求的输入、输出、缓存创建与缓存读取 Token。单次请求的输出速度见[使用记录计时](../interfaces/http_api.md#response_errors)。
 
-模型 token stats 的 `avg_tokens_per_sec` 对合格 usage 的平均输出 TPS 取算术平均。每条记录先用输出 token 除以本次上游总耗时并保留一位小数，再按模型求平均并保留两位小数；资格规则与[用量接口](../interfaces/http_api.md#response_errors)一致，未测得速率的记录仍计入请求数和 token 总量。实时流量和吞吐趋势的 TPS 使用窗口内消耗 token 总量除以窗口秒数，表示系统处理量。
+| 指标 | 计算范围 |
+| --- | --- |
+| 平均值 | 总量除以整个查询区间的秒数，包含空闲时段。历史概览以原始或组合查询的总量为准。 |
+| 当前值与峰值 | 从查询终点向前按 60 秒分桶。当前值取最后一桶，峰值分别取各桶 QPS、TPS 的最大值。起始不足一分钟的部分按实际秒数计算。整个窗口不超过一分钟时三项相同。 |
+| 吞吐与错误趋势 | 按 UTC 对齐 1 分钟、5 分钟或 1 小时，缺失桶补零。吞吐点仅按桶与查询区间重叠的秒数计算速率，覆盖不全时标记 `partial=true`。错误趋势保留计数。 |
 
-Token 统计从原始 `usage_logs` 读取这些逐请求观测。模型总数、排名和指标来自同一条 SQL 的数据快照，TopN 和分页在模型聚合之后应用；查询成本取决于所选时间范围内的记录量。
+- 实时卡片在同一条 SQL 中读取三项速率。历史概览的延迟、峰值独立降级。峰值查询超出预算时单独查询最后一分钟，`peak` 返回 `null`，报告显示 `-`。实测零保留为零。
+- 概览、吞吐与错误趋势的组合快照缓存 30 秒并按键合并并发未命中。预设时间窗按桶粒度对齐 UTC 缓存键（查询仍用原区间），显式起止时间保留秒以下精度；键含解析后的查询模式与忽略状态码。各子查询可以看到不同提交时刻的数据。
 
-错误详情按错误摘要、请求信息、上游尝试、原始响应排列。摘要优先使用已记录的上游消息，HTML 和没有可提取消息的 JSON 显示响应格式，不作为根因结论。原始响应默认折叠；相同内容合并展示并保留全部来源标签，复制使用保存的原文。关联上游错误按时间升序分页加载，加载失败提供局部重试；部分记录无法读取详情时，显示实际读取数量。
 ### 错误状态码
 
 | 字段 | 记录来源 | 查询与展示 |
@@ -53,19 +59,21 @@ Token 统计从原始 `usage_logs` 读取这些逐请求观测。模型总数、
 实时流量请求按窗口、平台和分组识别当前查询。切换条件或离开页面时取消旧请求，较早返回的数据和监控开关状态会被丢弃。查询失败、监控关闭或尚未取得观测时，速率显示 `-`；实测零值显示 `0.0`。
 
 历史 dashboard 的查询，可以按配置使用原始表或预聚合，覆盖不足时回退到原始表。聚合、水位和回填见[使用记录与运维预聚合](pre_aggregation.md)。页面为空时，要区分：monitoring 关闭、过滤条件、采集丢弃、聚合覆盖不足、查询超时，还是确实没有流量。
+
 旧写入端缺少客户端实测值时，查询回退到留存的逻辑码。管理员和普通用户都能在流式错误列表和详情看到来源提示。旧版上游 `cyber_policy` 记录可按 `upstream_http` 来源恢复当时留存的状态。历史 SSE 记录若只保存了推断值，迁移无法还原原始响应头。
 
 ## 告警评估
 
 - 评估流程：告警规则包含 `enabled`、metric type、operator、threshold、window、sustained minutes、scope/filter 与通知动作。评估器竞争任务锁周期运行，连续超阈值达到持续时间后创建或更新 active 事件，恢复后关闭或标为 resolved。
 - 静默与通知：静默仅在匹配范围与时间窗口内抑制通知与动作，不影响原始指标采集。邮件通知受全局与运行时限流约束，发送失败写入 heartbeat 与日志且不标为已送达。
-- 监控跳过边界：错误规则的 `skip_monitoring` 跳过指定客户端错误的常规监控记录，`skip_sla` 保留监控记录但将错误标记为 `is_business_limited` 以跳过 SLA 与错误率统计；两者均不影响健康、访问、计费与安全审计，详见[网关错误响应策略](../interfaces/gateway_error_policy.md)。
+- 监控跳过边界：`skip_monitoring` 跳过指定客户端错误的常规监控记录；`skip_sla` 保留记录但标为 `is_business_limited` 以排除出 SLA 与错误率。两者均不影响健康、访问、计费与安全审计（见[网关错误响应策略](../interfaces/gateway_error_policy.md)）。
 
 ## 计划报告
 
 - 调度与防重：支持日报、周报、错误摘要与提供商健康报告，使用应用配置时区的 5 字段分钟级 Cron，通过 Redis 任务锁与 last-run key 防重发。
 - 配置校验：收件人、启用项与阈值存数据库运行设置，严格校验结构字段（旧 `report.account_health_*` 返回 400，须使用 `report.provider_health_*`）。
-- 边界与启停：Ops 负责业务触发与变量组装，邮件模板与 SMTP 投递归[通知与邮件投递](../domains/notification_delivery.md)（投递失败不回滚业务）。报告仅作观测摘要，不可作为计费、SLA 赔付或自动恢复依据。停止时等待在途采样、聚合与 cron（含 Reload 遗留任务）结束，受总关闭预算约束，见[启动与关闭](../architecture/system_architecture.md#startup_and_shutdown)。
+- 边界与职责：Ops 负责业务触发与变量组装，模板与 SMTP 投递归[通知与邮件投递](../domains/notification_delivery.md)（投递失败不回滚业务）；报告仅作观测摘要，不作计费、赔付或自动恢复依据。
+- 停机排空：Ops 周期服务统一通过 `Start(ctx)`/`Stop(ctx)` 传播取消，停止时先取消在途任务再受停机上下文上限等待退出（见[启动与关闭](../architecture/system_architecture.md#startup_and_shutdown)）。
 
 ## 健康与失效
 
@@ -76,23 +84,8 @@ Token 统计从原始 `usage_logs` 读取这些逐请求观测。模型总数、
 <a id="ops_release_and_maintenance"></a>
 ## 发布查询与维护命令
 
-本定制版的更新与回退候选来自 `ahhil2/Sub-TokenRouter-ahhil` 的 GitHub Releases。发布查询由 Ops 的 ReleaseQuery 和 GitHub provider 提供，负责版本比较、回退候选的过滤，结果缓存二十分钟；GitHub Token 的可信范围和重定向规则见[部署指南](../guides/deployment/index.md#升级)。下载校验和二进制替换由 Ops 的技术适配层执行；`ops/maintenance` 负责更新和回退、系统操作锁和重启请求的编排。实际的进程退出，由 `app/lifecycle`（只有一处）执行。
-
-更新比较按主版本、次版本、补丁版本和第四段修订号依次比较数值。三段版本的修订号按 `0` 处理，因此 `0.4.17` 与 `0.4.17.0` 相等，`0.4.17 < 0.4.17.1 < 0.4.17.2 < 0.4.17.10`，`0.4.16.9 < 0.4.17`。从 GitHub 读取的版本和从缓存恢复的版本使用同一比较规则。
-
-回退候选与指定回退目标接受三段或四段数字版本，可带小写 `v` 前缀。各段允许单个 `0`，拒绝多位前导零、空段、非数字、整数溢出、后缀和五段及以上的版本。候选按四段数值排序和去重，三段版本与末段为 `0` 的四段版本只保留首次出现的记录，再选择数值最高的三个较旧稳定版本。列表保留该记录的版本拼写，供维护命令选择对应的发布附件。
-
-私有仓库通过 v2 配置 `update.github_token` 提供访问凭据（可引用 `${UPDATE_GITHUB_TOKEN}`）。发布查询保留附件的 GitHub API 地址，更新和回退都通过该地址下载安装包与校验文件，并使用 `application/octet-stream` 获取文件内容。凭据只发往受信任的 HTTPS `api.github.com`；下载重定向到其他主机时移除 Authorization。缺少 API 地址的历史附件沿用浏览器下载地址。
-
-检查失败时，版本徽章显示警告和刷新入口，失败结果允许后续重新检查。有缓存的新版本时，警告和可用更新一起显示；无法确定版本时，不显示“已是最新版本”。安装入口也会区分检查失败与确实没有更新，缺失安装元数据时返回错误。
-
-发布元数据的 Redis 缓存键包含 `ops.GitHubRepository`。切换到定制仓库后，旧的 `update:latest` 缓存自行过期；网络请求失败时也不会借用其中的上游发布信息，避免更新时覆盖定制功能。
-
-`cleanup-ingress-reject-logs` 用精简版 bootstrap 装配 Ops 的分类和清理能力，不启动完整的 worker。它默认 dry-run，参数是 `--before`、`--batch-size`、`--execute`，分类版本是 `ingress-reject-v1`；它只清理匹配的分析事件。
-
-- 版本检查缓存：`GET /api/v1/admin/system/check-updates` 查询 GitHub Release 并缓存 20 分钟（GitHub Token 可信范围见[部署指南](../guides/deployment/index.md#升级)）。`release_info.body` 原样保留完整 Markdown（含英文正文、中文 `<details>/<summary>` 折叠区与代码块），后端不拆分或渲染 HTML。
-- 强制刷新与降级：`force=true` 跳过首次缓存查远端；远端失败时回退有效缓存并返回 `cached=true` 与 `warning`（不覆盖或续期缓存）。无可用缓存时最新版本回落当前版本、`has_update=false`、省略 `release_info` 并返回原因。
-- 前端更新日志弹窗：桌面端顶栏版本菜单提供「查看更新日志」（移动端隐藏），直接读取浏览器 store 中的 `release_info` 净化渲染，不额外请求 GitHub；弹窗捕获 Tab 焦点，关闭后焦点回到版本徽标，阅读日志不触发升级或回退。
-- 维护命令与替换：下载校验、二进制替换与系统操作锁归 `ops/maintenance`，进程退出统一由 `app/lifecycle` 执行。`cleanup-ingress-reject-logs` 使用精简引导清理 `ingress-reject-v1` 分析事件，默认 dry-run，支持 `--before`、`--batch-size`、`--execute`。
+- 版本检查：`GET /api/v1/admin/system/check-updates` 查 GitHub Release 缓存 20 分钟（Token 见[部署指南](../guides/deployment/index.md#升级)）；`release_info.body` 保留原始 Markdown（含 `<details>`），后端不转 HTML。
+- 强制刷新与更新日志：`force=true` 跳过缓存查远端，失败时回退有效缓存并返回 `cached=true` 与 `warning`（不续期）；无缓存时回落当前版本、`has_update=false` 并省略 `release_info`。管理端查阅更新日志直接复用该响应缓存净化展示，不额外请求 GitHub，也不触发升级或回退。
+- 维护命令与替换：下载校验、二进制替换与系统操作锁归 `ops/maintenance`，进程退出由 `app/lifecycle` 执行。`cleanup-ingress-reject-logs` 清理 `ingress-reject-v1` 事件，默认 dry-run，支持 `--before`、`--batch-size`、`--execute`。
 
 相关文档：[可观测性与数据生命周期](observability_and_data_lifecycle.md)、[使用记录与运维预聚合](pre_aggregation.md)、[提供商维护](provider_maintenance.md)。

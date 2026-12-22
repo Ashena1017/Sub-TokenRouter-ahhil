@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	audithttp "github.com/TokenFlux/TokenRouter/internal/audit/httpapi"
 	backuphttp "github.com/TokenFlux/TokenRouter/internal/backup/httpapi"
 	egresshttp "github.com/TokenFlux/TokenRouter/internal/egress/httpapi"
 	identityhttp "github.com/TokenFlux/TokenRouter/internal/identity/httpapi"
@@ -17,6 +19,7 @@ import (
 	providerhttp "github.com/TokenFlux/TokenRouter/internal/provider/httpapi"
 	routinghttpapi "github.com/TokenFlux/TokenRouter/internal/routing/httpapi"
 	schedulerhttp "github.com/TokenFlux/TokenRouter/internal/scheduler/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/server/adminapi"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 	servermiddleware "github.com/TokenFlux/TokenRouter/internal/server/middleware"
 )
@@ -26,10 +29,6 @@ import (
 // order, catalogue input isolation, retained diagnostics routes, canonical
 // backup IDs, and the different HTTP outcomes of removed fixed paths versus
 // surviving wildcard routes.
-
-// requireCanonicalBackupID aliases production backup ID validation for route
-// compatibility scenarios using canonical and removed path values.
-var requireCanonicalBackupID = backuphttp.RequireCanonicalBackupID
 
 // TestProtocolCatalogHTTPContract mutates injected endpoint data after
 // constructing the protocol handler. It checks unauthorized/forbidden requests
@@ -53,7 +52,7 @@ func TestProtocolCatalogHTTPContract(t *testing.T) {
 			c.AbortWithStatus(http.StatusUnauthorized)
 		}
 	})
-	audit := servermiddleware.AuditLogMiddleware(func(c *gin.Context) {
+	audit := audithttp.AuditLogMiddleware(func(c *gin.Context) {
 		calls = append(calls, "audit")
 		c.Next()
 	})
@@ -144,11 +143,9 @@ func TestAdminImageStorageRoutesAreRemoved(t *testing.T) {
 	}
 }
 
-// TestAdminUpstreamBillingProbeRoutesAreRemoved registers provider
-// administration with its current handlers. It checks five retired
-// multiplier-probe patterns are absent and their concrete request paths return
-// ordinary NotFound responses.
-func TestAdminUpstreamBillingProbeRoutesAreRemoved(t *testing.T) {
+// TestRetiredProviderRoutesReturnNotFound checks the actual administrative routes.
+func TestRetiredProviderRoutesReturnNotFound(t *testing.T) {
+	require.NotContains(t, providerhttp.ManagementOperations, "providers.shadow.create")
 	router := gin.New()
 	admin := router.Group("/api/v1/admin")
 	h := &routeTestHandlers{Admin: &routeTestAdminHandlers{
@@ -169,6 +166,7 @@ func TestAdminUpstreamBillingProbeRoutesAreRemoved(t *testing.T) {
 		routePath   string // retired registration pattern
 		requestPath string // concrete request path
 	}{
+		{method: http.MethodPost, routePath: "/api/v1/admin/providers/:id/shadow", requestPath: "/api/v1/admin/providers/42/shadow"},
 		{method: http.MethodGet, routePath: "/api/v1/admin/providers/upstream-billing-probe/settings", requestPath: "/api/v1/admin/providers/upstream-billing-probe/settings"},
 		{method: http.MethodPut, routePath: "/api/v1/admin/providers/upstream-billing-probe/settings", requestPath: "/api/v1/admin/providers/upstream-billing-probe/settings"},
 		{method: http.MethodPost, routePath: "/api/v1/admin/providers/upstream-billing-probe/batch", requestPath: "/api/v1/admin/providers/upstream-billing-probe/batch"},
@@ -213,7 +211,7 @@ func TestAdminAdvancedSchedulerScoreRoutesAreRegistered(t *testing.T) {
 // reaches NoContent while invalid wildcard values return NotFound.
 func TestCanonicalBackupIDRouteGuard(t *testing.T) {
 	router := gin.New()
-	router.GET("/backups/:id", requireCanonicalBackupID, func(c *gin.Context) {
+	router.GET("/backups/:id", backuphttp.RequireCanonicalBackupID, func(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 	})
 
@@ -291,7 +289,7 @@ func TestRetiredAdminStatisticsNativeRoutes(t *testing.T) {
 // the handlers run.
 func TestOpsAdminRoutesRequireAdminAuthentication(t *testing.T) {
 	router := gin.New()
-	handlers := &routeTestHandlers{Admin: &routeTestAdminHandlers{Ops: opshttp.NewOpsHandler(nil, opshttp.OpsWSOptions{})}}
+	handlers := &routeTestHandlers{Admin: &routeTestAdminHandlers{Ops: opshttp.NewOpsHandler(nil)}}
 	adminAuth := identityhttp.AdminAuthMiddleware(func(c *gin.Context) {
 		if c.GetHeader("Authorization") == "" {
 			httpx.AbortWithError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Authorization required")
@@ -299,7 +297,7 @@ func TestOpsAdminRoutesRequireAdminAuthentication(t *testing.T) {
 		}
 		httpx.AbortWithError(c, http.StatusForbidden, "FORBIDDEN", "Admin access required")
 	})
-	auditLog := servermiddleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() })
+	auditLog := audithttp.AuditLogMiddleware(func(c *gin.Context) { c.Next() })
 	stepUp := identityhttp.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() })
 	RegisterAdminRoutes(router.Group("/api/v1"), handlers, adminAuth, auditLog, stepUp, nil, func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -327,5 +325,78 @@ func TestOpsAdminRoutesRequireAdminAuthentication(t *testing.T) {
 				require.Equal(t, tc.wantStatus, recorder.Code)
 			})
 		}
+	}
+}
+
+// TestAdminStepUpOperationsEnforceMiddleware mounts the full production
+// administrator router and asserts bidirectional alignment between
+// adminapi.Operation.StepUp and the installed StepUp middleware (ordered after
+// admin auth and audit) across every mounted /api/v1/admin/* route.
+func TestAdminStepUpOperationsEnforceMiddleware(t *testing.T) {
+	router := gin.New()
+	var chain []string
+	router.Use(func(c *gin.Context) {
+		chain = c.HandlerNames()
+		c.Abort()
+	})
+
+	limiter := servermiddleware.NewRateLimiter(nil)
+	security := httpRouteSecurity{
+		Admin:  inventoryAdmin,
+		Audit:  inventoryAudit,
+		StepUp: inventoryStepUp,
+		Panel:  servermiddleware.NewPanelRateLimiter(limiter, nil),
+	}
+	routeInventoryMount[adminRouteMount](t, provideAdminRouteMount)(router.Group("/api/v1"), security, func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	catalog, err := adminapi.FromRoutes(router.Routes())
+	require.NoError(t, err)
+
+	position := func(names []string, suffix string) int {
+		for i, name := range names {
+			if strings.HasSuffix(name, "."+suffix) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	requiredStepUp := map[string]bool{
+		"system.update.create":   false,
+		"system.rollback.create": false,
+		"system.restart.create":  false,
+		"settings.update":        false,
+	}
+
+	for _, op := range catalog.Operations() {
+		segments := strings.Split(op.Path, "/")
+		for i, seg := range segments {
+			if strings.HasPrefix(seg, ":") || strings.HasPrefix(seg, "*") {
+				segments[i] = "1"
+			}
+		}
+		chain = nil
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(op.Method, strings.Join(segments, "/"), nil))
+		require.NotEmpty(t, chain, op.ID)
+
+		stepUpPos := position(chain, "inventoryStepUp")
+		if op.StepUp {
+			require.True(t, op.Sensitive, "%s declares StepUp without Sensitive", op.ID)
+			require.GreaterOrEqual(t, stepUpPos, 0, "%s declares StepUp: true but lacks StepUp middleware", op.ID)
+			require.Greater(t, stepUpPos, position(chain, "inventoryAdmin"), op.ID)
+			require.Greater(t, stepUpPos, position(chain, "inventoryAudit"), op.ID)
+		} else {
+			require.Equal(t, -1, stepUpPos, "%s attaches StepUp middleware without declaring StepUp: true", op.ID)
+		}
+		if _, tracked := requiredStepUp[op.ID]; tracked {
+			require.True(t, op.StepUp, "%s must declare StepUp: true", op.ID)
+			requiredStepUp[op.ID] = true
+		}
+	}
+
+	for id, seen := range requiredStepUp {
+		require.True(t, seen, "expected %s to be mounted in admin catalog", id)
 	}
 }

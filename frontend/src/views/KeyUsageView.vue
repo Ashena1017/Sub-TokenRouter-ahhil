@@ -20,14 +20,14 @@
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="rounded-control p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="rounded-control p-2 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-700 dark:text-dark-400 dark:hover:text-white"
             :title="t('home.viewDocs')"
           >
             <Icon name="book" size="sm" />
           </a>
           <button
             @click="toggleTheme"
-            class="rounded-control p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="rounded-control p-2 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-700 dark:text-dark-400 dark:hover:text-white"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
           >
             <Icon v-if="isDark" name="sun" size="md" />
@@ -109,8 +109,8 @@
               class="text-xs px-3 py-1.5 rounded-control border transition"
               :class="
                 currentRange === range.key
-                  ? 'border-primary-500/60 bg-primary-50 text-primary-700 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500'
-                  : 'border-gray-200 bg-white text-gray-700 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-200 hover:border-black/20 dark:hover:border-dark-600'
+                  ? 'border-black/30 bg-surface text-ink dark:border-dark-400 dark:text-white'
+                  : 'control-surface text-gray-700 dark:text-dark-200'
               "
             >
               {{ range.label }}
@@ -144,7 +144,7 @@
             <div
               v-for="ring in 2"
               :key="ring"
-              class="rounded-surface border border-gray-200 bg-white p-8 dark:border-dark-700 dark:bg-dark-900"
+              class="rounded-surface border border-gray-200 bg-surface p-8 dark:border-dark-700"
             >
               <div class="mb-6 flex items-center justify-between gap-2">
                 <Skeleton :width="104" :height="16" />
@@ -161,18 +161,14 @@
             </div>
           </div>
           <div
-            class="overflow-hidden rounded-surface border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900"
+            class="overflow-hidden rounded-surface border border-gray-200 bg-surface dark:border-dark-700"
             aria-hidden="true"
           >
-            <div class="border-b border-gray-200 px-8 py-5 dark:border-dark-700">
+            <div class="card-header mx-8 py-5">
               <Skeleton :width="128" :height="16" />
             </div>
-            <div class="divide-y divide-gray-100 dark:divide-dark-800">
-              <div
-                v-for="row in 4"
-                :key="row"
-                class="flex items-center justify-between gap-4 px-8 py-4"
-              >
+            <div class="divide-y divide-black/6 px-8 dark:divide-dark-700">
+              <div v-for="row in 4" :key="row" class="flex items-center justify-between gap-4 py-4">
                 <div class="flex min-w-0 items-center gap-3">
                   <Skeleton :width="32" :height="32" class="shrink-0 rounded-control" />
                   <Skeleton :width="88" :height="14" class="min-w-0" />
@@ -188,7 +184,7 @@
           <!-- Status Badge -->
           <div v-if="statusInfo" class="fade-up flex items-center justify-center mb-2">
             <div
-              class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-gray-200 bg-white/90 shadow-sm backdrop-blur-sm dark:border-dark-700 dark:bg-dark-900/90"
+              class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-gray-200 bg-surface/90 shadow-sm backdrop-blur-sm dark:border-dark-700"
             >
               <span
                 class="w-2.5 h-2.5 rounded-full pulse-dot"
@@ -209,7 +205,7 @@
             <div
               v-for="(ring, i) in ringItems"
               :key="i"
-              class="fade-up rounded-surface border border-gray-200 bg-white/90 p-8 backdrop-blur-sm transition duration-layout hover:shadow-lg dark:border-dark-700 dark:bg-dark-900/90"
+              class="fade-up rounded-surface border border-black/8 bg-surface/90 p-8 backdrop-blur-sm transition-colors duration-fast hover:bg-surface-hover dark:border-dark-600"
               :class="`fade-up-delay-${Math.min(i + 1, 4)}`"
             >
               <div class="flex items-center justify-between mb-6">
@@ -302,20 +298,20 @@
           <!-- Detail Card -->
           <div
             v-if="detailRows.length > 0"
-            class="fade-up fade-up-delay-3 rounded-surface border border-gray-200 bg-white/90 backdrop-blur-sm overflow-hidden dark:border-dark-700 dark:bg-dark-900/90"
+            class="fade-up fade-up-delay-3 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="card-header mx-8 py-5">
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
               >
                 {{ t('keyUsage.detailInfo') }}
               </h3>
             </div>
-            <div class="divide-y divide-gray-100 dark:divide-dark-800">
+            <div class="divide-y divide-black/6 px-8 dark:divide-dark-700">
               <div
                 v-for="(row, i) in detailRows"
                 :key="i"
-                class="px-8 py-4 flex items-center justify-between"
+                class="flex items-center justify-between py-4"
               >
                 <div class="flex items-center gap-3">
                   <div
@@ -351,21 +347,17 @@
           <!-- Usage Stats Card -->
           <div
             v-if="usageStatCells.length > 0"
-            class="fade-up fade-up-delay-3 rounded-surface border border-gray-200 bg-white/90 backdrop-blur-sm overflow-hidden dark:border-dark-700 dark:bg-dark-900/90"
+            class="fade-up fade-up-delay-3 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="border-b border-black/6 px-8 py-5 dark:border-dark-700">
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
               >
                 {{ t('keyUsage.tokenStats') }}
               </h3>
             </div>
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-px bg-gray-100 dark:bg-dark-950">
-              <div
-                v-for="(cell, i) in usageStatCells"
-                :key="i"
-                class="bg-white px-6 py-4 dark:bg-dark-900"
-              >
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-px bg-surface-subtle">
+              <div v-for="(cell, i) in usageStatCells" :key="i" class="bg-surface px-6 py-4">
                 <div class="text-xs text-gray-500 dark:text-dark-400 mb-1">{{ cell.label }}</div>
                 <div class="text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
                   {{ cell.value }}
@@ -377,10 +369,10 @@
           <!-- Daily usage history -->
           <div
             v-if="showDailyUsage"
-            class="fade-up fade-up-delay-4 rounded-surface border border-gray-200 bg-white/90 backdrop-blur-sm overflow-hidden dark:border-dark-700 dark:bg-dark-900/90"
+            class="fade-up fade-up-delay-4 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
             <div
-              class="flex flex-col gap-3 px-8 py-5 border-b border-gray-200 dark:border-dark-700 sm:flex-row sm:items-center sm:justify-between"
+              class="flex flex-col gap-3 border-b border-black/6 px-8 py-5 dark:border-dark-700 sm:flex-row sm:items-center sm:justify-between"
             >
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
@@ -403,9 +395,7 @@
             <div v-if="dailyUsageRows.length > 0" class="overflow-x-auto">
               <table class="w-full">
                 <thead>
-                  <tr
-                    class="border-b border-gray-200 bg-gray-50 dark:border-dark-700 dark:bg-dark-950"
-                  >
+                  <tr class="border-b border-black/6 bg-surface dark:border-dark-700">
                     <th
                       class="px-4 py-3 text-left text-xs font-semibold tracking-wider text-gray-500 dark:text-dark-400"
                     >
@@ -447,7 +437,7 @@
                   <tr
                     v-for="row in dailyUsageRows"
                     :key="row.date"
-                    class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
+                    class="border-b border-black/6 last:border-b-0 dark:border-dark-700"
                   >
                     <td
                       class="px-4 py-3 text-sm font-medium whitespace-nowrap text-gray-900 dark:text-white"
@@ -488,17 +478,21 @@
                 </tbody>
               </table>
             </div>
-            <div v-else class="px-8 py-8 text-center text-sm text-gray-500 dark:text-dark-400">
-              {{ t('keyUsage.noDailyUsage') }}
+            <div
+              v-else
+              class="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-sm text-gray-500 dark:text-dark-400"
+            >
+              <Icon name="chart" size="lg" class="text-gray-300 dark:text-dark-600" />
+              <span>{{ t('keyUsage.noDailyUsage') }}</span>
             </div>
           </div>
 
           <!-- Model Stats Table -->
           <div
             v-if="modelStats.length > 0"
-            class="fade-up fade-up-delay-4 rounded-surface border border-gray-200 bg-white/90 backdrop-blur-sm overflow-hidden dark:border-dark-700 dark:bg-dark-900/90"
+            class="fade-up fade-up-delay-4 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="border-b border-black/6 px-8 py-5 dark:border-dark-700">
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
               >
@@ -508,9 +502,7 @@
             <div class="overflow-x-auto">
               <table class="w-full">
                 <thead>
-                  <tr
-                    class="border-b border-gray-200 bg-gray-50 dark:border-dark-700 dark:bg-dark-950"
-                  >
+                  <tr class="border-b border-black/6 bg-surface dark:border-dark-700">
                     <th
                       class="px-4 py-3 text-left text-xs font-semibold tracking-wider text-gray-500 dark:text-dark-400"
                     >
@@ -557,7 +549,7 @@
                   <tr
                     v-for="(m, i) in modelStats"
                     :key="i"
-                    class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
+                    class="border-b border-black/6 last:border-b-0 dark:border-dark-700"
                   >
                     <td
                       class="px-4 py-3 text-sm font-medium whitespace-nowrap text-gray-900 dark:text-white"
@@ -643,7 +635,7 @@ import { vSegmented } from '@/directives/segmented'
 import { useRoute as useMotionRoute } from 'vue-router'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import BalanceIcon from '@/components/common/BalanceIcon.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
@@ -652,6 +644,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useTheme } from '@/composables/useTheme'
 import { fetchGatewayKeyUsage } from '@/api/usage'
 import { formatDateLocalInput } from '@/utils/format'
+import { getBrowserTimezone } from '@/utils/timezone'
 import { sanitizeUrl } from '@/utils/url'
 
 // KeyUsageView.vue queries API-key usage and displays quota, billing availability, reset
@@ -755,14 +748,20 @@ function setDateRange(key: DateRangeKey) {
 // Custom dates contribute bounds only when both endpoints exist; minute presets use exact
 // UTC timestamps instead of day strings.
 //
-// Today and longer calendar presets use local date formatting, with the longer ranges
-// subtracting fixed elapsed days before formatting. This keeps their wire representation
-// distinct from precise minute windows. Every query also includes days for the history
-// table and timezone for the server's calendar interpretation.
+// Today and longer calendar presets use local calendar arithmetic (subtracting six or
+// twenty-nine calendar days so the range including today covers exactly seven or thirty
+// calendar days across daylight-saving shifts). Every query also includes days for the
+// history table and timezone for the server's calendar interpretation.
 function getDateParams(): string {
   const now = new Date()
   // fmtDateTime serializes an instant as an ISO UTC timestamp.
   const fmtDateTime = (d: Date) => d.toISOString()
+  // calendarDaysAgo shifts today's local calendar date backward without fixed 24h drift.
+  const calendarDaysAgo = (offsetDays: number) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    d.setDate(d.getDate() - offsetDays)
+    return formatDateLocalInput(d)
+  }
   const params = new URLSearchParams()
 
   if (currentRange.value === 'custom') {
@@ -788,15 +787,15 @@ function getDateParams(): string {
         start = end
         break
       case '7d':
-        // Subtract elapsed days before formatting the local calendar endpoint.
-        start = formatDateLocalInput(new Date(now.getTime() - 7 * 86400000))
+        // Include today as one of the seven local calendar days.
+        start = calendarDaysAgo(6)
         break
       case '30d':
-        // The thirty-day preset also uses fixed elapsed-day subtraction.
-        start = formatDateLocalInput(new Date(now.getTime() - 30 * 86400000))
+        // Include today as one of the thirty local calendar days.
+        start = calendarDaysAgo(29)
         break
       default:
-        start = formatDateLocalInput(new Date(now.getTime() - 30 * 86400000))
+        start = calendarDaysAgo(29)
     }
     params.set('start_date', start)
     params.set('end_date', exactEnd)
@@ -913,6 +912,8 @@ const statusInfo = computed(() => {
     const isValid = data.isValid !== false
     const statusMap: Record<string, string> = {
       active: 'Active',
+      inactive: 'Inactive',
+      disabled: 'Disabled',
       quota_exhausted: 'Quota Exhausted',
       expired: 'Expired',
     }
@@ -1123,8 +1124,8 @@ const detailRows = computed<DetailRow[]>(() => {
     const availability =
       data.billing.available === false ? ` (${t('keyUsage.billingUnavailable')})` : ''
     rows.push({
-      iconBg: 'bg-primary-500/10',
-      iconColor: 'text-primary-500',
+      iconBg: 'bg-surface-subtle',
+      iconColor: 'text-gray-600 dark:text-dark-300',
       iconSvg: ICON_CHECK,
       label: t('keyUsage.billingMode'),
       value: `${billingModeLabel(data.billing.mode)} · ${sourceName}${availability}`,
@@ -1187,8 +1188,8 @@ const detailRows = computed<DetailRow[]>(() => {
           valueStr += ` (⟳ ${resetStr})`
         }
         rows.push({
-          iconBg: 'bg-primary-500/10',
-          iconColor: 'text-primary-500',
+          iconBg: 'bg-surface-subtle',
+          iconColor: 'text-gray-600 dark:text-dark-300',
           iconSvg: '',
           label: `${t('keyUsage.usedQuota')} (${windowMap[rl.window] || rl.window})`,
           value: valueStr,
@@ -1215,8 +1216,8 @@ const detailRows = computed<DetailRow[]>(() => {
         // Convert daily usage into the percentage consumed by warning colors.
         const pct = (sub.daily_usage_usd / sub.daily_limit_usd) * 100
         rows.push({
-          iconBg: 'bg-primary-500/10',
-          iconColor: 'text-primary-500',
+          iconBg: 'bg-surface-subtle',
+          iconColor: 'text-gray-600 dark:text-dark-300',
           iconSvg: '',
           label: `${t('keyUsage.usedQuota')} (${locale.value === 'zh-Hans' ? '日' : 'D'})`,
           value: `${formatUsageBalance(sub.daily_usage_usd)} / ${formatUsageBalance(sub.daily_limit_usd)}`,
@@ -1391,19 +1392,6 @@ function formatDate(iso: string | null | undefined): string {
   return d.toLocaleDateString(loc, { year: 'numeric', month: 'long', day: 'numeric' })
 }
 
-// getBrowserTimezone reads the browser's IANA timezone with UTC as its default. Empty
-// timezone results and Intl failures both use UTC so every key query carries a timezone
-// value.
-function getBrowserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    // Use UTC if timezone discovery fails so the date query still supplies an
-    // interpretation for calendar-based usage buckets.
-    return 'UTC'
-  }
-}
-
 // fetchUsage requests key usage with bearer authorization, selected date parameters, and
 // the active locale. JSON decoding failure yields null so HTTP failure handling can still
 // report status information.
@@ -1539,14 +1527,15 @@ onUnmounted(() => {
   }
 }
 .skeleton {
-  background: linear-gradient(90deg, #ddf4fc 25%, #f6fcff 50%, #ddf4fc 75%);
+  background: linear-gradient(
+    90deg,
+    var(--surface-strong) 25%,
+    var(--surface-subtle) 50%,
+    var(--surface-strong) 75%
+  );
   background-size: 200% 100%;
   animation: shimmer-kv 1.8s ease-in-out infinite;
   border-radius: var(--radius-surface);
-}
-.dark .skeleton {
-  background: linear-gradient(90deg, #17171a 25%, #0f0f10 50%, #17171a 75%);
-  background-size: 200% 100%;
 }
 
 /* Fade up animation */

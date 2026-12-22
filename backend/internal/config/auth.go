@@ -18,25 +18,6 @@ import (
 // WebAuthn origins so validation checks credentials and callback rules without
 // mutating fields mid-pass.
 
-const (
-	// These values supply WeChat Open-mode and frontend callback defaults while
-	// identity defaults normalize stored mode and scope choices for runtime readers.
-	defaultWeChatConnectMode             = authconfig.DefaultWeChatConnectMode
-	defaultWeChatConnectScopes           = authconfig.DefaultWeChatConnectScopes
-	defaultWeChatConnectFrontendRedirect = "/auth/wechat/callback"
-)
-
-var (
-	// ErrDingTalkV1AppTypeMismatch shares identity validation's sentinel for an
-	// app type conflicting with its configured enterprise restriction in enabled
-	// process login settings.
-	ErrDingTalkV1AppTypeMismatch = authconfig.ErrDingTalkV1AppTypeMismatch
-
-	// ErrDingTalkV4InvalidAppKind shares identity validation's sentinel for an
-	// unsupported application kind, allowing facade callers to retain errors.Is identity.
-	ErrDingTalkV4InvalidAppKind = authconfig.ErrDingTalkV4InvalidAppKind
-)
-
 // AuthConfig groups token, passkey, captcha, and OAuth process inputs for identity construction.
 type AuthConfig struct {
 	JWT            JWTConfig            `yaml:"jwt"`             // auth jwt settings
@@ -52,7 +33,7 @@ type JWTConfig struct {
 	// loading selects thirty days, and validation requires a positive lifetime
 	// while warning when the supplied value exceeds ninety days.
 	RefreshTokenTTLDays int `yaml:"refresh_token_ttl_days"`
-	// Secret is signing input validated during ordinary Load. LoadForBootstrap can
+	// Secret is signing input required during full validation. LoadForBootstrap can
 	// return it empty until database bootstrap selects the persisted key, then
 	// performs full validation before identity construction.
 	Secret string `yaml:"secret"`
@@ -76,24 +57,13 @@ type WebAuthnConfig struct {
 
 // OAuthProvidersConfig groups per-provider login defaults supplied to database-backed identity settings readers.
 type OAuthProvidersConfig struct {
-	DingTalk DingTalkOAuthConfig      `yaml:"dingtalk"` // auth oauth dingtalk settings
-	GitHub   EmailOAuthProviderConfig `yaml:"github"`   // auth oauth github settings
-	Google   EmailOAuthProviderConfig `yaml:"google"`   // auth oauth google settings
-	LinuxDo  LinuxDoConnectConfig     `yaml:"linuxdo"`  // auth oauth linuxdo settings
-	OIDC     OIDCConnectConfig        `yaml:"oidc"`     // auth oauth oidc settings
-	WeChat   WeChatOAuthConfig        `yaml:"wechat"`   // auth oauth wechat settings
+	DingTalk DingTalkOAuthConfig                 `yaml:"dingtalk"` // auth oauth dingtalk settings
+	GitHub   authconfig.EmailOAuthProviderConfig `yaml:"github"`   // auth oauth github settings
+	Google   authconfig.EmailOAuthProviderConfig `yaml:"google"`   // auth oauth google settings
+	LinuxDo  authconfig.LinuxDoConnectConfig     `yaml:"linuxdo"`  // auth oauth linuxdo settings
+	OIDC     authconfig.OIDCConnectConfig        `yaml:"oidc"`     // auth oauth oidc settings
+	WeChat   WeChatOAuthConfig                   `yaml:"wechat"`   // auth oauth wechat settings
 }
-
-// LinuxDoConnectConfig aliases the identity module's LinuxDo OAuth deployment
-// settings.
-type LinuxDoConnectConfig = authconfig.LinuxDoConnectConfig
-
-// OIDCConnectConfig aliases identity settings for issuer discovery and OIDC
-// login validation.
-type OIDCConnectConfig = authconfig.OIDCConnectConfig
-
-// EmailOAuthProviderConfig configures email-based OAuth login such as GitHub and Google.
-type EmailOAuthProviderConfig = authconfig.EmailOAuthProviderConfig
 
 // DingTalkOAuthConfig supplies active DingTalk login, organization, and profile-synchronization defaults.
 type DingTalkOAuthConfig struct {
@@ -371,19 +341,19 @@ func (c *Config) validateLinuxDoOAuth() error {
 			return fmt.Errorf("auth.oauth.linuxdo.frontend_redirect_url is required when auth.oauth.linuxdo.enabled=true")
 		}
 
-		if err := ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.AuthorizeURL); err != nil {
+		if err := authconfig.ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.AuthorizeURL); err != nil {
 			return fmt.Errorf("auth.oauth.linuxdo.authorize_url invalid: %w", err)
 		}
-		if err := ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.TokenURL); err != nil {
+		if err := authconfig.ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.TokenURL); err != nil {
 			return fmt.Errorf("auth.oauth.linuxdo.token_url invalid: %w", err)
 		}
-		if err := ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.UserInfoURL); err != nil {
+		if err := authconfig.ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.UserInfoURL); err != nil {
 			return fmt.Errorf("auth.oauth.linuxdo.userinfo_url invalid: %w", err)
 		}
-		if err := ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.RedirectURL); err != nil {
+		if err := authconfig.ValidateAbsoluteHTTPURL(c.Auth.OAuth.LinuxDo.RedirectURL); err != nil {
 			return fmt.Errorf("auth.oauth.linuxdo.redirect_url invalid: %w", err)
 		}
-		if err := ValidateFrontendRedirectURL(c.Auth.OAuth.LinuxDo.FrontendRedirectURL); err != nil {
+		if err := authconfig.ValidateFrontendRedirectURL(c.Auth.OAuth.LinuxDo.FrontendRedirectURL); err != nil {
 			return fmt.Errorf("auth.oauth.linuxdo.frontend_redirect_url invalid: %w", err)
 		}
 
@@ -426,12 +396,12 @@ func (c *Config) validateWeChatOAuth() error {
 			}
 		}
 		if v := strings.TrimSpace(weChat.RedirectURL); v != "" {
-			if err := ValidateAbsoluteHTTPURL(v); err != nil {
+			if err := authconfig.ValidateAbsoluteHTTPURL(v); err != nil {
 				return fmt.Errorf("auth.oauth.wechat.redirect_url invalid: %w", err)
 			}
 			warnIfInsecureURL("auth.oauth.wechat.redirect_url", v)
 		}
-		if err := ValidateFrontendRedirectURL(weChat.FrontendRedirectURL); err != nil {
+		if err := authconfig.ValidateFrontendRedirectURL(weChat.FrontendRedirectURL); err != nil {
 			return fmt.Errorf("auth.oauth.wechat.frontend_redirect_url invalid: %w", err)
 		}
 		warnIfInsecureURL("auth.oauth.wechat.frontend_redirect_url", weChat.FrontendRedirectURL)
@@ -522,38 +492,38 @@ func (c *Config) validateOIDC() error {
 			return fmt.Errorf("auth.oauth.oidc.allowed_signing_algs is required when auth.oauth.oidc.validate_id_token=true")
 		}
 
-		if err := ValidateAbsoluteHTTPURL(c.Auth.OAuth.OIDC.IssuerURL); err != nil {
+		if err := authconfig.ValidateAbsoluteHTTPURL(c.Auth.OAuth.OIDC.IssuerURL); err != nil {
 			return fmt.Errorf("auth.oauth.oidc.issuer_url invalid: %w", err)
 		}
 		if v := strings.TrimSpace(c.Auth.OAuth.OIDC.DiscoveryURL); v != "" {
-			if err := ValidateAbsoluteHTTPURL(v); err != nil {
+			if err := authconfig.ValidateAbsoluteHTTPURL(v); err != nil {
 				return fmt.Errorf("auth.oauth.oidc.discovery_url invalid: %w", err)
 			}
 		}
 		if v := strings.TrimSpace(c.Auth.OAuth.OIDC.AuthorizeURL); v != "" {
-			if err := ValidateAbsoluteHTTPURL(v); err != nil {
+			if err := authconfig.ValidateAbsoluteHTTPURL(v); err != nil {
 				return fmt.Errorf("auth.oauth.oidc.authorize_url invalid: %w", err)
 			}
 		}
 		if v := strings.TrimSpace(c.Auth.OAuth.OIDC.TokenURL); v != "" {
-			if err := ValidateAbsoluteHTTPURL(v); err != nil {
+			if err := authconfig.ValidateAbsoluteHTTPURL(v); err != nil {
 				return fmt.Errorf("auth.oauth.oidc.token_url invalid: %w", err)
 			}
 		}
 		if v := strings.TrimSpace(c.Auth.OAuth.OIDC.UserInfoURL); v != "" {
-			if err := ValidateAbsoluteHTTPURL(v); err != nil {
+			if err := authconfig.ValidateAbsoluteHTTPURL(v); err != nil {
 				return fmt.Errorf("auth.oauth.oidc.userinfo_url invalid: %w", err)
 			}
 		}
 		if v := strings.TrimSpace(c.Auth.OAuth.OIDC.JWKSURL); v != "" {
-			if err := ValidateAbsoluteHTTPURL(v); err != nil {
+			if err := authconfig.ValidateAbsoluteHTTPURL(v); err != nil {
 				return fmt.Errorf("auth.oauth.oidc.jwks_url invalid: %w", err)
 			}
 		}
-		if err := ValidateAbsoluteHTTPURL(c.Auth.OAuth.OIDC.RedirectURL); err != nil {
+		if err := authconfig.ValidateAbsoluteHTTPURL(c.Auth.OAuth.OIDC.RedirectURL); err != nil {
 			return fmt.Errorf("auth.oauth.oidc.redirect_url invalid: %w", err)
 		}
-		if err := ValidateFrontendRedirectURL(c.Auth.OAuth.OIDC.FrontendRedirectURL); err != nil {
+		if err := authconfig.ValidateFrontendRedirectURL(c.Auth.OAuth.OIDC.FrontendRedirectURL); err != nil {
 			return fmt.Errorf("auth.oauth.oidc.frontend_redirect_url invalid: %w", err)
 		}
 
@@ -567,28 +537,6 @@ func (c *Config) validateOIDC() error {
 		warnIfInsecureURL("auth.oauth.oidc.frontend_redirect_url", c.Auth.OAuth.OIDC.FrontendRedirectURL)
 	}
 	return nil
-}
-
-// isWeakJWTSecret reports blank or known weak-secret spellings after trimming
-// and lowercasing. It is a warning-list comparison rather than an entropy or
-// cryptographic strength measurement; other text returns false.
-func isWeakJWTSecret(secret string) bool {
-	lower := strings.ToLower(strings.TrimSpace(secret))
-	if lower == "" {
-		return true
-	}
-	weak := map[string]struct{}{
-		"change-me-in-production": {},
-		"changeme":                {},
-		"secret":                  {},
-		"password":                {},
-		"123456":                  {},
-		"12345678":                {},
-		"admin":                   {},
-		"jwt-secret":              {},
-	}
-	_, exists := weak[lower]
-	return exists
 }
 
 // generateJWTSecret returns lowercase hexadecimal text from byteLength random

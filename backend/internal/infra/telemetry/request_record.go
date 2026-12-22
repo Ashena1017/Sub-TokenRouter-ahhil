@@ -188,7 +188,8 @@ func WithRequestCapture(ctx context.Context, record RequestRecord, observe func(
 	return ctx
 }
 
-// WithoutRequestCapture excludes auxiliary work from the inherited request recorder.
+// WithoutRequestCapture excludes auxiliary work from the inherited request
+// recorder, conversion diagnostics and encrypted request archive.
 // Cancellation, deadlines, identity values, and other observers remain available.
 // Use the returned context for downloads that deliver generated output rather
 // than representing another provider generation attempt; a nil input uses background.
@@ -198,6 +199,17 @@ func WithoutRequestCapture(ctx context.Context) context.Context {
 	}
 	ctx = context.WithValue(ctx, requestCaptureKey, (*RequestCapture)(nil))
 	return context.WithValue(ctx, requestConversionScopeKey, (*protocolConversionScope)(nil))
+}
+
+// RequestCaptureSuppressed reports whether auxiliary work opted out of recording.
+// A context with no logical recorder can still carry an archive session. Only
+// the typed nil installed by WithoutRequestCapture masks that session.
+func RequestCaptureSuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	capture, configured := ctx.Value(requestCaptureKey).(*RequestCapture)
+	return configured && capture == nil
 }
 
 // UpdateRequest invokes a mutation under the capture mutex and publishes a
@@ -235,21 +247,6 @@ func UpdateRequest(ctx context.Context, update func(*RequestRecord)) {
 	if capture.observe != nil {
 		capture.observe(cloneRequestRecord(capture.record))
 	}
-}
-
-// UpdateRequestForID invokes update when the captured RequestID exactly
-// equals id and reports that match. Missing captures and mismatched IDs
-// return false; matched callbacks follow UpdateRequest's lock, non-reentry,
-// and versioning rules even when they make no change.
-func UpdateRequestForID(ctx context.Context, id string, update func(*RequestRecord)) bool {
-	matched := false
-	UpdateRequest(ctx, func(record *RequestRecord) {
-		if record.RequestID == id {
-			matched = true
-			update(record)
-		}
-	})
-	return matched
 }
 
 // AddRequestAlias adds kind with its trimmed value when that value is valid

@@ -6,6 +6,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // TestCurrentSnapshotDropsRetiredFields rejects an obsolete version, then
@@ -78,6 +82,11 @@ func migrateSnapshotPricingFields(value any) {
 		delete(node, "peak_rate_multiplier")
 		delete(node, "long_context_pricing_enabled")
 		delete(node, "free_openai_fast")
+		delete(node, "allow_batch_image_generation")
+		delete(node, "allow_live")
+		delete(node, "mcp_xml_inject")
+		delete(node, "supported_model_scopes")
+		delete(node, "default_mapped_model")
 		delete(node, "batch_image_discount_multiplier")
 		delete(node, "batch_image_hold_multiplier")
 		delete(node, "web_search_price_per_call")
@@ -87,6 +96,7 @@ func migrateSnapshotPricingFields(value any) {
 		delete(node, "audio_stt_price_per_hour")
 		delete(node, "model_pricing")
 
+		delete(node, "fallback_group_id_on_invalid_request")
 		delete(node, "messages_dispatch_model_config")
 		delete(node, "opus_mapped_model")
 		delete(node, "sonnet_mapped_model")
@@ -124,7 +134,9 @@ func migrateSnapshotPricingFields(value any) {
 		// an explicit empty array stays distinct from nil. Populate absent legacy
 		// fixture group nodes with nil to match round-trip serialization.
 		if _, ok := node["openai_fast_policy"]; ok {
+			node["default_image_model"] = ""
 			node["openai_fast_allowed_tiers"] = nil
+			node["claude_code_allowed_clients"] = nil
 		}
 		for _, child := range node {
 			migrateSnapshotPricingFields(child)
@@ -134,4 +146,80 @@ func migrateSnapshotPricingFields(value any) {
 			migrateSnapshotPricingFields(child)
 		}
 	}
+}
+
+// TestKeyAuthGroupSnapshotPreservesClaudeCodeAllowedClients round-trips nil,
+// explicit empty, and selective ClaudeCodeAllowedClients slices through JSON
+// snapshot serialization. Reconstruction must preserve nil versus empty slices
+// and detach reconstructed group storage from the cached snapshot slice.
+func TestKeyAuthGroupSnapshotPreservesClaudeCodeAllowedClients(t *testing.T) {
+	selective := &routing.Group{
+		ID:             7,
+		Name:           "cli-desktop",
+		Status:         routing.StatusActive,
+		ClaudeCodeOnly: true,
+		ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{
+			protocol.ClaudeCodeClientCLI,
+			protocol.ClaudeCodeClientDesktop,
+		},
+	}
+
+	snap := KeyAuthGroupSnapshotFromGroup(selective)
+	raw, err := json.Marshal(snap)
+	require.NoError(t, err)
+
+	var decoded APIKeyAuthGroupSnapshot
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	restored := KeyGroupFromAuthSnapshot(&decoded)
+	require.Equal(t, selective.ClaudeCodeAllowedClients, restored.ClaudeCodeAllowedClients)
+	require.True(t, restored.AllowsClaudeCodeClient(protocol.ClaudeCodeClientDesktop))
+	require.False(t, restored.AllowsClaudeCodeClient(protocol.ClaudeCodeClientVSCode))
+
+	restored.ClaudeCodeAllowedClients[0] = protocol.ClaudeCodeClientOther
+	require.Equal(t, protocol.ClaudeCodeClientCLI, decoded.ClaudeCodeAllowedClients[0])
+
+	emptyGroup := &routing.Group{
+		ID:                       8,
+		Name:                     "empty-allowlist",
+		Status:                   routing.StatusActive,
+		ClaudeCodeOnly:           true,
+		ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{},
+	}
+	emptyRaw, err := json.Marshal(KeyAuthGroupSnapshotFromGroup(emptyGroup))
+	require.NoError(t, err)
+	var emptyDecoded APIKeyAuthGroupSnapshot
+	require.NoError(t, json.Unmarshal(emptyRaw, &emptyDecoded))
+	emptyRestored := KeyGroupFromAuthSnapshot(&emptyDecoded)
+	require.NotNil(t, emptyRestored.ClaudeCodeAllowedClients)
+	require.Empty(t, emptyRestored.ClaudeCodeAllowedClients)
+	require.False(t, emptyRestored.AllowsClaudeCodeClient(protocol.ClaudeCodeClientCLI))
+}
+
+// TestPersistentAuthSnapshot round trips both group permissions through cache
+// JSON. The shared group decoder must preserve explicit denial for ordinary
+// keys and composite group bindings.
+func TestPersistentAuthSnapshot(t *testing.T) {
+	for _, disabled := range []bool{true, false} {
+		data, err := json.Marshal(KeyAuthGroupSnapshotFromGroup(&routing.Group{OpenAIPersistentDisabled: disabled}))
+		require.NoError(t, err)
+		var snapshot APIKeyAuthGroupSnapshot
+		require.NoError(t, json.Unmarshal(data, &snapshot))
+		require.Equal(t, disabled, KeyGroupFromAuthSnapshot(&snapshot).OpenAIPersistentDisabled)
+	}
+}
+
+// TestCodexCatalogAuthSnapshot verifies the feature survives cached group
+// serialization and mutations of either side remain request-local.
+func TestCodexCatalogAuthSnapshot(t *testing.T) {
+	group := &routing.Group{RoutingPolicy: accessview.GroupRoutingPolicy{FeaturesConfig: map[string]any{"codex_model_catalog": false}}}
+	snapshot := KeyAuthGroupSnapshotFromGroup(group)
+	group.RoutingPolicy.FeaturesConfig["codex_model_catalog"] = true
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	var stored APIKeyAuthGroupSnapshot
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	restored := KeyGroupFromAuthSnapshot(&stored)
+	require.False(t, restored.RoutingPolicy.FeaturesConfig.CodexModelCatalogEnabled())
+	restored.RoutingPolicy.FeaturesConfig["codex_model_catalog"] = true
+	require.False(t, stored.RoutingPolicy.FeaturesConfig.CodexModelCatalogEnabled())
 }

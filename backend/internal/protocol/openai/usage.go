@@ -48,8 +48,9 @@ var (
 // supplies accounting, while Snapshot projects the supported client wire fields.
 // @project-doc docs/interfaces/protocol_capabilities.md#client_usage_cache
 type UsageAccumulator struct {
-	usage ResponsesUsage // accumulated inclusive token counters
-	seen  bool           // object-shaped usage observed
+	state protocol.UsageState // validated presence across sparse observations
+	usage ResponsesUsage      // accumulated inclusive token counters
+	seen  bool                // object-shaped usage observed
 
 	// rawCacheWriteTotal and rawCacheWriteDetails retain the upstream outer
 	// write count and nested TTL split for ForwardUsage accounting even when
@@ -64,64 +65,6 @@ type UsageAccumulator struct {
 	imageInputTokens     int                    // observed image-input subset
 	imageOutputTokens    int                    // observed image-output subset
 	serverToolUse        protocol.ServerToolUse // observed server-side web tool calls
-}
-
-// UnmarshalJSON decodes Chat usage through the shared Responses compatibility
-// rules. Canonical input/output observations and nested cache presence retain
-// the same priority as raw accounting; the resulting Chat details use their
-// normal prompt/completion field names.
-func (u *ChatUsage) UnmarshalJSON(data []byte) error {
-	var source ResponsesUsage
-	if err := json.Unmarshal(data, &source); err != nil {
-		return err
-	}
-	*u = *ChatUsageFromResponses(&source)
-	return nil
-}
-
-// ChatUsageFromResponses projects inclusive usage into a detached Chat value.
-// Canonical cache creation determines the projected write count, including zero;
-// nested aliases cannot reintroduce a count rejected during normalization.
-//
-// Input and output totals retain their inclusive meaning rather than subtracting
-// cache buckets as Messages does. A missing total is derived from those counts.
-// Detail objects are copied separately, preserving audio, reasoning, and prediction
-// observations without sharing mutable storage with a later stream snapshot.
-func ChatUsageFromResponses(source *ResponsesUsage) *ChatUsage {
-	if source == nil {
-		return nil
-	}
-	out := &ChatUsage{
-		PromptTokens:     source.InputTokens,
-		CompletionTokens: source.OutputTokens,
-		TotalTokens:      source.TotalTokens,
-	}
-	if out.TotalTokens == 0 {
-		out.TotalTokens = source.InputTokens + source.OutputTokens
-	}
-	if source.InputTokensDetails != nil {
-		details := source.InputTokensDetails
-		out.PromptTokensDetails = &ChatTokenDetails{
-			CachedTokens:        details.CachedTokens,
-			AudioTokens:         details.AudioTokens,
-			CacheCreationTokens: source.CacheCreationInputTokens,
-		}
-		if details.CacheWriteTokens != 0 {
-			out.PromptTokensDetails.CacheWriteTokens = source.CacheCreationInputTokens
-		}
-	} else if source.CacheCreationInputTokens > 0 {
-		out.PromptTokensDetails = &ChatTokenDetails{CacheCreationTokens: source.CacheCreationInputTokens}
-	}
-	if source.OutputTokensDetails != nil {
-		details := source.OutputTokensDetails
-		out.CompletionTokensDetails = &ChatTokenDetails{
-			ReasoningTokens:          details.ReasoningTokens,
-			AudioTokens:              details.AudioTokens,
-			AcceptedPredictionTokens: details.AcceptedPredictionTokens,
-			RejectedPredictionTokens: details.RejectedPredictionTokens,
-		}
-	}
-	return out
 }
 
 // Observe merges an object-shaped usage payload and returns a detached snapshot.
@@ -150,6 +93,9 @@ func (a *UsageAccumulator) Observe(raw []byte) *ResponsesUsage {
 // snapshot clears every bucket, while sparse updates preserve omitted categories.
 func (a *UsageAccumulator) observe(raw []byte, imageGen gjson.Result) *ResponsesUsage {
 	if wirejson.ValidateUsageObject(raw) != nil {
+		if len(raw) > 0 {
+			a.state = max(a.state, protocol.UsageInvalid)
+		}
 		// Ambiguous duplicate or non-canonical usage keys and malformed objects
 		// preserve the previous valid observation so accounting and typed snapshots stay aligned.
 		return a.Snapshot()
@@ -173,6 +119,7 @@ func (a *UsageAccumulator) observe(raw []byte, imageGen gjson.Result) *Responses
 		}
 		normalizeResponsesCacheUsage(value, &current)
 	}
+	a.state = max(a.state, protocol.InspectUsage(value))
 	a.seen = true
 	hasInput := usageHasAny(value, "input_tokens", "prompt_tokens", "prompt_cache_miss_tokens")
 	hasOutput := usageHasAny(value, "output_tokens", "completion_tokens")
@@ -269,6 +216,7 @@ func (a *UsageAccumulator) observe(raw []byte, imageGen gjson.Result) *Responses
 // ForwardUsage retains those image buckets without extending the client model.
 func (a *UsageAccumulator) ObserveResponsesEvent(raw []byte, event *ResponsesStreamEvent) *ResponsesUsage {
 	if wirejson.ValidateUsageEnvelope(raw) != nil {
+		a.state = max(a.state, protocol.UsageInvalid)
 		// Replace any unmarshaled usage on an ambiguous envelope with the last
 		// validated snapshot so client events cannot carry uncounted token values.
 		snapshot := a.Snapshot()
@@ -286,6 +234,8 @@ func (a *UsageAccumulator) ObserveResponsesEvent(raw []byte, event *ResponsesStr
 	for _, prefix := range []string{"", "response."} {
 		if node := value.Get(prefix + "usage"); node.IsObject() {
 			a.observe([]byte(node.Raw), value.Get(prefix+"tool_usage.image_gen"))
+		} else if node.Exists() {
+			a.state = max(a.state, protocol.UsageInvalid)
 		}
 	}
 	snapshot := a.Snapshot()
@@ -303,12 +253,16 @@ func (a *UsageAccumulator) ObserveResponsesEvent(raw []byte, event *ResponsesStr
 	return snapshot
 }
 
+// State retains usable observations across a malformed or missing tail.
+func (a *UsageAccumulator) State() protocol.UsageState { return a.state }
+
 // ForwardUsage returns accumulated accounting, including raw cache-write
 // observations and image buckets omitted from typed client snapshots. Before
 // any observation it returns zero counters; the returned value owns its fields
 // and cannot mutate this accumulator.
 func (a *UsageAccumulator) ForwardUsage() ForwardUsage {
 	usage := CopyForwardUsage(&a.usage)
+
 	usage.CacheCreationInputTokens = a.rawCacheWriteTotal
 	if a.rawCacheWriteDetails != nil {
 		usage.CacheWriteDetails = new(*a.rawCacheWriteDetails)

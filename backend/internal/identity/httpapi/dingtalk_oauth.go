@@ -68,19 +68,6 @@ type DingTalkHandler struct {
 	dingTalkOptions DingTalkHTTPOptions           // retained DingTalk HTTP configuration
 }
 
-// CompleteDingTalkOAuthRequest carries invitation and profile choices for
-// legacy DingTalk pending signup.
-type CompleteDingTalkOAuthRequest struct {
-	InvitationCode string `json:"invitation_code" binding:"required"` // required registration invitation code
-	AffCode        string `json:"aff_code,omitempty"`                 // optional signup affiliate code
-	// AdoptDisplayName and AdoptAvatar keep omitted choices as nil and supplied
-	// false values as refusals. The helper retains saved values for omitted
-	// flags and otherwise defaults those flags to false before applying supplied
-	// choices.
-	AdoptDisplayName *bool `json:"adopt_display_name,omitempty"` // optional provider-name adoption choice
-	AdoptAvatar      *bool `json:"adopt_avatar,omitempty"`       // optional provider-avatar adoption choice
-}
-
 // NewDingTalkHandler retains pending and binding handlers, synchronization
 // runtime, and HTTP callbacks. Initialize the configuration reader and
 // provider synchronization capability before serving exposed authorization and
@@ -207,13 +194,13 @@ func (h *DingTalkHandler) DingTalkOAuthStart(c *gin.Context) {
 		redirectTo = DingTalkOAuthDefaultRedirectTo
 	}
 
-	browserSessionKey, err := GenerateOAuthPendingBrowserSession()
+	browserSessionKey, err := oauthpkce.Verifier()
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Save DingTalk start context and fresh browser proof before signed-target
 	// and authorize URL work. These cookie headers survive a later preparation
 	// failure, while the preceding pending token cookie is expired.
@@ -227,7 +214,7 @@ func (h *DingTalkHandler) DingTalkOAuthStart(c *gin.Context) {
 	SetOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	ClearOAuthPendingSessionCookie(c, secureCookie)
 
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		bindCookieValue, err := h.binding.BuildOAuthBindUserCookieFromContext(c)
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -283,7 +270,7 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Expire state, return, intent, and promotion cookies on later callback exits
 	// after code/state presence. The signed bind target is expired separately
 	// after successful binding continuation.
@@ -361,7 +348,7 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 	upstreamClaims := identity.DingTalkUpstreamClaims(staff, unionID, corpID)
 
 	// Bind the external identity to the authenticated user.
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		targetUserID, err := h.binding.ReadOAuthBindUserIDFromCookie(c, DingTalkOAuthBindUserCookieName)
 		if err != nil {
 			RedirectOAuthError(c, frontendCallback, "invalid_state", "invalid bind user cookie", "")
@@ -374,8 +361,8 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 		if bindResolvedEmail == "" {
 			bindResolvedEmail = identity.DingTalkSyntheticEmail(unionID)
 		}
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent: OauthIntentBindCurrentUser, Identity: identityKey,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent: identity.OAuthIntentBindCurrentUser, Identity: identityKey,
 			TargetUserID: &targetUserID, ResolvedEmail: bindResolvedEmail,
 			RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
 			UpstreamIdentityClaims: upstreamClaims,
@@ -396,8 +383,8 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 		// The existing user ID permits profile synchronization immediately.
 		// Run it asynchronously so department lookups do not delay the login redirect.
 		h.syncer.Async(c.Request.Context(), cfg, client, existing.ID, staff, false)
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent: OauthIntentLogin, Identity: identityKey, TargetUserID: &existing.ID,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent: identity.OAuthIntentLogin, Identity: identityKey, TargetUserID: &existing.ID,
 			ResolvedEmail: existing.Email, RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
 			UpstreamIdentityClaims: upstreamClaims,
 			CompletionResponse:     map[string]any{"redirect": redirectTo},
@@ -419,8 +406,8 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 			// Blocked registration leaves external identity ownership unresolved. Ask
 			// for an existing-account login with no target or resolved email, allowing
 			// credential proof to choose the eligible account.
-			if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-				Intent: OauthIntentLogin, Identity: identityKey, TargetUserID: nil,
+			if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+				Intent: identity.OAuthIntentLogin, Identity: identityKey, TargetUserID: nil,
 				ResolvedEmail: "", RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
 				UpstreamIdentityClaims: upstreamClaims,
 				CompletionResponse:     identity.DingTalkBindLoginCompletionResponse(redirectTo),
@@ -432,8 +419,8 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 			return
 		}
 		syntheticEmail := identity.DingTalkSyntheticEmail(unionID)
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent: OauthIntentLogin, Identity: identityKey, TargetUserID: nil,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent: identity.OAuthIntentLogin, Identity: identityKey, TargetUserID: nil,
 			ResolvedEmail: syntheticEmail, RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
 			UpstreamIdentityClaims: upstreamClaims,
 			CompletionResponse:     map[string]any{"redirect": redirectTo, "synthetic_email": syntheticEmail},
@@ -460,8 +447,8 @@ func (h *DingTalkHandler) DingTalkOAuthCallback(c *gin.Context) {
 			// binding so the next browser request supplies account credentials.
 			completionResponse = identity.DingTalkBindLoginCompletionResponse(redirectTo)
 		}
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent: OauthIntentLogin, Identity: identityKey, TargetUserID: nil,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent: identity.OAuthIntentLogin, Identity: identityKey, TargetUserID: nil,
 			ResolvedEmail: "", RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
 			UpstreamIdentityClaims: upstreamClaims,
 			CompletionResponse:     completionResponse,
@@ -529,130 +516,22 @@ func BuildDingTalkAuthorizeURL(cfg identity.DingTalkOAuthOptions, state string) 
 	return u.String(), nil
 }
 
-// CompleteDingTalkOAuthRegistration completes legacy browser signup or returns
-// updated account-choice progression. Missing stored username falls back to
-// the email local part before account and provider-identity checks.
-//
-// Invitation-based authentication produces credentials before adoption and
-// browser consumption are committed together. Successful persistence starts
-// profile synchronization when configuration can be read, then records login
-// and expires pending proof before writing top-level token JSON.
-// Synchronization setup configuration errors are ignored, so that optional
-// work does not change the completed registration response.
+// CompleteDingTalkOAuthRegistration completes legacy browser DingTalk signup by
+// delegating to the shared transactional PendingHandler use case and starting
+// optional profile synchronization after commit.
 func (h *DingTalkHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
-	var req CompleteDingTalkOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := IsRequestHTTPS(c)
-	sessionToken, err := ReadOAuthPendingSessionCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := ReadOAuthPendingBrowserCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := EnsurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	updatedSession, handled, err := h.flow.LegacyRegistrationStatus(c.Request.Context(), session, h.authService != nil && h.authService.IsEmailVerifyEnabled(c.Request.Context()), h.isForceEmailOnThirdPartySignup(c.Request.Context()))
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, BuildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	}
-	session = updatedSession
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := PendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	// Missing stored provider username falls back to the email local part for
-	// legacy invitation completion. If no usable separator exists, retain the
-	// whole stored email as that account-name input.
-	if username == "" {
-		if at := strings.Index(email, "@"); at > 0 {
-			username = email[:at]
-		} else {
-			username = email
-		}
-	}
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	if !h.flow.Available() {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := h.flow.Database.EnsureRegistrationIdentityAvailable(c.Request.Context(), session); err != nil {
-		RespondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, OauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(c.Request.Context(), email, username, req.InvitationCode, req.AffCode, PendingOAuthPromoCode(session), "dingtalk")
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// Credentials have already been issued before this combined pending write.
-	// Commit adoption and browser consumption before optional synchronization and
-	// delivery; failure cannot undo the preceding authentication operation.
-	if err := h.flow.Database.ApplyAdoptionAndConsume(c.Request.Context(), session, decision, user.ID); err != nil {
-		RespondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	// A committed account can start asynchronous profile synchronization when
-	// configuration is available. Skip a failed settings read as optional work;
-	// pending completion already succeeded and the token response still follows.
-	if completionCfg, cfgErr := h.dingTalkOptions.LoadConfig(c.Request.Context()); cfgErr == nil {
-		dtClient := h.syncer.Client(completionCfg)
-		claims := session.UpstreamIdentityClaims
-		h.syncer.FromClaims(c.Request.Context(), completionCfg, dtClient, user.ID, claims, true)
-	}
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	ClearOAuthPendingSessionCookie(c, secureCookie)
-	ClearOAuthPendingBrowserCookie(c, secureCookie)
-
-	c.JSON(http.StatusOK, gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
+	h.CompleteLegacyOAuthRegistration(c, LegacyOAuthRegistrationOptions{
+		Provider:                  "dingtalk",
+		FallbackUsernameFromEmail: true,
+		AfterComplete: func(ctx context.Context, session *identity.PendingAuthSession, user *identity.User) {
+			// A committed account can start asynchronous profile synchronization when
+			// configuration is available. Skip a failed settings read as optional work;
+			// pending completion already succeeded and the token response still follows.
+			if completionCfg, cfgErr := h.dingTalkOptions.LoadConfig(ctx); cfgErr == nil {
+				dtClient := h.syncer.Client(completionCfg)
+				h.syncer.FromClaims(ctx, completionCfg, dtClient, user.ID, session.UpstreamIdentityClaims, true)
+			}
+		},
 	})
 }
 

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -88,7 +88,7 @@ func textFailureFixture(store gatewayprovider.ExecutionProviderStore, observe bo
 	grokHealth := &provideradapter.GrokHealth{NormalizeModel: func(value *providercore.Record, model string) string {
 		return (gatewayprovider.ModelPolicy{Record: value}).NormalizeOpenAI(model)
 	}, Store: store, Health: health, Runtime: blocks, ModelTransient: models}
-	return &OpenAITextExecutor{Output: &OpenAIResponseOutput{Health: &provideradapter.OpenAIResponseHealth{Health: health, Runtime: blocks, ModelTransient: models}}, Grok: &GrokExecutor{Health: grokHealth}}
+	return &OpenAITextExecutor{Output: &OpenAIResponseOutput{GrokHealth: grokHealth, Health: &provideradapter.OpenAIResponseHealth{Health: health, Runtime: blocks, ModelTransient: models}}, Grok: &GrokExecutor{Health: grokHealth}}
 }
 
 // TestOpenAIRequestBodyLimitFailover_CompatAndWSBridgeKeepProviderFailover
@@ -114,8 +114,8 @@ func TestOpenAIRequestBodyLimitFailover_CompatAndWSBridgeKeepProviderFailover(t 
 	)
 
 	require.NotNil(t, failoverErr)
-	require.Equal(t, forwardcore.GatewayFailureScopeProvider, failoverErr.Scope)
-	require.Equal(t, forwardcore.NextProviderRetry, failoverErr.NextProviderAction)
+	require.Equal(t, failover.GatewayFailureScopeProvider, failoverErr.Scope)
+	require.Equal(t, failover.NextProviderRetry, failoverErr.NextProviderAction)
 	require.False(t, failoverErr.RetryableOnSameProvider)
 	require.False(t, gatewayprovider.OpenAIWSHTTPBridgeRequestScopedError(
 		provider, http.StatusRequestEntityTooLarge, upstreamMessage, upstreamBody,
@@ -293,6 +293,7 @@ func TestOpenAIPoolModeTempRule_StopsSameProviderRetryAndIsolatesBlockToModel(t 
 
 	require.NotNil(t, failoverErr)
 	require.False(t, failoverErr.RetryableOnSameProvider)
+	require.True(t, failoverErr.ProviderBlocked)
 	require.Zero(t, repo.TempCalls)
 	require.Equal(t, 0, repo.SetErrCalls)
 	require.Equal(t, billing.StatusActive, provider.Record.Status)

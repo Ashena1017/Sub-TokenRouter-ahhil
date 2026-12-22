@@ -9,33 +9,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lib/pq"
-
+	infra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 )
 
 // ops_repo_dashboard.go builds dashboard overviews from raw observations or
 // covered hourly aggregates and raw fragments.
-// Dashboard counts and latency samples are separate observations, so a latency
-// query can exhaust its own budget while the request remains usable. That
-// deadline leaves latency unavailable and can replace nonpositive current or
-// peak rates with whole-window estimates in raw overviews. Caller cancellation
-// and other latency errors still reject the query. Raw statements execute
-// independently and do not provide one shared snapshot.
+// Optional latency and peak budgets are independent. Their expiry leaves the
+// affected measurement absent and preserves measured zeros in other fields.
 //
 // Automatic selection reads covered stable UTC hours with raw fragments around
 // them, then combines counts additively and latency summaries approximately.
 // Duration low percentiles and means use success counts, TTFT summaries
 // use measured sample counts, and high percentiles use maxima. Global-hour
 // coverage relies on aligned rows produced by aggregation; dimension absence
-// can mean no matching traffic. This repository owns automatic-to-raw
-// fallback and retries the complete range once while the request remains
-// active. Current and peak rates still read raw observations after successful
-// aggregation, and already selected raw queries have no further fallback.
+// can mean no matching traffic. Any automatic-path error retries the complete
+// raw range, while current and peak rates still read raw observations even
+// after successful aggregation.
 
-// opsRawLatencyQueryTimeout and opsRawPeakQueryTimeout limit optional expensive
-// subqueries so recognized deadlines can leave counts and estimated rates
-// available.
+// Bound the expensive optional observations separately from required counts.
 const (
 	opsRawLatencyQueryTimeout = 2 * time.Second         // raw latency child budget
 	opsRawPeakQueryTimeout    = 1500 * time.Millisecond // raw peak child budget
@@ -134,11 +126,10 @@ type opsPercentileSegment struct {
 
 // GetDashboardOverview returns a raw or automatic Ops summary for nonzero
 // filter endpoints. Invalid modes select raw; automatic mode tries covered
-// hourly summaries and falls back once to the entire raw range when that source
-// is unavailable. Parent cancellation stops fallback and returns the context
-// error. OpsService validates endpoint ordering and resolves runtime source
-// policy before repository calls. Returned GroupID retains the filter pointer,
-// so callers keep that identity read-only while sharing either summary.
+// hourly summaries and transparently retries the entire raw range on any error.
+// OpsService validates endpoint ordering and resolves runtime source policy
+// before repository calls. Returned GroupID retains the filter pointer, so
+// callers keep that identity read-only while sharing either summary.
 func (r *Store) GetDashboardOverview(ctx context.Context, filter *ops.OpsDashboardFilter) (*ops.OpsDashboardOverview, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
@@ -158,12 +149,9 @@ func (r *Store) GetDashboardOverview(ctx context.Context, filter *ops.OpsDashboa
 	switch mode {
 	case ops.OpsQueryModeAuto:
 		out, err := r.getDashboardOverviewPreaggregated(ctx, filter)
-		// Failed aggregate work can fall back to one raw query while the request
-		// remains active. A canceled parent cannot benefit from starting more SQL.
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
+		// Retry the complete raw range after any automatic-path error, discarding its
+		// incomplete work rather than adding it to the raw result.
+		if err != nil && ctx.Err() == nil {
 			return r.getDashboardOverviewRaw(ctx, filter)
 		}
 		return out, err
@@ -172,146 +160,31 @@ func (r *Store) GetDashboardOverview(ctx context.Context, filter *ops.OpsDashboa
 	}
 }
 
-// getDashboardOverviewRaw combines raw counts, latency, error categories, and
-// rates for the supplied filter and half-open range. It expects a usable Store
-// and nonnil filter. Usage and error counts execute separately, and
-// zero-or-negative window seconds select one second for average-rate division.
-//
-// Latency and peak queries have child budgets. Exhausting the latency budget
-// leaves measurements absent while the parent request is still active. Any
-// rate query timeout replaces that unavailable measurement with its
-// estimate. Successful zero rates remain zero even when latency times out. Current uses the minute before end independently of
-// start. Ratios divide by success plus SLA errors and round to four decimals,
-// with zero denominators yielding zero and no upper clamp.
+// getDashboardOverviewRaw uses the same count and latency reader as raw
+// fragments at the edges of a preaggregated window.
 func (r *Store) getDashboardOverviewRaw(ctx context.Context, filter *ops.OpsDashboardFilter) (*ops.OpsDashboardOverview, error) {
-	start := filter.StartTime.UTC()
-	end := filter.EndTime.UTC()
-
-	successCount, tokenConsumed, err := r.queryUsageCounts(ctx, filter, start, end)
+	data, err := r.queryRawPartial(ctx, filter, filter.StartTime.UTC(), filter.EndTime.UTC())
 	if err != nil {
 		return nil, err
 	}
-
-	duration, ttft, _, err := r.queryUsageLatency(ctx, filter, start, end)
-	if err != nil {
-		if err != errOpsRawLatencyTimeout {
-			return nil, err
-		}
-		// Keep counts and continue building the overview. The missing measurements
-		// stay empty, and the rate calculations can use the existing estimates.
-	}
-
-	errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, err := r.queryErrorCounts(ctx, filter, start, end)
-	if err != nil {
-		return nil, err
-	}
-
-	// Average rates use the entire selected duration, including idle time. A
-	// nonpositive duration selects one second rather than changing the queried
-	// observation range.
-	windowSeconds := end.Sub(start).Seconds()
-	if windowSeconds <= 0 {
-		windowSeconds = 1
-	}
-
-	requestCountTotal := successCount + errorTotal
-	requestCountSLA := successCount + errorCountSLA
-
-	sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
-	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
-	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-
-	currentDegraded := false
-	qpsCurrent, tpsCurrent, err := r.queryCurrentRates(ctx, filter, end)
-	if err != nil {
-		if isQueryTimeoutErr(ctx, ctx, err) {
-			currentDegraded = true
-		} else {
-			return nil, err
-		}
-	}
-
-	// Budget the raw peak subquery separately, then cancel that child. Recognized
-	// deadline failure enables estimates while other errors reject the dashboard
-	// response.
-	peakDegraded := false
-	peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
-	qpsPeak, tpsPeak, err := r.queryPeakRates(peakCtx, filter, start, end)
-	cancelPeak()
-	if err != nil {
-		if isQueryTimeoutErr(ctx, peakCtx, err) {
-			peakDegraded = true
-		} else {
-			return nil, err
-		}
-	}
-
-	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	// Estimate only the rate whose query exhausted its budget. Another optional
-	// measurement timing out must not replace a successfully observed zero rate.
-	if currentDegraded {
-		qpsCurrent = qpsAvg
-		tpsCurrent = tpsAvg
-	}
-	if peakDegraded {
-		qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
-		tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
-	}
-
-	return &ops.OpsDashboardOverview{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  strings.TrimSpace(filter.Platform),
-		GroupID:   filter.GroupID,
-
-		SuccessCount:         successCount,
-		ErrorCountTotal:      errorTotal,
-		BusinessLimitedCount: businessLimited,
-		ErrorCountSLA:        errorCountSLA,
-		RequestCountTotal:    requestCountTotal,
-		RequestCountSLA:      requestCountSLA,
-		TokenConsumed:        tokenConsumed,
-
-		SLA:                          roundTo4DP(sla),
-		ErrorRate:                    roundTo4DP(errorRate),
-		UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
-		UpstreamErrorCountExcl429529: upstreamExcl,
-		Upstream429Count:             upstream429,
-		Upstream529Count:             upstream529,
-
-		QPS: ops.OpsRateSummary{
-			Current: qpsCurrent,
-			Peak:    qpsPeak,
-			Avg:     qpsAvg,
-		},
-		TPS: ops.OpsRateSummary{
-			Current: tpsCurrent,
-			Peak:    tpsPeak,
-			Avg:     tpsAvg,
-		},
-
-		Duration: duration,
-		TTFT:     ttft,
-	}, nil
+	return r.dashboardOverview(ctx, filter, *data)
 }
 
 // getDashboardOverviewPreaggregated combines stable full UTC hours with raw
 // head and tail fragments. The stable end is capped at five minutes before the
 // current time and then floored; start is ceiled to the next hour. If no full
-// segment remains, the method reports unavailable coverage. The outer
-// automatic selector owns the single fallback to raw for that result or another
-// aggregate failure while the parent request remains active.
+// segment remains, the automatic selector runs raw once. Global coverage failure
+// returns an error for the outer automatic selector to retry raw.
 //
 // Filtered hourly absence is checked against raw sources; positive existence
 // triggers raw retry, while existence-check errors are ignored and empty
 // aggregate counts remain possible. Counts from nonoverlapping fragments add,
 // duration summaries use success weights, and TTFT summaries use
 // measured weights. Weighted medians/90th percentiles are approximations and
-// high percentiles use maxima. Current and peak still query raw; recognized
-// rate timeouts substitute estimates only for the unavailable measurements.
-// Saved aggregate classification is used as stored, so OpsService selects raw
-// for custom ignored-status policy.
+// high percentiles use maxima. Current and peak use the shared raw
+// minute query for windows longer than a minute. Saved aggregate
+// classification is used as stored, so OpsService selects raw for custom
+// ignored-status policy.
 func (r *Store) getDashboardOverviewPreaggregated(ctx context.Context, filter *ops.OpsDashboardFilter) (*ops.OpsDashboardOverview, error) {
 	if filter == nil {
 		return nil, fmt.Errorf("nil filter")
@@ -326,9 +199,10 @@ func (r *Store) getDashboardOverviewPreaggregated(ctx context.Context, filter *o
 	aggFullStart := utcCeilToHour(start)
 	aggFullEnd := utcFloorToHour(aggSafeEnd)
 
-	// Leave source fallback to the outer selector when no stable full hour is
-	// available, so a failed raw query cannot trigger another identical attempt.
 	if !aggFullStart.Before(aggFullEnd) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, ops.ErrOpsPreaggregatedNotPopulated
 	}
 	covered, err := r.hasCompleteHourlyMetricsCoverage(ctx, aggFullStart, aggFullEnd)
@@ -406,97 +280,88 @@ func (r *Store) getDashboardOverviewPreaggregated(ctx context.Context, filter *o
 		{weight: tail.ttftSampleCount, p: tail.ttft},
 	})
 
-	// Average rates use the entire selected duration, including idle time. A
-	// nonpositive duration selects one second rather than changing the queried
-	// observation range.
-	windowSeconds := end.Sub(start).Seconds()
-	if windowSeconds <= 0 {
-		windowSeconds = 1
+	return r.dashboardOverview(ctx, filter, opsDashboardPartial{
+		successCount:                 successCount,
+		errorCountTotal:              errorTotal,
+		businessLimitedCount:         businessLimited,
+		errorCountSLA:                errorCountSLA,
+		upstreamErrorCountExcl429529: upstreamExcl,
+		upstream429Count:             upstream429,
+		upstream529Count:             upstream529,
+		tokenConsumed:                tokenConsumed,
+		duration:                     duration,
+		ttft:                         ttft,
+	})
+}
+
+// dashboardOverview derives ratios and rates from the same selected totals for
+// raw and mixed-source dashboards. Idle time remains in the mean denominator.
+func (r *Store) dashboardOverview(ctx context.Context, filter *ops.OpsDashboardFilter, data opsDashboardPartial) (*ops.OpsDashboardOverview, error) {
+	start, end := filter.StartTime.UTC(), filter.EndTime.UTC()
+	requests := data.successCount + data.errorCountTotal
+	slaRequests := data.successCount + data.errorCountSLA
+	ratio := func(count int64) float64 {
+		return roundTo4DP(safeDivideFloat64(float64(count), float64(slaRequests)))
 	}
-
-	requestCountTotal := successCount + errorTotal
-	requestCountSLA := successCount + errorCountSLA
-
-	sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
-	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
-	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-
-	// Read current from the raw minute before end even when historical counts use
-	// saved hours. This rate observes fresh data independently of the aggregation
-	// segment.
-	currentDegraded := false
-	qpsCurrent, tpsCurrent, err := r.queryCurrentRates(ctx, filter, end)
+	qps, tps, err := r.dashboardRates(ctx, filter, start, end, requests, data.tokenConsumed)
 	if err != nil {
-		if isQueryTimeoutErr(ctx, ctx, err) {
-			currentDegraded = true
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
-
-	// Budget the raw peak subquery separately, then cancel that child. Recognized
-	// deadline failure enables estimates while other errors reject the dashboard
-	// response.
-	peakDegraded := false
-	peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
-	qpsPeak, tpsPeak, err := r.queryPeakRates(peakCtx, filter, start, end)
-	cancelPeak()
-	if err != nil {
-		if isQueryTimeoutErr(ctx, peakCtx, err) {
-			peakDegraded = true
-		} else {
-			return nil, err
-		}
-	}
-
-	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	// Estimate only the rate whose query exhausted its budget. Another optional
-	// measurement timing out must not replace a successfully observed zero rate.
-	if currentDegraded {
-		qpsCurrent = qpsAvg
-		tpsCurrent = tpsAvg
-	}
-	if peakDegraded {
-		qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
-		tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
-	}
-
 	return &ops.OpsDashboardOverview{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  strings.TrimSpace(filter.Platform),
-		GroupID:   filter.GroupID,
-
-		SuccessCount:         successCount,
-		ErrorCountTotal:      errorTotal,
-		BusinessLimitedCount: businessLimited,
-		ErrorCountSLA:        errorCountSLA,
-		RequestCountTotal:    requestCountTotal,
-		RequestCountSLA:      requestCountSLA,
-		TokenConsumed:        tokenConsumed,
-
-		SLA:                          roundTo4DP(sla),
-		ErrorRate:                    roundTo4DP(errorRate),
-		UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
-		UpstreamErrorCountExcl429529: upstreamExcl,
-		Upstream429Count:             upstream429,
-		Upstream529Count:             upstream529,
-
-		QPS: ops.OpsRateSummary{
-			Current: qpsCurrent,
-			Peak:    qpsPeak,
-			Avg:     qpsAvg,
-		},
-		TPS: ops.OpsRateSummary{
-			Current: tpsCurrent,
-			Peak:    tpsPeak,
-			Avg:     tpsAvg,
-		},
-
-		Duration: duration,
-		TTFT:     ttft,
+		StartTime:                    start,
+		EndTime:                      end,
+		Platform:                     strings.TrimSpace(filter.Platform),
+		GroupID:                      filter.GroupID,
+		SuccessCount:                 data.successCount,
+		ErrorCountTotal:              data.errorCountTotal,
+		BusinessLimitedCount:         data.businessLimitedCount,
+		ErrorCountSLA:                data.errorCountSLA,
+		RequestCountTotal:            requests,
+		RequestCountSLA:              slaRequests,
+		TokenConsumed:                data.tokenConsumed,
+		SLA:                          ratio(data.successCount),
+		ErrorRate:                    ratio(data.errorCountSLA),
+		UpstreamErrorRate:            ratio(data.upstreamErrorCountExcl429529),
+		UpstreamErrorCountExcl429529: data.upstreamErrorCountExcl429529,
+		Upstream429Count:             data.upstream429Count,
+		Upstream529Count:             data.upstream529Count,
+		QPS:                          qps,
+		TPS:                          tps,
+		Duration:                     data.duration,
+		TTFT:                         data.ttft,
 	}, nil
+}
+
+// dashboardRates keeps the overview averages tied to the selected totals,
+// including any preaggregated hours. A single interval needs no extra read.
+// When the full scan exceeds its budget, recover only the final minute and
+// leave the peaks unavailable. Parent cancellation and database errors propagate.
+func (r *Store) dashboardRates(ctx context.Context, filter *ops.OpsDashboardFilter, start, end time.Time, requests, tokens int64) (ops.OpsRateSummary, ops.OpsRateSummary, error) {
+	window := end.Sub(start)
+	average := func(n int64) float64 {
+		return roundTo1DP(safeDivideFloat64(float64(n), window.Seconds()))
+	}
+	if window <= time.Minute {
+		single := func(n int64) ops.OpsRateSummary {
+			rate := average(n)
+			return ops.OpsRateSummary{Avg: rate, Current: rate, Peak: &rate}
+		}
+		return single(requests), single(tokens), nil
+	}
+
+	peakCtx, cancel := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
+	qps, tps, err := r.queryTrafficRates(peakCtx, filter, start, end)
+	timedOut := isQueryTimeoutErr(ctx, peakCtx, err)
+	cancel()
+	if timedOut {
+		qps, tps, err = r.queryTrafficRates(ctx, filter, end.Add(-time.Minute), end)
+		qps.Peak, tps.Peak = nil, nil
+	}
+	if err != nil {
+		return ops.OpsRateSummary{}, ops.OpsRateSummary{}, err
+	}
+	qps.Avg, tps.Avg = average(requests), average(tokens)
+	return qps, tps, nil
 }
 
 // hasCompleteHourlyMetricsCoverage compares global-row count with the number of
@@ -1148,126 +1013,10 @@ func (r *Store) queryErrorCounts(ctx context.Context, filter *ops.OpsDashboardFi
 	return queryOpsErrorCounts(ctx, r.db, where, args, filter.IgnoredStatusCodes)
 }
 
-// queryCurrentRates returns one-decimal request and token rates over the minute
-// ending at end. It expects a usable Store and nonnil filter. Usage and error
-// counts are independent reads, and this interval can precede the selected
-// start for a window shorter than a minute.
-//
-// Requests add usage and final-client failures, while tokens use usage alone.
-// Both rates divide by sixty seconds, including idle time; their queries use
-// the caller context with no separate local timeout. A count error rejects the
-// two rates, allowing the owning dashboard method to apply its recognized
-// deadline policy.
-func (r *Store) queryCurrentRates(ctx context.Context, filter *ops.OpsDashboardFilter, end time.Time) (qpsCurrent float64, tpsCurrent float64, err error) {
-	// Read the entire minute before end independently of selected start; divide
-	// later by sixty seconds so idle intervals remain part of the rate.
-	windowStart := end.Add(-1 * time.Minute)
-
-	successCount1m, token1m, err := r.queryUsageCounts(ctx, filter, windowStart, end)
-	if err != nil {
-		return 0, 0, err
-	}
-	errorCount1m, _, _, _, _, _, err := r.queryErrorCounts(ctx, filter, windowStart, end)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	qpsCurrent = roundTo1DP(float64(successCount1m+errorCount1m) / 60.0)
-	tpsCurrent = roundTo1DP(float64(token1m) / 60.0)
-	return qpsCurrent, tpsCurrent, nil
-}
-
-// queryPeakRates finds the greatest raw request and token counts in minute
-// buckets within the supplied half-open range. It expects a usable Store and
-// nonnil filter. Usage and final-client failures combine by bucket, while
-// count-token errors are excluded and tokens remain from usage only.
-//
-// One statement reads both sources, and minute grouping follows the SQL session
-// timezone. Positive maxima divide by sixty seconds and round to one decimal
-// even for partial endpoint minutes; null, zero, or negative maxima leave zero
-// rates. The caller supplies any child budget and decides whether a recognized
-// deadline permits a degraded summary.
-func (r *Store) queryPeakRates(ctx context.Context, filter *ops.OpsDashboardFilter, start, end time.Time) (qpsPeak float64, tpsPeak float64, err error) {
-	q, args := buildPeakRatesSQL(filter, start, end)
-
-	var maxReqPerMinute, maxTokensPerMinute sql.NullInt64
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(&maxReqPerMinute, &maxTokensPerMinute); err != nil {
-		return 0, 0, err
-	}
-	// Convert positive bucket maxima to per-second rates using a full minute,
-	// including partial endpoint minutes; absent or nonpositive maxima leave the
-	// zero result.
-	if maxReqPerMinute.Valid && maxReqPerMinute.Int64 > 0 {
-		qpsPeak = roundTo1DP(float64(maxReqPerMinute.Int64) / 60.0)
-	}
-	if maxTokensPerMinute.Valid && maxTokensPerMinute.Int64 > 0 {
-		tpsPeak = roundTo1DP(float64(maxTokensPerMinute.Int64) / 60.0)
-	}
-	return qpsPeak, tpsPeak, nil
-}
-
-// buildPeakRatesSQL constructs the minute-bucketed usage and error peak-rate
-// query and its bound arguments. Filtering usage_logs by user_id IS NOT NULL
-// leverages the validated source-attribution constraint so global windows can
-// satisfy every usage column from idx_usage_logs_ranking_cover.
-func buildPeakRatesSQL(filter *ops.OpsDashboardFilter, start, end time.Time) (string, []any) {
-	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
-	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
-
-	q := `
-WITH usage_buckets AS (
-  SELECT
-    date_trunc('minute', ul.created_at) AS bucket,
-    COUNT(*) AS req_cnt,
-    COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS token_cnt
-  FROM usage_logs ul
-  ` + usageJoin + `
-  ` + usageWhere + `
-    AND ul.user_id IS NOT NULL
-  GROUP BY 1
-),
-error_buckets AS (
-  SELECT date_trunc('minute', created_at) AS bucket, COUNT(*) AS err_cnt
-  FROM ops_error_logs
-  ` + errorWhere + `
-    AND status_code >= 400
-  GROUP BY 1
-),
-combined AS (
-  SELECT COALESCE(u.bucket, e.bucket) AS bucket,
-         COALESCE(u.req_cnt, 0) + COALESCE(e.err_cnt, 0) AS total_req,
-         COALESCE(u.token_cnt, 0) AS total_tokens
-  FROM usage_buckets u
-  FULL OUTER JOIN error_buckets e ON u.bucket = e.bucket
-)
-SELECT
-  COALESCE(MAX(total_req), 0) AS max_req_per_min,
-  COALESCE(MAX(total_tokens), 0) AS max_tokens_per_min
-FROM combined`
-
-	return q, append(usageArgs, errorArgs...)
-}
-
-// isQueryTimeoutErr reports whether an optional query exceeded its local
-// deadline while the parent request remains active. Callers pass the context
-// used by the SQL operation, including after releasing its cancellation handle.
-// Parent cancellation or expiry always prevents degradation.
-//
-// lib/pq returns SQLSTATE 57014 when PostgreSQL acknowledges client cancellation;
-// that error does not wrap context.DeadlineExceeded. Its accompanying child
-// deadline distinguishes a spent query budget from explicit request cancellation
-// or a database administrator canceling a statement. Unrelated SQL errors retain
-// their original failure behavior even if the child deadline has also expired.
+// isQueryTimeoutErr recognizes an error in the context.DeadlineExceeded chain.
+// Query owners also check the parent and child contexts for driver cancellation.
 func isQueryTimeoutErr(parentCtx, queryCtx context.Context, err error) bool {
-	if err == nil || parentCtx.Err() != nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var databaseError *pq.Error
-	return errors.Is(queryCtx.Err(), context.DeadlineExceeded) &&
-		errors.As(err, &databaseError) && databaseError.Code == "57014"
+	return err != nil && parentCtx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(queryCtx.Err(), context.DeadlineExceeded) && infra.SQLState(err) == "57014")
 }
 
 // buildUsageWhere returns a half-open raw-usage predicate and ordered arguments

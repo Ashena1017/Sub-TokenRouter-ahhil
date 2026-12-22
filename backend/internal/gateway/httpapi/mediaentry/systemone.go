@@ -12,7 +12,8 @@ import (
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/systemone"
@@ -135,7 +136,7 @@ func (p *systemOneRun) Forward(ctx context.Context) systemone.Outcome {
 	}
 	result, err := p.h.bindings.Platform.SystemOne(ctx, p.c, p.selection.Provider, body)
 	outcome := systemone.Outcome{Result: result, Err: err}
-	if failure, retry := errors.AsType[*forward.UpstreamFailoverError](err); retry {
+	if failure, retry := errors.AsType[*failover.UpstreamFailoverError](err); retry {
 		outcome.Failure = failure.RetryFailure()
 		outcome.RetryLimit = p.selection.Provider.View().GetPoolModeRetryCount()
 	}
@@ -161,6 +162,9 @@ func (p *systemOneRun) Report(ctx context.Context, outcome systemone.Outcome) {
 	if p.c.Writer.Written() && !outcome.Result.Served && outcome.Failure == nil {
 		return
 	}
+	if p.selection == nil {
+		return
+	}
 	model := outcome.Result.UpstreamModel
 	if model == "" {
 		model = p.input.Mapping.MappedModel
@@ -169,7 +173,7 @@ func (p *systemOneRun) Report(ctx context.Context, outcome systemone.Outcome) {
 		}
 		model = gatewayprovider.ExecutionModelPolicy(p.selection.Provider).Mapped(model)
 	}
-	p.h.bindings.Common.Selection.ReportOpenAIProviderScheduleResult(p.selection.Provider, model, outcome.Result.Served, nil, outcome.Err)
+	reportMediaScheduleResult(ctx, p.h.bindings.Common.Selection, p.selection, p.selection.Provider, model, outcome.Result.Served, nil, outcome.Err)
 }
 
 // Complete captures served decision usage, caller funding and model identities
@@ -177,13 +181,11 @@ func (p *systemOneRun) Report(ctx context.Context, outcome systemone.Outcome) {
 // its provider lease is still held, and the queued recorder uses the captured
 // values after release.
 func (p *systemOneRun) Complete(ctx context.Context, result upstream.AttemptResult) {
-	value := &forward.OpenAIResult{
-		RequestAttempt:        result.RequestAttempt,
-		RequestID:             result.RequestID,
-		Model:                 p.input.Mapping.MappedModel,
-		UpstreamModel:         result.UpstreamModel,
-		UpstreamResponseModel: result.UpstreamResponseModel,
-		UpstreamHeaders:       result.UpstreamHeaders,
+	value := &gatewayexecution.Observation{
+		RequestAttempt: result.RequestAttempt, UsageState: result.TokenState(),
+		RequestID:       result.RequestID,
+		ModelIdentity:   gatewayexecution.ModelIdentity{Model: p.input.Mapping.MappedModel, UpstreamModel: result.UpstreamModel, UpstreamResponseModel: result.UpstreamResponseModel},
+		UpstreamHeaders: result.UpstreamHeaders,
 		Usage: openai.ForwardUsage{
 			InputTokens:  result.Usage.InputTokens,
 			OutputTokens: result.Usage.OutputTokens,
@@ -198,7 +200,7 @@ func (p *systemOneRun) Complete(ctx context.Context, result upstream.AttemptResu
 	input := gatewayprovider.CaptureOpenAI(ctx, &gatewayprovider.OpenAICapture{RequestPayloadHash: billing.HashUsageRequestPayload(p.input.Body), Result: value, APIKey: p.key, User: p.key.User, Provider: gatewayprovider.ExecutionCompletionRecord(p.selection.Provider), Subscription: p.subscription, InboundEndpoint: gatewayhttp.EndpointSystemOne, UpstreamEndpoint: gatewayhttp.EndpointSystemOne, UserAgent: p.c.GetHeader("User-Agent"), IPAddress: clientip.GetClientIP(p.c), APIKeyService: p.h.bindings.Quota, PricingUsageFields: p.input.Mapping.ToUsageFields(p.input.Model, result.UpstreamModel)})
 	recorder, log := p.h.bindings.Common.Recorder, p.log
 	p.h.submitOpenAIUsageRecordTask(p.c, value, func(completionContext context.Context) {
-		if err := recorder.Record(completionContext, input, true); err != nil {
+		if err := recorder.Record(completionContext, input); err != nil {
 			log.Error("systemone.record_usage_failed", zap.Error(err))
 		}
 	})
@@ -243,7 +245,7 @@ func (p *systemOneRun) End(err error) {
 		p.log.Info("systemone.client_disconnected", zap.Error(err))
 		return
 	}
-	if failure, ok := errors.AsType[*forward.UpstreamFailoverError](err); ok {
+	if failure, ok := errors.AsType[*failover.UpstreamFailoverError](err); ok {
 		gatewayhttp.WriteSystemOneFailoverExhausted(p.c, failure)
 		return
 	}

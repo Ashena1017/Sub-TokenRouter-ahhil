@@ -79,7 +79,7 @@ func TestProviderHandlerBulkUpdateOpenAIAPIKeyDoesNotProbe(t *testing.T) {
 	}
 	upstream := &bulkUpdateProbeHTTPUpstream{}
 	store := repo
-	policy := &provideradapter.OpenAIProbePolicy{Available: true, Read: store.GetByID}
+	policy := &provideradapter.OpenAIProbePolicy{Available: true}
 	executor := &provideradapter.OpenAIProviderTest{Attributes: probeModelAttributes, Store: store, Transport: upstream, ValidateURL: (egress.OperatorURLPolicy{AllowInsecureHTTP: true}).Validate, Prepare: policy.Prepare, ApplyRouting: policy.ApplyTestRouting, ResolveTLS: policy.ResolveTestTLS}
 	tests := providercore.NewTestService(&provideradapter.TestTargets{Read: store.GetByID, OpenAI: executor}, providercore.TestOptions{Now: time.Now})
 
@@ -158,7 +158,7 @@ func (r *bulkUpdateProbeProviderRepo) GetByID(ctx context.Context, id int64) (*p
 	defer r.mu.Unlock()
 	provider := r.providers[id]
 	if provider == nil {
-		return nil, providercore.ErrProviderNotFound
+		return nil, billing.ErrProviderNotFound
 	}
 	copy := *provider
 	return &copy, nil

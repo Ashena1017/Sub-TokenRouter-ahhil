@@ -10,6 +10,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/apikey/httpapi/dto"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	idempotencyhttp "github.com/TokenFlux/TokenRouter/internal/idempotency/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
@@ -346,7 +347,7 @@ func (h *APIKeyHandler[G]) GetByID(c *gin.Context) {
 
 	// Return the same error for missing keys and keys owned by another user.
 	if key.UserID != subject.UserID {
-		response.ErrorFrom(c, apikey.ErrAPIKeyNotFound)
+		response.ErrorFrom(c, billing.ErrAPIKeyNotFound)
 		return
 	}
 
@@ -697,21 +698,4 @@ func (h *APIKeyHandler[G]) GetUserGroupRates(c *gin.Context) {
 	}
 
 	response.Success(c, rates)
-}
-
-// GetCapabilities reports menu eligibility for the authenticated user through one
-// capability query. An absent authentication subject returns unauthorized; caller-supplied
-// user IDs never determine the lookup owner.
-func (h *APIKeyHandler[G]) GetCapabilities(c *gin.Context) {
-	subject, ok := authctx.GetAuthSubjectFromContext(c)
-	if !ok {
-		response.Unauthorized(c, "User not authenticated")
-		return
-	}
-	batchImages, err := h.apiKeyService.HasBatchImageKey(c.Request.Context(), subject.UserID)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Success(c, gin.H{"batch_images": batchImages})
 }

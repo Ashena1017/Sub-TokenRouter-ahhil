@@ -407,7 +407,7 @@ func (r *SubscriptionStore) ListByPlanID(ctx context.Context, planID int64, para
 		return nil, nil, err
 	}
 
-	return userSubscriptionEntitiesToService(subs), paginationResultFromTotal(int64(total), params), nil
+	return userSubscriptionEntitiesToService(subs), pagination.ResultFromTotal(int64(total), params), nil
 }
 
 // List returns a counted page of grants selected by optional owner, plan and
@@ -516,7 +516,7 @@ func (r *SubscriptionStore) List(ctx context.Context, params pagination.Paginati
 		}
 	}
 
-	return result, paginationResultFromTotal(int64(total), params), nil
+	return result, pagination.ResultFromTotal(int64(total), params), nil
 }
 
 // ListBySourceOrderID returns exact source-order matches with plans, ordered
@@ -750,13 +750,6 @@ func (r *SubscriptionStore) BatchUpdateExpiredStatus(ctx context.Context) (int64
 		SetStatus(billing.SubscriptionStatusExpired).
 		Save(ctx)
 	return int64(n), err
-}
-
-// CountByGroupID returns the compatibility result zero with no error for every
-// supplied group and context. It executes no database query, so callers cannot
-// use this result to establish that a group has no grants.
-func (r *SubscriptionStore) CountByGroupID(_ context.Context, _ int64) (int64, error) {
-	return 0, nil
 }
 
 // attachUserSubscriptionRelations enriches the supplied grant slice after

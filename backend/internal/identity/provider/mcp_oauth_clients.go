@@ -18,28 +18,22 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/ipmatch"
 )
 
-// mcp_oauth_clients.go validates registrations and HTTPS client metadata documents.
-// Client names are untrusted display text; the exact client identifier and
-// callback list determine which application receives an authorization code.
-// Confidential registration secrets are issued once and stored as password
-// verifiers, separate from the metadata returned to a consenting administrator.
-// A document can advertise capabilities for several authorization servers.
-// The cache stores only grants usable at this server. Exchanges that read the
-// cached record use the same grant list as the request that populated it.
+// mcp_oauth_clients.go validates registrations, HTTPS client metadata documents,
+// and token-endpoint client credentials. Client names are untrusted display text;
+// the exact client identifier and callback list determine which application receives
+// an authorization code. Confidential registration secrets are issued once and
+// stored as password verifiers, separate from metadata returned during consent.
+// A document can advertise capabilities for several authorization servers; the
+// cache stores only grants usable at this server.
 //
 // Document retrieval validates resolved addresses inside the dial operation and
 // connects directly to the checked address. Environment proxies and redirects
 // are disabled to prevent routing public document URLs to private services.
 // Response size, request duration, and cache freshness are bounded independently;
 // stale documents and failed storage reads never authorize a client.
-
-// These ranges exclude shared, reserved, documentation, benchmark, and transition
-// networks that the standard library's private-address predicate does not reject.
-var cimdBlockedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
-}
 
 // oauthClientMetadata contains supported public client registration and response metadata.
 type oauthClientMetadata struct {
@@ -84,18 +78,13 @@ func newCIMDHTTPClient() *http.Client {
 	return &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-// publicCIMDAddress accepts public unicast addresses outside reserved and private networks.
+// publicCIMDAddress accepts unzoned public unicast addresses outside reserved
+// and private networks using the shared ipmatch classification.
 func publicCIMDAddress(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+	if !ip.IsValid() || ip.Zone() != "" {
 		return false
 	}
-	for _, prefix := range cimdBlockedPrefixes {
-		if prefix.Contains(ip) {
-			return false
-		}
-	}
-	return true
+	return ipmatch.IsPublicUnicast(net.IP(ip.Unmap().AsSlice()))
 }
 
 // client resolves a registered client or a currently valid HTTPS metadata document.
@@ -190,6 +179,80 @@ func (s *MCPOAuthServer) client(ctx context.Context, id string) (*identity.MCPOA
 		}
 	}
 	return &metadata.MCPOAuthClient, nil
+}
+
+// authenticateClient verifies client identity and registered token-endpoint credentials.
+// HTTP Basic and form-body credentials cannot be mixed in one request; public clients
+// must omit secrets, while confidential clients must authenticate exclusively through
+// their registered method and pass bcrypt verification against the stored hash.
+//
+// Unknown clients and invalid metadata return non-storage invalid_client errors, whereas
+// underlying repository failures set the storage flag so revocation handlers report HTTP 503.
+func (s *MCPOAuthServer) authenticateClient(ctx context.Context, r *http.Request, form url.Values) (*identity.MCPOAuthClient, *oauthProtocolError) {
+	if assertionType := form.Get("client_assertion_type"); assertionType != "" {
+		if assertionType == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
+			return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+		}
+		return nil, newOAuthError(http.StatusBadRequest, "invalid_request")
+	}
+	if form.Get("client_assertion") != "" {
+		return nil, newOAuthError(http.StatusBadRequest, "invalid_request")
+	}
+
+	var clientID string
+	var clientSecret string
+	rawID, rawSecret, basicOK := r.BasicAuth()
+	if basicOK {
+		decodedID, idErr := url.QueryUnescape(rawID)
+		decodedSecret, secretErr := url.QueryUnescape(rawSecret)
+		if idErr != nil || secretErr != nil {
+			return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+		}
+		if bodyID := form.Get("client_id"); bodyID != "" && bodyID != decodedID {
+			return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+		}
+		if form.Get("client_secret") != "" {
+			return nil, newOAuthError(http.StatusBadRequest, "invalid_request")
+		}
+		clientID = decodedID
+		clientSecret = decodedSecret
+	} else {
+		clientID = form.Get("client_id")
+		clientSecret = form.Get("client_secret")
+		if clientID == "" {
+			return nil, newOAuthError(http.StatusBadRequest, "invalid_request")
+		}
+	}
+
+	client, err := s.client(ctx, clientID)
+	if err != nil {
+		if !errors.Is(err, identity.ErrMCPTokenNotFound) {
+			return nil, newOAuthStorageError(http.StatusUnauthorized, "invalid_client")
+		}
+		return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+	}
+
+	switch client.AuthMethod {
+	case "none":
+		if clientSecret != "" {
+			return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+		}
+		return client, nil
+	case "client_secret_basic":
+		if !basicOK || clientSecret == "" {
+			return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+		}
+	case "client_secret_post":
+		if basicOK || form.Get("client_id") == "" || clientSecret == "" {
+			return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+		}
+	default:
+		return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+	}
+	if bcrypt.CompareHashAndPassword(client.SecretHash, []byte(clientSecret)) != nil {
+		return nil, newOAuthError(http.StatusUnauthorized, "invalid_client")
+	}
+	return client, nil
 }
 
 // Register persists validated metadata and returns the newly generated client credentials.

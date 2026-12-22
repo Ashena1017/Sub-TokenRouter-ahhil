@@ -7,14 +7,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	pkgcurrency "github.com/TokenFlux/TokenRouter/internal/pkg/currency"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
@@ -807,8 +810,8 @@ func (s *TeamService) UpdateDefaultMemberLimits(ctx context.Context, userID int6
 	if err != nil {
 		return nil, err
 	}
-	if daily < 0 || weekly < 0 || monthly < 0 {
-		return nil, infraerrors.BadRequest("TEAM_DEFAULT_MEMBER_LIMIT_INVALID", "Default member quota must not be negative")
+	if !isValidTeamQuotaLimit(daily) || !isValidTeamQuotaLimit(weekly) || !isValidTeamQuotaLimit(monthly) {
+		return nil, infraerrors.BadRequest("TEAM_DEFAULT_MEMBER_LIMIT_INVALID", "Default member quota must be a finite number between 0 and 1000000000000")
 	}
 	// Save future-join defaults before readback, leaving existing member
 	// ceilings unchanged; context read failure can follow a completed default
@@ -1103,6 +1106,11 @@ func (s *TeamService) Invite(ctx context.Context, userID int64, email string) (*
 		return nil, err
 	}
 	if err := s.SendInvitationEmail(ctx, email, teamCtx.Team.Name, link, expiresAt); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if revokeErr := s.repo.RevokeInvitation(cleanupCtx, teamCtx.Team.ID, invitation.ID); revokeErr != nil {
+			slog.Warn("failed to revoke orphaned team invitation after email error", "team_id", teamCtx.Team.ID, "invitation_id", invitation.ID, "error", revokeErr)
+		}
+		cancel()
 		return nil, err
 	}
 	return invitation, nil
@@ -1306,8 +1314,8 @@ func (s *TeamService) UpdateMemberLimits(ctx context.Context, ownerUserID, membe
 	if err != nil {
 		return err
 	}
-	if daily < 0 || weekly < 0 || monthly < 0 {
-		return infraerrors.BadRequest("TEAM_MEMBER_LIMIT_INVALID", "Member quota must not be negative")
+	if !isValidTeamQuotaLimit(daily) || !isValidTeamQuotaLimit(weekly) || !isValidTeamQuotaLimit(monthly) {
+		return infraerrors.BadRequest("TEAM_MEMBER_LIMIT_INVALID", "Member quota must be a finite number between 0 and 1000000000000")
 	}
 	// Replace the member's complete quota triple before invalidation so future
 	// authentication snapshots can reload its accepted ceiling values rather
@@ -1387,10 +1395,19 @@ func (s *TeamService) StartOwnershipTransfer(ctx context.Context, ownerUserID, t
 	}
 	if targetEmail != "" {
 		if sendErr := s.emailService.SendOwnershipTransfer(ctx, targetEmail, teamCtx.Team.Name, link); sendErr != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			if cancelErr := s.repo.CancelOwnershipTransfer(cleanupCtx, teamCtx.Team.ID, ownerUserID, s.now()); cancelErr != nil {
+				slog.Warn("failed to cancel orphaned ownership transfer after email error", "team_id", teamCtx.Team.ID, "error", cancelErr)
+			}
+			cancel()
 			return nil, sendErr
 		}
 	}
 	return transfer, nil
+}
+
+func isValidTeamQuotaLimit(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v < pkgcurrency.AmountCeiling
 }
 
 // ResolveOwnershipTransfer delegates exact accepted/declined review after the
@@ -1443,18 +1460,6 @@ func (s *TeamService) Dissolve(ctx context.Context, ownerUserID int64) error {
 	}
 	s.invalidateTeamKeys(ctx, teamCtx.Team.ID)
 	return nil
-}
-
-// AdminUpdateName normalizes the requested name before an
-// administrator-authorized repository correction. It performs no
-// current-membership or feature check; route/caller authorization is
-// required, and the repository owns the write result.
-func (s *TeamService) AdminUpdateName(ctx context.Context, teamID int64, name string) error {
-	name, err := NormalizeTeamName(name)
-	if err != nil {
-		return err
-	}
-	return s.repo.UpdateName(ctx, teamID, name)
 }
 
 // AdminUpdate validates all selected name/status/member-ceiling inputs before
@@ -1593,7 +1598,7 @@ func (s *TeamService) requireMembershipIncludingSuspended(ctx context.Context, u
 		return nil, err
 	}
 	if teamCtx == nil || teamCtx.Team == nil || teamCtx.Membership == nil {
-		return nil, ErrTeamMembershipRequired
+		return nil, billing.ErrTeamMembershipRequired
 	}
 	return teamCtx, nil
 }

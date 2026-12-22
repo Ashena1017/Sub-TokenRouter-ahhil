@@ -1,14 +1,9 @@
 <template>
   <div class="card overflow-hidden">
-    <div
-      class="flex min-h-[61px] items-center justify-between gap-3 border-b border-gray-100 px-6 py-4 dark:border-dark-700"
-    >
-      <div class="flex min-w-0 items-center gap-2.5">
-        <Icon name="bell" size="md" class="shrink-0 text-primary-600 dark:text-primary-400" />
-        <h2 class="truncate text-lg font-semibold text-gray-900 dark:text-white">
-          {{ t('dashboard.recentAnnouncements') }}
-        </h2>
-      </div>
+    <div class="card-header flex items-center justify-between gap-3">
+      <h2 class="min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-white">
+        {{ t('dashboard.recentAnnouncements') }}
+      </h2>
       <span
         data-testid="announcement-unread-count"
         :class="
@@ -47,12 +42,11 @@
         </div>
       </div>
 
-      <div v-else-if="timelineItems.length === 0" class="py-8">
-        <EmptyState
-          :title="t('announcements.empty')"
-          :description="t('announcements.emptyDescription')"
-        />
-      </div>
+      <EmptyState
+        v-else-if="timelineItems.length === 0"
+        :title="t('announcements.empty')"
+        :description="t('announcements.emptyDescription')"
+      />
 
       <ol v-else data-testid="announcement-timeline" class="space-y-1">
         <li
@@ -64,7 +58,7 @@
             v-if="index < timelineItems.length - 1"
             data-testid="announcement-timeline-connector"
             aria-hidden="true"
-            class="absolute bottom-[-1.625rem] left-[5px] top-[1.375rem] w-px bg-gray-200 dark:bg-dark-600"
+            class="absolute bottom-[-1.625rem] left-[5px] top-[1.375rem] w-px bg-surface-strong"
           ></span>
           <span
             v-if="!item.announcement.read_at"
@@ -88,12 +82,12 @@
             type="button"
             data-testid="announcement-timeline-item"
             :data-announcement-id="item.announcement.id"
-            class="group flex min-h-[88px] w-full items-start gap-3 rounded-control px-3 py-3 text-left transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:hover:bg-dark-800/60 dark:focus-visible:ring-primary-400/70"
+            class="group flex min-h-[88px] w-full items-start gap-3 rounded-control px-3 py-3 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:focus-visible:ring-primary-400/70"
             @click="openAnnouncement(item.announcement)"
           >
             <div class="min-w-0 flex-1">
               <h3
-                class="line-clamp-2 break-words text-sm font-semibold leading-5 text-gray-900 group-hover:text-primary-700 dark:text-white dark:group-hover:text-primary-300"
+                class="line-clamp-2 break-words text-sm font-semibold leading-5 text-gray-900 dark:text-white"
               >
                 {{ item.announcement.title }}
               </h3>
@@ -113,7 +107,7 @@
             <Icon
               name="chevronRight"
               size="sm"
-              class="mt-1 shrink-0 text-gray-400 transition-transform group-hover:translate-x-0.5 group-hover:text-primary-500 dark:text-dark-500 dark:group-hover:text-primary-400"
+              class="mt-1 shrink-0 text-gray-400 transition-transform group-hover:translate-x-0.5 group-hover:text-gray-900 dark:text-dark-500 dark:group-hover:text-white"
               :animate-on-hover="false"
             />
           </button>
@@ -163,9 +157,8 @@ const MAX_ANNOUNCEMENTS = 5
 // selected detail record for its popup.
 const { t } = useI18n()
 const announcementStore = useAnnouncementStore()
-const { announcements, loading } = storeToRefs(announcementStore)
+const { announcements, loading, unreadCount } = storeToRefs(announcementStore)
 const selectedAnnouncement = ref<UserAnnouncement | null>(null)
-const unreadCount = computed(() => announcementStore.unreadCount)
 
 // getCreatedTimestamp returns a publication timestamp, using zero when parsing fails. The
 // timeline therefore places invalid dates behind valid recent dates and breaks equal

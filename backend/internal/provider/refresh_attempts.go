@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // refresh_attempts.go runs bounded credential refresh attempts and classifies
@@ -141,8 +142,7 @@ type rateLimitedRefreshExecutor struct {
 // cancellation is not separately checked before that callback.
 //
 // The persistence marker uses a nonnil coordinated result map or a nil direct
-// persistence error. A permissive shadow executor can return that map despite
-// skipping storage; production OpenAI refresh eligibility excludes shadows.
+// persistence error.
 // An otherwise successful detected rotation receives SyncCleanup when only its
 // inner deadline expires. Outer cancellation returns its error after cleanup
 // when the success marker was set. Shared configuration, uncertain state and
@@ -225,13 +225,6 @@ func (s RefreshAttempts) Run(
 				shortCircuit = true
 			} else {
 				credentialsPersisted = result.NewCredentials != nil
-				// Successful nonshadow maps were versioned
-				// and saved by the coordinator. The
-				// production refresher excludes shadows,
-				// whose generic coordinator result can
-				// contain a map even though that branch
-				// skipped persistence.
-				_ = result.NewCredentials
 			}
 		} else {
 			// Missing coordinated components select direct
@@ -390,17 +383,19 @@ func (s RefreshAttempts) Run(
 					}
 				}
 			} else if persistentlyBlocked {
-				// Matched permanent persistence authorizes
-				// request-flag cleanup and runtime
-				// publication; conflicts and write failures
-				// cannot install this credential block.
+				// Matched permanent persistence incremented providers.version and
+				// authorizes request-flag cleanup and runtime publication; conflicts
+				// and write failures cannot install this credential block.
+				if !isGrokOAuth && failureProvider != nil && failureProvider.Version > 0 {
+					failureProvider.Version++
+				}
 				s.ClearRefreshRequest(ctx, failureProvider, "non_retryable")
 				publishFailure(time.Time{}, "token_refresh_non_retryable")
 			}
 			// Keep token invalidation outcome separate from durable blocking so Grok
 			// reconciliation can report a partially completed permanent-failure action.
 			cacheInvalidationFailed := false
-			if provider.Type == ProviderTypeOAuth && (!isGrokOAuth || persistentlyBlocked) {
+			if provider.Type == capability.ProviderTypeOAuth && (!isGrokOAuth || persistentlyBlocked) {
 				if s.Invalidate == nil {
 					cacheInvalidationFailed = true
 				} else if invalidateErr := s.Invalidate(ctx, provider); invalidateErr != nil {

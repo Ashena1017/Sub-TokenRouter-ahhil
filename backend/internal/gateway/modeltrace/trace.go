@@ -13,6 +13,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/modelmap"
@@ -99,11 +100,11 @@ func RewriteAPIKeyAdditionalModels(body []byte, mapping map[string]string) ([]by
 // JSON also passes through without error so downstream protocol handlers
 // preserve their own parse-error reporting, whereas non-object values and
 // ambiguous member names return the supplied body and validation error.
-func RewriteAPIKeyAdditionalModelsContext(_ context.Context, body []byte, mapping map[string]string) ([]byte, error) {
+func RewriteAPIKeyAdditionalModelsContext(ctx context.Context, body []byte, mapping map[string]string) ([]byte, error) {
 	if len(body) == 0 || len(mapping) == 0 {
 		return body, nil
 	}
-	if err := wirejson.ValidateRequestObject(body); err != nil {
+	if err := requeststate.ValidateRequestObject(ctx, body); err != nil {
 		// Malformed JSON continues to the endpoint's own parser, while valid
 		// non-object values and duplicate or case-ambiguous keys fail here.
 		if errors.Is(err, wirejson.ErrInvalidRequestJSON) && !gjson.ValidBytes(body) {

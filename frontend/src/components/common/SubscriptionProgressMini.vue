@@ -17,7 +17,7 @@
         />
       </template>
       <div v-else class="flex items-center gap-2">
-        <Icon name="creditCard" size="sm" class="text-primary-600 dark:text-primary-400" />
+        <Icon name="creditCard" size="sm" class="text-gray-600 dark:text-dark-300" />
         <div class="flex items-center gap-0.5">
           <div
             v-for="(dotClass, index) in displayDots"
@@ -26,7 +26,7 @@
             :class="['h-2 w-2', dotClass]"
           />
         </div>
-        <span class="text-xs font-medium text-primary-700 dark:text-primary-300">
+        <span class="text-xs font-medium text-gray-700 dark:text-dark-200">
           {{ statusCount }}
         </span>
       </div>
@@ -35,9 +35,9 @@
     <MotionTransition name="dropdown-fade">
       <div
         v-if="tooltipOpen"
-        class="dropdown subscription-progress-popover right-0 z-50 mt-2 w-[340px] overflow-hidden py-0"
+        class="dropdown subscription-progress-popover right-0 z-50 mt-2 w-[340px] overflow-hidden p-0"
       >
-        <div class="border-b border-gray-100 p-3 dark:border-dark-700">
+        <div class="scroll-divider-b p-3" :data-clipped="listHiddenAbove || undefined">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
             {{ t('subscriptionProgress.title') }}
           </h3>
@@ -47,12 +47,13 @@
         </div>
 
         <SubscriptionUsageList
+          ref="usageListRef"
           class="max-h-64 overflow-y-auto"
           :subscriptions="activeSubscriptions"
           item-class="border-b border-gray-50 p-3 last:border-b-0 dark:border-dark-700/50"
         />
 
-        <div class="border-t border-gray-100 p-2 dark:border-dark-700">
+        <div class="scroll-divider-t p-2" :data-clipped="listHiddenBelow || undefined">
           <router-link
             to="/subscriptions"
             class="block w-full py-1 text-center text-xs text-link"
@@ -73,7 +74,8 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import SubscriptionUsageList from '@/components/common/SubscriptionUsageList.vue'
 import { useSubscriptionUsage } from '@/composables/useSubscriptionUsage'
-import { useSubscriptionStore } from '@/stores'
+import { useScrollEdges } from '@/composables/useScrollEdges'
+import { useSubscriptionStore } from '@/stores/subscriptions'
 
 /**
  * SubscriptionProgressMini.vue shows active subscription usage in a compact header
@@ -121,6 +123,14 @@ const containerRef = ref<HTMLElement | null>(null)
  * clicks, or the full subscription page link.
  */
 const tooltipOpen = ref(false)
+/**
+ * usageListRef locates the scrolling subscription list; the popover header and footer
+ * dividers appear only while that list hides rows beyond them.
+ */
+const usageListRef = ref<InstanceType<typeof SubscriptionUsageList> | null>(null)
+const { hiddenAbove: listHiddenAbove, hiddenBelow: listHiddenBelow } = useScrollEdges(
+  () => (usageListRef.value?.$el as HTMLElement | undefined) ?? null,
+)
 
 /**
  * activeSubscriptions exposes the store list used by both the compact status and
@@ -148,9 +158,9 @@ const statusCount = computed(() => activeSubscriptions.value.length)
  */
 const triggerClass = computed(() => {
   if (variant.value === 'status') {
-    return 'flex h-9 items-center gap-1 rounded-control px-3 text-sm transition-colors hover:bg-primary-100 disabled:cursor-default disabled:hover:bg-transparent dark:hover:bg-dark-700 dark:disabled:hover:bg-transparent'
+    return 'flex h-9 items-center gap-1 rounded-control px-3 text-sm transition-colors hover:bg-surface-hover disabled:cursor-default disabled:hover:bg-transparent'
   }
-  return 'flex cursor-pointer items-center gap-2 rounded-control bg-primary-50 px-3 py-1.5 transition-colors hover:bg-primary-100 dark:bg-primary-900/20 dark:hover:bg-primary-900/30'
+  return 'flex cursor-pointer items-center gap-2 rounded-control bg-surface-subtle px-3 py-1.5 text-gray-700 transition-colors hover:bg-surface-hover dark:text-dark-200'
 })
 
 /**

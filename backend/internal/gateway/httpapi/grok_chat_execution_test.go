@@ -17,12 +17,13 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	protocolgrok "github.com/TokenFlux/TokenRouter/internal/protocol/grok"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -354,7 +355,7 @@ func TestGrokChatResponsesIR_OmitStoreAndIncludeAndCacheRoutes(t *testing.T) {
 		body := []byte(`{"model":"grok-4.5","messages":[{"role":"system","content":"be concise"},{"role":"user","content":"hi"}],"instructions":"Use JSON","service_tier":"fast","stream":false,"prompt_cache_key":"stable-session","tools":[],"functions":null,"tool_choice":"none"}`)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 		c.Set("api_key", &apikey.APIKey{ID: 8101})
 
 		prov := newGrokIRTestProvider(81, capability.ProviderTypeOAuth, false)
@@ -381,7 +382,7 @@ func TestGrokChatResponsesIR_OmitStoreAndIncludeAndCacheRoutes(t *testing.T) {
 		require.Equal(t, "none", gjson.GetBytes(up.lastBody, "tool_choice").String())
 		identity := gjson.GetBytes(up.lastBody, "prompt_cache_key").String()
 		require.NotEmpty(t, identity)
-		require.Equal(t, identity, up.lastReq.Header.Get(GrokConversationIDHeader))
+		require.Equal(t, identity, up.lastReq.Header.Get(protocolgrok.ConversationIDHeader))
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "ir cached ok", gjson.Get(rec.Body.String(), "choices.0.message.content").String())
@@ -392,7 +393,7 @@ func TestGrokChatResponsesIR_OmitStoreAndIncludeAndCacheRoutes(t *testing.T) {
 		body := []byte(`{"model":"grok-4.5","messages":[{"role":"developer","content":"strict"},{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true},"prompt_cache_key":"apikey-session"}`)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 		c.Set("api_key", &apikey.APIKey{ID: 8102})
 
 		prov := newGrokIRTestProvider(82, capability.ProviderTypeAPIKey, true)
@@ -454,7 +455,7 @@ func TestGrokChatResponsesIR_CursorInputShapedAndXAICarrierRetry(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(cursorBody))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(cursorBody))
 		c.Set("api_key", &apikey.APIKey{ID: 8301})
 
 		prov := newGrokIRTestProvider(83, capability.ProviderTypeAPIKey, true)
@@ -503,7 +504,7 @@ func TestGrokChatResponsesIR_CursorInputShapedAndXAICarrierRetry(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(cursorBody))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(cursorBody))
 
 		prov := newGrokIRTestProvider(84, capability.ProviderTypeAPIKey, true)
 		up := &auxiliaryHTTPRecorder{resp: newGrokIRSSECompletedHTTPResponse("resp_foreign_drop", "ok", "grok-4.5", 0)}
@@ -538,7 +539,7 @@ func TestGrokChatResponsesIR_CursorInputShapedAndXAICarrierRetry(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(cursorBody))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(cursorBody))
 
 		prov := newGrokIRTestProvider(85, capability.ProviderTypeAPIKey, true)
 		up := &auxiliaryHTTPRecorder{
@@ -588,7 +589,7 @@ func TestGrokChatResponsesIR_ClientValidation400AndCommittedSSE(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				rec := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(rec)
-				c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(tc.body))
+				c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(tc.body))
 
 				prov := newGrokIRTestProvider(86, capability.ProviderTypeAPIKey, true)
 				up := &auxiliaryHTTPRecorder{}
@@ -613,7 +614,7 @@ func TestGrokChatResponsesIR_ClientValidation400AndCommittedSSE(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		body := []byte(`{"model":"grok-imagine-image","reasoning_effort":"ultra","messages":[{"role":"user","content":"draw"}],"stream":true}`)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 
 		// Simulate DownstreamSSEKeepalive having committed HTTP 200 text/event-stream.
 		c.Writer.Header().Set("Content-Type", "text/event-stream")
@@ -651,7 +652,7 @@ func TestGrokChatResponsesIR_SingleHealthEvaluationAndMissingUsage(t *testing.T)
 		body := []byte(`{"model":"grok-4.5","messages":[{"role":"user","content":"hi"}],"stream":false}`)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 
 		prov := newGrokIRTestProvider(88, capability.ProviderTypeAPIKey, true)
 		prov.Record.Credentials["custom_error_codes_enabled"] = true
@@ -677,7 +678,7 @@ func TestGrokChatResponsesIR_SingleHealthEvaluationAndMissingUsage(t *testing.T)
 		body := []byte(`{"model":"grok-4.5","messages":[{"role":"user","content":"hi"}],"stream":false}`)
 		rec429 := httptest.NewRecorder()
 		c429, _ := gin.CreateTestContext(rec429)
-		c429.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c429.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 
 		prov429 := newGrokIRTestProvider(89, capability.ProviderTypeOAuth, true)
 		up429 := &auxiliaryHTTPRecorder{resp: &http.Response{
@@ -689,14 +690,14 @@ func TestGrokChatResponsesIR_SingleHealthEvaluationAndMissingUsage(t *testing.T)
 
 		_, handled, err := svc429.Grok.ChatResponses(context.Background(), c429, prov429, body, "", "")
 		require.True(t, handled)
-		var foErr *forward.UpstreamFailoverError
+		var foErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, err, &foErr)
 		require.Equal(t, "45", http.Header(foErr.ResponseHeaders).Get("Retry-After"))
 		require.Equal(t, 1, repo429.rateLimitedCalls)
 
 		rec403 := httptest.NewRecorder()
 		c403, _ := gin.CreateTestContext(rec403)
-		c403.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c403.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 		prov403 := newGrokIRTestProvider(90, capability.ProviderTypeOAuth, true)
 		up403 := &auxiliaryHTTPRecorder{resp: &http.Response{
 			StatusCode: http.StatusForbidden,
@@ -718,7 +719,7 @@ func TestGrokChatResponsesIR_SingleHealthEvaluationAndMissingUsage(t *testing.T)
 		body := []byte(`{"model":"grok-4.5","messages":[{"role":"user","content":"hi"}],"stream":false}`)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(body))
 
 		prov := newGrokIRTestProvider(91, capability.ProviderTypeOAuth, true)
 		noUsageSSE := strings.Join([]string{
@@ -737,7 +738,7 @@ func TestGrokChatResponsesIR_SingleHealthEvaluationAndMissingUsage(t *testing.T)
 		res, handled, err := svc.Grok.ChatResponses(context.Background(), c, prov, body, "", "")
 		require.True(t, handled)
 		require.Nil(t, res)
-		var foErr *forward.UpstreamFailoverError
+		var foErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, err, &foErr)
 		require.Equal(t, "grok_missing_usage", gjson.GetBytes(foErr.ResponseBody, "error.code").String())
 		require.Equal(t, "rid-ir-no-usage", http.Header(foErr.ResponseHeaders).Get("x-request-id"))
@@ -769,7 +770,7 @@ func TestGrokChatResponsesIR_RuntimeEligibilityFallsBackWhenUnplanned(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
-			c.Request = httptest.NewRequest(http.MethodPost, grok.GrokChatRawEndpoint, bytes.NewReader(tc.body))
+			c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, bytes.NewReader(tc.body))
 			if tc.withAPIKey {
 				c.Set("api_key", &apikey.APIKey{ID: 9201})
 			}

@@ -18,6 +18,10 @@ import (
 // through unchanged, so a caller supplying a pointer or another collection type
 // retains responsibility for its mutation and sharing.
 
+// GroupFeaturesConfig holds gateway options and user-facing display preferences
+// while keeping unknown compatibility keys open.
+type GroupFeaturesConfig map[string]any
+
 // GroupRoutingPolicy contains group model rewrites, restrictions, and feature
 // settings independent of prices.
 // @project-doc docs/domains/gateway_policy_controls.md#group_routing_policy
@@ -38,10 +42,77 @@ type GroupRoutingPolicy struct {
 	AllowedModels []string `json:"allowed_models"`
 
 	Features string `json:"features"` // retained legacy feature text
-	// FeaturesConfig stores feature options read by gateway and marketplace consumers.
+	// FeaturesConfig stores gateway options and user-facing display preferences.
 	// Snapshot copies isolate the map and recognized nested value shapes through
 	// DeepCopyFeaturesConfig.
-	FeaturesConfig map[string]any `json:"features_config"`
+	FeaturesConfig GroupFeaturesConfig `json:"features_config"`
+}
+
+// CodexModelCatalogEnabled preserves automatic discovery for older groups.
+// Only an explicit false opts out, independently of the custom model list.
+// @project-doc docs/interfaces/model_catalog_and_marketplace.md#codex_model_catalog
+func (f GroupFeaturesConfig) CodexModelCatalogEnabled() bool {
+	enabled, ok := f["codex_model_catalog"].(bool)
+	return !ok || enabled
+}
+
+// HideRateMultiplier reports whether user-facing views should suppress group
+// and personal rates. Only an explicit boolean true under the original
+// marketplace key hides them, so older groups keep their display defaults.
+// @project-doc docs/interfaces/model_catalog_and_marketplace.md#marketplace_visibility
+func (f GroupFeaturesConfig) HideRateMultiplier() bool {
+	hide, _ := f["hide_marketplace_rate_multiplier"].(bool)
+	return hide
+}
+
+// JSONSchemaDefinition describes recognized group feature keys for management
+// schema generation while permitting additional legacy or custom keys.
+func (GroupFeaturesConfig) JSONSchemaDefinition() map[string]any {
+	return map[string]any{
+		"type":        []string{"object", "null"},
+		"description": "Group feature toggles for gateway compatibility and user-facing displays. Unknown keys are preserved.",
+		"properties": map[string]any{
+			"codex_model_catalog": map[string]any{
+				"type": "boolean", "default": true,
+				"description": "Include eligible coding models from this group in Codex model discovery. Does not change request admission.",
+			},
+			"marketplace_runtime_metrics": map[string]any{
+				"type":        []string{"object", "null"},
+				"description": "Opt-in model runtime performance curves shown on the model marketplace; all metrics default to false.",
+				"properties": map[string]any{
+					"ttft":           map[string]any{"type": "boolean", "description": "Show streaming time-to-first-token curve and weighted average."},
+					"tps":            map[string]any{"type": "boolean", "description": "Show streaming output tokens-per-second curve and weighted average."},
+					"cache_hit_rate": map[string]any{"type": "boolean", "description": "Show input cache-hit-rate curve and weighted average."},
+					"avg_duration":   map[string]any{"type": "boolean", "description": "Show end-to-end average request duration curve."},
+				},
+				"additionalProperties": false,
+			},
+			"hide_marketplace_max_discount": map[string]any{
+				"type":        "boolean",
+				"description": "When true, hides the maximum discount badge on the model marketplace group header (default false).",
+			},
+			"hide_marketplace_rate_multiplier": map[string]any{
+				"type":        "boolean",
+				"description": "Hide group and personal multipliers in the marketplace, group labels, usage details and user CSV exports. Billing is unaffected. Defaults to false.",
+			},
+			"web_search_emulation": map[string]any{
+				"type":        []string{"object", "null"},
+				"description": "Per-platform web search emulation switches, such as {\"anthropic\": true}.",
+				"additionalProperties": map[string]any{
+					"type": "boolean",
+				},
+			},
+			"bedrock_cc_compat": map[string]any{
+				"description": "Enables Bedrock Claude Code compatibility globally (boolean) or per platform (boolean map).",
+				"anyOf": []map[string]any{
+					{"type": "boolean"},
+					{"type": "object", "additionalProperties": map[string]any{"type": "boolean"}},
+					{"type": "null"},
+				},
+			},
+		},
+		"additionalProperties": true,
+	}
 }
 
 // Clone copies model mappings, allowed model names, and supported nested

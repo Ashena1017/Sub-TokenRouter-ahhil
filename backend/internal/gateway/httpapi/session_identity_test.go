@@ -13,10 +13,11 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewaysession "github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	sessiontestkit "github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/grok"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -49,7 +50,7 @@ func guardianAffinityTestContext(t *testing.T, model, subagent, parentHeader, me
 // parent hash.
 func TestWithOpenAIGuardianParentAffinityRequiresUnambiguousReviewLineage(t *testing.T) {
 	parentID := "11111111-1111-4111-8111-111111111111"
-	wantHash, _ := scheduler.DeriveSessionHashes(parentID)
+	wantHash := scheduler.DeriveSessionHash(parentID)
 
 	for _, subagent := range []string{"guardian", "review", "GUARDIAN"} {
 		t.Run(subagent, func(t *testing.T) {
@@ -99,13 +100,13 @@ func TestGrokConversationHeaderIsScopedToGrokRequestScheduling(t *testing.T) {
 	body := []byte(`{"model":"grok","prompt_cache_key":"body-session","input":"hi"}`)
 
 	grokContext := newGrokCacheTestContext(601)
-	grokContext.Request.Header.Set(GrokConversationIDHeader, "native-grok-session")
+	grokContext.Request.Header.Set(grok.ConversationIDHeader, "native-grok-session")
 	require.Equal(t, "native-grok-session", ExplicitOpenAIRequestSessionID(grokContext, body))
 
 	openAIContext := newGrokCacheTestContext(601)
 	SetOpsSelectedProvider(openAIContext, provider.ProviderSnapshot{ID: 1, Platform: capability.PlatformOpenAI})
 	openAIContext.Set("api_key", &apikey.APIKey{ID: 601, Group: &routing.Group{}})
-	openAIContext.Request.Header.Set(GrokConversationIDHeader, "must-be-ignored")
+	openAIContext.Request.Header.Set(grok.ConversationIDHeader, "must-be-ignored")
 	require.Equal(t, "body-session", ExplicitOpenAIRequestSessionID(openAIContext, body))
 
 	withoutGrokHeader := newGrokCacheTestContext(601)
@@ -124,13 +125,13 @@ func TestGrokMediaVideoRequestBindingIsScopedToUserAndAPIKey(t *testing.T) {
 	c.Request.Header.Set("session_id", "shared-client-session")
 	groupID := int64(7)
 	cache := &sessiontestkit.StickyCache{}
-	tasks := media.NewVideoTasks(cache, nil, media.VideoOptions{})
+	tasks := gatewayvideo.NewVideoTasks(cache, nil, gatewayvideo.VideoOptions{})
 	const userID int64 = 41
 	const apiKeyID int64 = 51
 	require.NotEmpty(t, GenerateExplicitOpenAISessionHash(c, nil))
 	ctx := c.Request.Context()
 
-	hash := media.GrokMediaVideoRequestSessionHash("video-request-123", userID, apiKeyID)
+	hash := gatewayvideo.GrokMediaVideoRequestSessionHash("video-request-123", userID, apiKeyID)
 	require.NotEmpty(t, hash)
 	require.NoError(t, tasks.BindGrokMediaVideoRequestProvider(ctx, &groupID, "video-request-123", userID, apiKeyID, 63))
 
@@ -190,7 +191,7 @@ func TestResolveOpenAIMessagesMetadataSession_ClaudeCodeHeaderOverridesContentFa
 
 	hash1, cacheKey1 := metadataSessionForTest(c, contentHash1, "", "gpt-5.6-sol", body1)
 	hash2, cacheKey2 := metadataSessionForTest(c, contentHash2, "", "gpt-5.6-sol", body2)
-	want, _ := scheduler.DeriveSessionHashes("claude-session-001")
+	want := scheduler.DeriveSessionHash("claude-session-001")
 	require.Equal(t, want, hash1)
 	require.Equal(t, hash1, hash2, "the same Claude Code session must keep one sticky provider across changed turn bodies")
 	require.Empty(t, cacheKey1, "routing-only fix must not create an upstream prompt cache key")
@@ -298,7 +299,7 @@ func TestOpenAIGatewayService_ClientSessionHeaderPriority(t *testing.T) {
 		{name: OpenCodeSessionIDHeader, value: "opencode-session-id"},
 		{name: OpenCodeNativeSessionHeader, value: "opencode-native-session"},
 		{name: CodeBuddyConversationHeader, value: "codebuddy-conversation"},
-		{name: GrokConversationIDHeader, value: "grok-conversation"},
+		{name: grok.ConversationIDHeader, value: "grok-conversation"},
 	}
 	for _, header := range headers {
 		c.Request.Header.Set(header.name, header.value)
@@ -307,7 +308,7 @@ func TestOpenAIGatewayService_ClientSessionHeaderPriority(t *testing.T) {
 	for _, header := range headers {
 		require.Equal(t, header.value, ExplicitOpenAIRequestSessionID(c, body), header.name)
 		require.Equal(t, fmt.Sprintf("%016x", xxhash.Sum64String(header.value)), GenerateExplicitOpenAISessionHash(c, body), header.name)
-		if header.name != GrokConversationIDHeader {
+		if header.name != grok.ConversationIDHeader {
 			require.Equal(t, header.value, ExplicitOpenAISessionID(c, body), header.name)
 		}
 		c.Request.Header.Del(header.name)
@@ -375,23 +376,6 @@ func TestOpenAIGatewayService_GenerateSessionHash_UsesXXHash64(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-// TestOpenAIGatewayService_GenerateSessionHash_AttachesLegacyHashToContext
-// derives affinity from a session header. It requires a current hash and
-// nonempty legacy evidence attached to the live request context.
-func TestOpenAIGatewayService_GenerateSessionHash_AttachesLegacyHashToContext(t *testing.T) {
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
-
-	c.Request.Header.Set("session_id", "sess-legacy-check")
-
-	sessionHash := GenerateOpenAISessionHash(c, nil)
-	require.NotEmpty(t, sessionHash)
-	require.NotNil(t, c.Request)
-	require.NotNil(t, c.Request.Context())
-	require.NotEmpty(t, requeststate.OpenAILegacySessionHashFromContext(c.Request.Context()))
-}
-
 // TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback
 // compares stateless image content with explicit cache and header signals.
 // Content alone stays unbound, while explicit values produce the expected hash
@@ -405,7 +389,6 @@ func TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback(t
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 
 		require.Empty(t, GenerateExplicitOpenAISessionHash(c, body))
-		require.Empty(t, requeststate.OpenAILegacySessionHashFromContext(c.Request.Context()))
 	})
 
 	t.Run("prompt_cache_key is explicit", func(t *testing.T) {
@@ -415,7 +398,6 @@ func TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback(t
 
 		got := GenerateExplicitOpenAISessionHash(c, []byte(`{"model":"gpt-image-2","prompt_cache_key":"image-session"}`))
 		require.Equal(t, fmt.Sprintf("%016x", xxhash.Sum64String("image-session")), got)
-		require.NotEmpty(t, requeststate.OpenAILegacySessionHashFromContext(c.Request.Context()))
 	})
 
 	t.Run("header overrides body", func(t *testing.T) {
@@ -442,7 +424,6 @@ func TestOpenAIGatewayService_GenerateSessionHashWithFallback(t *testing.T) {
 	got := GenerateOpenAISessionHashWithFallback(c, []byte(`{}`), seed)
 	want := fmt.Sprintf("%016x", xxhash.Sum64String(seed))
 	require.Equal(t, want, got)
-	require.NotEmpty(t, requeststate.OpenAILegacySessionHashFromContext(c.Request.Context()))
 
 	empty := GenerateOpenAISessionHashWithFallback(c, []byte(`{}`), "   ")
 	require.Equal(t, "", empty)
@@ -600,7 +581,7 @@ func TestExtractClientSessionID_IgnoresNonSessionHeaders(t *testing.T) {
 // conversation header and ordinary Key data. With no stronger platform
 // evidence, the persistence reader must accept that native conversation signal.
 func TestExtractClientSessionID_GrokConversationHeader(t *testing.T) {
-	c := newSessionHeaderContext(t, map[string]string{GrokConversationIDHeader: "grok-native-session"})
+	c := newSessionHeaderContext(t, map[string]string{grok.ConversationIDHeader: "grok-native-session"})
 	c.Set("api_key", &apikey.APIKey{
 		ID:    42,
 		Group: &routing.Group{},
@@ -613,7 +594,7 @@ func TestExtractClientSessionID_GrokConversationHeader(t *testing.T) {
 // empty forced platform and Grok header evidence. The blank constraint must
 // leave native header fallback available for persisted correlation.
 func TestExtractClientSessionID_EmptyForcedRouteUsesExplicitGrokHeader(t *testing.T) {
-	c := newSessionHeaderContext(t, map[string]string{GrokConversationIDHeader: "grok-group-session"})
+	c := newSessionHeaderContext(t, map[string]string{grok.ConversationIDHeader: "grok-group-session"})
 	c.Set("api_key", &apikey.APIKey{
 		ID:    44,
 		Group: &routing.Group{},
@@ -627,7 +608,7 @@ func TestExtractClientSessionID_EmptyForcedRouteUsesExplicitGrokHeader(t *testin
 // explicit Grok platform and its native header. The persistence reader must
 // accept that Grok signal for the forced request.
 func TestExtractClientSessionID_GrokConversationHeaderForForcedRoute(t *testing.T) {
-	c := newSessionHeaderContext(t, map[string]string{GrokConversationIDHeader: "grok-composite-session"})
+	c := newSessionHeaderContext(t, map[string]string{grok.ConversationIDHeader: "grok-composite-session"})
 	c.Set("api_key", &apikey.APIKey{
 		ID:    43,
 		Group: &routing.Group{},

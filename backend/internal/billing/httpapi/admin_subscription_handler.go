@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	billingdto "github.com/TokenFlux/TokenRouter/internal/billing/httpapi/dto"
 	idempotencyhttp "github.com/TokenFlux/TokenRouter/internal/idempotency/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
@@ -145,9 +146,9 @@ func (h *AdminSubscriptionHandler) List(c *gin.Context) {
 		return
 	}
 
-	out := make([]AdminUserSubscription, 0, len(subscriptions))
+	out := make([]billingdto.AdminUserSubscription, 0, len(subscriptions))
 	for i := range subscriptions {
-		out = append(out, *UserSubscriptionFromServiceAdmin(&subscriptions[i]))
+		out = append(out, *billingdto.UserSubscriptionFromServiceAdmin(&subscriptions[i]))
 	}
 	response.PaginatedWithResult(c, out, toResponsePagination(pagination))
 }
@@ -170,7 +171,7 @@ func (h *AdminSubscriptionHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, UserSubscriptionFromServiceAdmin(subscription))
+	response.Success(c, billingdto.UserSubscriptionFromServiceAdmin(subscription))
 }
 
 // GetProgress parses the signed target ID and returns service quota progress.
@@ -209,20 +210,19 @@ func (h *AdminSubscriptionHandler) Assign(c *gin.Context) {
 	}
 
 	adminID := adminID(c)
-
-	subscription, err := h.subscriptionService.AssignSubscription(c.Request.Context(), &billing.AssignSubscriptionInput{
-		UserID:       req.UserID,
-		PlanID:       req.PlanID,
-		ValidityDays: req.ValidityDays,
-		AssignedBy:   adminID,
-		Notes:        req.Notes,
+	h.ExecuteAdminIdempotentJSON(c, "admin.subscriptions.assign", req, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		subscription, err := h.subscriptionService.AssignSubscription(ctx, &billing.AssignSubscriptionInput{
+			UserID:       req.UserID,
+			PlanID:       req.PlanID,
+			ValidityDays: req.ValidityDays,
+			AssignedBy:   adminID,
+			Notes:        req.Notes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return billingdto.UserSubscriptionFromServiceAdmin(subscription), nil
 	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	response.Success(c, UserSubscriptionFromServiceAdmin(subscription))
 }
 
 // BulkAssign binds the recipient sequence and common grant terms, then returns
@@ -238,20 +238,19 @@ func (h *AdminSubscriptionHandler) BulkAssign(c *gin.Context) {
 	}
 
 	adminID := adminID(c)
-
-	result, err := h.subscriptionService.BulkAssignSubscription(c.Request.Context(), &billing.BulkAssignSubscriptionInput{
-		UserIDs:      req.UserIDs,
-		PlanID:       req.PlanID,
-		ValidityDays: req.ValidityDays,
-		AssignedBy:   adminID,
-		Notes:        req.Notes,
+	h.ExecuteAdminIdempotentJSON(c, "admin.subscriptions.bulk_assign", req, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		result, err := h.subscriptionService.BulkAssignSubscription(ctx, &billing.BulkAssignSubscriptionInput{
+			UserIDs:      req.UserIDs,
+			PlanID:       req.PlanID,
+			ValidityDays: req.ValidityDays,
+			AssignedBy:   adminID,
+			Notes:        req.Notes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return billingdto.BulkAssignResultFromService(result), nil
 	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	response.Success(c, BulkAssignResultFromService(result))
 }
 
 // Extend binds a positive target-day count and invokes
@@ -288,7 +287,7 @@ func (h *AdminSubscriptionHandler) Extend(c *gin.Context) {
 		if execErr != nil {
 			return nil, execErr
 		}
-		return UserSubscriptionFromServiceAdmin(subscription), nil
+		return billingdto.UserSubscriptionFromServiceAdmin(subscription), nil
 	})
 }
 
@@ -317,7 +316,7 @@ func (h *AdminSubscriptionHandler) ResetQuota(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, UserSubscriptionFromServiceAdmin(sub))
+	response.Success(c, billingdto.UserSubscriptionFromServiceAdmin(sub))
 }
 
 // Revoke parses a signed target ID and delegates administrator revocation,
@@ -360,7 +359,7 @@ func (h *AdminSubscriptionHandler) Restore(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, UserSubscriptionFromServiceAdmin(subscription))
+	response.Success(c, billingdto.UserSubscriptionFromServiceAdmin(subscription))
 }
 
 // ListByPlan parses a signed plan path ID and returns its administrator grant
@@ -382,9 +381,9 @@ func (h *AdminSubscriptionHandler) ListByPlan(c *gin.Context) {
 		return
 	}
 
-	out := make([]AdminUserSubscription, 0, len(subscriptions))
+	out := make([]billingdto.AdminUserSubscription, 0, len(subscriptions))
 	for i := range subscriptions {
-		out = append(out, *UserSubscriptionFromServiceAdmin(&subscriptions[i]))
+		out = append(out, *billingdto.UserSubscriptionFromServiceAdmin(&subscriptions[i]))
 	}
 	response.PaginatedWithResult(c, out, toResponsePagination(pagination))
 }
@@ -407,9 +406,9 @@ func (h *AdminSubscriptionHandler) ListByUser(c *gin.Context) {
 		return
 	}
 
-	out := make([]AdminUserSubscription, 0, len(subscriptions))
+	out := make([]billingdto.AdminUserSubscription, 0, len(subscriptions))
 	for i := range subscriptions {
-		out = append(out, *UserSubscriptionFromServiceAdmin(&subscriptions[i]))
+		out = append(out, *billingdto.UserSubscriptionFromServiceAdmin(&subscriptions[i]))
 	}
 	response.Success(c, out)
 }

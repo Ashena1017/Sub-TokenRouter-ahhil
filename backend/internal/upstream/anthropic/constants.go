@@ -16,42 +16,23 @@ import (
 // Protocol beta names and platform defaults determine capability Headers, probe
 // models, prompt templates, and cache-marker settings for request preparation.
 const (
-
-	// Wire beta values come from the protocol package; this package selects header
-	// combinations.
-	BetaOAuth                    = anthropic.BetaOAuth
-	BetaClaudeCode               = anthropic.BetaClaudeCode
-	BetaInterleavedThinking      = anthropic.BetaInterleavedThinking
-	BetaFineGrainedToolStreaming = anthropic.BetaFineGrainedToolStreaming
-	BetaTokenCounting            = anthropic.BetaTokenCounting
-	BetaContext1M                = anthropic.BetaContext1M
-	BetaFastMode                 = anthropic.BetaFastMode
-	BetaPromptCachingScope       = anthropic.BetaPromptCachingScope
-	BetaEffort                   = anthropic.BetaEffort
-	BetaRedactThinking           = anthropic.BetaRedactThinking
-	BetaContextManagement        = anthropic.BetaContextManagement
-	BetaExtendedCacheTTL         = anthropic.BetaExtendedCacheTTL
-	BetaServerSideFallback       = anthropic.BetaServerSideFallback
-	BetaFallbackCredit           = anthropic.BetaFallbackCredit
-	BetaFallbackCreditLegacy     = anthropic.BetaFallbackCreditLegacy
-
 	// DefaultBetaHeader begins the platform's authentication-specific beta
 	// combinations, which request builders select according to endpoint, model
 	// family, and mimic mode.
-	DefaultBetaHeader = BetaClaudeCode + "," + BetaOAuth + "," + BetaInterleavedThinking + "," + BetaFineGrainedToolStreaming
+	DefaultBetaHeader = anthropic.BetaClaudeCode + "," + anthropic.BetaOAuth + "," + anthropic.BetaInterleavedThinking + "," + anthropic.BetaFineGrainedToolStreaming
 
 	// CountTokensBetaHeader is the default count_tokens beta header.
-	CountTokensBetaHeader = BetaClaudeCode + "," + BetaOAuth + "," + BetaInterleavedThinking + "," + BetaTokenCounting
+	CountTokensBetaHeader = anthropic.BetaClaudeCode + "," + anthropic.BetaOAuth + "," + anthropic.BetaInterleavedThinking + "," + anthropic.BetaTokenCounting
 
 	// HaikuBetaHeader is the Haiku OAuth passthrough default.
 	// OAuth mimic uses FullClaudeCodeMimicryBetas for all models.
-	HaikuBetaHeader = BetaOAuth + "," + BetaInterleavedThinking
+	HaikuBetaHeader = anthropic.BetaOAuth + "," + anthropic.BetaInterleavedThinking
 
 	// APIKeyBetaHeader is the default beta header for API Key requests.
-	APIKeyBetaHeader = BetaClaudeCode + "," + BetaInterleavedThinking + "," + BetaFineGrainedToolStreaming
+	APIKeyBetaHeader = anthropic.BetaClaudeCode + "," + anthropic.BetaInterleavedThinking + "," + anthropic.BetaFineGrainedToolStreaming
 
 	// APIKeyHaikuBetaHeader enables interleaved thinking for API Key Haiku requests.
-	APIKeyHaikuBetaHeader = BetaInterleavedThinking
+	APIKeyHaikuBetaHeader = anthropic.BetaInterleavedThinking
 
 	// DefaultCacheControlTTL supplies generated ephemeral markers. Message cache
 	// injection fills absent or empty ttl values with this default;
@@ -61,11 +42,9 @@ const (
 	// CLICurrentVersion is the built-in three-part CLI version.
 	// Use CLIVersion for outbound headers and billing markers so environment
 	// overrides are applied consistently.
-	CLICurrentVersion = "2.1.220"
-
-	// DefaultTestModel supplies the model used by provider probes when they have
-	// no more specific test model configured.
-	DefaultTestModel = "claude-sonnet-4-5-20250929"
+	CLICurrentVersion = "2.1.346"
+	// cliMinimumVersion is the compatibility floor for explicit deployment overrides.
+	cliMinimumVersion = "2.1.333"
 
 	// ClaudeAPIURL and ClaudeAPICountTokensURL identify the default Messages
 	// endpoints, including the beta query marker used during their request
@@ -90,14 +69,10 @@ IMPORTANT: You must NEVER generate or guess URLs for the user unless you are con
  - When referencing GitHub issues or pull requests, use the owner/repo#123 format (e.g. anthropics/claude-code#100) so they render as clickable links.
  - Do not use a colon before tool calls. Your tool calls may not be shown directly in the output, so text like "Let me read the file:" followed by a read tool call should just be "Let me read the file." with a period.`
 
-	// MaxCacheControlBlocks and cache-marker values control block-count reduction,
-	// forced lifetime selection, and recognition of CLI billing attribution in
-	// system text.
-	MaxCacheControlBlocks         = 4
-	CacheTTLTarget1h              = "1h"
-	ClaudeCodeBillingHeaderPrefix = anthropic.ClaudeCodeBillingHeaderPrefix
-
-	ClaudeCodeEntrypointMarker = anthropic.ClaudeCodeEntrypointMarker
+	// MaxCacheControlBlocks and CacheTTLTarget1h control block-count reduction
+	// and forced lifetime selection during request preparation.
+	MaxCacheControlBlocks = 4
+	CacheTTLTarget1h      = "1h"
 )
 
 // Static beta drops, default fingerprint Headers, and recognized client banners
@@ -115,7 +90,7 @@ var (
 		// the default Header and mimic helpers.
 		"User-Agent":                                "claude-cli/" + CLIVersion() + " (external, cli)",
 		"X-Stainless-Lang":                          "js",
-		"X-Stainless-Package-Version":               "0.94.0",
+		"X-Stainless-Package-Version":               "0.129.0",
 		"X-Stainless-OS":                            "Linux",
 		"X-Stainless-Arch":                          "arm64",
 		"X-Stainless-Runtime":                       "node",
@@ -127,13 +102,20 @@ var (
 	}
 
 	// ClaudeCodePromptPrefixes identifies recognized leading banners for ordinary
-	// CLI, Agent SDK, explore, and compaction system text during request
-	// preparation.
+	// CLI, coordinator, Agent SDK, subagent, and compaction system text during
+	// request preparation.
 	ClaudeCodePromptPrefixes = []string{
-		"You are Claude Code, Anthropic's official CLI for Claude",             // Standard CLI and Agent SDK.
-		"You are a Claude agent, built on Anthropic's Claude Agent SDK",        // Agent SDK variant.
-		"You are a file search specialist for Claude Code",                     // Explore agent.
-		"You are a helpful AI assistant tasked with summarizing conversations", // Compaction.
+		"You are Claude Code, Anthropic's official CLI for Claude",                                                  // Standard CLI and Agent SDK.
+		"You are Claude Code, an AI assistant that orchestrates software engineering tasks across multiple workers", // Coordinator mode.
+		"You are a Claude agent, built on Anthropic's Claude Agent SDK",                                             // Agent SDK variant.
+		"You are an agent for Claude Code, Anthropic's official CLI for Claude",                                     // General subagent.
+		"You are a file search specialist for Claude Code",                                                          // Explore agent.
+		"You are a software architect and planning specialist for Claude Code",                                      // Plan agent.
+		"You are a web-reading specialist for Claude Code",                                                          // Web-reading agent.
+		"You are a status line setup agent for Claude Code",                                                         // Status-line setup agent.
+		"You are the Claude guide agent",                                                                            // Guide agent.
+		"You are a worker agent executing a task assigned by the coordinator",                                       // Worker subagent.
+		"You are a helpful AI assistant tasked with summarizing conversations",                                      // Compaction.
 	}
 )
 
@@ -143,13 +125,13 @@ var (
 // separate applicable merge.
 func FullClaudeCodeMimicryBetas() []string {
 	return []string{
-		BetaClaudeCode,
-		BetaOAuth,
-		BetaInterleavedThinking,
-		BetaPromptCachingScope,
-		BetaEffort,
-		BetaContextManagement,
-		BetaExtendedCacheTTL,
+		anthropic.BetaClaudeCode,
+		anthropic.BetaOAuth,
+		anthropic.BetaInterleavedThinking,
+		anthropic.BetaPromptCachingScope,
+		anthropic.BetaEffort,
+		anthropic.BetaContextManagement,
+		anthropic.BetaExtendedCacheTTL,
 	}
 }
 

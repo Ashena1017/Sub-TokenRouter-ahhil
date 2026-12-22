@@ -9,21 +9,20 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// record.go defines the core provider Record, platform and authentication type
-// aliases, and identity and availability accessors.
+// record.go defines the core provider Record and identity and availability
+// accessors.
 // A provider record carries both administrator configuration and runtime
 // observations consumed by scheduling, forwarding, and management display.
 // Scalar and map accessors interpret stored JSON representations while keeping
 // private scheduler hints out of public JSON encoding.
 //
 // Scheduling combines active state, its manual switch, expiration policy,
-// temporary windows, and applicable quota dimensions. Shadow credential health
-// deliberately reads the shared parent's credential conditions separately from
-// that parent's global scheduling state. Injected clock and timezone loaders
+// temporary windows and quota. Injected clock and timezone loaders
 // default to standard-library functions when absent, and CloneRecord supplies
 // supported mutable copies when ownership crosses a cache or request.
 
@@ -43,9 +42,8 @@ const (
 	// media scheduler read the provider's upstream observations.
 	GrokMediaEligibleExtraKey = "grok_media_eligible"
 
-	// PAT mode labels and canonical/legacy key names identify Codex authentication
-	// in existing OpenAI OAuth records for token and routing consumers.
-	OpenAIAuthModePersonalAccessToken = "personalAccessToken"
+	// Canonical and legacy key names identify Codex authentication mode in
+	// existing OpenAI OAuth records for token and routing consumers.
 	OpenAIAuthModeCredentialKey       = "auth_mode"
 	OpenAIAuthModeLegacyCredentialKey = "openai_auth_mode"
 
@@ -55,22 +53,6 @@ const (
 	StatusDisabled = "disabled" // disabled provider status
 	StatusError    = "error"    // recorded provider failure status
 
-	// Platform aliases identify upstream implementations used by provider
-	// classification, credential dispatch, and endpoint selection throughout the
-	// gateway.
-	PlatformAnthropic   = capability.PlatformAnthropic
-	PlatformOpenAI      = capability.PlatformOpenAI
-	PlatformGemini      = capability.PlatformGemini
-	PlatformAntigravity = capability.PlatformAntigravity
-	PlatformQoder       = capability.PlatformQoder
-	PlatformGrok        = capability.PlatformGrok
-	PlatformKimi        = capability.PlatformKimi
-	PlatformZhipu       = capability.PlatformZhipu
-	PlatformDeepseek    = capability.PlatformDeepseek
-	PlatformMinimax     = capability.PlatformMinimax
-	PlatformOpenCode    = capability.PlatformOpenCode
-	PlatformJev         = capability.PlatformJev
-
 	// Kimi, Zhipu, DeepSeek, and MiniMax access modes select the provider's
 	// endpoint defaults and usage policy. Coding mode remains a supplier
 	// classification even through a custom relay.
@@ -79,47 +61,15 @@ const (
 
 	// Compatibility protocol labels select upstream request formats for stored
 	// legacy credentials and administrator tests before current route resolution.
-	APIProtocolChatCompletions = "chat_completions"                   // legacy Chat Completions protocol
-	APIProtocolAnthropic       = "anthropic"                          // legacy Anthropic Messages protocol
-	APIProtocolResponses       = "responses"                          // legacy Responses text protocol
-	APIProtocolAdaptive        = "adaptive"                           // automatic legacy protocol selection
-	APIProtocolSystemOne       = string(capability.ProtocolSystemOne) // synchronous SystemOne decision protocol
-
-	// Provider type aliases select the credential lifecycle and authentication
-	// implementation used by platform-specific token, signature, and request
-	// consumers.
-	ProviderTypeOAuth      = capability.ProviderTypeOAuth      // refreshable OAuth credential type
-	ProviderTypeSetupToken = capability.ProviderTypeSetupToken // stored Setup Token type
-	ProviderTypeAPIKey     = capability.ProviderTypeAPIKey     // API Key authentication.
-	ProviderTypeUpstream   = capability.ProviderTypeUpstream   // legacy relay credential type
-	// ProviderTypeBedrock selects AWS credentials whose auth_mode chooses SigV4
-	// signing or Bedrock API Key authentication at the downstream forwarder.
-	ProviderTypeBedrock        = capability.ProviderTypeBedrock        // AWS Bedrock credential type
-	ProviderTypeServiceAccount = capability.ProviderTypeServiceAccount // Google Service Account for Vertex AI.
-	ProviderTypeCosy           = capability.ProviderTypeCosy           // Qoder COSY protocol.
-
-	// Quota dimensions distinguish a provider's ordinary consumption window from
-	// the independent Spark window used by a credential-sharing shadow record.
-	QuotaDimensionGlobal = "global" // ordinary provider quota dimension
-	QuotaDimensionSpark  = "spark"  // shadow Spark quota dimension
+	APIProtocolChatCompletions = string(protocolopenai.TextProtocolChatCompletions) // legacy Chat Completions protocol
+	APIProtocolAnthropic       = "anthropic"                                        // legacy Anthropic Messages protocol
+	APIProtocolResponses       = string(protocolopenai.TextProtocolResponses)       // legacy Responses text protocol
+	APIProtocolAdaptive        = "adaptive"                                         // automatic legacy protocol selection
 
 	// Antigravity privacy observations identify successful configuration or a
 	// failed attempt for management display and the platform privacy-success check.
 	AntigravityPrivacySet    = "privacy_set"        // successful Antigravity privacy setting
 	AntigravityPrivacyFailed = "privacy_set_failed" // failed Antigravity privacy setting
-
-	// OpenAI privacy observations distinguish disabled training, failed writes,
-	// and an upstream Cloudflare block for management display and privacy
-	// eligibility.
-	PrivacyModeTrainingOff = "training_off"            // successful training opt-out setting
-	PrivacyModeFailed      = "training_set_failed"     // failed training opt-out attempt
-	PrivacyModeCFBlocked   = "training_set_cf_blocked" // Cloudflare-blocked training opt-out attempt
-
-	// Legacy image labels identify basic and native image requirements passed to
-	// SupportsOpenAIImageCapability when a caller filters the available provider
-	// types.
-	OpenAIImagesCapabilityBasic  OpenAIImagesCapability = "images-basic"  // basic image capability label
-	OpenAIImagesCapabilityNative OpenAIImagesCapability = "images-native" // native image capability label
 )
 
 // Record holds administrator provider configuration and observed runtime state.
@@ -144,6 +94,7 @@ type Record struct {
 	Groups         []*accessview.GroupConfig // hydrated provider routing groups
 	ProviderGroups []GroupMembership         // hydrated provider-group association records
 	ID             int64                     // persisted provider record identity
+	Version        int64                     // monotonically incremented optimistic-concurrency version (0 when unset)
 	Name           string                    // administrator provider display name
 	// Notes contains optional administrator text. Configuration writes use nil
 	// to clear the note, and NormalizeProviderNotes removes blank submitted text.
@@ -196,8 +147,7 @@ type Record struct {
 	// value leaves this particular runtime backoff inactive for the current record.
 	OverloadUntil *time.Time
 	// TempUnschedulableUntil and TempUnschedulableReason describe a temporary
-	// suspension. The future deadline blocks both ordinary scheduling and shared
-	// parent credential health, while the reason supports maintenance diagnostics.
+	// suspension. A future deadline blocks scheduling until the window expires.
 	TempUnschedulableUntil  *time.Time // optional temporary suspension deadline
 	TempUnschedulableReason string     // recorded temporary suspension explanation
 	// QuotaAutoPaused is the runtime reader's observed threshold-pause result.
@@ -210,14 +160,7 @@ type Record struct {
 	SessionWindowStart  *time.Time // optional session usage window start
 	SessionWindowEnd    *time.Time // optional session usage window end
 	SessionWindowStatus string     // observed session usage window status
-	// ParentProviderID makes this record a credential shadow when nonnil.
-	// Credential resolution requires a nonshadow OpenAI OAuth parent for that link.
-	ParentProviderID *int64
-	// QuotaDimension identifies the usage window for this record. A blank value
-	// defaults to global, while the Spark shadow preset selects its separate
-	// dimension.
-	QuotaDimension string
-	GroupIDs       []int64 // persisted provider group associations
+	GroupIDs            []int64    // persisted provider group associations
 	// Now supplies provider-clock reads when injected; the now helper selects
 	// time.Now when absent.
 	Now func() time.Time `json:"-"`
@@ -225,10 +168,6 @@ type Record struct {
 	// loadLocation helper selects time.LoadLocation when absent.
 	LoadLocation func(string) (*time.Location, error) `json:"-"`
 }
-
-// OpenAIImagesCapability names a legacy image requirement used by provider
-// eligibility filters.
-type OpenAIImagesCapability string
 
 // GroupMembership represents one provider's association with a routing group.
 type GroupMembership struct {
@@ -388,30 +327,6 @@ func (r *Record) IsSchedulable() bool {
 	return true
 }
 
-// IsCredentialUsableForShadow evaluates the parent state shared by shadow
-// authentication and transport. Nil or inactive parents fail; expiration
-// matters when AutoPauseOnExpired is enabled, and a future temporary cooldown
-// also fails.
-//
-// The parent clock supplies one time for these comparisons. A shadow can still
-// use active credentials while the parent is manually unschedulable, globally
-// rate limited, or overloaded, because those fields govern the parent's
-// separate scheduling state. The shadow's own switch and quota are checked by
-// its scheduling path after parent credential health succeeds.
-func (r *Record) IsCredentialUsableForShadow() bool {
-	if r == nil || !r.IsActive() {
-		return false
-	}
-	now := r.now()
-	if r.AutoPauseOnExpired && r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
-		return false
-	}
-	if r.TempUnschedulableUntil != nil && now.Before(*r.TempUnschedulableUntil) {
-		return false
-	}
-	return true
-}
-
 // IsRateLimited reports whether the provider's global rate-limit reset lies in
 // the future. A missing timestamp returns false, and equality with the provider
 // clock means that this rate-limit window has elapsed.
@@ -424,7 +339,7 @@ func (r *Record) IsRateLimited() bool {
 
 // IsOAuth reports whether the record uses OAuth or Setup Token credentials.
 func (r *Record) IsOAuth() bool {
-	return r.Type == ProviderTypeOAuth || r.Type == ProviderTypeSetupToken
+	return r.Type == capability.ProviderTypeOAuth || r.Type == capability.ProviderTypeSetupToken
 }
 
 // IsPrivacySet reports whether the platform's saved privacy result is
@@ -433,9 +348,9 @@ func (r *Record) IsOAuth() bool {
 // privacy requirement for them.
 func (r *Record) IsPrivacySet() bool {
 	switch r.Platform {
-	case PlatformOpenAI:
-		return r.GetExtraString("privacy_mode") == PrivacyModeTrainingOff
-	case PlatformAntigravity:
+	case capability.PlatformOpenAI:
+		return r.GetExtraString("privacy_mode") == protocolopenai.PrivacyModeTrainingOff
+	case capability.PlatformAntigravity:
 		return r.GetExtraString("privacy_mode") == AntigravityPrivacySet
 	default:
 		return true
@@ -444,18 +359,18 @@ func (r *Record) IsPrivacySet() bool {
 
 // IsGemini reports whether the provider belongs to the Gemini platform.
 func (r *Record) IsGemini() bool {
-	return r.Platform == PlatformGemini
+	return r.Platform == capability.PlatformGemini
 }
 
 // IsGrok reports whether the provider belongs to the Grok platform.
 func (r *Record) IsGrok() bool {
-	return r.Platform == PlatformGrok
+	return r.Platform == capability.PlatformGrok
 }
 
 // IsGrokOAuth reports whether the provider combines Grok platform and OAuth
 // authentication.
 func (r *Record) IsGrokOAuth() bool {
-	return r.IsGrok() && r.Type == ProviderTypeOAuth
+	return r.IsGrok() && r.Type == capability.ProviderTypeOAuth
 }
 
 // IsOpenAICompatible identifies OpenAI, Grok, Kimi, Zhipu, DeepSeek, MiniMax,
@@ -470,7 +385,7 @@ func (r *Record) IsOpenAICompatible() bool {
 // and OpenCode as the platforms whose text requests use the OpenAI-compatible
 // gateway family.
 func IsOpenAICompatible(platform string) bool {
-	return platform == PlatformOpenAI || platform == PlatformGrok || platform == PlatformOpenCode || platformRuleRegistry[platform].text != nil
+	return platform == capability.PlatformOpenAI || platform == capability.PlatformGrok || platform == capability.PlatformOpenCode || platformRuleRegistry[platform].text != nil
 }
 
 // GeminiOAuthType returns the trimmed channel label for Gemini OAuth records.
@@ -478,7 +393,7 @@ func IsOpenAICompatible(platform string) bool {
 // platform/type combinations return an empty string before reading that
 // channel.
 func (r *Record) GeminiOAuthType() string {
-	if r.Platform != PlatformGemini || r.Type != ProviderTypeOAuth {
+	if r.Platform != capability.PlatformGemini || r.Type != capability.ProviderTypeOAuth {
 		return ""
 	}
 	oauthType := strings.TrimSpace(r.GetCredential("oauth_type"))
@@ -499,7 +414,7 @@ func (r *Record) GeminiTierID() string {
 // and other authentication types return false for this local official-quota
 // classification.
 func (r *Record) IsGeminiThirdPartyProvider() bool {
-	if r == nil || r.Platform != PlatformGemini || r.Type != ProviderTypeAPIKey {
+	if r == nil || r.Platform != capability.PlatformGemini || r.Type != capability.ProviderTypeAPIKey {
 		return false
 	}
 	return strings.EqualFold(r.GetCredential(GeminiProviderTypeCredentialKey), GeminiProviderTypeThirdParty)
@@ -525,7 +440,7 @@ func (r *Record) HasGeminiThirdPartyBaseURL() bool {
 // GeminiOAuthType can infer that label from an absent oauth_type and a nonblank
 // project_id; other platforms, types, and supplied channel labels return false.
 func (r *Record) IsGeminiCodeAssist() bool {
-	if r.Platform != PlatformGemini || r.Type != ProviderTypeOAuth {
+	if r.Platform != capability.PlatformGemini || r.Type != capability.ProviderTypeOAuth {
 		return false
 	}
 	oauthType := r.GeminiOAuthType()
@@ -537,7 +452,7 @@ func (r *Record) IsGeminiCodeAssist() bool {
 
 // CanGetUsage reports whether this record has the OAuth provider type.
 func (r *Record) CanGetUsage() bool {
-	return r.Type == ProviderTypeOAuth
+	return r.Type == capability.ProviderTypeOAuth
 }
 
 // GetCredential returns a string representation of a supported credential
@@ -723,7 +638,7 @@ func (r *Record) GetExtraInt(key string) int {
 
 // IsBedrock identifies Anthropic records using the AWS Bedrock provider type.
 func (r *Record) IsBedrock() bool {
-	return r.Platform == PlatformAnthropic && r.Type == ProviderTypeBedrock
+	return r.Platform == capability.PlatformAnthropic && r.Type == capability.ProviderTypeBedrock
 }
 
 // IsBedrockAPIKey identifies Bedrock records selecting the exact apikey
@@ -735,40 +650,40 @@ func (r *Record) IsBedrockAPIKey() bool {
 // IsAPIKeyOrBedrock identifies the provider types used by generic quota and
 // pool checks.
 func (r *Record) IsAPIKeyOrBedrock() bool {
-	return r.Type == ProviderTypeAPIKey || r.Type == ProviderTypeBedrock
+	return r.Type == capability.ProviderTypeAPIKey || r.Type == capability.ProviderTypeBedrock
 }
 
 // IsOpenAI reports whether the record belongs to the OpenAI platform.
 func (r *Record) IsOpenAI() bool {
-	return r.Platform == PlatformOpenAI
+	return r.Platform == capability.PlatformOpenAI
 }
 
 // IsAnthropic reports whether the record belongs to the Anthropic platform.
 func (r *Record) IsAnthropic() bool {
-	return r.Platform == PlatformAnthropic
+	return r.Platform == capability.PlatformAnthropic
 }
 
 // IsQoder reports whether the record belongs to the Qoder platform.
 func (r *Record) IsQoder() bool {
-	return r.Platform == PlatformQoder
+	return r.Platform == capability.PlatformQoder
 }
 
 // IsQoderCosy identifies Qoder records using the COSY credential type.
 func (r *Record) IsQoderCosy() bool {
-	return r.IsQoder() && r.Type == ProviderTypeCosy
+	return r.IsQoder() && r.Type == capability.ProviderTypeCosy
 }
 
 // IsOpenAIOAuth identifies OpenAI records using the refreshable OAuth provider
 // type.
 func (r *Record) IsOpenAIOAuth() bool {
-	return r.IsOpenAI() && r.Type == ProviderTypeOAuth
+	return r.IsOpenAI() && r.Type == capability.ProviderTypeOAuth
 }
 
 // IsOpenAIOAuthLike identifies OpenAI OAuth and Setup Token inference records.
 // Nil records return false; the shared forwarding classification does not grant
 // Setup Tokens the refresh lifecycle used by full OAuth credentials.
 func (r *Record) IsOpenAIOAuthLike() bool {
-	return r != nil && r.IsOpenAI() && (r.Type == ProviderTypeOAuth || r.Type == ProviderTypeSetupToken)
+	return r != nil && r.IsOpenAI() && (r.Type == capability.ProviderTypeOAuth || r.Type == capability.ProviderTypeSetupToken)
 }
 
 // UsesOpenAICodexProtocol accepts every OAuth record through its compatibility
@@ -776,7 +691,7 @@ func (r *Record) IsOpenAIOAuthLike() bool {
 // return false; callers use separate platform checks when their route requires
 // an OpenAI provider.
 func (r *Record) UsesOpenAICodexProtocol() bool {
-	return r != nil && (r.Type == ProviderTypeOAuth || r.IsOpenAIOAuthLike())
+	return r != nil && (r.Type == capability.ProviderTypeOAuth || r.IsOpenAIOAuthLike())
 }
 
 // IsOpenAIChatGPTSubscription classifies an OpenAI OAuth record by trimmed,
@@ -807,7 +722,7 @@ func (r *Record) IsOpenAIPersonalAccessToken() bool {
 
 // IsOpenAIApiKey identifies OpenAI records using the API Key provider type.
 func (r *Record) IsOpenAIApiKey() bool {
-	return r.IsOpenAI() && r.Type == ProviderTypeAPIKey
+	return r.IsOpenAI() && r.Type == capability.ProviderTypeAPIKey
 }
 
 // GetProviderMode returns the platform's interpreted access mode for endpoint
@@ -830,13 +745,6 @@ func (r *Record) GetProviderMode() string {
 // mode reads retain historical compatibility independently of save validation.
 func (r *Record) IsCodingPlan() bool {
 	return r.GetProviderMode() == ProviderModeCoding
-}
-
-// GetCodingPlanProvider returns the supplier identity declared for coding quota
-// windows. Nil records and modes without coding usage return empty, including
-// historical modes that remain readable but cannot be saved.
-func (r *Record) GetCodingPlanProvider() string {
-	return r.textMode().codingProvider
 }
 
 // GetOpenAIAccessToken reads access_token for the OpenAI platform and returns
@@ -899,7 +807,7 @@ func (r *Record) GetOpenAIProtocolAPIKey() string {
 		return ""
 	}
 	if r.HasProtocolEndpointDefaults() || r.IsOpenCode() {
-		if r.Type != ProviderTypeAPIKey {
+		if r.Type != capability.ProviderTypeAPIKey {
 			return ""
 		}
 		return r.GetCredential("api_key")
@@ -1061,30 +969,11 @@ func (r *Record) OpenAIWorkloadCapabilitySet() (map[string]bool, bool) {
 	return result, true
 }
 
-// SupportsOpenAIImageCapability evaluates the legacy image-capability filter.
-// An empty requirement passes every platform; known basic and native labels
-// require OpenAI OAuth, Setup Token, or API Key, while unknown labels pass an
-// OpenAI record.
-func (r *Record) SupportsOpenAIImageCapability(capability OpenAIImagesCapability) bool {
-	if capability == "" {
-		return true
-	}
-	if !r.IsOpenAI() {
-		return false
-	}
-	switch capability {
-	case OpenAIImagesCapabilityBasic, OpenAIImagesCapabilityNative:
-		return r.Type == ProviderTypeOAuth || r.Type == ProviderTypeSetupToken || r.Type == ProviderTypeAPIKey
-	default:
-		return true
-	}
-}
-
 // IsOveragesEnabled reads the Antigravity allow_overages boolean from Extra.
 // Other platforms, missing maps or keys, and nonboolean values return false,
 // leaving the provider on its normal credit allowance path.
 func (r *Record) IsOveragesEnabled() bool {
-	if r.Platform != PlatformAntigravity {
+	if r.Platform != capability.PlatformAntigravity {
 		return false
 	}
 	if r.Extra == nil {
@@ -1096,24 +985,4 @@ func (r *Record) IsOveragesEnabled() bool {
 		}
 	}
 	return false
-}
-
-// IsShadow reports whether a provider record names a credential parent. Nil
-// records return false, and a nonnil parent pointer counts before the linked
-// parent's identity or health has been validated.
-func (r *Record) IsShadow() bool { return r != nil && r.ParentProviderID != nil }
-
-// IsCredentialShadow identifies records whose credential operations resolve
-// through their parent. Nil records return false; this classification follows
-// any nonnil ParentProviderID, leaving parent validation to ResolveCredentialRecord.
-func (r *Record) IsCredentialShadow() bool { return r.IsShadow() }
-
-// QuotaDimensionOrDefault returns the provider's saved usage dimension. Nil
-// records and blank or whitespace-only dimensions select global; any nonblank
-// value retains its original text for the usage consumer.
-func (r *Record) QuotaDimensionOrDefault() string {
-	if r == nil || strings.TrimSpace(r.QuotaDimension) == "" {
-		return QuotaDimensionGlobal
-	}
-	return r.QuotaDimension
 }

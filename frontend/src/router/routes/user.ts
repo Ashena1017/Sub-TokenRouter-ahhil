@@ -65,19 +65,6 @@ export const userRoutes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/batch-image',
-    name: 'BatchImageGuide',
-    alias: '/docs/batch-image',
-    component: () => import('@/views/user/BatchImageGuideView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: false,
-      title: 'Batch Image Guide',
-      titleKey: 'batchImageGuide.title',
-      descriptionKey: 'batchImageGuide.description',
-    },
-  },
-  {
     path: '/creative',
     name: 'CreativeStudio',
     component: () => import('@/views/user/CreativeStudioView.vue'),
@@ -212,6 +199,7 @@ export const userRoutes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: false,
       requiresAdmin: false,
+      allowedInBackendMode: true,
       title: 'Payment Result',
       titleKey: 'payment.result.success',
       requiresPayment: false,
@@ -224,6 +212,7 @@ export const userRoutes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: false,
       requiresAdmin: false,
+      allowedInBackendMode: true,
       title: 'Stripe Payment',
       titleKey: 'payment.stripePay',
       requiresPayment: false,
@@ -236,6 +225,7 @@ export const userRoutes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: false,
       requiresAdmin: false,
+      allowedInBackendMode: true,
       title: 'Airwallex Payment',
       titleKey: 'payment.airwallexPay',
       requiresPayment: false,
@@ -248,6 +238,7 @@ export const userRoutes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: false,
       requiresAdmin: false,
+      allowedInBackendMode: true,
       title: 'Payment',
       requiresPayment: false,
     },

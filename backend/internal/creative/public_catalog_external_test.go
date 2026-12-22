@@ -11,11 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
-	creativeprovider "github.com/TokenFlux/TokenRouter/internal/creative/provider"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
+	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	testassert "github.com/TokenFlux/TokenRouter/internal/testutil/assertion"
 )
@@ -27,9 +30,9 @@ import (
 func TestCreativeCatalogueIncludesGroupMappingTargets(t *testing.T) {
 	for _, source := range []string{"draw-alias", "draw-*"} {
 		t.Run(source, func(t *testing.T) {
-			value := &providercore.Record{Platform: creative.PlatformOpenAI, Type: "apikey", Status: "active", Schedulable: true, Credentials: map[string]any{}}
-			service := &creative.Public{Attributes: &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}, ProviderRepo: creativeCatalogTestProviders{[]creative.CatalogProvider{creativeprovider.CatalogProvider(value)}}}
-			group := &creative.GroupView{ID: 1, Operations: map[string][]string{creative.PlatformOpenAI: {creative.CreativeOperationGenerate}}, RoutingPolicy: routing.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{source: "gpt-image-2"}}}
+			value := &providercore.Record{Platform: capability.PlatformOpenAI, Type: "apikey", Status: "active", Schedulable: true, Credentials: map[string]any{}}
+			service := &creative.Public{Attributes: &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}, ProviderRepo: creativeCatalogTestProviders{[]gatewayimage.CatalogProvider{creativeCatalogProviderForTest(value)}}}
+			group := &creative.GroupView{ID: 1, Operations: map[string][]string{capability.PlatformOpenAI: {gatewayimage.OperationGenerate}}, RoutingPolicy: accessview.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{source: "gpt-image-2"}}}
 			models, err := service.CreativeModelsForGroup(context.Background(), group)
 			require.NoError(t, err)
 			want := map[string]string{"gpt-image-2": "gpt-image-2"}
@@ -47,7 +50,7 @@ func TestCreativeCatalogueIncludesGroupMappingTargets(t *testing.T) {
 
 			group.RoutingPolicy.RestrictModels = false
 			value.Credentials["model_whitelist"] = []string{"other-model"}
-			service.ProviderRepo = creativeCatalogTestProviders{[]creative.CatalogProvider{creativeprovider.CatalogProvider(value)}}
+			service.ProviderRepo = creativeCatalogTestProviders{[]gatewayimage.CatalogProvider{creativeCatalogProviderForTest(value)}}
 			models, err = service.CreativeModelsForGroup(context.Background(), group)
 			require.NoError(t, err)
 			require.NotContains(t, models, "gpt-image-2")
@@ -59,10 +62,10 @@ func TestCreativeCatalogueIncludesGroupMappingTargets(t *testing.T) {
 // OpenAI, Grok and an unsupported platform. The assertions retain OpenAI
 // inpainting, two operations for Gemini/Grok and nil for Anthropic.
 func TestCreativeOperationsForPlatform(t *testing.T) {
-	require.Equal(t, []string{"generate", "edit"}, creative.CreativeOperationsForPlatform(capability.PlatformGemini))
-	require.Equal(t, []string{"generate", "edit", "inpaint"}, creative.CreativeOperationsForPlatform(capability.PlatformOpenAI))
-	require.Equal(t, []string{"generate", "edit"}, creative.CreativeOperationsForPlatform(capability.PlatformGrok))
-	require.Nil(t, creative.CreativeOperationsForPlatform(capability.PlatformAnthropic))
+	require.Equal(t, []string{"generate", "edit"}, gatewayimage.OperationsForPlatform(capability.PlatformGemini))
+	require.Equal(t, []string{"generate", "edit", "inpaint"}, gatewayimage.OperationsForPlatform(capability.PlatformOpenAI))
+	require.Equal(t, []string{"generate", "edit"}, gatewayimage.OperationsForPlatform(capability.PlatformGrok))
+	require.Nil(t, gatewayimage.OperationsForPlatform(capability.PlatformAnthropic))
 }
 
 // TestCreativeGrokDefaultImageCandidates queries a Grok provider with empty
@@ -142,15 +145,15 @@ func TestCreativeGeminiConfiguredImageWhitelistCandidates(t *testing.T) {
 // Listing and validation resolve one group hop and one provider hop without
 // linked pricing configuration, then reject an empty restricted allowlist.
 func TestCreativeDirectoryAndCreateUseGroupPolicy(t *testing.T) {
-	for _, platform := range []string{creative.PlatformOpenAI, creative.PlatformGemini, creative.PlatformGrok} {
+	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformGemini, capability.PlatformGrok} {
 		for _, source := range []string{routing.BillingModelSourceRequested, routing.BillingModelSourceGroupMapped, routing.BillingModelSourceUpstream} {
 			t.Run(platform+"/"+source, func(t *testing.T) {
 				svc := newCreativeTestService()
-				final := map[string]string{creative.PlatformOpenAI: "gpt-image-2", creative.PlatformGemini: "gemini-3-pro-image", creative.PlatformGrok: "grok-imagine-image-2.0"}[platform]
+				final := map[string]string{capability.PlatformOpenAI: "gpt-image-2", capability.PlatformGemini: "gemini-3-pro-image", capability.PlatformGrok: "grok-imagine-image-2.0"}[platform]
 				allowed := map[string]string{routing.BillingModelSourceRequested: "DRAW-*", routing.BillingModelSourceGroupMapped: "provider-alias", routing.BillingModelSourceUpstream: final}[source]
 				group := newCreativeTestGroup()
 
-				group.RoutingPolicy = routing.GroupRoutingPolicy{
+				group.RoutingPolicy = accessview.GroupRoutingPolicy{
 					Enabled: true, RestrictModels: true, RestrictionModelSource: source,
 					ModelMapping:  map[string]string{"draw-*": "provider-alias", "provider-alias": "forbidden-group-hop"},
 					AllowedModels: []string{allowed},
@@ -167,10 +170,13 @@ func TestCreativeDirectoryAndCreateUseGroupPolicy(t *testing.T) {
 					},
 				}}
 				testassert.MustType[*creativeFakeSettingReader](svc.Settings).models = []creative.CreativeModelSetting{{
-					GroupID: group.ID, Model: "draw-cat", Operations: []string{creative.CreativeOperationGenerate},
+					GroupID: group.ID, Model: "draw-cat", Operations: []string{gatewayimage.OperationGenerate},
 				}}
 				params := validCreateParams()
 				params.Model = "draw-cat"
+				if platform == capability.PlatformOpenAI {
+					params.ImageSize = "1024x1024"
+				}
 				models, err := svc.ListModels(context.Background(), 7)
 				require.NoError(t, err)
 				require.Len(t, models.Data, 1)
@@ -204,7 +210,7 @@ func TestCreativeDirectoryIgnoresDisabledPolicyDraft(t *testing.T) {
 	svc := newCreativeTestService()
 	groups := testassert.MustType[*creativeFakeGroupRepo](testassert.MustType[creativeGroupReader](svc.GroupRepo).source)
 	group := groups.byID[12]
-	group.RoutingPolicy = routing.GroupRoutingPolicy{
+	group.RoutingPolicy = accessview.GroupRoutingPolicy{
 		Enabled: false, RestrictModels: true,
 		ModelMapping: map[string]string{"gemini-3.1-flash-image": "forbidden-draft-model"},
 	}
@@ -229,7 +235,7 @@ func TestCreativeListModelsFiltersAndContent(t *testing.T) {
 	// Groups with image generation disabled are excluded.
 	noImage := newCreativeTestGroup()
 	noImage.ID = 13
-	noImage.AllowImageGeneration = false
+	noImage.AllowedProtocols = nil
 	groupRepo.byID[13] = noImage
 	groupRepo.active = append(groupRepo.active, *noImage)
 
@@ -261,7 +267,7 @@ func TestCreativeListModelsFiltersAndContent(t *testing.T) {
 // four-K support with only a one-K price override.
 func TestCreativeListModelsFallbacks(t *testing.T) {
 	svc := newCreativeTestService()
-	svc.ImageQuote = creativePriceFixture(newCreativeMediaCalculator(), nil)
+	svc.ImageUnitPrice = creativePriceFixture(newCreativeMediaCalculator(), nil)
 	ctx := context.Background()
 	groupRepo := testassert.MustType[*creativeFakeGroupRepo](testassert.MustType[creativeGroupReader](svc.GroupRepo).source)
 	providerRepo := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
@@ -336,14 +342,14 @@ func TestCreativeListModelsFallbacks(t *testing.T) {
 			"model_mapping": map[string]any{"gpt-image-2": "gpt-image-2"},
 		},
 	}}
-	testassert.MustType[*creativeFakeSettingReader](svc.Settings).models = append(testassert.MustType[*creativeFakeSettingReader](svc.Settings).models, creative.CreativeModelSetting{GroupID: 21, Model: "gpt-image-1", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit, creative.CreativeOperationInpaint}},
-		creative.CreativeModelSetting{GroupID: 21, Model: "gpt-image-2", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit, creative.CreativeOperationInpaint}},
-		creative.CreativeModelSetting{GroupID: 22, Model: "gemini-2.5-flash-image", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
-		creative.CreativeModelSetting{GroupID: 22, Model: "gemini-3-pro-image", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
-		creative.CreativeModelSetting{GroupID: 22, Model: "gemini-3.1-flash-image", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
-		creative.CreativeModelSetting{GroupID: 23, Model: "grok-imagine-image-1.0", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
-		creative.CreativeModelSetting{GroupID: 23, Model: "grok-imagine-image-2.0", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
-		creative.CreativeModelSetting{GroupID: 24, Model: "gpt-image-2", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit, creative.CreativeOperationInpaint}},
+	testassert.MustType[*creativeFakeSettingReader](svc.Settings).models = append(testassert.MustType[*creativeFakeSettingReader](svc.Settings).models, creative.CreativeModelSetting{GroupID: 21, Model: "gpt-image-1", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit, gatewayimage.OperationInpaint}},
+		creative.CreativeModelSetting{GroupID: 21, Model: "gpt-image-2", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit, gatewayimage.OperationInpaint}},
+		creative.CreativeModelSetting{GroupID: 22, Model: "gemini-2.5-flash-image", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit}},
+		creative.CreativeModelSetting{GroupID: 22, Model: "gemini-3-pro-image", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit}},
+		creative.CreativeModelSetting{GroupID: 22, Model: "gemini-3.1-flash-image", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit}},
+		creative.CreativeModelSetting{GroupID: 23, Model: "grok-imagine-image-1.0", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit}},
+		creative.CreativeModelSetting{GroupID: 23, Model: "grok-imagine-image-2.0", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit}},
+		creative.CreativeModelSetting{GroupID: 24, Model: "gpt-image-2", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit, gatewayimage.OperationInpaint}},
 	)
 
 	got, err := svc.ListModels(ctx, 7)
@@ -354,25 +360,37 @@ func TestCreativeListModelsFallbacks(t *testing.T) {
 		byGroup[item.GroupID] = append(byGroup[item.GroupID], item)
 	}
 
-	// Both allowlisted OpenAI models have default prices; GPT Image 2 also
-	// exposes 4K.
+	// Both allowlisted OpenAI models have default prices and vendor-native size modes.
 	require.Len(t, byGroup[21], 2)
 	for _, item := range byGroup[21] {
-		require.Equal(t, []string{"low", "medium", "high", "auto"}, item.Qualities)
-		require.Empty(t, item.OutputFormats)
-		require.Nil(t, item.OutputCompression)
-		if item.Model == "gpt-image-2" {
-			require.Equal(t, []string{"auto", "opaque", "transparent"}, item.BackgroundOptions)
-		} else {
-			require.Equal(t, []string{"auto", "opaque"}, item.BackgroundOptions)
-		}
+		require.Equal(t, []string{"auto", "low", "medium", "high"}, item.Qualities)
+		require.Equal(t, []string{"png", "jpeg", "webp"}, item.OutputFormats)
+		require.True(t, item.SupportsOutputCompression)
+		require.Equal(t, []string{"auto", "transparent", "opaque"}, item.BackgroundOptions)
 		require.Equal(t, 1, item.MaxOutputCount)
 		require.Equal(t, 16, item.MaxReferenceImages)
 		require.Greater(t, item.Price1K, 0.0)
 		require.Equal(t, []string{"generate", "edit", "inpaint"}, item.Operations)
+		require.NotNil(t, item.Pricing)
+		require.Equal(t, string(pricing.BillingModeImage), item.Pricing.PricingMode)
 	}
-	require.Equal(t, []string{"1K", "2K"}, byModel(byGroup[21], "gpt-image-1").ImageSizes)
-	require.Equal(t, []string{"1K", "2K", "4K"}, byModel(byGroup[21], "gpt-image-2").ImageSizes)
+	gpt1 := byModel(byGroup[21], "gpt-image-1")
+	require.Equal(t, modelcatalog.ImageSizeModePixelPresets, gpt1.SizeMode)
+	require.Equal(t, []string{"auto", "1024x1024", "1536x1024", "1024x1536"}, gpt1.PixelSizes)
+	require.Equal(t, []string{"low", "high"}, gpt1.InputFidelities)
+	require.Empty(t, gpt1.Complexities)
+	require.Empty(t, gpt1.ImageSizes)
+	require.Empty(t, gpt1.AspectRatios)
+
+	gpt2 := byModel(byGroup[21], "gpt-image-2")
+	require.Equal(t, modelcatalog.ImageSizeModeCustomDimensions, gpt2.SizeMode)
+	require.Empty(t, gpt2.InputFidelities)
+	require.Empty(t, gpt2.Complexities)
+	require.NotNil(t, gpt2.CustomSize)
+	require.Equal(t, 16, gpt2.CustomSize.Step)
+	require.Equal(t, 3840, gpt2.CustomSize.MaxWidth)
+	require.Empty(t, gpt2.ImageSizes)
+	require.Empty(t, gpt2.AspectRatios)
 	require.ElementsMatch(t, []string{"gpt-image-1", "gpt-image-2"},
 		[]string{byGroup[21][0].Model, byGroup[21][1].Model})
 
@@ -381,8 +399,10 @@ func TestCreativeListModelsFallbacks(t *testing.T) {
 	require.Equal(t, []string{"1K"}, byModel(byGroup[22], "gemini-2.5-flash-image").ImageSizes)
 	require.Equal(t, []string{"1K", "2K", "4K"}, byModel(byGroup[22], "gemini-3-pro-image").ImageSizes)
 	flash31 := byModel(byGroup[22], "gemini-3.1-flash-image")
+	require.Equal(t, modelcatalog.ImageSizeModeResolutionAndAspect, flash31.SizeMode)
 	require.Equal(t, []string{"512", "1K", "2K", "4K"}, flash31.ImageSizes)
 	require.Equal(t, []string{"minimal", "high"}, flash31.ThinkingLevels)
+	require.Equal(t, "minimal", flash31.DefaultThinkingLevel)
 	require.Equal(t, 14, flash31.MaxReferenceImages)
 	require.ElementsMatch(t, []string{"gemini-2.5-flash-image", "gemini-3-pro-image", "gemini-3.1-flash-image"},
 		[]string{byGroup[22][0].Model, byGroup[22][1].Model, byGroup[22][2].Model})
@@ -390,17 +410,19 @@ func TestCreativeListModelsFallbacks(t *testing.T) {
 	// Grok defaults include 1K/2K and generate/edit.
 	require.Len(t, byGroup[23], 1)
 	grok2 := byModel(byGroup[23], "grok-imagine-image-2.0")
-	require.Equal(t, []string{"low", "medium"}, grok2.Qualities)
+	require.Equal(t, []string{"auto", "low", "medium"}, grok2.Qualities)
 	require.Contains(t, grok2.AspectRatios, "21:9")
 	require.Contains(t, grok2.AspectRatios, "5:2")
 	require.Contains(t, grok2.AspectRatios, "auto")
 	require.Equal(t, 1, grok2.MaxOutputCount)
 	require.Equal(t, 3, grok2.MaxReferenceImages)
 
-	// A missing 4K price override does not remove GPT Image 2's 4K capability.
+	// A 1K price override does not restrict GPT Image 2 custom dimension limits.
 	require.Len(t, byGroup[24], 1)
 	require.Equal(t, "gpt-image-2", byGroup[24][0].Model)
-	require.Equal(t, []string{"1K", "2K", "4K"}, byGroup[24][0].ImageSizes)
+	require.Equal(t, modelcatalog.ImageSizeModeCustomDimensions, byGroup[24][0].SizeMode)
+	require.NotNil(t, byGroup[24][0].CustomSize)
+	require.Equal(t, 3840, byGroup[24][0].CustomSize.MaxWidth)
 	// Permit floating-point rounding for the configured one-K dollar price.
 	require.InDelta(t, 0.02, byGroup[24][0].Price1K, 1e-9)
 }
@@ -445,7 +467,7 @@ func TestCreativeMixedGroupCatalog(t *testing.T) {
 	settings := testassert.MustType[*creativeFakeSettingReader](svc.Settings)
 	settings.models = nil
 	rows.byGroup[12] = nil
-	models := map[string]string{creative.PlatformOpenAI: "gpt-image-2", creative.PlatformGemini: "gemini-3.1-flash-image", creative.PlatformGrok: "grok-imagine-image-2.0"}
+	models := map[string]string{capability.PlatformOpenAI: "gpt-image-2", capability.PlatformGemini: "gemini-3.1-flash-image", capability.PlatformGrok: "grok-imagine-image-2.0"}
 	for platform, model := range models {
 		rows.byGroup[12] = append(rows.byGroup[12], providercore.Record{ID: int64(len(rows.byGroup[12]) + 55), Platform: platform, Type: "apikey", Status: "active", Schedulable: true, Credentials: map[string]any{"model_whitelist": []string{model}}})
 		settings.models = append(settings.models, creative.CreativeModelSetting{GroupID: 12, Model: model, Operations: []string{"generate", "edit", "inpaint"}})
@@ -456,6 +478,9 @@ func TestCreativeMixedGroupCatalog(t *testing.T) {
 	for platform, model := range models {
 		params := validCreateParams()
 		params.Model = model
+		if platform == capability.PlatformOpenAI {
+			params.ImageSize = "1024x1024"
+		}
 		validated, err := svc.ValidateCreateParams(context.Background(), 7, &params)
 		require.NoError(t, err)
 		require.Equal(t, platform, validated.Platform)
@@ -463,7 +488,7 @@ func TestCreativeMixedGroupCatalog(t *testing.T) {
 			if entry.Model != model {
 				continue
 			}
-			require.Equal(t, platform == creative.PlatformOpenAI, creative.CreativeContainsOption(entry.Operations, "inpaint"))
+			require.Equal(t, platform == capability.PlatformOpenAI, creative.CreativeContainsOption(entry.Operations, "inpaint"))
 		}
 	}
 	// An explicitly empty native protocol set closes new creative routes even
@@ -481,9 +506,9 @@ func TestCreativeMixedGroupCatalog(t *testing.T) {
 // while the attribute repository fails. Discovery must return unavailable rather
 // than present a successfully resolved empty model list to the user.
 func TestCreativeCatalogueReturnsAttributeFailure(t *testing.T) {
-	value := &providercore.Record{Platform: creative.PlatformOpenAI, Type: "apikey", Status: "active", Schedulable: true, Credentials: map[string]any{"model_whitelist": []string{"gpt-image-2"}}}
-	service := &creative.Public{Attributes: &routing.ModelAttributeService{Repo: creativeAttributeFailureRepo{}, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}, ProviderRepo: creativeCatalogTestProviders{[]creative.CatalogProvider{creativeprovider.CatalogProvider(value)}}}
-	group := &creative.GroupView{ID: 1, Operations: map[string][]string{creative.PlatformOpenAI: {creative.CreativeOperationGenerate}}}
+	value := &providercore.Record{Platform: capability.PlatformOpenAI, Type: "apikey", Status: "active", Schedulable: true, Credentials: map[string]any{"model_whitelist": []string{"gpt-image-2"}}}
+	service := &creative.Public{Attributes: &routing.ModelAttributeService{Repo: creativeAttributeFailureRepo{}, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}, ProviderRepo: creativeCatalogTestProviders{[]gatewayimage.CatalogProvider{creativeCatalogProviderForTest(value)}}}
+	group := &creative.GroupView{ID: 1, Operations: map[string][]string{capability.PlatformOpenAI: {gatewayimage.OperationGenerate}}}
 	models, err := service.CreativeModelsForGroup(context.Background(), group)
 	require.ErrorContains(t, err, "MODEL_ATTRIBUTES_UNAVAILABLE")
 	require.Empty(t, models)
@@ -493,37 +518,32 @@ func TestCreativeCatalogueReturnsAttributeFailure(t *testing.T) {
 // An enabled route exposes GIF controls and quotes requested frames; disabling
 // every matching provider rejects new GIF tasks without reserving additional funds.
 func TestCreativeGIFQuotesAndProviderSwitch(t *testing.T) {
-	for _, model := range []string{"gpt-image-2.6-sunburst", "gpt-image-2.6-flare"} {
-		t.Run(model, func(t *testing.T) {
-			svc := newCreativeTestService()
-			configureOpenAICreativeTestService(svc)
-			providers := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
-			providers.byGroup[12] = []providercore.Record{
-				{ID: 57, Platform: capability.PlatformOpenAI, Type: providercore.ProviderTypeAPIKey, Status: billing.StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}, Extra: map[string]any{"images_gif_enabled": false}},
-				{ID: 58, Platform: capability.PlatformOpenAI, Type: providercore.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}},
-			}
-			testassert.MustType[*creativeFakeSettingReader](svc.Settings).models = []creative.CreativeModelSetting{{GroupID: 12, Model: model, Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit, creative.CreativeOperationInpaint}}}
-			svc.ImageQuote = func(context.Context, *creative.GroupView, string, string) (billing.ImageQuote, bool) {
-				return billing.ImageQuote{UnitPrice: 0.25}, true
-			}
-			params := validCreateParams()
-			params.Model, params.OutputFormat = model, "gif"
-			frames, delay := 4, 255
-			params.FrameCount, params.FrameDurationMS = &frames, &delay
-			run, err := svc.CreateRun(context.Background(), testCreativeScope(7), params, "gif-four")
-			require.NoError(t, err)
-			require.Equal(t, 4, run.FrameCount)
-			require.Equal(t, 260, run.FrameDurationMS)
-			require.Equal(t, "gif", run.OutputFormat)
-			require.InDelta(t, 1.0, run.EstimatedCost, 1e-9)
-			frames = 5
-			_, err = svc.CreateRun(context.Background(), testCreativeScope(7), params, "gif-four")
-			require.Error(t, err)
-			providers.byGroup[12][1].Extra = map[string]any{"images_gif_enabled": false}
-			_, err = svc.CreateRun(context.Background(), testCreativeScope(7), params, "gif-disabled")
-			require.ErrorIs(t, err, creative.ErrCreativeOperationUnsupported)
-		})
+	svc := newCreativeTestService()
+	configureOpenAICreativeTestService(svc)
+	providers := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
+	model := "gpt-image-2.6-flare"
+	providers.byGroup[12] = []providercore.Record{
+		{ID: 57, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Status: billing.StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}, Extra: map[string]any{"images_gif_enabled": false}},
+		{ID: 58, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: billing.StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}},
 	}
+	testassert.MustType[*creativeFakeSettingReader](svc.Settings).models = []creative.CreativeModelSetting{{GroupID: 12, Model: model, Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit, gatewayimage.OperationInpaint}}}
+	svc.ImageUnitPrice = func(context.Context, *creative.GroupView, string, string) (float64, bool) { return 0.25, true }
+	params := validCreateParams()
+	params.Model, params.ImageSize, params.OutputFormat = model, "1024x1024", "gif"
+	frames, delay := 4, 255
+	params.FrameCount, params.FrameDurationMS = &frames, &delay
+	run, err := svc.CreateRun(context.Background(), testCreativeScope(7), params, "gif-four")
+	require.NoError(t, err)
+	require.Equal(t, 4, run.FrameCount)
+	require.Equal(t, 260, run.FrameDurationMS)
+	require.Equal(t, "gif", run.OutputFormat)
+	require.InDelta(t, 1.0, run.EstimatedCost, 1e-9)
+	frames = 5
+	_, err = svc.CreateRun(context.Background(), testCreativeScope(7), params, "gif-four")
+	require.Error(t, err)
+	providers.byGroup[12][1].Extra = map[string]any{"images_gif_enabled": false}
+	_, err = svc.CreateRun(context.Background(), testCreativeScope(7), params, "gif-disabled")
+	require.ErrorIs(t, err, creative.ErrCreativeOperationUnsupported)
 }
 
 // TestCreativeGIFFormatsByOperation compares discovery with operation admission.
@@ -551,7 +571,7 @@ func TestCreativeGIFFormatsByOperation(t *testing.T) {
 			providers := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
 			model := "gpt-image-2.6-flare"
 			providers.byGroup[12] = []providercore.Record{{
-				ID: 58, Platform: capability.PlatformOpenAI, Type: providercore.ProviderTypeAPIKey,
+				ID: 58, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey,
 				Status: billing.StatusActive, Schedulable: true,
 				Credentials: map[string]any{
 					"model_mapping":           map[string]any{model: model},
@@ -560,13 +580,14 @@ func TestCreativeGIFFormatsByOperation(t *testing.T) {
 				Extra: map[string]any{"images_gif_enabled": !test.disabled},
 			}}
 			testassert.MustType[*creativeFakeSettingReader](svc.Settings).models = []creative.CreativeModelSetting{{GroupID: 12, Model: model, Operations: test.operations}}
-			svc.ImageQuote = func(context.Context, *creative.GroupView, string, string) (billing.ImageQuote, bool) {
-				return billing.ImageQuote{UnitPrice: 0.25}, true
+			svc.ImageUnitPrice = func(context.Context, *creative.GroupView, string, string) (float64, bool) {
+				return 0.25, true
 			}
 			catalog, err := svc.ListModels(context.Background(), 7)
 			require.NoError(t, err)
 			require.Len(t, catalog.Data, 1)
 			entry := catalog.Data[0]
+			require.Equal(t, []string{"low", "medium", "high"}, entry.Complexities)
 			require.Len(t, entry.OutputFormatsByOperation, len(test.operations))
 			for _, operation := range test.operations {
 				formats := entry.OutputFormatsByOperation[operation]
@@ -574,9 +595,9 @@ func TestCreativeGIFFormatsByOperation(t *testing.T) {
 				supportsGIF := slices.Contains(test.gifOps, operation)
 				require.Equal(t, supportsGIF, slices.Contains(formats, "gif"))
 				params := validCreateParams()
-				params.Model, params.Operation, params.OutputFormat = model, operation, "gif"
-				if operation == creative.CreativeOperationEdit {
-					params.SourceImages = []creative.CreativeInputImage{{Mime: "image/png", Bytes: reference.Bytes()}}
+				params.Model, params.ImageSize, params.Operation, params.OutputFormat = model, "1024x1024", operation, "gif"
+				if operation == gatewayimage.OperationEdit {
+					params.SourceImages = []gatewayimage.InputImage{{Mime: "image/png", Bytes: reference.Bytes()}}
 				}
 				_, err := svc.ValidateCreateParams(context.Background(), 7, &params)
 				if supportsGIF {
@@ -595,4 +616,152 @@ func TestCreativeGIFFormatsByOperation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCreativeMixedPlatformGroup67Union combines a native Gemini provider and a
+// third-party OpenAI-protocol relay serving gemini-3.1-flash-image in one group
+// without manual model_attribute_configs overrides. Discovery exposes catalog
+// 512/1K/2K/4K tiers and extended aspect ratios across both platforms while
+// generate and edit validation leave Platform empty so worker failover spans
+// both pools.
+func TestCreativeMixedPlatformGroup67Union(t *testing.T) {
+	svc := newCreativeTestService()
+	groups := testassert.MustType[*creativeFakeGroupRepo](testassert.MustType[creativeGroupReader](svc.GroupRepo).source)
+	providers := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
+	settings := testassert.MustType[*creativeFakeSettingReader](svc.Settings)
+
+	mixed := newCreativeTestGroup()
+	mixed.ID = 67
+	mixed.Name = "Google Image"
+	groups.byID[67] = mixed
+	groups.active = []routing.Group{*mixed}
+
+	providers.byGroup[67] = []providercore.Record{
+		{
+			ID:          671,
+			Platform:    capability.PlatformGemini,
+			Type:        capability.ProviderTypeAPIKey,
+			Status:      billing.StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"model_whitelist": []string{"gemini-3.1-flash-image"},
+			},
+		},
+		{
+			ID:          672,
+			Platform:    capability.PlatformOpenAI,
+			Type:        capability.ProviderTypeAPIKey,
+			Status:      billing.StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"base_url":        "https://relay.example/v1",
+				"model_whitelist": []string{"gemini-3.1-flash-image"},
+			},
+		},
+	}
+	settings.models = []creative.CreativeModelSetting{{
+		GroupID:    67,
+		Model:      "gemini-3.1-flash-image",
+		Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit, gatewayimage.OperationInpaint},
+	}}
+	price1k := 0.04
+	setCreativeConfigPricing(svc, 67, testImageModelPricing(map[string]*float64{"1K": &price1k}))
+
+	listed, err := svc.ListModels(context.Background(), 7)
+	require.NoError(t, err)
+	require.Len(t, listed.Data, 1)
+	entry := listed.Data[0]
+	require.Equal(t, []string{"generate", "edit"}, entry.Operations)
+	require.Equal(t, modelcatalog.ImageSizeModeResolutionAndAspect, entry.SizeMode)
+	require.Equal(t, []string{"512", "1K", "2K", "4K"}, entry.ImageSizes)
+	require.Contains(t, entry.AspectRatios, "1:4")
+	require.Equal(t, []string{"minimal", "high"}, entry.ThinkingLevels)
+
+	genParams := creative.CreateCreativeRunParamsPublic{
+		GroupID:     67,
+		Model:       "gemini-3.1-flash-image",
+		Operation:   gatewayimage.OperationGenerate,
+		Prompt:      "mountain lake at dawn",
+		ImageSize:   "2K",
+		AspectRatio: "16:9",
+	}
+	validatedGen, err := svc.ValidateCreateParams(context.Background(), 7, &genParams)
+	require.NoError(t, err)
+	require.Empty(t, validatedGen.Platform)
+
+	src := makeTestPNG(t, 8, 8)
+	editParams := creative.CreateCreativeRunParamsPublic{
+		GroupID:      67,
+		Model:        "gemini-3.1-flash-image",
+		Operation:    gatewayimage.OperationEdit,
+		Prompt:       "replace sky with aurora",
+		ImageSize:    "1K",
+		AspectRatio:  "1:1",
+		SourceImages: []gatewayimage.InputImage{{Bytes: src, Mime: "image/png"}},
+	}
+	validatedEdit, err := svc.ValidateCreateParams(context.Background(), 7, &editParams)
+	require.NoError(t, err)
+	require.Empty(t, validatedEdit.Platform)
+}
+
+// TestCreativeListModelsPreservesConfiguredSettingsOrder configures creative
+// models in reverse group and reverse alphabetical order. ListModels must
+// preserve the administrator's CreativeModelSettings sequence rather than
+// resorting entries by group list order or alphabetical model ID.
+func TestCreativeListModelsPreservesConfiguredSettingsOrder(t *testing.T) {
+	svc := newCreativeTestService()
+	groups := testassert.MustType[*creativeFakeGroupRepo](testassert.MustType[creativeGroupReader](svc.GroupRepo).source)
+	providers := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
+	settings := testassert.MustType[*creativeFakeSettingReader](svc.Settings)
+
+	groupA := newCreativeTestGroup()
+	groupA.ID = 12
+	groupA.Name = "ChatGPT Image"
+	groupB := newCreativeTestGroup()
+	groupB.ID = 67
+	groupB.Name = "Google Image"
+	groups.byID[12] = groupA
+	groups.byID[67] = groupB
+	groups.active = []routing.Group{*groupA, *groupB}
+
+	providers.byGroup[12] = []providercore.Record{{
+		ID:          121,
+		Platform:    capability.PlatformOpenAI,
+		Type:        capability.ProviderTypeAPIKey,
+		Status:      billing.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"model_whitelist": []string{"gpt-image-1", "gpt-image-2"}},
+	}}
+	providers.byGroup[67] = []providercore.Record{{
+		ID:          671,
+		Platform:    capability.PlatformGemini,
+		Type:        capability.ProviderTypeAPIKey,
+		Status:      billing.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"model_whitelist": []string{"gemini-3.1-flash-image", "gemini-nano-banana-3"}},
+	}}
+
+	price1k := 0.04
+	setCreativeConfigPricing(svc, 12, testImageModelPricing(map[string]*float64{"1K": &price1k}))
+	setCreativeConfigPricing(svc, 67, testImageModelPricing(map[string]*float64{"1K": &price1k}))
+
+	settings.models = []creative.CreativeModelSetting{
+		{GroupID: 67, Model: "gemini-nano-banana-3", Operations: []string{gatewayimage.OperationGenerate, gatewayimage.OperationEdit}},
+		{GroupID: 12, Model: "gpt-image-2", Operations: []string{gatewayimage.OperationGenerate}},
+		{GroupID: 67, Model: "gemini-3.1-flash-image", Operations: []string{gatewayimage.OperationGenerate}},
+		{GroupID: 12, Model: "gpt-image-1", Operations: []string{gatewayimage.OperationGenerate}},
+	}
+
+	listed, err := svc.ListModels(context.Background(), 7)
+	require.NoError(t, err)
+	require.Len(t, listed.Data, 4)
+	require.Equal(t, int64(67), listed.Data[0].GroupID)
+	require.Equal(t, "gemini-nano-banana-3", listed.Data[0].Model)
+	require.Equal(t, "Nano Banana 3", listed.Data[0].DisplayName)
+	require.Equal(t, int64(12), listed.Data[1].GroupID)
+	require.Equal(t, "gpt-image-2", listed.Data[1].Model)
+	require.Equal(t, int64(67), listed.Data[2].GroupID)
+	require.Equal(t, "gemini-3.1-flash-image", listed.Data[2].Model)
+	require.Equal(t, int64(12), listed.Data[3].GroupID)
+	require.Equal(t, "gpt-image-1", listed.Data[3].Model)
 }

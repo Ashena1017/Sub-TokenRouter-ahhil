@@ -9,6 +9,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
 // tools_map.go defines the serializable ToolMap state and deterministic naming,
@@ -24,19 +27,9 @@ import (
 // losing client tool identity.
 
 const (
-	// defaultFunctionsNamespace names Codex's default function scope whose
-	// children keep bare upstream identifiers and omit namespace on restoration.
-	defaultFunctionsNamespace = "functions" // implicit Codex bare-function namespace
-
-	// toolSearchProxyName and toolSearchProxyDescription define the synthetic
-	// function declaration emitted when lowering client tool_search declarations.
-	toolSearchProxyName        = "tool_search"                                                                                // reserved proxy function name for client search
+	// toolSearchProxyDescription defines the synthetic function description
+	// emitted when lowering client tool_search declarations.
 	toolSearchProxyDescription = "Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task." // proxy function description
-
-	// customToolInputSchema and toolSearchProxySchema supply the JSON Schema
-	// parameter objects attached to lowered custom and tool_search functions.
-	customToolInputSchema = `{"type":"object","properties":{"input":{"type":"string","description":"The raw input for this tool, passed through verbatim."}},"required":["input"]}`
-	toolSearchProxySchema = `{"type":"object","properties":{"query":{"type":"string","description":"Search query for tools or connectors to load."},"limit":{"type":"integer","description":"Maximum number of tool groups to return."}},"required":["query"]}`
 )
 
 // toolCallItemPrefixes lists the reversible Responses output-item ID prefixes
@@ -188,7 +181,7 @@ func (m *ToolMap) LookupCustomCall(namespace, upstreamName string) (NamespacedNa
 		if orig, ok := m.ScopedCustom[NamespacedName{Namespace: trimmedNS, Name: trimmedName}]; ok {
 			return orig, true
 		}
-		if trimmedNS == defaultFunctionsNamespace {
+		if trimmedNS == ir.DefaultFunctionsNamespace {
 			if orig, ok := m.ScopedCustom[NamespacedName{Namespace: "", Name: trimmedName}]; ok {
 				return orig, true
 			}
@@ -208,7 +201,7 @@ func (m *ToolMap) IsToolSearchProxy(upstreamName string) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(upstreamName)
-	return trimmed == toolSearchProxyName && !m.CustomTools[trimmed]
+	return trimmed == ir.ToolSearchProxyName && !m.CustomTools[trimmed]
 }
 
 // IsToolSearchProxyCall reports whether a function call in namespace invokes the
@@ -216,7 +209,7 @@ func (m *ToolMap) IsToolSearchProxy(upstreamName string) bool {
 // so scoped functions named tool_search keep their namespace function identity.
 func (m *ToolMap) IsToolSearchProxyCall(namespace, upstreamName string) bool {
 	trimmedNS := strings.TrimSpace(namespace)
-	if trimmedNS != "" && trimmedNS != defaultFunctionsNamespace {
+	if trimmedNS != "" && trimmedNS != ir.DefaultFunctionsNamespace {
 		return false
 	}
 	return m.IsToolSearchProxy(upstreamName)
@@ -248,43 +241,10 @@ func (m *ToolMap) ResolveCallName(namespace, name string) (string, error) {
 			}
 		}
 	}
-	if namespace == "" || namespace == defaultFunctionsNamespace {
+	if namespace == "" || namespace == ir.DefaultFunctionsNamespace {
 		return name, nil
 	}
 	return "", fmt.Errorf("cannot convert tool call %q in namespace %q without declaration or inherited mapping", name, namespace)
-}
-
-// flattenNamespaceToolName joins namespace and name with "__" within a 64-byte
-// function identifier cap (or a stricter caller maxBytes), keeping empty and
-// default "functions" scopes bare and shortening oversized names at rune
-// boundaries with an eight-hex SHA-256 suffix.
-func flattenNamespaceToolName(namespace, name string, maxBytes int) string {
-	if maxBytes <= 0 || maxBytes > defaultOpenAIToolNameMaxBytes {
-		maxBytes = defaultOpenAIToolNameMaxBytes
-	}
-	if namespace == "" || namespace == defaultFunctionsNamespace {
-		return name
-	}
-	full := namespace + "__" + name
-	if len(full) <= maxBytes {
-		return full
-	}
-	// Reserve ten bytes for "__" plus eight SHA-256 hex digits so shortened
-	// names stay deterministic and rune-aligned within maxBytes.
-	sum := sha256.Sum256([]byte(full))
-	suffix := "__" + hex.EncodeToString(sum[:4])
-	if maxBytes <= len(suffix) {
-		return suffix[len(suffix)-maxBytes:]
-	}
-	prefixBudget := maxBytes - len(suffix)
-	var b strings.Builder
-	for _, r := range full {
-		if b.Len()+len(string(r)) > prefixBudget {
-			break
-		}
-		_, _ = b.WriteRune(r)
-	}
-	return b.String() + suffix
 }
 
 // sanitizeExecutableToolName replaces characters outside [a-zA-Z0-9_-] with '_'
@@ -300,7 +260,7 @@ func sanitizeExecutableToolName(name string, maxBytes int) (string, bool) {
 // start with an ASCII letter or underscore and register inside ToolMap.
 func sanitizeTargetToolName(name string, maxBytes int, requireAlphaUnderscoreStart bool) (string, bool) {
 	if maxBytes <= 0 {
-		maxBytes = defaultOpenAIToolNameMaxBytes
+		maxBytes = ir.DefaultToolNameMaxBytes
 	}
 	changed := false
 	mapped := strings.Map(func(r rune) rune {
@@ -331,12 +291,6 @@ func sanitizeTargetToolName(name string, maxBytes int, requireAlphaUnderscoreSta
 		return suffix[len(suffix)-maxBytes:], true
 	}
 	return mapped[:maxBytes-len(suffix)] + suffix, true
-}
-
-// customToolAlias returns the namespace-prefixed custom spelling reserved when
-// allocating replay names for historical undeclared calls.
-func customToolAlias(namespace, name string, maxBytes int) string {
-	return flattenNamespaceToolName(namespace, name, maxBytes)
 }
 
 // retypeToolCallItemID swaps known fc_, ctc_, and tsc_ prefixes on id to match
@@ -395,11 +349,11 @@ func unwrapCustomToolInput(arguments string) string {
 	if trimmed == "" {
 		return ""
 	}
-	members, err := parseOrderedObject([]byte(trimmed))
+	members, err := wirejson.ParseOrderedObject([]byte(trimmed))
 	if err != nil {
 		return trimmed
 	}
-	if rawInput, ok := findRawMember(members, "input"); ok {
+	if rawInput, ok := members.Find("input"); ok {
 		if rawInput.Kind() == 'n' {
 			return ""
 		}

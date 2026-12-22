@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
@@ -14,6 +15,9 @@ import (
 // acknowledgment, heartbeat, and requeue, while the job lock has its own
 // ownership and renewal lifetime. Temporary payload and media operations keep
 // plaintext and byte content outside persistent run rows.
+
+// CreativeOutputChunkBytes bounds one transient transfer in either direction.
+const CreativeOutputChunkBytes = 4 << 20
 
 // These queue errors distinguish an empty reserve, duplicate admission, lost
 // ownership, and malformed task identity so workers can select acknowledgment,
@@ -101,11 +105,11 @@ type CreativeTransientStore interface {
 	// SavePayload stores execution prompt and metadata with the transient store
 	// lifetime. Source and mask bytes belong in their separate storage
 	// operations; callers save those before marking provisioning transient_saved.
-	SavePayload(ctx context.Context, runID string, payload *CreativeRunPayload) error
+	SavePayload(ctx context.Context, runID string, payload *image.TaskPayload) error
 	// LoadPayload returns decoded execution metadata or an error distinguishing
 	// absence, corruption, and store unavailability. Callers separately load
 	// referenced input and mask bytes before dispatching a provider request.
-	LoadPayload(ctx context.Context, runID string) (*CreativeRunPayload, error)
+	LoadPayload(ctx context.Context, runID string) (*image.TaskPayload, error)
 	// SaveInput stores nonempty source bytes under the run and supplied input
 	// index. The bytes expire with the store lifetime; callers keep the original
 	// index order for later payload SourceCount loading.
@@ -126,10 +130,10 @@ type CreativeTransientStore interface {
 	// and TTL. Nonpositive TTL uses the store default, while callers record an
 	// aligned metadata deadline for public delivery checks.
 	SaveOutput(ctx context.Context, runID string, index int, data []byte, ttl time.Duration) error
-	// LoadOutput returns image bytes or distinguishes missing, corrupt, and
+	// OpenOutput returns an exact length and lazy reader, distinguishing missing, corrupt, and
 	// unavailable storage. Confirmed absence can classify delivery loss, while a
 	// storage outage remains an error for result recovery.
-	LoadOutput(ctx context.Context, runID string, index int) ([]byte, error)
+	OpenOutput(ctx context.Context, runID string, index int) (*CreativeOutputContent, error)
 	// DeleteOutput removes one transient image key after receipt or cleanup.
 	// Missing keys succeed, allowing repeated acknowledgment and later cleanup to
 	// retry a previously failed deletion safely.

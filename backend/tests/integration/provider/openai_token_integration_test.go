@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/rediscache"
@@ -95,13 +96,12 @@ func TestOpenAITokenRefreshUsesOriginalCAS(t *testing.T) {
 			target, err := url.Parse(server.URL)
 			require.NoError(t, err)
 			native := openai.NewOAuthClient(openAILocalTransport{client: server.Client(), target: target})
-			oauth := provider.NewOpenAIAuthorization(provider.NewOpenAISessionStore(), provideradapter.OpenAIAuthorizationOptions(&provideradapter.OpenAIAuthorizationDependencies{Client: openAITLSClient{OAuthClient: native}}))
+			oauth := provider.NewOpenAIAuthorization(provideradapter.OpenAIAuthorizationOptions(&provideradapter.OpenAIAuthorizationDependencies{Client: openAITLSClient{OAuthClient: native}}))
 			t.Cleanup(func() { require.NoError(t, oauth.StopContext(context.Background())) })
 			cache := rediscache.NewOAuthTokenCache(rediscontainer.New(t))
 			store := repo
 			refresh := provider.NewOAuthRefreshAPI(store, cache, provider.RefreshOptions{
 				Now: time.Now, Warn: slog.Warn, Info: slog.Info, Error: slog.Error,
-				Platform: provider.ProviderRefreshPlatformPolicy(),
 			})
 			t.Cleanup(func() { require.NoError(t, refresh.StopContext(context.Background())) })
 			executor := &provider.OpenAITokenRefresher{Authorization: oauth}
@@ -172,6 +172,6 @@ func (t openAILocalTransport) DoWithTLS(request *http.Request, _ string, _ int64
 // a nonnil TLS profile. That option selects the injected TLS transport; the
 // token, proxy, client ID, and context pass through to production encoding.
 // Supplied request options are replaced by the fixture's TLS option.
-func (c openAITLSClient) RefreshTokenWithClientID(ctx context.Context, token, proxy, clientID string, _ ...openai.OAuthTokenRequestOptions) (*openai.TokenResponse, error) {
+func (c openAITLSClient) RefreshTokenWithClientID(ctx context.Context, token, proxy, clientID string, _ ...openai.OAuthTokenRequestOptions) (*protocolopenai.OAuthTokenResponse, error) {
 	return c.OAuthClient.RefreshTokenWithClientID(ctx, token, proxy, clientID, openai.OAuthTokenRequestOptions{TLSProfile: &tlsfingerprint.Profile{}})
 }

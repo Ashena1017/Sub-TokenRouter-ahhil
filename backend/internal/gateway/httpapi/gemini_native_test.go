@@ -1,26 +1,37 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
+type geminiCountTokensBackend struct {
+	*geminiPrefaceBackend
+	eligibilityCalls int
+	hadLease         bool
+}
+
 // Gemini native admission carries client model, signature and conversation-
-// digest state into the shared executor. These scenarios compare sticky and
-// digest recovery alongside CLI path identity, checking that moderation sees
+// signature state into the shared executor. These scenarios cover hits and
+// misses alongside CLI path identity, checking that moderation sees
 // the request before mapped execution begins.
 
 // TestExtractGeminiCLISessionHash supplies directory patterns with and without
@@ -135,30 +146,6 @@ func TestGeminiCLITmpDirRegex(t *testing.T) {
 	}
 }
 
-// TestSafeShortPrefix checks empty, short, exact and longer values against a
-// byte-prefix length. It protects unchanged output for a nonpositive limit and
-// the requested prefix for longer strings.
-func TestSafeShortPrefix(t *testing.T) {
-	tests := []struct {
-		name  string // scenario subtest label
-		input string // input fixture text
-		n     int    // maximum prefix bytes
-		want  string // expected prefix text
-	}{
-		{name: "空字符串", input: "", n: 8, want: ""},
-		{name: "长度小于截断值", input: "abc", n: 8, want: "abc"},
-		{name: "长度等于截断值", input: "12345678", n: 8, want: "12345678"},
-		{name: "长度大于截断值", input: "1234567890", n: 8, want: "12345678"},
-		{name: "截断值为0", input: "123456", n: 0, want: "123456"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, GeminiShortPrefix(tt.input, tt.n))
-		})
-	}
-}
-
 // TestGeminiNativePrefacePreservesModerationBeforeMapping blocks moderation on
 // an intentionally invalid body. It checks request observation and prompt
 // replacement ordering, then confirms the blocked response ends preparation
@@ -166,7 +153,7 @@ func TestSafeShortPrefix(t *testing.T) {
 func TestGeminiNativePrefacePreservesModerationBeforeMapping(t *testing.T) {
 	base := &prefaceBackend{key: prefaceKey(), block: true}
 	p := &geminiPrefaceBackend{base: base}
-	h := NewGeminiNativeHandler(GeminiNativeOptions{}, p, base, nil, nil, p)
+	h := &TextHandler{backend: p, prompt: base, executor: p, Gemini: GeminiServices{Sessions: p, Concurrency: nil}}
 	c, w := prefaceContext(`not-json`)
 	c.Params = gin.Params{{Key: "modelAction", Value: "/m:generateContent"}}
 	h.GeminiV1BetaModels(c)
@@ -174,18 +161,15 @@ func TestGeminiNativePrefacePreservesModerationBeforeMapping(t *testing.T) {
 	require.Contains(t, w.Body.String(), "blocked")
 }
 
-// TestGeminiNativePrefaceCarriesSignatureAndDigestState exercises native and
-// streaming actions with sticky and digest-recovered providers. It checks
-// original and mapped models, signature hints, funding pointers and native
-// concurrency output passed to execution.
-func TestGeminiNativePrefaceCarriesSignatureAndDigestState(t *testing.T) {
+// Gemini carries the known sticky identity into signature validation.
+func TestGeminiNativePrefaceCarriesSignatureState(t *testing.T) {
 	for _, action := range []string{"generateContent", "streamGenerateContent"} {
 		for _, bound := range []int64{65, 0} {
-			t.Run(action+"/"+map[bool]string{true: "sticky", false: "digest"}[bound > 0], func(t *testing.T) {
+			t.Run(action+"/"+map[bool]string{true: "sticky", false: "unbound"}[bound > 0], func(t *testing.T) {
 				base := &prefaceBackend{key: prefaceKey()}
 				p := &geminiPrefaceBackend{base: base, bound: bound}
 				concurrency := prefaceConcurrency()
-				h := NewGeminiNativeHandler(GeminiNativeOptions{}, p, base, concurrency, func() string { t.Fatal("matched session must not create id"); return "" }, p)
+				h := &TextHandler{backend: p, prompt: base, executor: p, Gemini: GeminiServices{Sessions: p, Concurrency: concurrency}}
 				body := `{"contents":[{"role":"user","parts":[{"text":"/.gemini/tmp/` + strings.Repeat("a", 64) + `"}]}]}`
 				c, w := prefaceContext(body)
 				c.Params = gin.Params{{Key: "modelAction", Value: "/original:" + action}}
@@ -196,28 +180,18 @@ func TestGeminiNativePrefaceCarriesSignatureAndDigestState(t *testing.T) {
 				h.GeminiV1BetaModels(c)
 
 				require.Equal(t, 200, w.Code, w.Body.String())
-				plan := routing.Plan(routing.PlanInput{RequestedModel: "original", GroupID: base.key.GroupID, GroupMapping: routing.GroupMappingResult{Mapped: true, MappedModel: "mapped-model"}})
+				plan := routing.Plan(routing.PlanInput{ClientProtocol: protocol.ProtocolGeminiGenerateContent, RequestedModel: "original", GroupID: base.key.GroupID, GroupMapping: routing.GroupMappingResult{Mapped: true, MappedModel: "mapped-model"}})
 				wantText := execution.TextState{
-					Kind:            execution.TextNativeGemini,
-					BoundProviderID: bound,
-					HasBoundSession: true,
-					GeminiModel:     "mapped-model",
-					Action:          action,
-					SignatureState:  requeststate.GeminiSignatureState{BoundProviderID: bound},
-					Mapping:         plan.Mapping(),
+					Protocol: protocol.ProtocolGeminiGenerateContent,
+
+					ForwardModel:   "mapped-model",
+					Action:         action,
+					SignatureState: requeststate.GeminiSignatureState{BoundProviderID: bound},
+					Mapping:        plan.Mapping(),
 				}
 				var wantHints requeststate.ExecutionHints
-				wantEvents := []string{"request:original", "endpoint", "prompt:gemini", "moderate:gemini", "plan", "bind", "errors", "eligibility"}
-				if bound == 0 {
-					wantText.BoundProviderID = 87
-					wantText.SignatureState.BoundProviderID = 87
-					wantText.UseDigestFallback = true
-					wantText.DigestChain = "digest"
-					wantText.PrefixHash = "prefix"
-					wantText.SessionUUID = "session-id"
-					wantText.MatchedDigestChain = "previous"
-					wantEvents = append(wantEvents, "sticky")
-				} else {
+				wantEvents := []string{"request:original", "endpoint", "prompt:gemini", "moderate:gemini", "plan", "errors", "eligibility"}
+				if bound != 0 {
 					wantHints.PrefetchedStickyProviderID = requeststate.Hint[int64]{Value: bound, Set: true}
 					wantHints.PrefetchedStickyGroupID = requeststate.Hint[int64]{Value: *base.key.GroupID, Set: true}
 					wantEvents = append(wantEvents, "prefetch")
@@ -225,12 +199,12 @@ func TestGeminiNativePrefaceCarriesSignatureAndDigestState(t *testing.T) {
 				wantEvents = append(wantEvents, "execution")
 				wantRouting := requeststate.WithRoutePlan(requeststate.WithClientProtocol(c.Request.Context(), protocol.ProtocolGeminiGenerateContent), plan)
 				require.Equal(t, execution.Request{
-					Hints:       wantHints,
-					Routing:     requeststate.RoutingStateFromContext(wantRouting),
-					Route:       plan,
-					UserID:      42,
-					Stream:      action == "streamGenerateContent",
-					Body:        []byte(body),
+					Hints:   wantHints,
+					Routing: requeststate.RoutingStateFromContext(wantRouting),
+					Route:   plan,
+					UserID:  42,
+					Stream:  action == "streamGenerateContent",
+					Body:    []byte(body), AttemptBody: []byte(body),
 					Model:       "original",
 					Funding:     execution.FundingState{Key: base.key, Subscription: subscription},
 					SessionHash: "gemini:" + strings.Repeat("a", 64),
@@ -264,7 +238,7 @@ func TestGeminiNativeRejectsDuplicateAndCaseVariantJSONBeforeModeration(t *testi
 	} {
 		base := &prefaceBackend{key: prefaceKey()}
 		p := &geminiPrefaceBackend{base: base}
-		h := NewGeminiNativeHandler(GeminiNativeOptions{}, p, base, nil, nil, p)
+		h := &TextHandler{backend: p, prompt: base, executor: p, Gemini: GeminiServices{Sessions: p, Concurrency: nil}}
 		c, w := prefaceContext(body)
 		c.Params = gin.Params{{Key: "modelAction", Value: "/gemini-2.5-pro:generateContent"}}
 		h.GeminiV1BetaModels(c)
@@ -272,4 +246,139 @@ func TestGeminiNativeRejectsDuplicateAndCaseVariantJSONBeforeModeration(t *testi
 		require.NotContains(t, base.events, "moderate:gemini")
 		require.NotContains(t, base.events, "plan")
 	}
+}
+
+// TestGeminiNativeReusesValidationMemoAcrossSessionParsingAndClearsBeforeExecute
+// sends a standard Gemini SDK generateContent payload without a CLI directory
+// hash or prompt rewrite. Ingress validation and advisory session parsing must
+// share one strict JSON scan before clearing the memo ahead of execution.
+func TestGeminiNativeReusesValidationMemoAcrossSessionParsingAndClearsBeforeExecute(t *testing.T) {
+	base := &prefaceBackend{key: prefaceKey()}
+	var checkedInsideExecute bool
+	p := &geminiPrefaceBackend{
+		base:  base,
+		bound: 65,
+		onExecute: func(execCtx context.Context, req execution.Request) {
+			checkedInsideExecute = true
+			require.Equal(t, 1, requeststate.BodyValidationRuns(execCtx))
+			// Re-validating the forwarded slice inside Execute must run strict
+			// validation again, proving ClearBodyValidationMemo ran before Execute.
+			require.NoError(t, requeststate.ValidateRequestObject(execCtx, req.Body))
+			require.Equal(t, 2, requeststate.BodyValidationRuns(execCtx))
+		},
+	}
+	concurrency := prefaceConcurrency()
+	h := &TextHandler{backend: p, prompt: base, executor: p, Gemini: GeminiServices{Sessions: p, Concurrency: concurrency}}
+	body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	c, w := prefaceContext(body)
+	c.Params = gin.Params{{Key: "modelAction", Value: "/gemini-2.5-flash:generateContent"}}
+	c.Request = c.Request.WithContext(requeststate.WithClientProtocol(c.Request.Context(), protocol.ProtocolGeminiGenerateContent))
+
+	h.GeminiV1BetaModels(c)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, base.events, "execution")
+	require.True(t, checkedInsideExecute)
+	require.Equal(t, 2, requeststate.BodyValidationRuns(c.Request.Context()))
+}
+
+func (b *geminiCountTokensBackend) Eligibility(ctx context.Context, _ *apikey.APIKey, _ *billing.UserSubscription) error {
+	b.eligibilityCalls++
+	b.hadLease = scheduler.RequestLease(ctx) != nil
+	return nil
+}
+
+// TestGeminiNativeCountTokensSkipsUserSlotAndPreservesPingInterval verifies
+// that prepareGemini retains the injected concurrency helper's ping interval
+// (instead of resetting to 0) and skips user-slot acquisition with
+// scheduler.WithSelectOnly when action is countTokens.
+func TestGeminiNativeCountTokensSkipsUserSlotAndPreservesPingInterval(t *testing.T) {
+	base := &prefaceBackend{key: prefaceKey()}
+	var gotSelectOnly bool
+	p := &geminiCountTokensBackend{
+		geminiPrefaceBackend: &geminiPrefaceBackend{
+			base: base,
+			onExecute: func(execCtx context.Context, _ execution.Request) {
+				gotSelectOnly = scheduler.IsSelectOnly(execCtx)
+			},
+		},
+	}
+	userAcquireCalls := 0
+	cache := &httptestkit.ConcurrencyHooks{
+		AcquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) {
+			userAcquireCalls++
+			return false, nil
+		},
+	}
+	concurrency := NewConcurrencyHelper(scheduler.NewConcurrencyService(cache), SSEPingFormatComment, 7*time.Second)
+	h := &TextHandler{backend: p, prompt: base, executor: p, Gemini: GeminiServices{Sessions: p, Concurrency: concurrency}}
+	c, w := prefaceContext(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	c.Params = gin.Params{{Key: "modelAction", Value: "/gemini-2.5-flash:countTokens"}}
+	c.Request = c.Request.WithContext(requeststate.WithClientProtocol(c.Request.Context(), protocol.ProtocolGeminiGenerateContent))
+
+	h.GeminiV1BetaModels(c)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, 1, p.eligibilityCalls)
+	require.False(t, p.hadLease, "countTokens must not attach a user request lease")
+	require.Zero(t, userAcquireCalls, "countTokens must not acquire a user concurrency slot")
+	require.True(t, gotSelectOnly, "countTokens must execute with scheduler.WithSelectOnly")
+	require.NotNil(t, p.output)
+	require.Equal(t, 7*time.Second, p.output.Concurrency.pingInterval)
+	require.Equal(t, SSEPingFormatGemini, p.output.Concurrency.pingFormat)
+}
+
+// TestParseGeminiModelActionAndCompositeRewrite verifies unified colon and
+// slash parsing, composite prefix preservation, separator retention during
+// rewriting, and rejection of malformed paths.
+func TestParseGeminiModelActionAndCompositeRewrite(t *testing.T) {
+	for _, tc := range []struct {
+		input      string
+		wantModel  string
+		wantAction string
+		wantErr    bool
+	}{
+		{"gemini-2.5-pro:generateContent", "gemini-2.5-pro", "generateContent", false},
+		{"gemini-2.5-pro/generateContent", "gemini-2.5-pro", "generateContent", false},
+		{"grp/gemini-2.5-pro:streamGenerateContent", "grp/gemini-2.5-pro", "streamGenerateContent", false},
+		{"grp/gemini-2.5-pro/generateContent", "grp/gemini-2.5-pro", "generateContent", false},
+		{"grp/models:v1:countTokens", "grp/models:v1", "countTokens", false},
+		{"", "", "", true},
+		{"gemini-2.5-pro", "", "", true},
+		{"gemini-2.5-pro:", "", "", true},
+		{":generateContent", "", "", true},
+		{"gemini-2.5-pro/", "", "", true},
+	} {
+		model, action, err := ParseGeminiModelAction(tc.input)
+		if tc.wantErr {
+			require.Error(t, err, tc.input)
+			continue
+		}
+		require.NoError(t, err, tc.input)
+		require.Equal(t, tc.wantModel, model, tc.input)
+		require.Equal(t, tc.wantAction, action, tc.input)
+	}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/grp/gemini-2.5-pro/generateContent", nil)
+	c.Params = gin.Params{{Key: "modelAction", Value: "/grp/gemini-2.5-pro/generateContent"}}
+	got, err := CompositeGeminiModelFromParams(c)
+	require.NoError(t, err)
+	require.Equal(t, "grp/gemini-2.5-pro", got)
+	RewriteCompositeGeminiParams(c, "gemini-2.5-pro")
+	require.Equal(t, "/gemini-2.5-pro/generateContent", c.Param("modelAction"))
+
+	c.Params = gin.Params{{Key: "modelAction", Value: "/grp/gemini-2.5-pro:streamGenerateContent"}}
+	RewriteCompositeGeminiParams(c, "gemini-2.5-pro")
+	require.Equal(t, "/gemini-2.5-pro:streamGenerateContent", c.Param("modelAction"))
+
+	// Dead prefix param is no longer read when modelAction is absent.
+	c.Params = gin.Params{{Key: "prefix", Value: "grp"}, {Key: "model", Value: "gemini-2.5-pro"}}
+	_, err = CompositeGeminiModelFromParams(c)
+	require.ErrorIs(t, err, apikey.ErrCompositeKeyPrefixRequired)
+
+	require.True(t, IsCompositeKeyUnsupportedEndpoint(http.MethodGet, "/v1/realtime"))
+	require.True(t, IsCompositeKeyUnsupportedEndpoint(http.MethodGet, "/realtime"))
+	require.True(t, IsCompositeKeyUnsupportedEndpoint(http.MethodGet, "/v1/realtime/"))
+	require.False(t, IsCompositeKeyUnsupportedEndpoint(http.MethodPost, "/v1/realtime"))
 }

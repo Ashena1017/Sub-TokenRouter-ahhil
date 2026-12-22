@@ -41,6 +41,7 @@
 
 <script setup lang="ts">
 import { vContentReveal } from '@/directives/contentReveal'
+import { useDialogScrollRegion } from '@/composables/useScrollEdges'
 
 import { computed, nextTick, ref, watch } from 'vue'
 
@@ -89,9 +90,11 @@ const props = defineProps<{
 const rootRef = ref<HTMLElement | null>(null)
 /**
  * contentRef owns the scrolling panel area that resets when the active key changes
- * before field reveal positioning.
+ * before field reveal positioning. Inside a dialog it is registered as the dialog's
+ * scroll region, so the footer divider follows the panel's scroll position.
  */
 const contentRef = ref<HTMLElement | null>(null)
+useDialogScrollRegion(contentRef)
 /**
  * visibleTabs filters buttons and activation candidates while the template keeps all
  * supplied panels mounted for draft retention.
@@ -252,9 +255,9 @@ function onTourReveal(event: Event) {
 
 /**
  * The exposed helpers let containing forms select panels, reveal fields, and await
- * native validation while observing the active tab key.
+ * native validation.
  */
-defineExpose({ validate, revealField, selectTab, activeTab })
+defineExpose({ validate, revealField, selectTab })
 </script>
 
 <style scoped>
@@ -268,7 +271,7 @@ defineExpose({ validate, revealField, selectTab, activeTab })
 }
 
 .settings-tab-list {
-  @apply flex shrink-0 overflow-x-auto border-b border-gray-200 dark:border-dark-700;
+  @apply flex shrink-0 overflow-x-auto border-b border-black/6 dark:border-dark-700;
 }
 
 .settings-tab {
@@ -276,7 +279,7 @@ defineExpose({ validate, revealField, selectTab, activeTab })
 }
 
 .settings-tab-active {
-  @apply border-primary-500 text-primary-700 dark:text-primary-300;
+  @apply border-primary-500 text-primary-700 dark:text-primary-400;
 }
 
 .settings-tab-content {

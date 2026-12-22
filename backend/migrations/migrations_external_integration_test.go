@@ -29,7 +29,7 @@ func TestIdentityMigrationUpgrade(t *testing.T) {
 	entries, err := migrations.FS.ReadDir(".")
 	require.NoError(t, err)
 	for _, entry := range entries {
-		if entry.Name() == "299_identity_groups.sql" {
+		if entry.Name() >= "299_" {
 			continue
 		}
 		contents, readErr := migrations.FS.ReadFile(entry.Name())

@@ -36,14 +36,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
     locale: { value: 'en' },
   }),
 }))
-vi.mock('@/stores', async () => {
-  const { useAppStore } = await import('@/stores/app')
-  return {
-    useAppStore,
-    // useAuthStore records ordinary registration without creating a real session.
-    useAuthStore: () => ({ register, pendingAuthSession: null }),
-  }
-})
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ register, pendingAuthSession: null }) }))
 vi.mock('@/api/auth', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/auth')>()),
   getPublicSettings: vi.fn(),

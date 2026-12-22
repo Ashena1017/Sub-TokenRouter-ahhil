@@ -13,7 +13,6 @@ import { apiClient } from '@/api/client'
 import {
   ackCreativeRunOutput,
   createCreativeRun,
-  getCreativeRun,
   getCreativeRunOutputContent,
   getCreativeModels,
   getCreativeRuns,
@@ -163,8 +162,8 @@ describe('creative API', () => {
   describe('getCreativeRunOutputContent', () => {
     /**
      * A transient image output is downloaded through the shared client. The same
-     * Blob is returned with the binary response type, workspace header and
-     * five-minute timeout.
+     * Blob is returned with the binary response type, workspace header,
+     * progress listener and five-minute timeout.
      */
     it('使用 responseType blob 并原样返回二进制', async () => {
       const blob = new Blob(['png-bytes'], { type: 'image/png' })
@@ -176,12 +175,14 @@ describe('creative API', () => {
         statusText: 'OK',
       })
 
-      const result = await getCreativeRunOutputContent('run-9', 2, WORKSPACE_ID)
+      const onProgress = vi.fn()
+      const result = await getCreativeRunOutputContent('run-9', 2, WORKSPACE_ID, onProgress)
 
       expect(result).toBe(blob)
       const config = adapter.mock.calls[0][0] as InternalAxiosRequestConfig
       expect(config.url).toBe('/creative/runs/run-9/outputs/2/content')
       expect(config.responseType).toBe('blob')
+      expect(config.onDownloadProgress).toBe(onProgress)
       expect(config.timeout).toBe(300000)
       expect(config.headers.get('X-Creative-Workspace-ID')).toBe(WORKSPACE_ID)
     })
@@ -268,24 +269,7 @@ describe('creative API', () => {
     })
   })
 
-  describe('getCreativeRun / ackCreativeRunOutput', () => {
-    /**
-     * A run detail is requested within a browser workspace. The adapter receives
-     * the run-specific GET path and workspace header, and the returned run
-     * identifier is retained.
-     */
-    it('查询单个 run 详情', async () => {
-      adapter.mockResolvedValue(jsonResponse({ id: 'run-4', status: 'running' }))
-
-      const run = await getCreativeRun('run-4', WORKSPACE_ID)
-
-      expect(run.id).toBe('run-4')
-      const config = adapter.mock.calls[0][0] as InternalAxiosRequestConfig
-      expect(config.method).toBe('get')
-      expect(config.url).toBe('/creative/runs/run-4')
-      expect(config.headers.get('X-Creative-Workspace-ID')).toBe(WORKSPACE_ID)
-    })
-
+  describe('ackCreativeRunOutput', () => {
     /**
      * A locally persisted output is acknowledged by run and output index. The
      * request uses the output-specific POST path and carries the owning

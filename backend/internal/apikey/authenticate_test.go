@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/ipmatch"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
@@ -26,11 +27,11 @@ func TestAPIKeyService_Authenticate_CopiesForceClaude1hCache(t *testing.T) {
 					ID:                 21,
 					UserID:             3,
 					Key:                key,
-					Status:             StatusActive,
+					Status:             StatusAPIKeyActive,
 					ForceClaude1hCache: enabled,
-					User: &User{
+					User: &identity.User{
 						ID:     3,
-						Status: StatusActive,
+						Status: identity.StatusActive,
 					},
 				}, nil
 			},
@@ -60,14 +61,14 @@ func TestGetByKeyCompilesIPRulesOncePerRequestWithPrivatePointers(t *testing.T) 
 				ID:          77,
 				UserID:      5,
 				Key:         key,
-				Status:      StatusActive,
+				Status:      StatusAPIKeyActive,
 				GroupID:     &groupID,
-				Group:       &routing.Group{ID: groupID, Status: StatusActive},
+				Group:       &routing.Group{ID: groupID, Status: routing.StatusActive},
 				IPWhitelist: []string{"198.51.100.0/24", "2001:db8::/32"},
 				IPBlacklist: []string{"198.51.100.99"},
-				User: &User{
+				User: &identity.User{
 					ID:                      5,
-					Status:                  StatusActive,
+					Status:                  identity.StatusActive,
 					GroupRestrictionsLoaded: true,
 				},
 			}, nil
@@ -131,9 +132,9 @@ func TestGetByKeyCompilesIPRulesOncePerRequestWithPrivatePointers(t *testing.T) 
 				ID:          78,
 				UserID:      5,
 				Key:         key,
-				Status:      StatusActive,
+				Status:      StatusAPIKeyActive,
 				IPWhitelist: []string{"not-an-ip"},
-				User:        &User{ID: 5, Status: StatusActive, GroupRestrictionsLoaded: true},
+				User:        &identity.User{ID: 5, Status: identity.StatusActive, GroupRestrictionsLoaded: true},
 			}, nil
 		},
 	}
@@ -153,10 +154,10 @@ func BenchmarkGetByKeyL1HitWithIPRules(b *testing.B) {
 				ID:          99,
 				UserID:      5,
 				Key:         key,
-				Status:      StatusActive,
+				Status:      StatusAPIKeyActive,
 				IPWhitelist: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "198.51.100.42"},
 				IPBlacklist: []string{"10.9.8.7", "192.168.1.250", "2001:db8::/32", "203.0.113.0/24"},
-				User:        &User{ID: 5, Status: StatusActive, GroupRestrictionsLoaded: true},
+				User:        &identity.User{ID: 5, Status: identity.StatusActive, GroupRestrictionsLoaded: true},
 			}, nil
 		},
 	}
@@ -183,4 +184,49 @@ func BenchmarkGetByKeyL1HitWithIPRules(b *testing.B) {
 			b.Fatalf("GetByKey() = %v, %v", got, getErr)
 		}
 	}
+}
+
+// TestAccessSnapshot_ClientIPAndScopedIdentityHash authenticates a credential
+// with a resolved client IP and a derived instance hash key. It checks that
+// ClientIP is trimmed and ScopedIdentityHash stays stable per provider while
+// isolating digests across providers, entity kinds, and deployment secrets.
+func TestAccessSnapshot_ClientIPAndScopedIdentityHash(t *testing.T) {
+	hashKeyA := DeriveHeaderIdentityHashKey("deployment-secret-alpha-32-bytes!!")
+	hashKeyB := DeriveHeaderIdentityHashKey("deployment-secret-bravo-32-bytes!!")
+	require.Len(t, hashKeyA, 32)
+	require.NotEqual(t, hashKeyA, hashKeyB)
+
+	repo := &authRepoStub{
+		getByKeyForAuth: func(_ context.Context, key string) (*APIKey, error) {
+			return &APIKey{
+				ID:     88,
+				UserID: 42,
+				Key:    key,
+				Status: StatusAPIKeyActive,
+				User:   &identity.User{ID: 42, Status: identity.StatusActive},
+			}, nil
+		},
+	}
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, nil, &Options{
+		HeaderIdentityHashKey: hashKeyA,
+	})
+	svc.Start()
+	t.Cleanup(svc.Stop)
+
+	access, err := svc.Authenticate(context.Background(), "sk-hash", AuthenticationInput{ClientIP: " 203.0.113.9 "})
+	require.NoError(t, err)
+	require.Equal(t, "203.0.113.9", access.ClientIP)
+
+	digestProvider1 := access.ScopedIdentityHash(10, "user", 42)
+	require.Len(t, digestProvider1, 32)
+	require.Equal(t, digestProvider1, access.ScopedIdentityHash(10, "user", 42))
+	require.NotEqual(t, digestProvider1, access.ScopedIdentityHash(11, "user", 42))
+	require.NotEqual(t, digestProvider1, access.ScopedIdentityHash(10, "payer", 42))
+	require.NotEqual(t, digestProvider1, access.ScopedIdentityHash(10, "user", 43))
+	require.Empty(t, access.ScopedIdentityHash(0, "user", 42))
+	require.Empty(t, access.ScopedIdentityHash(10, "user", 0))
+	require.Empty(t, access.ScopedIdentityHash(10, "", 42))
+
+	otherDeployment := NewTaskAccessSnapshot(42, 88, nil, hashKeyB)
+	require.NotEqual(t, digestProvider1, otherDeployment.ScopedIdentityHash(10, "user", 42))
 }

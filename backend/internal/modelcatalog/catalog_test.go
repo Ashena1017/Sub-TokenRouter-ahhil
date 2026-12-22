@@ -631,12 +631,56 @@ func TestUnknownServiceMetadataDoesNotInvalidatePrices(t *testing.T) {
 // configured mirror or local-only locations. Explicit model-type filtering
 // survives the endpoint switch without touching credential-bearing URLs.
 func TestNormalizeRemoteCatalogURL(t *testing.T) {
+	const defaultRemoteURL = "https://models.dev/experimental/v2.0/api.json"
 	for input, want := range map[string]string{
-		"https://models.dev/catalog.json?type=all": RemoteURL + "?type=all",
-		"https://models.dev/api.json?type=chat":    RemoteURL + "?type=chat",
+		"https://models.dev/catalog.json?type=all": defaultRemoteURL + "?type=all",
+		"https://models.dev/api.json?type=chat":    defaultRemoteURL + "?type=chat",
 		"https://mirror.example/catalog.json":      "https://mirror.example/catalog.json",
 		"":                                         "",
 	} {
 		require.Equal(t, want, NormalizeRemoteURL(input))
 	}
+}
+
+// TestOfflineV2ProjectsTopPExplicitCacheTTLAndHostedPublicMedia parses the
+// embedded v2 catalog and applies official supplements. Projected top_p flags,
+// internal Bedrock explicit cache TTL labels, and hosted Vertex public media
+// inheritance must match their declared author and service entries.
+func TestOfflineV2ProjectsTopPExplicitCacheTTLAndHostedPublicMedia(t *testing.T) {
+	body, err := Offline()
+	require.NoError(t, err)
+	catalog, err := ParseV2(body)
+	require.NoError(t, err)
+	var supplements map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(Supplements(), &supplements))
+	for model, raw := range supplements {
+		if model == "_billing_defaults" {
+			continue
+		}
+		require.NoError(t, catalog.ApplyAttributeSupplement(model, raw))
+	}
+	pub := catalog.Publication()
+
+	gpt55 := pub.LookupRoute("openai", "openai", "gpt-5.5")
+	require.Equal(t, new(true), gpt55.Attributes.TopP)
+	gpt6Astra := pub.LookupRoute("openai", "openai", "gpt-6-astra")
+	require.Equal(t, new(false), gpt6Astra.Attributes.TopP)
+
+	fable52 := pub.LookupRoute("amazon-bedrock", "amazon", "anthropic.claude-fable-5-2")
+	require.Equal(t, []string{"5m", "1h"}, fable52.ExplicitCacheTTL)
+	require.Equal(t, "anthropic", fable52.Author())
+
+	opus41 := pub.LookupRoute("amazon-bedrock", "amazon", "us.anthropic.claude-opus-4-1-20250805-v1:0")
+	require.Equal(t, []string{"5m"}, opus41.ExplicitCacheTTL)
+
+	vertexFlashImage := pub.LookupRoute("google-vertex", "google", "gemini-3.1-flash-image")
+	require.NotNil(t, vertexFlashImage.Attributes.Media)
+	require.Equal(t, []string{"512", "1K", "2K", "4K"}, vertexFlashImage.Attributes.Media.ImageSizes)
+	require.Equal(t, "local_supplement", vertexFlashImage.AttributeSources["media"])
+
+	relayDallE3 := pub.LookupRoute("", "", "dall-e-3")
+	require.NotNil(t, relayDallE3.Attributes.Media)
+	require.Equal(t, new(0), relayDallE3.Attributes.Media.MaxReferenceImages)
+	require.Equal(t, new(false), relayDallE3.Attributes.Media.InputFidelity)
+	require.Equal(t, "openai", relayDallE3.Author())
 }

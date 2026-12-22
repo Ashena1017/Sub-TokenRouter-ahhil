@@ -3,7 +3,6 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -51,7 +50,7 @@ type recordingActivityToucher struct {
 func (r *stubJWTUserRepo) GetByID(_ context.Context, id int64) (*identity.User, error) {
 	u, ok := r.users[id]
 	if !ok {
-		return nil, errors.New("user not found")
+		return nil, billing.ErrUserNotFound
 	}
 	return u, nil
 }
@@ -321,7 +320,7 @@ func TestJWTAuth_UserInactive(t *testing.T) {
 		ID:           1,
 		Email:        "disabled@example.com",
 		Role:         "user",
-		Status:       billing.StatusDisabled,
+		Status:       identity.StatusDisabled,
 		TokenVersion: 1,
 	}
 	router, authSvc := newJWTTestEnv(map[int64]*identity.User{1: user})

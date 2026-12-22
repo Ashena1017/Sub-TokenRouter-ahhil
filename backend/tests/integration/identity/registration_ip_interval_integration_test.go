@@ -57,9 +57,9 @@ func newIntervalAuth(client *dbent.Client, db *sql.DB) (*identity.AuthService, *
 func setIntervalPolicy(t *testing.T, repo settings.Repository, days, hours int) {
 	t.Helper()
 	require.NoError(t, repo.SetMultiple(context.Background(), map[string]string{
-		identity.SettingKeyRegistrationEnabled:                 "true",
-		identity.SettingKeyEmailVerifyEnabled:                  "false",
-		identity.SettingKeyRegistrationEmailDomainQuotaEnabled: "false",
+		settings.SettingKeyRegistrationEnabled:                 "true",
+		settings.SettingKeyEmailVerifyEnabled:                  "false",
+		settings.SettingKeyRegistrationEmailDomainQuotaEnabled: "false",
 		identity.SettingKeyRegistrationEmailSuffixWhitelist:    "[]",
 		identity.SettingKeyRegistrationIPIntervalDays:          strconv.Itoa(days),
 		identity.SettingKeyRegistrationIPIntervalHours:         strconv.Itoa(hours),

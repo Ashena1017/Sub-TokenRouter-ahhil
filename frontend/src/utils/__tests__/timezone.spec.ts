@@ -6,13 +6,11 @@ import {
   formatInstantRFC3339InTimezone,
   formatInstantUTCPreview,
   formatUtcOffset,
-  formatZonedRFC3339,
   getTimezoneOffsetMinutes,
   getTimezoneSelectOptions,
   instantToZonedLocalDateTime,
   isValidIanaTimezone,
   parseFlexibleTimestamp,
-  parseFlexibleTimestampInput,
   parseLocalDateTimeParts,
   zonedDateTimeToInstant,
 } from '../timezone'
@@ -74,16 +72,42 @@ describe('timezone utilities', () => {
     expect(dateRangeToHalfOpenLocalRange('2026-02-30', '2026-03-02')).toBeNull()
   })
 
+  // Inheriting rolling or sub-day timestamp ranges from usage pages must preserve
+  // second-precision half-open bounds instead of falling back to today's full day,
+  // while equal, reversed, or invalid timestamps return null.
+  it('preserves local timestamp ranges and rejects equal or reversed timestamp spans', () => {
+    expect(dateRangeToHalfOpenLocalRange('2026-12-02T19:30:00', '2026-12-03T19:30:00')).toEqual({
+      startLocal: '2026-12-02T19:30:00',
+      endLocal: '2026-12-03T19:30:00',
+    })
+    expect(dateRangeToHalfOpenLocalRange('2026-12-03T18:45', '2026-12-03T19:00')).toEqual({
+      startLocal: '2026-12-03T18:45:00',
+      endLocal: '2026-12-03T19:00:00',
+    })
+    expect(dateRangeToHalfOpenLocalRange('2026-12-03', '2026-12-03T19:00:00')).toEqual({
+      startLocal: '2026-12-03T00:00:00',
+      endLocal: '2026-12-03T19:00:00',
+    })
+    expect(dateRangeToHalfOpenLocalRange('2026-12-03T10:00:00', '2026-12-03')).toEqual({
+      startLocal: '2026-12-03T10:00:00',
+      endLocal: '2026-12-04T00:00:00',
+    })
+    expect(dateRangeToHalfOpenLocalRange('2026-12-03T19:00:00', '2026-12-03T19:00:00')).toBeNull()
+    expect(dateRangeToHalfOpenLocalRange('2026-12-03T19:30:00', '2026-12-03T19:00:00')).toBeNull()
+    expect(dateRangeToHalfOpenLocalRange('2026-02-30T10:00:00', '2026-03-01T10:00:00')).toBeNull()
+  })
+
   // Wall-clock timestamps immediately after a daylight-saving spring-forward transition
   // differ in offset from the naive UTC interpretation of the same numbers. Two-pass
   // convergence must resolve 2026-03-08 03:30:00 in New York to EDT (-04:00) at 07:30Z.
   it('resolves wall-clock instants accurately across daylight-saving spring-forward boundaries', () => {
     const instant = zonedDateTimeToInstant('2026-03-08T03:30:00', 'America/New_York')
     expect(instant?.toISOString()).toBe('2026-03-08T07:30:00.000Z')
-    expect(formatZonedRFC3339('2026-03-08T03:30:00', 'America/New_York')).toBe(
+    expect(formatInstantRFC3339InTimezone(instant!, 'America/New_York')).toBe(
       '2026-03-08T03:30:00-04:00',
     )
-    expect(formatZonedRFC3339('2026-11-15T06:30:05', 'UTC')).toBe('2026-11-15T06:30:05Z')
+    const utcInstant = zonedDateTimeToInstant('2026-11-15T06:30:05', 'UTC')
+    expect(formatInstantRFC3339InTimezone(utcInstant!, 'UTC')).toBe('2026-11-15T06:30:05Z')
     expect(formatInstantUTCPreview(instant!)).toBe('2026-03-08 07:30:00Z')
     expect(formatInstantInTimezoneDisplay('2026-03-08T07:30:00Z', 'Asia/Shanghai')).toBe(
       '2026-03-08 15:30:00',
@@ -96,18 +120,24 @@ describe('timezone utilities', () => {
   // target timezone's YYYY-MM-DDTHH:mm:ss representation while invalid text returns null.
   it('parses Unix seconds, milliseconds, ISO offsets, and local timestamps into target timezone', () => {
     // 2026-11-15T00:30:00Z === 1794702600 Unix seconds === 2026-11-15 08:30:00 in Asia/Shanghai.
-    expect(parseFlexibleTimestampInput('1794702600', 'Asia/Shanghai')).toBe('2026-11-15T08:30:00')
-    expect(parseFlexibleTimestampInput('1794702600987', 'UTC')).toBe('2026-11-15T00:30:00')
-    expect(parseFlexibleTimestampInput('2026-11-15T08:30:15+08:00', 'America/New_York')).toBe(
-      '2026-11-14T19:30:15',
+    expect(parseFlexibleTimestamp('1794702600', 'Asia/Shanghai')?.localValue ?? null).toBe(
+      '2026-11-15T08:30:00',
     )
-    expect(parseFlexibleTimestampInput('2026-11-15 14:05:09', 'Asia/Shanghai')).toBe(
+    expect(parseFlexibleTimestamp('1794702600987', 'UTC')?.localValue ?? null).toBe(
+      '2026-11-15T00:30:00',
+    )
+    expect(
+      parseFlexibleTimestamp('2026-11-15T08:30:15+08:00', 'America/New_York')?.localValue ?? null,
+    ).toBe('2026-11-14T19:30:15')
+    expect(parseFlexibleTimestamp('2026-11-15 14:05:09', 'Asia/Shanghai')?.localValue ?? null).toBe(
       '2026-11-15T14:05:09',
     )
-    expect(parseFlexibleTimestampInput('2026/11/15 14:05', 'Asia/Shanghai')).toBe(
+    expect(parseFlexibleTimestamp('2026/11/15 14:05', 'Asia/Shanghai')?.localValue ?? null).toBe(
       '2026-11-15T14:05:00',
     )
-    expect(parseFlexibleTimestampInput('not-a-timestamp', 'Asia/Shanghai')).toBeNull()
+    expect(
+      parseFlexibleTimestamp('not-a-timestamp', 'Asia/Shanghai')?.localValue ?? null,
+    ).toBeNull()
   })
 
   // During America/New_York fall-back on 2026-11-01, 01:30:00 occurs twice: once in EDT

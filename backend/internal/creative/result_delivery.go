@@ -5,11 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
 // result_delivery.go records billable provider outcomes before saving
-// generated images for temporary delivery.
+// generated images for temporary delivery. Output geometry also supplies
+// missing-usage estimates before the provider result is committed.
 // A generated image becomes billable provider work before its bytes become
 // available for client retrieval. Delivery first records provider identity,
 // success timing, output metadata, and settlement recovery through
@@ -17,7 +20,7 @@ import (
 // that durable fact can be used by later recovery.
 //
 // Each successful output receives up to three save attempts inside one shared
-// five-second context budget, with one-second waits between failures. Parent
+// context budget, with one-second waits between failures. Parent
 // cancellation stops the phase with an error, while an exhausted save budget
 // marks delivery lost and leaves the output succeeded as a provider-work fact.
 // Lost checks distinguish confirmed absence from storage-read failures,
@@ -46,16 +49,37 @@ type ProviderOutput struct {
 	ErrorMessage string // provider output public error text
 }
 
+// CreativeOutcomeMetadata carries upstream route attribution, six-bucket
+// multimodal token usage, and the pre-multiplier base USD amount persisted
+// atomically with provider outcome recording so crash recovery settles
+// identical capture amounts.
+type CreativeOutcomeMetadata struct {
+	ImageUsage *pricing.ImageUsage // Observed quality and frozen price inputs.
+	// UsageSource identifies measured or estimated token counts. Other billing
+	// modes leave it empty even when a provider includes diagnostic counters.
+	UsageSource          string   // origin of token usage
+	UpstreamModel        string   // actual upstream model identifier when observed
+	ServiceTier          string   // observed or forwarded billing service tier
+	InputTokens          int      // uncached aggregate prompt tokens
+	OutputTokens         int      // aggregate output tokens
+	CacheReadTokens      int      // aggregate cache-read tokens
+	ImageInputTokens     int      // image-modality input subset
+	ImageOutputTokens    int      // image-modality output subset
+	ImageCacheReadTokens int      // image-modality cached subset
+	ActualBaseAmountUSD  *float64 // optional unmultiplied base USD amount for capture
+}
+
 // ProviderOutcomeStore records provider success, output metadata, and recovery
 // work in one transaction.
 type ProviderOutcomeStore interface {
 	// RecordProviderOutcome records provider timing, identity, output metadata,
-	// and settlement recovery together. The successful return is the durable fact
-	// used before image bytes are saved in transient storage. Implementations
-	// retain a cancelled task state when recording completed provider work and
-	// treat an already recorded outcome as a repeat, allowing delivery recovery
-	// to proceed from that stored fact instead of requesting generation again.
-	RecordProviderOutcome(context.Context, string, int64, []CreativeRunOutput, time.Time) error
+	// optional token/base-cost outcome snapshot, and settlement recovery together.
+	// The successful return is the durable fact used before image bytes are saved
+	// in transient storage. Implementations retain a cancelled task state when
+	// recording completed provider work and treat an already recorded outcome as
+	// a repeat, allowing delivery recovery to proceed from that stored fact
+	// instead of requesting generation again.
+	RecordProviderOutcome(context.Context, string, int64, []CreativeRunOutput, time.Time, ...CreativeOutcomeMetadata) error
 	// CompleteProviderOutcome records actual cost and delivered or lost status
 	// for previously recorded provider work. Completion retains cancelled status
 	// when applicable and uses the implementation state/version rules to report
@@ -66,6 +90,7 @@ type ProviderOutcomeStore interface {
 // ResultDelivery records provider outcomes and saves generated images for
 // client retrieval.
 type ResultDelivery struct {
+	Observe func(string, ...any) // optional metadata-only failure observation
 	// Outcomes records the durable provider fact before Repo updates delivery
 	// metadata. Store holds image bytes during the configured TTL; missing byte
 	// storage can mark saves lost while its read checks return unavailable.
@@ -84,14 +109,14 @@ type ResultDelivery struct {
 // output for retrieval. Successful outputs require nonempty bytes; failed
 // outputs retain their error metadata and are not saved.
 //
-// All saves share a five-second child context, with at most three attempts per
+// All saves share a bounded child context, with at most three attempts per
 // output and one-second waits between failures. Parent cancellation returns
 // its error before final output updates. Other exhausted saves assign
 // DELIVERY_LOST while retaining succeeded output status, which represents
 // completed provider work for settlement. Metadata update errors propagate
 // after the durable outcome exists, so callers can resume recovery without
 // another generation call.
-func (d ResultDelivery) Record(ctx context.Context, id string, providerID int64, outputs []ProviderOutput) error {
+func (d ResultDelivery) Record(ctx context.Context, id string, providerID int64, outputs []ProviderOutput, outcome ...CreativeOutcomeMetadata) error {
 	if d.Outcomes == nil {
 		return errors.New("creative platform outcome store is not configured")
 	}
@@ -109,30 +134,31 @@ func (d ResultDelivery) Record(ctx context.Context, id string, providerID int64,
 			code = OutputDeliveryPending
 			message = ""
 		}
-		frameCount := 0
-		// Persist frames decoded from the completed container before delivery so
-		// settlement recovery uses actual output even after transient bytes expire.
-		if output.Success && output.Mime == "image/gif" {
-			info, err := protocol.ParseGIFMetadata(output.Bytes)
-			if err != nil {
-				return ErrCreativeTransientFailed.WithCause(err)
-			}
-			frameCount = info.FrameCount
+		width, height, frameCount, err := output.geometry()
+		if err != nil {
+			return ErrCreativeTransientFailed.WithCause(err)
 		}
 		mime := output.Mime
 		size := int64(len(output.Bytes))
-		metadata = append(metadata, CreativeRunOutput{FrameCount: frameCount, RunID: id, OutputIndex: output.Index, Status: status, MimeType: &mime, ByteSize: &size, TransientExpiresAt: &expires, ErrorCode: &code, ErrorMessage: &message})
+		metadata = append(metadata, CreativeRunOutput{FrameCount: frameCount, Width: width, Height: height, RunID: id, OutputIndex: output.Index, Status: status, MimeType: &mime, ByteSize: &size, TransientExpiresAt: &expires, ErrorCode: &code, ErrorMessage: &message})
 	}
 	// Commit the provider-work fact and recovery metadata before storing image
 	// bytes. A failed transient save after this point still leaves enough durable
 	// evidence for settlement to charge the generated work and classify delivery.
-	if err := d.Outcomes.RecordProviderOutcome(ctx, id, providerID, metadata, now); err != nil {
+	if err := d.Outcomes.RecordProviderOutcome(ctx, id, providerID, metadata, now, outcome...); err != nil {
 		return err
 	}
 	// Bound transient save retries across all outputs under the worker context.
 	// A lease or shutdown cancellation interrupts the same budget, while its own
 	// expiry lets completed provider work proceed with a delivery-loss marker.
-	saveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	budget := 5 * time.Second
+	for _, output := range outputs {
+		if len(output.Bytes) > CreativeOutputChunkBytes {
+			budget = time.Minute
+			break
+		}
+	}
+	saveCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	for _, output := range outputs {
 		if !output.Success {
@@ -140,14 +166,16 @@ func (d ResultDelivery) Record(ctx context.Context, id string, providerID int64,
 		}
 		var saved bool
 		// Retry storage of these already generated bytes, not provider execution.
-		// Keep failures inside the shared budget so an unavailable
-		// transient store
-		// can end in billable delivery loss instead of unbounded byte retention.
+		// Retrying cannot extend the expiry recorded in the provider transaction.
 		for attempt := range 3 {
 			if saveCtx.Err() != nil {
 				break
 			}
-			if d.Store != nil && d.Store.SaveOutput(saveCtx, id, output.Index, output.Bytes, d.TTL) == nil {
+			remaining := expires.Sub(d.now())
+			if remaining <= 0 {
+				break
+			}
+			if d.Store != nil && d.Store.SaveOutput(saveCtx, id, output.Index, output.Bytes, remaining) == nil {
 				saved = true
 				break
 			}
@@ -164,13 +192,12 @@ func (d ResultDelivery) Record(ctx context.Context, id string, providerID int64,
 			return ctx.Err()
 		}
 		code := ""
-		// Provider success remains true after save exhaustion. Record
-		// the loss code
-		// alongside that success so settlement still counts the work
-		// while refusing
-		// to advertise the image as delivered.
+		// Lost delivery still represents completed, billable provider work.
 		if !saved {
 			code = OutputDeliveryLost
+			if d.Observe != nil {
+				d.Observe("creative.output_save_failed", "run_id", id, "provider_id", providerID, "failure_stage", "store", "decoded_bytes", len(output.Bytes), "output_index", output.Index)
+			}
 		}
 		if err := d.Repo.UpdateCreativeRunOutput(ctx, id, output.Index, CreativeRunOutputStatusSucceeded, output.Mime, int64(len(output.Bytes)), &expires, code, ""); err != nil {
 			return err
@@ -202,8 +229,8 @@ func (d ResultDelivery) Lost(ctx context.Context, id string, outputs []*Creative
 		if d.Store == nil {
 			return false, ErrCreativeTransientUnavailable
 		}
-		_, err := d.Store.LoadOutput(ctx, id, output.OutputIndex)
-		if errors.Is(err, ErrCreativeTransientNotFound) {
+		_, err := openCreativeOutput(ctx, d.Store, id, output)
+		if errors.Is(err, ErrCreativeTransientNotFound) || errors.Is(err, ErrCreativeTransientCorrupt) {
 			lost = true
 			continue
 		}
@@ -225,4 +252,25 @@ func (d ResultDelivery) now() time.Time {
 		return d.Now()
 	}
 	return time.Now()
+}
+
+// geometry returns decoded pixel dimensions and the observed animation count.
+// A failed output contributes no geometry. Static headers are best effort so
+// a missing dimension can fall back to the request during estimation, while
+// an invalid GIF must fail delivery because frame counts affect settlement.
+func (output ProviderOutput) geometry() (int, int, int, error) {
+	if !output.Success {
+		return 0, 0, 0, nil
+	}
+	if output.Mime == "image/gif" {
+		info, err := protocol.ParseGIFMetadata(output.Bytes)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		return info.Width, info.Height, info.FrameCount, nil
+	}
+	// Static image headers can be absent on compatible relays. Retain the
+	// provider work even when only the requested geometry is available.
+	width, height, _ := upstream.ImageDimensions(output.Bytes, output.Mime)
+	return width, height, 0, nil
 }

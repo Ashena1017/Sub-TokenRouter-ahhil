@@ -2,18 +2,23 @@ package openai
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol/codec/images"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
 // images_stream_response.go collects native Images events and delivers complete
@@ -30,21 +35,13 @@ import (
 // Errors and truncated streams retain observed completions for settlement,
 // while callers choose whether their own output has been committed.
 
-// ImagesStreamResult retains completed image fields and upstream accounting.
-// Images contain only completed outputs; Counter observes their original fields
-// before URL conversion, while Usage and UsageRaw track cumulative usage.
-type ImagesStreamResult struct {
-	Images    []map[string]json.RawMessage   // completed image payload fields
-	Counter   *wire.OpenAIImageOutputCounter // distinct upstream image observations
-	Usage     wire.ForwardUsage              // cumulative observed token usage
-	UsageRaw  json.RawMessage                // latest upstream usage object
-	CreatedAt int64                          // first completed creation timestamp
-}
+// ImagesStreamResult retains the validated native stream for JSON delivery.
+type ImagesStreamResult struct{ images.StreamDecoder }
 
-// imagesReadLine transfers one scanner result to the synchronous event consumer.
+// imagesReadLine transfers one bounded line to the synchronous event consumer.
 type imagesReadLine struct {
-	line string // owned physical SSE line
-	err  error  // terminal scanner error
+	line []byte // owned physical SSE line, including its delimiter
+	err  error  // terminal read error
 }
 
 // JSON constructs a buffered Images response from retained completion events.
@@ -58,8 +55,9 @@ type imagesReadLine struct {
 // upstream URLs remain usable when the client requests URL output; Base64-only
 // entries use data URLs.
 func (r ImagesStreamResult) JSON(responseFormat string) ([]byte, error) {
-	data := make([]map[string]json.RawMessage, 0, len(r.Images))
-	for _, fields := range r.Images {
+	data := make([]map[string]json.RawMessage, 0, len(r.Items))
+	for _, file := range r.Items {
+		fields := file.Fields
 		item := map[string]json.RawMessage{}
 		for _, key := range []string{"b64_json", "url", "revised_prompt", "size"} {
 			if value, ok := fields[key]; ok {
@@ -67,10 +65,7 @@ func (r ImagesStreamResult) JSON(responseFormat string) ([]byte, error) {
 			}
 		}
 		if strings.EqualFold(responseFormat, "url") && len(item["url"]) == 0 {
-			var encoded, format string
-			_ = json.Unmarshal(fields["b64_json"], &encoded)
-			_ = json.Unmarshal(fields["output_format"], &format)
-			item["url"], _ = json.Marshal("data:" + OpenAIImageOutputMIMEType(format) + ";base64," + encoded)
+			item["url"], _ = json.Marshal("data:" + OpenAIImageOutputMIMEType(file.Format) + ";base64," + string(file.Encoded))
 			delete(item, "b64_json")
 		}
 		data = append(data, item)
@@ -80,15 +75,15 @@ func (r ImagesStreamResult) JSON(responseFormat string) ([]byte, error) {
 		created = time.Now().Unix()
 	}
 	root := map[string]any{"created": created, "data": data}
-	if len(r.Images) > 0 {
+	if len(r.Items) > 0 {
 		for _, key := range []string{"background", "output_format", "quality", "size", "model", "safety_identifier"} {
-			if value, ok := r.Images[0][key]; ok {
-				root[key] = value
+			if value, ok := r.Items[0].Fields[key]; ok {
+				root[key] = json.RawMessage(value)
 			}
 		}
 	}
 	if len(r.UsageRaw) > 0 {
-		root["usage"] = r.UsageRaw
+		root["usage"] = json.RawMessage(r.UsageRaw)
 	}
 	return json.Marshal(root)
 }
@@ -109,8 +104,8 @@ func (r ImagesStreamResult) JSON(responseFormat string) ([]byte, error) {
 func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageResponseOptions, emit func(string, []byte), heartbeat func()) (result ImagesStreamResult, failure error) {
 	result.Counter = wire.NewOpenAIImageOutputCounter()
 	limit := imageResponseReadLimit(options)
-	expected := max(1, options.ExpectedImages)
-	lines := make(chan imagesReadLine, 1)
+	lines := make(chan imagesReadLine)
+	response := options.response()
 	done := make(chan struct{})
 	defer close(done)
 	var lastRead atomic.Int64
@@ -119,21 +114,19 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 	// releases queued sends; the response owner closes Body to interrupt scanning.
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 4096), int(limit)+1)
-		for scanner.Scan() {
-			lastRead.Store(time.Now().UnixNano())
-			value := imagesReadLine{line: scanner.Text()}
-			select {
-			case lines <- value:
-			case <-done:
-				return
+		reader := bufio.NewReader(resp.Body)
+		for {
+			line, err := readImageLine(reader, limit)
+			if len(line) > 0 || err != nil && err != io.EOF {
+				lastRead.Store(time.Now().UnixNano())
+				select {
+				case lines <- imagesReadLine{line: line, err: err}:
+				case <-done:
+					return
+				}
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case lines <- imagesReadLine{err: err}:
-			case <-done:
+			if err != nil {
+				return
 			}
 		}
 	}()
@@ -155,105 +148,93 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 		defer ticker.Stop()
 		heartbeatC = ticker.C
 	}
-	var data, plainJSON strings.Builder
+	var data, plainJSON []byte
 	seenSSE := false
 	eventName := ""
 	retained := int64(0)
 	finished := false
 	process := func() error {
-		if data.Len() == 0 {
+		if len(data) == 0 {
 			eventName = ""
 			return nil
 		}
-		payload := []byte(strings.TrimSpace(data.String()))
-		data.Reset()
-		name := eventName
+		payload := bytes.TrimSpace(data)
+		data = nil
+		event, err := result.Decode(sse.Frame{Event: eventName, Data: payload}, response.CheckEncoded, emit != nil)
 		eventName = ""
-		if string(payload) == "[DONE]" {
+		response.HasUsage = result.HasUsage
+		if err != nil {
+			if _, ok := errors.AsType[*upstream.ImageFailure](err); ok {
+				return err
+			}
+			return upstream.InvalidImageResponse(err.Error())
+		}
+		if event.Done {
 			finished = true
 			return nil
 		}
-		if !gjson.ValidBytes(payload) || !gjson.ParseBytes(payload).IsObject() {
-			return imagesProtocolError("Upstream image stream contains invalid JSON")
-		}
-		// An SSE error label remains authoritative when the payload's type names
-		// an error category, such as server_error, rather than the event family.
-		if name != "error" {
-			if kind := gjson.GetBytes(payload, "type").String(); kind != "" {
-				name = kind
-			} else if name != "" {
-				payload, _ = sjson.SetBytes(payload, "type", name)
+		if event.Failure {
+			if event.NeedsType {
+				payload, _ = sjson.SetBytes(payload, "type", event.Name)
 			}
-		}
-		root := gjson.ParseBytes(payload)
-		wire.MergeImageResponseUsage(&result.Usage, payload)
-		if usage := root.Get("usage"); usage.IsObject() {
-			result.UsageRaw = json.RawMessage(usage.Raw)
-		}
-		if eventErr := OpenAIImagesUpstreamErrorFromSSEPayload(payload); eventErr != nil && name != "error" {
-			return eventErr
-		}
-		if name == "error" || root.Get("error").IsObject() {
-			value := root.Get("error")
-			if !value.IsObject() {
-				value = root
+			if event.Name != "error" {
+				if e := OpenAIImagesUpstreamErrorFromSSEPayload(payload); e != nil {
+					return e
+				}
+			}
+			value := wirejson.ParseView(payload)
+			if inner := value.Get("error"); inner.IsObject() {
+				value = inner
 			}
 			return OpenAIImagesUpstreamErrorFromGJSON(value, "")
 		}
-		completed := name == "image_generation.completed" || name == "image_edit.completed"
-		partial := name == "image_generation.partial_image" || name == "image_edit.partial_image"
-		if partial && emit == nil {
-			// Buffered consumers need completed images only. Ignore preview delivery
-			// fields so expired URLs or omitted preview bytes cannot abort the final result.
+		if event.Duplicate || event.Preview && emit == nil {
 			return nil
 		}
-		if completed || partial {
-			image := root
-			if value := root.Get("item"); value.IsObject() {
-				image = value
-			} else if value := root.Get("output"); value.IsObject() {
-				image = value
+		item := event.Item
+		if len(item.Raw) > 0 {
+			normalized := item.Raw
+			if len(item.Encoded) == 0 {
+				normalized, err = imageStreamBase64(item, options.FetchImage)
+				if err != nil {
+					return err
+				}
 			}
-			if !validImagesDataItem(image) {
-				return imagesProtocolError("Upstream image event contains no image data")
-			}
-			// The event label and validated image fields establish completion here.
-			// Only an existing image identity may suppress delivery, not generic event filters.
-			if completed && !result.Counter.AddCompletedImage(image) {
-				return nil
-			}
-			// Observe generated output before fetching its delivery bytes. A failed
-			// public URL download must not cause another generation or erase accounting.
-			normalized, err := imageStreamBase64(image, options.FetchImage)
-			if err != nil {
-				return err
-			}
-			if image.Raw != root.Raw {
-				for key, value := range root.Map() {
+			if event.Nested {
+				for key, value := range wirejson.ParseView(payload).Map() {
 					if key != "item" && key != "output" {
 						normalized, _ = sjson.SetRawBytes(normalized, key, []byte(value.Raw))
 					}
 				}
 			}
-			normalized, _ = sjson.SetBytes(normalized, "type", name)
 			payload = normalized
-			if completed {
+		}
+		if event.Nested || event.NeedsType {
+			payload, _ = sjson.SetBytes(payload, "type", event.Name)
+		}
+		if int64(len(payload)) > limit {
+			return upstream.ImageOverflow("convert")
+		}
+		if len(item.Raw) > 0 {
+			if event.Nested || len(item.Encoded) == 0 {
+				item, err = images.DecodeItem(payload)
+				if err != nil {
+					return upstream.InvalidImageResponse(err.Error())
+				}
+				if _, err := response.CheckEncoded(item.Encoded); err != nil {
+					return err
+				}
+			}
+			if !event.Preview {
 				retained += int64(len(payload))
 				if retained > limit {
-					return imagesProtocolError("Upstream image results exceed the response size limit")
+					return upstream.ImageOverflow("convert")
 				}
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(payload, &fields); err != nil {
-					return imagesProtocolError("Failed to decode upstream image completion")
-				}
-				result.Images = append(result.Images, fields)
-				if result.CreatedAt == 0 {
-					result.CreatedAt = gjson.GetBytes(payload, "created_at").Int()
-				}
+				result.Append(item)
 			}
 		}
 		if emit != nil {
-			emit(name, payload)
+			emit(event.Name, payload)
 		}
 		return nil
 	}
@@ -271,83 +252,87 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 			if !ok {
 				// EOF is accepted only between frames. Retaining a partial JSON event
 				// would otherwise turn a truncated response into a successful image.
-				if data.Len() > 0 {
-					return result, imagesProtocolError("Upstream image stream ended within an event")
+				if len(data) > 0 {
+					return result, upstream.InvalidImageResponse("Upstream image stream ended within an event")
 				}
 				finished = true
 				continue
 			}
-			if line.err != nil {
+			response.BytesRead += int64(len(line.line))
+			if failure, ok := errors.AsType[*upstream.ImageFailure](line.err); ok {
+				return result, failure
+			}
+			if line.err != nil && line.err != io.EOF {
 				if errors.Is(line.err, context.Canceled) || errors.Is(line.err, context.DeadlineExceeded) {
 					return result, line.err
 				}
 				return result, imagesProtocolError("Failed to read upstream image stream")
 			}
-			if plainJSON.Len() > 0 || (!seenSSE && strings.HasPrefix(strings.TrimSpace(line.line), "{")) {
-				// Some compatible upstreams label a JSON document as SSE. Retain it
-				// only before actual SSE fields and validate it completely at EOF.
-				if int64(plainJSON.Len()+len(line.line)+1) > limit {
-					return result, imagesProtocolError("Upstream image JSON exceeds the response size limit")
+			raw := bytes.TrimRight(line.line, "\r\n")
+			if len(plainJSON) > 0 || (!seenSSE && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))) {
+				if int64(len(plainJSON)+len(line.line)) > limit {
+					return result, upstream.ImageOverflow("read")
 				}
-				_, _ = plainJSON.WriteString(line.line)
-				_ = plainJSON.WriteByte('\n')
+				plainJSON = append(plainJSON, line.line...)
 				continue
 			}
-			if strings.HasPrefix(line.line, "data:") || strings.HasPrefix(line.line, "event:") {
-				seenSSE = true
-			}
-			if strings.TrimSpace(line.line) == "" {
+			if len(bytes.TrimSpace(raw)) == 0 {
 				if err := process(); err != nil {
 					return result, err
 				}
-			} else if value, ok := wire.ExtractSSEDataLine(line.line); ok {
-				if int64(data.Len()+len(value)+1) > limit {
-					return result, imagesProtocolError("Upstream image event exceeds the response size limit")
+			} else if value, ok := bytes.CutPrefix(raw, []byte("data:")); ok {
+				seenSSE = true
+				value = bytes.TrimLeft(value, " \t")
+				if len(data) > 0 {
+					if int64(len(data))+1+int64(len(value)) > limit {
+						return result, upstream.ImageOverflow("event")
+					}
+					data = append(data, '\n')
+					data = append(data, value...)
+				} else {
+					// A physical frame owns its line buffer, so single-line Base64 data
+					// can pass straight through without a second full-sized allocation.
+					data = value
 				}
-				_, _ = data.WriteString(value)
-				_ = data.WriteByte('\n')
-			} else if value, ok := wire.ExtractSSEEventLine(line.line); ok {
+			} else if value, ok := wire.ExtractSSEEventLine(string(raw)); ok {
+				seenSSE = true
 				eventName = value
 			}
 		}
 	}
-	if plainJSON.Len() > 0 {
-		return readImagesMislabeledJSON([]byte(plainJSON.String()), options, emit)
+	if len(plainJSON) > 0 {
+		return readImagesMislabeledJSON(plainJSON, options, emit)
 	}
-	if result.Counter.Count() < expected || len(result.Images) < expected {
-		return result, imagesProtocolError("Upstream image stream ended before all requested images completed")
-	}
-	return result, nil
+	return result, upstream.RequireImageCount(options.ExpectedImages, min(result.Counter.Count(), len(result.Items)))
 }
 
-// imageStreamBase64 supplies encoded image data required by Images SSE events.
-// Existing Base64 is retained. URL-only results require the caller's protected
-// downloader, and a missing or failed download is a terminal delivery error.
-func imageStreamBase64(image gjson.Result, fetch func(string) (string, error)) ([]byte, error) {
-	if strings.TrimSpace(image.Get("b64_json").String()) != "" {
-		return []byte(image.Raw), nil
-	}
+// imageStreamBase64 retrieves a URL-only payload after recording the completion.
+func imageStreamBase64(image images.Item, fetch func(string) (string, error)) ([]byte, error) {
 	if fetch == nil {
-		return nil, imagesProtocolError("Image URL conversion is unavailable")
+		return nil, upstream.ImageDownloadFailure()
 	}
-	encoded, err := fetch(image.Get("url").String())
+	encoded, err := fetch(string(image.URL))
 	if err != nil || strings.TrimSpace(encoded) == "" {
-		return nil, imagesProtocolError("Failed to download upstream image output")
+		return nil, upstream.ImageDownloadFailure()
 	}
-	return sjson.SetBytes([]byte(image.Raw), "b64_json", encoded)
+	return sjson.SetBytes(image.Raw, "b64_json", encoded)
 }
 
-// ReadImagesBufferedResponse returns JSON for native JSON or SSE responses.
-// It is shared by nonstream gateway, creative, and provider tests. The caller
-// owns response closure and checks HTTP status before invoking this reader.
+// ReadImagesBufferedResponse returns JSON for native JSON or SSE responses
+// destined for HTTP delivery or provider previews. The caller owns response
+// closure and checks HTTP status before invoking this reader.
 func ReadImagesBufferedResponse(ctx context.Context, resp *http.Response, options ImageResponseOptions, responseFormat string) ([]byte, ImagesStreamResult, error) {
 	if !IsEventStreamResponse(resp.Header) {
-		body, err := options.ReadBody(resp.Body)
+		body, err := options.read(resp)
+		var doc *images.Document
 		if err == nil {
-			_, err = validateImagesJSONResponse(body)
+			doc, err = options.inspect(body)
 		}
 		if err == nil {
-			body, _, err = ValidateGIFImagesResponse(body, options.ExpectedGIF, options.FetchImage)
+			err = upstream.RequireImageCount(options.ExpectedImages, len(doc.Items))
+		}
+		if err == nil {
+			body, _, err = validateGIFImagesResponse(doc, options)
 		}
 		return body, ImagesStreamResult{}, err
 	}
@@ -356,8 +341,20 @@ func ReadImagesBufferedResponse(ctx context.Context, resp *http.Response, option
 		return nil, result, err
 	}
 	body, err := result.JSON(responseFormat)
-	if err == nil {
-		body, result.Usage.ImageFrameCount, err = ValidateGIFImagesResponse(body, options.ExpectedGIF, options.FetchImage)
+	if err != nil {
+		return nil, result, err
+	}
+	// Files were validated during observation. The generated envelope still
+	// needs its own limit after URL-format and usage expansion.
+	if int64(len(body)) > imageResponseReadLimit(options) {
+		return nil, result, upstream.ImageOverflow("convert")
+	}
+	if result.HasGIF || options.ExpectedGIF {
+		doc, inspectErr := options.inspect(body)
+		if inspectErr != nil {
+			return nil, result, inspectErr
+		}
+		body, result.Usage.ImageFrameCount, err = validateGIFImagesResponse(doc, options)
 	}
 	return body, result, err
 }
@@ -373,46 +370,33 @@ func ReadImagesBufferedResponse(ctx context.Context, resp *http.Response, option
 // retained normalized payloads share the response byte budget with native SSE
 // aggregation so URL expansion cannot bypass its memory bound.
 func readImagesMislabeledJSON(body []byte, options ImageResponseOptions, emit func(string, []byte)) (ImagesStreamResult, error) {
-	result := ImagesStreamResult{Counter: wire.NewOpenAIImageOutputCounter()}
-	root, err := validateImagesJSONResponse(body)
+	var result ImagesStreamResult
+	result.Counter = wire.NewOpenAIImageOutputCounter()
+	doc, err := options.inspect(body)
 	if err != nil {
 		return result, err
 	}
-	images := root.Get("data")
 	result.Counter.AddJSONResponse(body)
-	wire.MergeImageResponseUsage(&result.Usage, body)
-	result.CreatedAt = root.Get("created").Int()
-	if usage := root.Get("usage"); usage.IsObject() {
-		result.UsageRaw = json.RawMessage(usage.Raw)
+	result.Usage, result.HasUsage, result.UsageRaw = doc.Usage, doc.HasUsage, doc.UsageRaw
+	result.CreatedAt = doc.CreatedAt
+	if err := upstream.RequireImageCount(options.ExpectedImages, len(doc.Items)); err != nil {
+		return result, err
 	}
 	eventName := "image_generation.completed"
 	if options.EventPrefix == "image_edit" {
 		eventName = "image_edit.completed"
 	}
-	payloads := make([][]byte, 0, len(images.Array()))
-	retained := int64(0)
-	for index, item := range images.Array() {
-		normalized, err := imageStreamBase64(item, options.FetchImage)
-		if err != nil {
-			return result, err
-		}
-		payload, err := imagesJSONCompletedPayload(root, gjson.ParseBytes(normalized), eventName, result.CreatedAt, index == len(images.Array())-1)
-		if err != nil {
-			return result, err
-		}
-		retained += int64(len(payload))
-		if retained > imageResponseReadLimit(options) {
-			return result, imagesProtocolError("Upstream image results exceed the response size limit")
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(payload, &fields); err != nil {
-			return result, err
-		}
-		result.Images = append(result.Images, fields)
-		payloads = append(payloads, payload)
+	options.RequireBase64 = true
+	payloads, err := imageCompletions(doc, options, eventName, result.CreatedAt)
+	if err != nil {
+		return result, err
 	}
-	if len(result.Images) < max(1, options.ExpectedImages) {
-		return result, imagesProtocolError("Upstream image JSON contains fewer images than requested")
+	for _, payload := range payloads {
+		item, err := images.DecodeItem(payload)
+		if err != nil {
+			return result, upstream.InvalidImageResponse(err.Error())
+		}
+		result.Append(item)
 	}
 	for _, payload := range payloads {
 		if emit != nil {
@@ -423,13 +407,26 @@ func readImagesMislabeledJSON(body []byte, options ImageResponseOptions, emit fu
 }
 
 // imageResponseReadLimit returns the configured positive image response budget.
-// Missing or disabled values use the ordinary 128-MiB upstream read limit, keeping
-// event aggregation and URL-expanded image storage bounded for every caller.
 func imageResponseReadLimit(options ImageResponseOptions) int64 {
-	if options.ReadLimit != nil {
-		if limit := options.ReadLimit(); limit > 0 {
-			return limit
+	return options.response().ResponseLimitBytes
+}
+
+// readImageLine bounds allocation even when the upstream never terminates
+// a line. The data prefix and CRLF are framing, outside the JSON byte budget.
+func readImageLine(reader *bufio.Reader, limit int64) ([]byte, error) {
+	var line []byte
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		line = append(line, fragment...)
+		payload := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+		if rest, ok := bytes.CutPrefix(payload, []byte("data:")); ok {
+			payload = bytes.TrimPrefix(rest, []byte(" "))
+		}
+		if int64(len(payload)) > limit {
+			return line, upstream.ImageOverflow("event")
+		}
+		if err != bufio.ErrBufferFull {
+			return line, err
 		}
 	}
-	return 128 << 20
 }

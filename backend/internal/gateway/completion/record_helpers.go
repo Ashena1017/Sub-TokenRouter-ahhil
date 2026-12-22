@@ -105,7 +105,7 @@ func ForwardServiceTier(result *Result) string {
 // ResolveBillingMode returns the calculator's declared mode before inferring image
 // or token mode from a nonnil result. A missing or blank cost mode uses ImageCount
 // alone for that inference; native callers do not use it to classify videos.
-func ResolveBillingMode(result *Result, cost *CostBreakdown) *string {
+func ResolveBillingMode(result *Result, cost *pricing.CostBreakdown) *string {
 	var mode string
 	switch {
 	case cost != nil && cost.BillingMode != "":
@@ -113,9 +113,9 @@ func ResolveBillingMode(result *Result, cost *CostBreakdown) *string {
 	// A calculator mode can classify token-priced images; infer from count only
 	// when that mode is absent so the row can represent unpriced media work.
 	case result.ImageCount > 0:
-		mode = string(BillingModeImage)
+		mode = string(pricing.BillingModeImage)
 	default:
-		mode = string(BillingModeToken)
+		mode = string(pricing.BillingModeToken)
 	}
 	return &mode
 }
@@ -139,12 +139,9 @@ func optionalSubscriptionID(subscription *billing.UserSubscription) *int64 {
 // can use the final calculator mode even when the result contains image or video
 // counts. Both factors carry the same peak scale, which billing can also apply
 // to a plan-specific rate reloaded inside the transaction.
-func RatesForMode(apiKey *KeySnapshot, cost *CostBreakdown, subscriptionBase, balanceBase float64, pricingAt time.Time) (subscriptionRate, balanceRate, scale float64) {
-	if cost != nil && cost.IndependentPricing {
-		return 1, 1, 1
-	}
+func RatesForMode(apiKey *KeySnapshot, cost *pricing.CostBreakdown, subscriptionBase, balanceBase float64, pricingAt time.Time) (subscriptionRate, balanceRate, scale float64) {
 	scale = 1
-	if cost == nil || cost.BillingMode == "" || cost.BillingMode == string(BillingModeToken) {
+	if cost == nil || cost.BillingMode == "" || cost.BillingMode == string(pricing.BillingModeToken) {
 		if apiKey != nil && apiKey.Group != nil {
 			scale = apiKey.Group.PeakMultiplierAt(pricingAt)
 		}
@@ -304,6 +301,36 @@ func groupDeepSeekFetchPricePer1kFromAPIKey(apiKey *KeySnapshot) *float64 {
 	return apiKey.Group.DeepSeekFetchPricePer1k
 }
 
+// groupDeepSeekOCRPricePer1kPagesFromAPIKey reads a group's optional DeepSeek
+// OCR price per thousand pages. Missing key or group returns nil so the
+// calculator falls back to catalog defaults.
+func groupDeepSeekOCRPricePer1kPagesFromAPIKey(apiKey *KeySnapshot) *float64 {
+	if apiKey == nil || apiKey.Group == nil {
+		return nil
+	}
+	return apiKey.Group.DeepSeekOCRPricePer1kPages
+}
+
+// groupDeepSeekTTSPricePer10kCharsFromAPIKey reads a group's optional DeepSeek
+// TTS price per ten thousand characters. Missing key or group returns nil so
+// the calculator falls back to catalog defaults.
+func groupDeepSeekTTSPricePer10kCharsFromAPIKey(apiKey *KeySnapshot) *float64 {
+	if apiKey == nil || apiKey.Group == nil {
+		return nil
+	}
+	return apiKey.Group.DeepSeekTTSPricePer10kChars
+}
+
+// groupDeepSeekASRPricePerHourFromAPIKey reads a group's optional DeepSeek ASR
+// price per audio hour. Missing key or group returns nil so the calculator
+// falls back to catalog defaults.
+func groupDeepSeekASRPricePerHourFromAPIKey(apiKey *KeySnapshot) *float64 {
+	if apiKey == nil || apiKey.Group == nil {
+		return nil
+	}
+	return apiKey.Group.DeepSeekASRPricePerHour
+}
+
 // deepSeekModelToolBillingEnabledFromAPIKey reports whether the key's group
 // enables per-call surcharges on DeepSeek model API server-side tool usage.
 // Missing key or group defaults to false.
@@ -334,6 +361,9 @@ func (s *Recorder) resolveSubscription(ctx context.Context, key *KeySnapshot, cu
 	return ResolveSubscription(ctx, current, s.subscriptions, userID, groupID)
 }
 
+// resolveUserGroupRateMultiplier delegates balance pricing to the optional rate
+// reader. An absent reader returns the supplied group default; configured reader
+// behavior determines how unavailable user overrides resolve to that fallback.
 func (s *Recorder) resolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, fallback float64) (float64, error) {
 	if s.rates == nil {
 		return fallback, nil
@@ -349,12 +379,12 @@ func (s *Recorder) resolveUserGroupRateMultiplier(ctx context.Context, userID, g
 // resolveConfigPricingForUsage returns a configured card and its catalog identity.
 // It retains reference targets even when no card is configured for that target,
 // allowing media callers to read the matching catalog prices after this lookup.
-func (s *Recorder) resolveConfigPricingForUsage(ctx context.Context, model string, key *KeySnapshot) (*ResolvedPricing, string) {
+func (s *Recorder) resolveConfigPricingForUsage(ctx context.Context, model string, key *KeySnapshot) (*pricing.ResolvedPricing, string) {
 	if s.resolver == nil || key == nil || key.Group == nil {
 		return nil, model
 	}
 	gid := key.Group.ID
-	resolved := s.resolver.Resolve(ctx, PricingInput{Model: model, GroupID: &gid})
+	resolved := s.resolver.Resolve(ctx, billing.PricingInput{Model: model, GroupID: &gid})
 	if resolved.LookupModel != nil {
 		model = *resolved.LookupModel
 	}
@@ -396,72 +426,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// stableVideoRequestID returns a trimmed Grok video operation key when present.
-// Blank input returns empty, and already prefixed values stay prefixed once, allowing
-// repeated task polling to reuse the same financial seed.
-func stableVideoRequestID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return ""
-	}
-	if strings.HasPrefix(id, "grok-video:") {
-		return id
-	}
-	return "grok-video:" + id
-}
-
-// NormalizeImageBillingTierOrDefault delegates image dimensions and tier labels to
-// pricing normalization. Missing or unrecognized evidence selects the pricing
-// package's 2K default for subsequent image price lookup and usage metadata.
-func NormalizeImageBillingTierOrDefault(v string) string {
-	return pricing.NormalizeImageBillingTierOrDefault(v)
-}
-
-// NormalizeVideoBillingResolutionOrDefault delegates recognized video resolution
-// aliases to pricing normalization. Missing values select 480p; custom labels remain,
-// so the stored usage resolution and media price lookup use the same category.
-func NormalizeVideoBillingResolutionOrDefault(v string) string {
-	return pricing.NormalizeVideoBillingResolutionOrDefault(v)
-}
-
-// NormalizeVideoBillingDurationSecondsOrDefault delegates video duration selection
-// to pricing. Nonpositive seconds select eight seconds; positive input remains
-// unchanged for both price units and recorded metadata, including long videos.
-func NormalizeVideoBillingDurationSecondsOrDefault(v int) int {
-	return pricing.NormalizeVideoBillingDurationSecondsOrDefault(v)
-}
-
-// normalizeBillingServiceTier trims and lowercases service-tier evidence through
-// pricing before charge selection compares category names.
-func normalizeBillingServiceTier(v string) string { return pricing.NormalizeBillingServiceTier(v) }
-
-// cacheOverrideTarget selects the captured cache-write category before provider
-// policy and global injection. Callers supply a nonnil Input, and a missing provider
-// with no captured override returns empty.
-//
-// An enabled provider override wins even when its target is blank, preventing
-// later global lookup. Otherwise eligible Anthropic OAuth/setup-token providers
-// use five-minute billing when the global one-hour injection setting is enabled.
-// The captured target and provider-enabled values are used as supplied; protocol
-// cache reclassification decides how any nonempty target names a TTL bucket.
-func (s *Recorder) cacheOverrideTarget(ctx context.Context, input *Input) string {
-	if input.CacheOverrideTarget != "" {
-		return input.CacheOverrideTarget
-	}
-	if input.Provider == nil {
-		return ""
-	}
-	if input.Provider.CacheTTLOverrideEnabled {
-		return input.Provider.CacheTTLOverrideTarget
-	}
-	// This injection setting affects eligible Anthropic credential types after all
-	// earlier overrides decline; the selected billing category is then five minutes.
-	if input.Provider.AnthropicOAuthOrSetupToken && s.cacheInjection != nil && s.cacheInjection.IsAnthropicCacheTTL1hInjectionEnabled(ctx) {
-		return "5m"
-	}
-	return ""
-}
-
 // observeEvent emits a structured billing observation through the optional
 // callback. A nil binding skips the diagnostic. Configured callbacks run synchronously
 // with the supplied event, so callers keep referenced data stable during emission.
@@ -497,10 +461,11 @@ func ResolveSubscription(ctx context.Context, current *billing.UserSubscription,
 // default settings when no effective source is available.
 //
 // Captured IDs, actor identity, funding mode, and base group rate stay in that
-// copy. Peak policy, search, and audio prices are replaced from the current
-// settings read for the group's ID; the timezone pointer remains shared as
-// immutable data. This lets completion keep request ownership while applying
-// settlement-time charge policy without mutating the captured input.
+// copy. Peak policy, search, DeepSeek tool rates and model-tool toggle, and
+// audio prices are replaced from the current settings read for the group's ID;
+// the timezone pointer remains shared as immutable data. This lets completion
+// keep request ownership while applying settlement-time charge policy without
+// mutating the captured input.
 func (s *Recorder) keyWithBillingSettings(ctx context.Context, key *KeySnapshot) *KeySnapshot {
 	key = SnapshotKey(key)
 	if key == nil || key.Group == nil {
@@ -508,10 +473,12 @@ func (s *Recorder) keyWithBillingSettings(ctx context.Context, key *KeySnapshot)
 	}
 	g := key.Group
 	settings := s.resolver.BillingSettings(ctx, &g.ID)
-	g.FreeOpenAIFast = settings.FreeOpenAIFast
 	g.PeakRateEnabled, g.PeakStart, g.PeakEnd, g.PeakRateMultiplier = settings.PeakRateEnabled, settings.PeakStart, settings.PeakEnd, settings.PeakRateMultiplier
 	g.WebSearchPricePerCall, g.SearchPricePer1k = settings.WebSearchPricePerCall, settings.SearchPricePer1k
 	g.DeepSeekSearchPricePer1k, g.DeepSeekFetchPricePer1k = settings.DeepSeekSearchPricePer1k, settings.DeepSeekFetchPricePer1k
+	g.DeepSeekOCRPricePer1kPages = settings.DeepSeekOCRPricePer1kPages
+	g.DeepSeekTTSPricePer10kChars = settings.DeepSeekTTSPricePer10kChars
+	g.DeepSeekASRPricePerHour = settings.DeepSeekASRPricePerHour
 	g.DeepSeekModelToolBillingEnabled = settings.DeepSeekModelToolBillingEnabled
 	g.AudioPrice = &pricing.AudioPriceConfig{RealtimePerMin: settings.AudioRealtimePricePerMin, TTSPerMChars: settings.AudioTTSPricePerMillionChars, STTPerHour: settings.AudioSTTPricePerHour}
 	return key

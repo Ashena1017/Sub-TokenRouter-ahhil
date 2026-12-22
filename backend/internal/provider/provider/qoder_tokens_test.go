@@ -71,7 +71,7 @@ type qoderInvalidationCache struct {
 // least 80 percent accepted outcomes, including recognized
 // generation-invalidation errors.
 func TestQoderTokenProviderConcurrent(t *testing.T) {
-	tokenSource := &QoderTokenProvider{Core: &qoderSessionState{Sessions: make(map[int64]qoderSessionCacheEntry)}}
+	tokenSource := &QoderTokenProvider{Core: &providercore.QoderSessions[*qoder.SessionContext]{Sessions: make(map[int64]providercore.QoderSessionCacheEntry[*qoder.SessionContext])}}
 
 	provider := &providercore.Record{
 		ID:       12345,
@@ -110,7 +110,7 @@ func TestQoderTokenProviderConcurrent(t *testing.T) {
 				if err != nil {
 					// Generation invalidation is an expected discarded-build outcome in this workload.
 					// Count it as accepted so the ratio distinguishes generation protection from unrelated acquisition failures.
-					if errors.Is(err, errQoderSessionBuildInvalidated) {
+					if errors.Is(err, providercore.ErrQoderSessionBuildInvalidated) {
 						successCount.Store(workerID*1000+j, true)
 						continue
 					}
@@ -157,7 +157,7 @@ func TestQoderTokenProviderConcurrent(t *testing.T) {
 // panic; read errors are discarded, so the case does not assert per-call
 // session success.
 func TestQoderTokenProviderInvalidateRace(t *testing.T) {
-	tokenSource := &QoderTokenProvider{Core: &qoderSessionState{Sessions: make(map[int64]qoderSessionCacheEntry)}}
+	tokenSource := &QoderTokenProvider{Core: &providercore.QoderSessions[*qoder.SessionContext]{Sessions: make(map[int64]providercore.QoderSessionCacheEntry[*qoder.SessionContext])}}
 
 	provider := &providercore.Record{
 		ID:       999,
@@ -862,7 +862,7 @@ func TestQoderTokenProviderInvalidateDoesNotReturnOrCacheInflightSession(t *test
 	close(releaseFirst)
 	stale := <-firstResult
 	require.Nil(t, stale.session)
-	require.ErrorIs(t, stale.err, errQoderSessionBuildInvalidated)
+	require.ErrorIs(t, stale.err, providercore.ErrQoderSessionBuildInvalidated)
 
 	tokenSource.qoderState().Mu.Lock()
 	cached := tokenSource.qoderState().Sessions[provider.ID].Session
@@ -918,7 +918,7 @@ func TestQoderTokenProviderDoesNotMergeDifferentCredentialHashes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "cosy-new-pat", newSession.Identity.SecurityOauthToken)
 	close(releaseOld)
-	require.ErrorIs(t, <-oldResult, errQoderSessionBuildInvalidated)
+	require.ErrorIs(t, <-oldResult, providercore.ErrQoderSessionBuildInvalidated)
 
 	tokenSource.qoderState().Mu.Lock()
 	cached := tokenSource.qoderState().Sessions[newProvider.ID]

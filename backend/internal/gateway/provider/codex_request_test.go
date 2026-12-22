@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -29,7 +30,7 @@ func TestApplyCodexOAuthTransform_ToolContinuationPreservesInput(t *testing.T) {
 		"tool_choice": "auto",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	// Storage defaults to false.
 	store, ok := reqBody["store"].(bool)
@@ -102,7 +103,7 @@ func TestApplyCodexOAuthTransform_ToolContinuationPreservesNativeMessageAndReaso
 		"tool_choice": "auto",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -131,7 +132,7 @@ func TestApplyCodexOAuthTransform_ToolContinuationNormalizesToolReferenceIDsOnly
 		"tool_choice": "auto",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -160,7 +161,7 @@ func TestApplyCodexOAuthTransform_NormalizesIsolatedLegacyReferenceAcrossTurns(t
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -196,7 +197,7 @@ func TestApplyCodexOAuthTransform_BoundsLongCallIDsAndPreservesPairing(t *testin
 				},
 			}
 
-			ApplyCodexOAuthTransform(reqBody, false, false)
+			applyCodexOAuthTransformForTest(reqBody, false, false)
 
 			input, ok := reqBody["input"].([]any)
 			require.True(t, ok)
@@ -208,7 +209,7 @@ func TestApplyCodexOAuthTransform_BoundsLongCallIDsAndPreservesPairing(t *testin
 			fixedCallID, ok := call["call_id"].(string)
 			require.True(t, ok)
 			require.LessOrEqual(t, len(fixedCallID), openai.CodexCallIDMaxLength)
-			require.True(t, strings.HasPrefix(fixedCallID, openai.CodexCallIDPrefix))
+			require.True(t, strings.HasPrefix(fixedCallID, "fc_"))
 			require.Equal(t, fixedCallID, output["call_id"])
 			require.Equal(t, fixedCallID, openai.NormalizeCodexCallID(tc.callID))
 			require.Equal(t, fixedCallID, openai.NormalizeCodexCallID(tc.outputCallID))
@@ -286,7 +287,7 @@ func TestApplyCodexOAuthTransform_CompactsOverlongCallIDsWhenPreserveRequested(t
 	compacted, ok := call["call_id"].(string)
 	require.True(t, ok)
 	require.Len(t, compacted, openai.CodexCallIDMaxLength)
-	require.True(t, strings.HasPrefix(compacted, openai.CodexCallIDPrefix))
+	require.True(t, strings.HasPrefix(compacted, "fc_"))
 	require.Equal(t, compacted, output["call_id"], "两侧压缩结果必须一致以保持配对")
 	require.Equal(t, openai.NormalizeCodexCallID(callID), compacted, "压缩必须是确定性的")
 }
@@ -302,7 +303,7 @@ func TestApplyCodexOAuthTransform_ToolSearchOutputPreservesCallID(t *testing.T) 
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -327,7 +328,7 @@ func TestApplyCodexOAuthTransform_CustomAndMCPToolOutputsPreserveCallID(t *testi
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -357,7 +358,7 @@ func TestApplyCodexOAuthTransform_NormalizesNativeToolCallPairsByType(t *testing
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -458,7 +459,7 @@ func TestApplyCodexOAuthTransform_ImageAndWebSearchCallsDoNotGainCallID(t *testi
 		"tool_choice": "auto",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -493,7 +494,7 @@ func TestApplyCodexOAuthTransform_ConvertsToolRoleMessageToFunctionCallOutput(t 
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -525,7 +526,7 @@ func TestApplyCodexOAuthTransform_StringifiesNonStringMessageContentText(t *test
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -550,7 +551,7 @@ func TestApplyCodexOAuthTransform_DowngradesUnknownToolChoice(t *testing.T) {
 		"tool_choice": map[string]any{"type": "custom"},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	require.Equal(t, "auto", reqBody["tool_choice"])
 }
@@ -567,7 +568,7 @@ func TestApplyCodexOAuthTransform_PreservesKnownToolChoice(t *testing.T) {
 		"tool_choice": map[string]any{"type": "custom"},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	choice, ok := reqBody["tool_choice"].(map[string]any)
 	require.True(t, ok)
@@ -590,7 +591,7 @@ func TestApplyCodexOAuthTransform_NormalizesLegacyFunctionToolChoice(t *testing.
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	choice, ok := reqBody["tool_choice"].(map[string]any)
 	require.True(t, ok)
@@ -615,7 +616,7 @@ func TestApplyCodexOAuthTransform_DowngradesMissingFunctionToolChoice(t *testing
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	require.Equal(t, "auto", reqBody["tool_choice"])
 }
@@ -632,7 +633,7 @@ func TestApplyCodexOAuthTransform_AddsFallbackNameForFunctionCallInput(t *testin
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -655,7 +656,7 @@ func TestApplyCodexOAuthTransform_PreservesFunctionCallInputName(t *testing.T) {
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -682,7 +683,7 @@ func TestApplyCodexOAuthTransform_PreservesMCPToolCallIDAndName(t *testing.T) {
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -700,7 +701,7 @@ func TestApplyCodexOAuthTransform_PreservesMCPToolCallIDAndName(t *testing.T) {
 func TestCodexInputItemRequiresNameTypesAllowCallID(t *testing.T) {
 	for _, typ := range []string{"function_call", "custom_tool_call", "mcp_tool_call"} {
 		require.True(t, openai.CodexInputItemRequiresName(typ), typ)
-		require.True(t, openai.IsCodexToolCallItemType(typ), typ)
+		require.True(t, protocolopenai.IsCodexToolCallItemType(typ), typ)
 	}
 }
 
@@ -717,7 +718,7 @@ func TestApplyCodexOAuthTransform_ExplicitStoreFalsePreserved(t *testing.T) {
 		"tool_choice": "auto",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	store, ok := reqBody["store"].(bool)
 	require.True(t, ok)
@@ -737,7 +738,7 @@ func TestApplyCodexOAuthTransform_ExplicitStoreTrueForcedFalse(t *testing.T) {
 		"tool_choice": "auto",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	store, ok := reqBody["store"].(bool)
 	require.True(t, ok)
@@ -754,7 +755,7 @@ func TestApplyCodexOAuthTransform_CompactForcesNonStreaming(t *testing.T) {
 		"stream": true,
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, true, true)
+	result := applyCodexOAuthTransformForTest(reqBody, true, true)
 
 	_, hasStore := reqBody["store"]
 	require.False(t, hasStore)
@@ -776,7 +777,7 @@ func TestApplyCodexOAuthTransform_NonContinuationDefaultsStoreFalseAndStripsIDs(
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	store, ok := reqBody["store"].(bool)
 	require.True(t, ok)
@@ -809,7 +810,7 @@ func TestApplyCodexOAuthTransform_PreservesReasoningInput(t *testing.T) {
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -861,7 +862,7 @@ func TestApplyCodexOAuthTransform_NormalizeCodexTools_PreservesResponsesFunction
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	tools, ok := reqBody["tools"].([]any)
 	require.True(t, ok)
@@ -922,20 +923,6 @@ func TestEnsureOpenAIResponsesImageGenerationTool_NoTools(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "image_generation", tool["type"])
 	require.Equal(t, "png", tool["output_format"])
-}
-
-// TestEnsureOpenAIResponsesImageGenerationTool_SkipsSpark attempts image-tool
-// injection on an exact Spark model request. It reports no modification and
-// leaves the tools field absent.
-func TestEnsureOpenAIResponsesImageGenerationTool_SkipsSpark(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-5.3-codex-spark",
-		"input": "draw a cat",
-	}
-
-	modified := EnsureOpenAIResponsesImageGenerationTool(reqBody)
-	require.False(t, modified)
-	require.NotContains(t, reqBody, "tools")
 }
 
 // TestEnsureOpenAIResponsesImageGenerationTool_AppendsToExistingTools starts
@@ -1108,8 +1095,8 @@ func TestCodexImageGenerationBridge_PreservesClientImageFunctionTools(t *testing
 			require.Equal(t, tt.wantClient, openai.HasCodexImageGenerationFunctionTool(tt.reqBody))
 
 			toolModified := EnsureOpenAIResponsesImageGenerationTool(tt.reqBody)
-			choiceModified := EnsureOpenAIResponsesImageGenerationToolChoiceAuto(tt.reqBody)
-			instructionsModified := ApplyCodexImageGenerationBridgeInstructions(tt.reqBody)
+			choiceModified := openai.EnsureOpenAIResponsesImageGenerationToolChoiceAuto(tt.reqBody)
+			instructionsModified := openai.ApplyCodexImageGenerationBridgeInstructions(tt.reqBody)
 
 			require.Equal(t, !tt.wantClient, toolModified)
 			require.Equal(t, !tt.wantClient, choiceModified)
@@ -1148,7 +1135,7 @@ func TestApplyCodexImageGenerationBridgeInstructions_AppendsBridgeOnce(t *testin
 		},
 	}
 
-	modified := ApplyCodexImageGenerationBridgeInstructions(reqBody)
+	modified := openai.ApplyCodexImageGenerationBridgeInstructions(reqBody)
 	require.True(t, modified)
 
 	instructions, ok := reqBody["instructions"].(string)
@@ -1157,25 +1144,8 @@ func TestApplyCodexImageGenerationBridgeInstructions_AppendsBridgeOnce(t *testin
 	require.Contains(t, instructions, openai.CodexImageGenerationBridgeMarker)
 	require.Contains(t, instructions, "Responses native `image_generation` tool")
 
-	modified = ApplyCodexImageGenerationBridgeInstructions(reqBody)
+	modified = openai.ApplyCodexImageGenerationBridgeInstructions(reqBody)
 	require.False(t, modified)
-}
-
-// TestApplyCodexImageGenerationBridgeInstructions_SkipsSpark supplies a hosted
-// image tool on an exact Spark request. The bridge instruction helper reports
-// no change and retains the existing instruction text.
-func TestApplyCodexImageGenerationBridgeInstructions_SkipsSpark(t *testing.T) {
-	reqBody := map[string]any{
-		"model":        "gpt-5.3-codex-spark",
-		"instructions": "existing instructions",
-		"tools": []any{
-			map[string]any{"type": "image_generation", "output_format": "png"},
-		},
-	}
-
-	modified := ApplyCodexImageGenerationBridgeInstructions(reqBody)
-	require.False(t, modified)
-	require.Equal(t, "existing instructions", reqBody["instructions"])
 }
 
 // TestApplyCodexImageGenerationBridgeInstructions_SkipsWithoutImageTool
@@ -1190,157 +1160,9 @@ func TestApplyCodexImageGenerationBridgeInstructions_SkipsWithoutImageTool(t *te
 		},
 	}
 
-	modified := ApplyCodexImageGenerationBridgeInstructions(reqBody)
+	modified := openai.ApplyCodexImageGenerationBridgeInstructions(reqBody)
 	require.False(t, modified)
 	require.Equal(t, "existing instructions", reqBody["instructions"])
-}
-
-// TestValidateCodexSparkInputRejectsInputImage supplies Responses text and
-// image parts to an exact Spark model. Validation returns an error whose text
-// identifies unsupported image input.
-func TestValidateCodexSparkInputRejectsInputImage(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-5.3-codex-spark",
-		"input": []any{
-			map[string]any{
-				"role": "user",
-				"content": []any{
-					map[string]any{"type": "input_text", "text": "describe"},
-					map[string]any{"type": "input_image", "image_url": "data:image/png;base64,aGVsbG8="},
-				},
-			},
-		},
-	}
-
-	err := ValidateCodexSparkInput(reqBody, "gpt-5.3-codex-spark")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "does not support image input")
-}
-
-// TestValidateCodexSparkInputRejectsChatImageURL supplies a Chat message
-// containing text and an image_url object to Spark. Validation rejects that
-// alternate image representation with an error.
-func TestValidateCodexSparkInputRejectsChatImageURL(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-5.3-codex-spark",
-		"messages": []any{
-			map[string]any{
-				"role": "user",
-				"content": []any{
-					map[string]any{"type": "text", "text": "describe"},
-					map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,aGVsbG8="}},
-				},
-			},
-		},
-	}
-
-	err := ValidateCodexSparkInput(reqBody, "gpt-5.3-codex-spark")
-	require.Error(t, err)
-}
-
-// TestValidateCodexSparkInputAllowsTextOnly supplies a Spark request
-// containing a text part and no image. Validation returns no error for that
-// supported input shape.
-func TestValidateCodexSparkInputAllowsTextOnly(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-5.3-codex-spark",
-		"input": []any{
-			map[string]any{
-				"role": "user",
-				"content": []any{
-					map[string]any{"type": "input_text", "text": "hello"},
-				},
-			},
-		},
-	}
-
-	require.NoError(t, ValidateCodexSparkInput(reqBody, "gpt-5.3-codex-spark"))
-}
-
-// TestApplyCodexOAuthTransform_AddsSparkImageUnsupportedInstructions supplies
-// Spark with existing instruction text and plain input. Transformation appends
-// Spark-specific image guidance and leaves the ordinary hosted-image bridge
-// marker absent.
-func TestApplyCodexOAuthTransform_AddsSparkImageUnsupportedInstructions(t *testing.T) {
-	reqBody := map[string]any{
-		"model":        "gpt-5.3-codex-spark",
-		"instructions": "existing instructions",
-		"input":        "hello",
-	}
-
-	result := ApplyCodexOAuthTransform(reqBody, true, false)
-	require.True(t, result.Modified)
-
-	instructions, ok := reqBody["instructions"].(string)
-	require.True(t, ok)
-	require.Contains(t, instructions, "existing instructions")
-	require.Contains(t, instructions, openai.CodexSparkImageUnsupportedMarker)
-	require.Contains(t, instructions, "does not support image generation")
-	require.Contains(t, instructions, "switch to a non-Spark Codex model")
-	require.NotContains(t, instructions, openai.CodexImageGenerationBridgeMarker)
-}
-
-// TestApplyCodexOAuthTransform_DoesNotAddSparkImageUnsupportedForNonSpark uses
-// ordinary GPT text input and existing instructions. The resulting
-// instructions do not contain the Spark-only image capability marker.
-func TestApplyCodexOAuthTransform_DoesNotAddSparkImageUnsupportedForNonSpark(t *testing.T) {
-	reqBody := map[string]any{
-		"model":        "gpt-5.4",
-		"instructions": "existing instructions",
-		"input":        "hello",
-	}
-
-	ApplyCodexOAuthTransform(reqBody, true, false)
-	instructions, ok := reqBody["instructions"].(string)
-	require.True(t, ok)
-	require.NotContains(t, instructions, openai.CodexSparkImageUnsupportedMarker)
-}
-
-// TestApplyCodexOAuthTransform_StripsImageGenerationToolForSpark supplies
-// Spark with function and hosted image tools. Transformation reports
-// modification, removes image-generation capability, and retains the named
-// function declaration.
-func TestApplyCodexOAuthTransform_StripsImageGenerationToolForSpark(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-5.3-codex-spark",
-		"input": "hello",
-		"tools": []any{
-			map[string]any{"type": "function", "name": "shell"},
-			map[string]any{"type": "image_generation", "output_format": "png"},
-		},
-	}
-
-	result := ApplyCodexOAuthTransform(reqBody, true, false)
-	require.True(t, result.Modified)
-	require.False(t, openai.HasOpenAIImageGenerationTool(reqBody))
-
-	tools, ok := reqBody["tools"].([]any)
-	require.True(t, ok)
-	require.Len(t, tools, 1)
-	first, ok := tools[0].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "function", first["type"])
-	require.Equal(t, "shell", first["name"])
-}
-
-// TestApplyCodexOAuthTransform_StripsImageGenerationToolForSparkAlias supplies
-// the exact Spark model with a sole hosted image tool. Transformation removes
-// image capability and omits the now-empty tools field.
-func TestApplyCodexOAuthTransform_StripsImageGenerationToolForSparkAlias(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "gpt-5.3-codex-spark",
-		"input": "hello",
-		"tools": []any{
-			map[string]any{"type": "image_generation", "output_format": "png"},
-		},
-	}
-
-	result := ApplyCodexOAuthTransform(reqBody, true, false)
-	require.True(t, result.Modified)
-	require.False(t, openai.HasOpenAIImageGenerationTool(reqBody))
-	// An empty tool list is omitted.
-	_, hasTools := reqBody["tools"]
-	require.False(t, hasTools)
 }
 
 // TestStripOpenAIImageGenerationTools_StripsNamespaceFormats mixes hosted
@@ -1470,19 +1292,21 @@ func TestApplyCodexOAuthTransform_KeepsImageGenerationToolForNonSpark(t *testing
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, true, false)
+	applyCodexOAuthTransformForTest(reqBody, true, false)
 	require.True(t, openai.HasOpenAIImageGenerationTool(reqBody))
 }
 
 // TestNormalizeOpenAIResponsesImageOnlyModel_BuildsImageToolRequest supplies
-// an image-only model with prompt and top-level image options. Normalization
-// selects the text driver, moves prompt to input and options into the image
-// tool, and selects image generation.
+// an image-only model with prompt and top-level image options, including null
+// controls. Normalization selects the text driver, moves prompt to input and
+// non-null options into the image tool, strips top-level null image controls,
+// and selects image generation.
 func TestNormalizeOpenAIResponsesImageOnlyModel_BuildsImageToolRequest(t *testing.T) {
 	reqBody := map[string]any{
-		"model":         "gpt-image-2",
+		"model":         "gpt-image-2.6-sunburst",
 		"prompt":        "draw a cat",
 		"size":          "1024x1024",
+		"complexity":    "low",
 		"output_format": "png",
 	}
 
@@ -1494,6 +1318,8 @@ func TestNormalizeOpenAIResponsesImageOnlyModel_BuildsImageToolRequest(t *testin
 	require.False(t, hasPrompt)
 	_, hasTopLevelSize := reqBody["size"]
 	require.False(t, hasTopLevelSize)
+	_, hasTopLevelComplexity := reqBody["complexity"]
+	require.False(t, hasTopLevelComplexity)
 
 	tools, ok := reqBody["tools"].([]any)
 	require.True(t, ok)
@@ -1501,13 +1327,30 @@ func TestNormalizeOpenAIResponsesImageOnlyModel_BuildsImageToolRequest(t *testin
 	tool, ok := tools[0].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "image_generation", tool["type"])
-	require.Equal(t, "gpt-image-2", tool["model"])
+	require.Equal(t, "gpt-image-2.6-sunburst", tool["model"])
 	require.Equal(t, "1024x1024", tool["size"])
+	require.Equal(t, "low", tool["complexity"])
 	require.Equal(t, "png", tool["output_format"])
 
 	choice, ok := reqBody["tool_choice"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "image_generation", choice["type"])
+
+	nullOptionBody := map[string]any{
+		"model":      "gpt-image-2.6",
+		"prompt":     "draw a lighthouse",
+		"complexity": nil,
+		"quality":    nil,
+	}
+	require.True(t, openai.NormalizeOpenAIResponsesImageOnlyModel(nullOptionBody, true, openai.ImagesResponsesMainModel))
+	require.NotContains(t, nullOptionBody, "complexity")
+	require.NotContains(t, nullOptionBody, "quality")
+	nullTools, ok := nullOptionBody["tools"].([]any)
+	require.True(t, ok)
+	nullTool, ok := nullTools[0].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, nullTool, "complexity")
+	require.NotContains(t, nullTool, "quality")
 }
 
 // TestNormalizeOpenAIResponsesImageOnlyModel_PreservesExistingImageTool
@@ -1562,7 +1405,7 @@ func TestApplyCodexOAuthTransform_EmptyInput(t *testing.T) {
 		"input": []any{},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -1614,7 +1457,7 @@ func TestCodexTransformPreservesModelID(t *testing.T) {
 
 	for input, expected := range cases {
 		body := map[string]any{"model": input}
-		ApplyCodexOAuthTransform(body, false, false)
+		applyCodexOAuthTransformForTest(body, false, false)
 		require.Equal(t, expected, body["model"])
 	}
 }
@@ -1639,7 +1482,7 @@ func TestCodexTransformPreservesLegacyModelID(t *testing.T) {
 
 	for input, expected := range cases {
 		body := map[string]any{"model": input}
-		ApplyCodexOAuthTransform(body, false, false)
+		applyCodexOAuthTransformForTest(body, false, false)
 		require.Equal(t, expected, body["model"])
 	}
 }
@@ -1653,7 +1496,7 @@ func TestApplyCodexOAuthTransform_PreservesBareSparkModel(t *testing.T) {
 		"input": []any{},
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	require.Equal(t, "gpt-5.3-codex-spark", reqBody["model"])
 	require.Equal(t, "gpt-5.3-codex-spark", result.NormalizedModel)
@@ -1672,7 +1515,7 @@ func TestApplyCodexOAuthTransform_TrimmedModelWithoutPolicyRewrite(t *testing.T)
 		"input": []any{},
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	require.Equal(t, "gpt-5.3-codex-spark", reqBody["model"])
 	require.Equal(t, "gpt-5.3-codex-spark", result.NormalizedModel)
@@ -1689,7 +1532,7 @@ func TestApplyCodexOAuthTransform_CodexCLI_PreservesExistingInstructions(t *test
 		"instructions": "existing instructions",
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, true, false) // isCodexCLI=true
+	result := applyCodexOAuthTransformForTest(reqBody, true, false) // isCodexCLI=true
 
 	instructions, ok := reqBody["instructions"].(string)
 	require.True(t, ok)
@@ -1707,7 +1550,7 @@ func TestApplyCodexOAuthTransform_CodexCLI_SuppliesDefaultWhenEmpty(t *testing.T
 		// Instructions are absent.
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, true, false) // isCodexCLI=true
+	result := applyCodexOAuthTransformForTest(reqBody, true, false) // isCodexCLI=true
 
 	instructions, ok := reqBody["instructions"].(string)
 	require.True(t, ok)
@@ -1724,7 +1567,7 @@ func TestApplyCodexOAuthTransform_GPT55SuppliesModelSpecificInstructions(t *test
 		"instructions": "   ",
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, true, false)
+	result := applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	instructions, ok := reqBody["instructions"].(string)
 	require.True(t, ok)
@@ -1745,7 +1588,7 @@ func TestApplyCodexOAuthTransform_NonCodexCLI_PreservesExistingInstructions(t *t
 		"instructions": "old instructions",
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false) // isCodexCLI=false
+	applyCodexOAuthTransformForTest(reqBody, false, false) // isCodexCLI=false
 
 	instructions, ok := reqBody["instructions"].(string)
 	require.True(t, ok)
@@ -1757,7 +1600,7 @@ func TestApplyCodexOAuthTransform_NonCodexCLI_PreservesExistingInstructions(t *t
 // a user message with the original text and reports modification.
 func TestApplyCodexOAuthTransform_StringInputConvertedToArray(t *testing.T) {
 	reqBody := map[string]any{"model": "gpt-5.4", "input": "Hello, world!"}
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 	require.True(t, result.Modified)
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -1774,7 +1617,7 @@ func TestApplyCodexOAuthTransform_StringInputConvertedToArray(t *testing.T) {
 // reports modification and returns an allocated input array with zero items.
 func TestApplyCodexOAuthTransform_EmptyStringInputBecomesEmptyArray(t *testing.T) {
 	reqBody := map[string]any{"model": "gpt-5.4", "input": ""}
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 	require.True(t, result.Modified)
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -1786,7 +1629,7 @@ func TestApplyCodexOAuthTransform_EmptyStringInputBecomesEmptyArray(t *testing.T
 // Transformation reports modification and creates a zero-item input array.
 func TestApplyCodexOAuthTransform_WhitespaceStringInputBecomesEmptyArray(t *testing.T) {
 	reqBody := map[string]any{"model": "gpt-5.4", "input": "   "}
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 	require.True(t, result.Modified)
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -1802,7 +1645,7 @@ func TestApplyCodexOAuthTransform_StringInputWithToolsField(t *testing.T) {
 		"input": "Run the tests",
 		"tools": []any{map[string]any{"type": "function", "name": "bash"}},
 	}
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
 	require.Len(t, input, 1)
@@ -2010,7 +1853,7 @@ func TestApplyCodexOAuthTransform_StripsPromptCacheRetention(t *testing.T) {
 		},
 	}
 
-	ApplyCodexOAuthTransform(reqBody, false, false)
+	applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	_, stillThere := reqBody["prompt_cache_retention"]
 	require.False(t, stillThere,
@@ -2037,7 +1880,7 @@ func TestApplyCodexOAuthTransform_StripsChatGPTInternalUnsupportedFields(t *test
 		},
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, true, false)
+	result := applyCodexOAuthTransformForTest(reqBody, true, false)
 
 	require.True(t, result.Modified)
 	for _, field := range openai.OpenAIChatGPTInternalUnsupportedFields {
@@ -2055,7 +1898,7 @@ func TestApplyCodexOAuthTransform_NormalizesPromptAndCommands(t *testing.T) {
 		"commands": []any{"unsupported"},
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, true, false)
+	result := applyCodexOAuthTransformForTest(reqBody, true, false)
 	require.True(t, result.Modified)
 	require.Equal(t, []any{
 		map[string]any{"type": "message", "role": "user", "content": "hello"},
@@ -2108,7 +1951,7 @@ func TestApplyCodexOAuthTransform_ExtractsSystemMessages(t *testing.T) {
 		},
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	require.True(t, result.Modified)
 
@@ -2152,7 +1995,7 @@ func TestApplyCodexOAuthTransform_JsonObjectKeepsJsonInstructionInInput(t *testi
 		},
 	}
 
-	result := ApplyCodexOAuthTransform(reqBody, false, false)
+	result := applyCodexOAuthTransformForTest(reqBody, false, false)
 
 	require.True(t, result.Modified)
 	instructions, ok := reqBody["instructions"].(string)
@@ -2393,4 +2236,8 @@ func TestAppendOpenAICompatClaudeCodeTodoGuardBytes_LosslessAndIdempotent(t *tes
 	second, secondChanged := AppendOpenAICompatClaudeCodeTodoGuardBytes(injected)
 	require.False(t, secondChanged)
 	require.Equal(t, injected, second)
+}
+
+func applyCodexOAuthTransformForTest(reqBody map[string]any, isCodexCLI, isCompact bool) openai.CodexTransformResult {
+	return ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{IsCodexCLI: isCodexCLI, IsCompact: isCompact})
 }

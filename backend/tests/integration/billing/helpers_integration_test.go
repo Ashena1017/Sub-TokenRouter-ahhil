@@ -14,24 +14,25 @@ import (
 
 	dbent "github.com/TokenFlux/TokenRouter/ent"
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	"github.com/TokenFlux/TokenRouter/internal/batchimage"
-	batchpostgres "github.com/TokenFlux/TokenRouter/internal/batchimage/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	creativepostgres "github.com/TokenFlux/TokenRouter/internal/creative/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	schedulerpostgres "github.com/TokenFlux/TokenRouter/internal/scheduler/postgres"
 )
 
-// Billing scenarios use a package-wide migrated PostgreSQL database for
-// committed rows and transaction-bound Ent clients for rollback suites. Fixture
-// constructors fill selected defaults and persist domain relationships through
-// the supplied client, so callers choose whether writes commit or belong to an
-// outer transaction. Shared user-table truncation requires committed cases to
-// finish their work before cleanup.
+// helpers_integration_test.go builds migrated PostgreSQL billing fixtures for
+// users, groups, API keys, subscription plans, and task settlement. Billing
+// scenarios use a package-wide migrated PostgreSQL database for committed rows
+// and transaction-bound Ent clients for rollback suites. Fixture constructors
+// fill selected defaults and persist domain relationships through the supplied
+// client, so callers choose whether writes commit or belong to an outer
+// transaction. Shared user-table truncation requires committed cases to finish
+// their work before cleanup.
 //
 // User creation writes allowed-group rows after obtaining the stored user ID,
 // and plan creation writes group mappings after the plan row is saved. Those
@@ -113,7 +114,7 @@ func billingUserForContract(u *identity.User) *billing.UserSummary {
 	// entries cannot modify the source user; other pointer and slice fields
 	// remain shared.
 	if u.BalanceNotifyExtraEmails != nil {
-		out.BalanceNotifyExtraEmails = make([]billing.NotifyEmailSummary, len(u.BalanceNotifyExtraEmails))
+		out.BalanceNotifyExtraEmails = make([]contact.Entry, len(u.BalanceNotifyExtraEmails))
 		copy(out.BalanceNotifyExtraEmails, u.BalanceNotifyExtraEmails)
 	}
 	return out
@@ -139,9 +140,6 @@ func newSettlementFixtureWithCalendar(db *sql.DB, calendar timezone.Calendar) *b
 	return billingpostgres.NewSettlementStore(db, calendar, schedulerpostgres.EnqueueProviderQuotaChangedInTx, billingpostgres.TaskProjectionFactories{
 		creative.FundingScope: func(tx *sql.Tx, ref billing.TaskReference) billingpostgres.TaskProjection {
 			return creativepostgres.NewFundingParticipant(tx, ref.ID)
-		},
-		batchimage.FundingScope: func(tx *sql.Tx, ref billing.TaskReference) billingpostgres.TaskProjection {
-			return batchpostgres.NewFundingParticipant(tx, ref.ID)
 		},
 	})
 }

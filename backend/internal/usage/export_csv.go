@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
 
@@ -29,14 +30,8 @@ import (
 
 // UTF-8 byte order mark and billing-mode constants standardize CSV output across
 // user and administrator export scopes.
-const (
-	utf8BOM = "\xEF\xBB\xBF" // leading UTF-8 byte order mark for spreadsheet compatibility
-
-	exportBillingModeToken      = "token"       // token-based pricing mode
-	exportBillingModePerRequest = "per_request" // per-request pricing mode
-	exportBillingModeImage      = "image"       // per-image pricing mode
-	exportBillingModeVideo      = "video"       // video pricing mode
-)
+// utf8BOM is the leading UTF-8 byte order mark for spreadsheet compatibility.
+const utf8BOM = "\xEF\xBB\xBF"
 
 // usageExportCSVWriter streams localized CSV headers and usage-log batches in
 // the task's snapshotted IANA timezone and currency unit.
@@ -249,7 +244,9 @@ func usageExportHeaders(scope, locale, balanceUnit string) []string {
 	}
 }
 
-// fillUserRow populates the 19 user-facing CSV columns into w.recordBuf.
+// fillUserRow populates the 19 user-facing CSV columns in w.recordBuf.
+// The rate cell stays empty for hidden groups and for records whose group
+// ID cannot be resolved. Ungrouped records keep their original multiplier.
 func (w *usageExportCSVWriter) fillUserRow(log *UsageLog) {
 	keyName := ""
 	if log.APIKey != nil {
@@ -267,7 +264,17 @@ func (w *usageExportCSVWriter) fillUserRow(log *UsageLog) {
 	w.recordBuf[9] = strconv.Itoa(log.OutputTokens)
 	w.recordBuf[10] = strconv.Itoa(log.CacheReadTokens)
 	w.recordBuf[11] = strconv.Itoa(log.CacheCreationTokens)
-	w.recordBuf[12] = strconv.FormatFloat(log.RateMultiplier, 'f', -1, 64)
+	showRate := log.GroupID == nil
+	if log.Group != nil {
+		showRate = !log.Group.RoutingPolicy.FeaturesConfig.HideRateMultiplier()
+	}
+	if showRate {
+		w.recordBuf[12] = strconv.FormatFloat(log.RateMultiplier, 'f', -1, 64)
+	} else {
+		// Clear the reused cell so a hidden row cannot inherit a previous
+		// group's rate, even across batch boundaries.
+		w.recordBuf[12] = ""
+	}
 	w.recordBuf[13] = fmt.Sprintf("%.8f", log.ActualCost)
 	w.recordBuf[14] = fmt.Sprintf("%.8f", log.TotalCost)
 	w.recordBuf[15] = formatOptionalInt(log.Timings.TTFTMs())
@@ -482,8 +489,8 @@ func displayBillingMode(log *UsageLog) string {
 	if log.BillingMode != nil {
 		mode = *log.BillingMode
 	}
-	if log.ImageCount > 0 && mode != exportBillingModeToken && mode != exportBillingModeVideo {
-		return exportBillingModeImage
+	if log.ImageCount > 0 && mode != string(pricing.BillingModeToken) && mode != string(pricing.BillingModeVideo) {
+		return string(pricing.BillingModeImage)
 	}
 	return mode
 }
@@ -493,17 +500,17 @@ func displayBillingMode(log *UsageLog) string {
 func formatBillingModeLabel(mode, locale string) string {
 	isEN := locale == UsageExportLocaleEN
 	switch mode {
-	case exportBillingModePerRequest:
+	case string(pricing.BillingModePerRequest):
 		if isEN {
 			return "Per Request"
 		}
 		return "按次"
-	case exportBillingModeImage:
+	case string(pricing.BillingModeImage):
 		if isEN {
 			return "Image"
 		}
 		return "按次(图片)"
-	case exportBillingModeVideo:
+	case string(pricing.BillingModeVideo):
 		if isEN {
 			return "Video"
 		}

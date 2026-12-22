@@ -32,6 +32,10 @@ import (
 // parallel fixtures' tokens available. Callback fixtures construct HMAC headers
 // locally and check identity, money and timestamp-age rejection.
 
+// airwallexDemoAPIBase is the demo service endpoint used in configuration and
+// loopback tests.
+const airwallexDemoAPIBase = "https://api-demo.airwallex.com/api/v1"
+
 // TestNewAirwallexValidatesConfig rejects an unapproved host and a country
 // label containing a digit. A valid demo fixture then reports the adapter
 // method and default currency and country settings.

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/identity"
-	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // runtime_settings_external_test.go exercises registration interval reads through
@@ -40,7 +39,7 @@ func TestRegistrationIPIntervalSettings(t *testing.T) {
 		{name: "corrupt", values: map[string]string{"registration_ip_interval_hours": "bad"}, invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reader := identity.NewRuntimeSettings(&settingRepoStub{values: tc.values}, settingscore.ErrSettingNotFound)
+			reader := identity.NewRuntimeSettings(&settingRepoStub{values: tc.values})
 			hours, err := reader.GetRegistrationIPInterval(context.Background())
 			if tc.invalid {
 				require.Error(t, err)
@@ -51,7 +50,7 @@ func TestRegistrationIPIntervalSettings(t *testing.T) {
 		})
 	}
 	failure := errors.New("settings unavailable")
-	reader := identity.NewRuntimeSettings(&settingRepoStub{err: failure}, settingscore.ErrSettingNotFound)
+	reader := identity.NewRuntimeSettings(&settingRepoStub{err: failure})
 	_, err := reader.GetRegistrationIPInterval(context.Background())
 	require.ErrorIs(t, err, failure)
 }

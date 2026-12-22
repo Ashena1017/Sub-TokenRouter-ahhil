@@ -8,6 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/moderation/contract"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -83,7 +84,7 @@ type ContentModerationCyberWarning struct {
 	// stored failed unit observations
 	FailedUnits []ContentModerationFailedUnit `json:"failed_units,omitempty"`
 	// retained Cyber input images
-	Media []ContentModerationMedia `json:"media,omitempty"`
+	Media []contract.ContentModerationMedia `json:"media,omitempty"`
 	// Cyber window warning count
 	ViolationCount int `json:"violation_count"`
 	// Cyber threshold-ban observation
@@ -220,17 +221,18 @@ func (s *ContentModerationService) RecordCyberWarning(ctx context.Context, input
 	if s == nil || s.settingRepo == nil || s.repo == nil {
 		return nil, nil
 	}
-	if !s.isRiskControlEnabled(ctx) {
-		return nil, nil
-	}
-	cfg, err := s.loadConfig(ctx)
+	runtimeSnapshot, err := s.loadRuntimeSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if runtimeSnapshot == nil || !runtimeSnapshot.riskControlEnabled || runtimeSnapshot.config == nil {
+		return nil, nil
+	}
+	cfg := runtimeSnapshot.config
 	if !cfg.CyberWarningEnabled {
 		return nil, nil
 	}
-	if !cfg.cyberInputInScope(input, "content_moderation.cyber_warning") {
+	if !runtimeSnapshot.cyberInputInScope(input, "content_moderation.cyber_warning") {
 		return nil, nil
 	}
 	warningText := strings.TrimSpace(input.WarningText)
@@ -258,7 +260,7 @@ func (s *ContentModerationService) RecordCyberWarning(ctx context.Context, input
 	}
 	warning := s.buildCyberWarning(input, warningText)
 	if len(warning.Media) > 0 {
-		warning.Media = s.runtime.SnapshotMedia(ctx, warning.Media)
+		warning.Media = s.snapshotMedia(ctx, cfg, warning.Media)
 	}
 	autoBanJustApplied, err := s.repo.CreateCyberWarningAndApplyUserBan(ctx, warning, ContentModerationCyberWarningPolicy{
 		AutoBanEnabled: cfg.CyberAutoBanEnabled,
@@ -282,14 +284,14 @@ func (s *ContentModerationService) CyberWarningInScope(ctx context.Context, inpu
 	if s == nil || s.settingRepo == nil {
 		return false, nil
 	}
-	if !s.isRiskControlEnabled(ctx) {
-		return false, nil
-	}
-	cfg, err := s.loadConfig(ctx)
+	runtimeSnapshot, err := s.loadRuntimeSnapshot(ctx)
 	if err != nil {
 		return false, err
 	}
-	return cfg.cyberInputInScope(input, "content_moderation.cyber_policy"), nil
+	if runtimeSnapshot == nil || !runtimeSnapshot.riskControlEnabled || runtimeSnapshot.config == nil {
+		return false, nil
+	}
+	return runtimeSnapshot.cyberInputInScope(input, "content_moderation.cyber_policy"), nil
 }
 
 // CyberSessionBlockGroupInScope reports risk-control group eligibility from the
@@ -307,24 +309,26 @@ func (s *ContentModerationService) CyberSessionBlockGroupInScope(ctx context.Con
 	if runtimeSnapshot == nil || !runtimeSnapshot.riskControlEnabled || runtimeSnapshot.config == nil {
 		return false, nil
 	}
-	return runtimeSnapshot.config.includesGroup(groupID), nil
+	return runtimeSnapshot.includesGroup(groupID), nil
 }
 
-// cyberInputInScope checks configured group and requested-model eligibility and
-// logs rejected scope with logPrefix. A nil config permits input; blank
-// prefixes use the default label. Ordinary Enabled, Mode, and sampling settings
-// do not participate in this check.
-func (cfg *ContentModerationConfig) cyberInputInScope(input ContentModerationCyberWarningInput, logPrefix string) bool {
-	if cfg == nil {
+// cyberInputInScope checks configured group and requested-model eligibility
+// using the snapshot's precompiled scope sets and logs rejected scope with
+// logPrefix. A nil snapshot or config permits input; blank prefixes use the
+// default label. Ordinary Enabled, Mode, and sampling settings do not
+// participate in this check.
+func (s *contentModerationRuntimeSnapshot) cyberInputInScope(input ContentModerationCyberWarningInput, logPrefix string) bool {
+	if s == nil || s.config == nil {
 		return true
 	}
+	cfg := s.config
 	if logPrefix == "" {
 		logPrefix = "content_moderation.cyber_scope"
 	}
 	// Apply configured group and requested-model scope before Cyber warning
 	// persistence, so excluded evidence does not contribute to retained warning
 	// counts.
-	if !cfg.includesGroup(input.GroupID) {
+	if !s.includesGroup(input.GroupID) {
 		slog.Info(logPrefix+"_skip_group_out_of_scope",
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
@@ -336,8 +340,8 @@ func (cfg *ContentModerationConfig) cyberInputInScope(input ContentModerationCyb
 			"configured_group_ids", cfg.GroupIDs)
 		return false
 	}
-	if !cfg.includesModel(input.Model) {
-		slog.Info(logPrefix+"_skip_model_out_of_scope",
+	if !s.includesModel(input.Model) {
+		slog.Debug(logPrefix+"_skip_model_out_of_scope",
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
 			"group_id", contentModerationLogGroupID(input.GroupID),
@@ -441,9 +445,9 @@ func (s *ContentModerationService) buildCyberWarning(input ContentModerationCybe
 	if strings.TrimSpace(content.Text) != "" {
 		promptExcerpt = ExtractContentModerationPromptExcerptFromInput(content)
 	}
-	media := make([]ContentModerationMedia, 0, len(content.ImageItems))
+	media := make([]contract.ContentModerationMedia, 0, len(content.ImageItems))
 	for _, image := range content.ImageItems {
-		media = append(media, ContentModerationMedia{SourceIndex: image.SourceIndex, Source: image.Source, OriginalRef: image.Reference, SnapshotStatus: "pending"})
+		media = append(media, contract.ContentModerationMedia{SourceIndex: image.SourceIndex, Source: image.Source, OriginalRef: image.Reference, SnapshotStatus: "pending"})
 	}
 	return &ContentModerationCyberWarning{
 		RequestID:      strings.TrimSpace(input.RequestID),

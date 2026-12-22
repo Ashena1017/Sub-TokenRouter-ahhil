@@ -15,6 +15,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	schedpolicy "github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 	"github.com/TokenFlux/TokenRouter/internal/team"
 )
 
@@ -51,8 +53,8 @@ func TestAPIKeyService_SnapshotRoundTrip_PreservesGroupCaptureControls(t *testin
 		Group: &routing.Group{
 			ID:            groupID,
 			Name:          "openai-images",
-			SchedulerType: routing.GroupSchedulerTypeAdvanced,
-			AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+			SchedulerType: accessview.GroupSchedulerTypeAdvanced,
+			AdvancedSchedulerOverrides: schedpolicy.GroupAdvancedSchedulerOverrides{
 				StickyWeightedEnabled: &stickyWeighted,
 				LBTopK:                &lbTopK,
 			},
@@ -68,7 +70,7 @@ func TestAPIKeyService_SnapshotRoundTrip_PreservesGroupCaptureControls(t *testin
 
 	require.NotNil(t, roundTrip)
 	require.NotNil(t, roundTrip.Group)
-	require.Equal(t, routing.GroupSchedulerTypeAdvanced, roundTrip.Group.SchedulerType)
+	require.Equal(t, accessview.GroupSchedulerTypeAdvanced, roundTrip.Group.SchedulerType)
 	require.NotNil(t, roundTrip.Group.AdvancedSchedulerOverrides.StickyWeightedEnabled)
 	require.False(t, *roundTrip.Group.AdvancedSchedulerOverrides.StickyWeightedEnabled)
 	require.Equal(t, 3, *roundTrip.Group.AdvancedSchedulerOverrides.LBTopK)
@@ -163,9 +165,10 @@ func TestAPIKeyAuthSnapshotGroupFastPolicyByKeyType(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			group := &routing.Group{
-				ID:               3,
-				OpenAIFastPolicy: "force_off",
-				ForceOpenAIFast:  true,
+				ID:                3,
+				DefaultImageModel: "image-override",
+				OpenAIFastPolicy:  "force_off",
+				ForceOpenAIFast:   true,
 			}
 			key := &apikey.APIKey{User: &identity.User{ID: 2}, Group: group}
 			if composite {
@@ -173,13 +176,14 @@ func TestAPIKeyAuthSnapshotGroupFastPolicyByKeyType(t *testing.T) {
 				key.IsComposite = true
 				key.CompositeGroups = []apikey.APIKeyCompositeGroup{{GroupID: group.ID, Group: group}}
 			}
-			svc := newAPIKeyTestService(apiKeyTestDependencies{})
 			calls := 0
-			svc.SetGroupFastPolicy(func(raw string, force bool) string {
-				calls++
-				require.Equal(t, "force_off", raw)
-				require.True(t, force)
-				return "force_ultrafast"
+			svc := apikey.NewAPIKeyService(nil, nil, nil, nil, nil, nil, &apikey.Options{
+				GroupFastPolicy: func(raw string, force bool) string {
+					calls++
+					require.Equal(t, "force_off", raw)
+					require.True(t, force)
+					return "force_ultrafast"
+				},
 			})
 
 			snapshot := svc.KeySnapshotFromAPIKey(context.Background(), key)
@@ -191,9 +195,11 @@ func TestAPIKeyAuthSnapshotGroupFastPolicyByKeyType(t *testing.T) {
 			if composite {
 				require.Zero(t, calls)
 				require.Equal(t, "force_off", restored.CompositeGroups[0].Group.OpenAIFastPolicy)
+				require.Equal(t, "image-override", restored.CompositeGroups[0].Group.DefaultImageModel)
 			} else {
 				require.Equal(t, 1, calls)
 				require.Equal(t, "force_ultrafast", restored.Group.OpenAIFastPolicy)
+				require.Equal(t, "image-override", restored.Group.DefaultImageModel)
 			}
 			require.Equal(t, "force_off", group.OpenAIFastPolicy)
 		})
@@ -239,23 +245,21 @@ func TestAPIKeyAuthSnapshotGroupCopiesMutableFields(t *testing.T) {
 	topK := 3
 	group := &routing.Group{
 		ID: 3,
-		AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+		AdvancedSchedulerOverrides: schedpolicy.GroupAdvancedSchedulerOverrides{
 			LBTopK: &topK,
 		},
-		FallbackGroupID:                 &fallbackID,
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-		UnavailableFallbackGroupID:      &fallbackID,
-		ModelRouting:                    map[string][]int64{"model": {1}},
-		SupportedModelScopes:            []string{"openai"},
-		AllowedProtocols:                []protocol.ProtocolID{protocol.ProtocolOpenAIResponses},
+		FallbackGroupID:            &fallbackID,
+		UnavailableFallbackGroupID: &fallbackID,
+		ModelRouting:               map[string][]int64{"model": {1}},
+		AllowedProtocols:           []protocol.ProtocolID{protocol.ProtocolOpenAIResponses},
 		ProtocolFallbacks: map[protocol.ProtocolID][]protocol.ProtocolID{
 			protocol.ProtocolOpenAIResponses: {protocol.ProtocolOpenAIChatCompletions},
 		},
-		ModelsListConfig: routing.GroupModelsListConfig{Models: []string{"model"}},
-		ReasoningEffortMappings: []routing.ReasoningEffortMapping{
+		ModelsListConfig: accessview.GroupModelsListConfig{Models: []string{"model"}},
+		ReasoningEffortMappings: []accessview.ReasoningEffortMapping{
 			{From: "max", To: "xhigh"},
 		},
-		RoutingPolicy: routing.GroupRoutingPolicy{
+		RoutingPolicy: accessview.GroupRoutingPolicy{
 			ModelMapping:  map[string]string{"alias": "model"},
 			AllowedModels: []string{"model"},
 			FeaturesConfig: map[string]any{
@@ -279,10 +283,8 @@ func TestAPIKeyAuthSnapshotGroupCopiesMutableFields(t *testing.T) {
 	for _, mutable := range []*routing.Group{group, restored.Group, restored.CompositeGroups[0].Group} {
 		*mutable.AdvancedSchedulerOverrides.LBTopK = 10
 		*mutable.FallbackGroupID = 10
-		*mutable.FallbackGroupIDOnInvalidRequest = 10
 		*mutable.UnavailableFallbackGroupID = 10
 		mutable.ModelRouting["model"][0] = 10
-		mutable.SupportedModelScopes[0] = "changed"
 		mutable.AllowedProtocols[0] = protocol.ProtocolAnthropicMessages
 		mutable.ProtocolFallbacks[protocol.ProtocolOpenAIResponses][0] = protocol.ProtocolAnthropicMessages
 		mutable.ModelsListConfig.Models[0] = "changed"
@@ -493,7 +495,7 @@ func TestAPIKeyAuthSnapshotRoundTripPreservesBillingMode(t *testing.T) {
 		UserID:                  7,
 		Key:                     "sk_billing_mode_snapshot",
 		Status:                  apikey.StatusAPIKeyActive,
-		BillingMode:             apikey.APIKeyBillingModeSubscription,
+		BillingMode:             billing.APIKeyBillingModeSubscription,
 		PreferredSubscriptionID: &preferredID,
 		User:                    &identity.User{ID: 7, Status: billing.StatusActive, Role: identity.RoleUser},
 	}
@@ -503,7 +505,7 @@ func TestAPIKeyAuthSnapshotRoundTripPreservesBillingMode(t *testing.T) {
 	snapshot := svc.KeySnapshotFromAPIKey(context.Background(), key)
 	restored := svc.KeySnapshotToAPIKey(key.Key, snapshot)
 
-	require.Equal(t, apikey.APIKeyBillingModeSubscription, restored.BillingMode)
+	require.Equal(t, billing.APIKeyBillingModeSubscription, restored.BillingMode)
 	require.NotNil(t, restored.PreferredSubscriptionID)
 	require.Equal(t, preferredID, *restored.PreferredSubscriptionID)
 }
@@ -626,7 +628,7 @@ func TestAPIKeyService_SnapshotRoundTrip_PreservesReasoningEffortPolicy(t *testi
 			RateMultiplier:              1,
 			MaxReasoningEffort:          "medium",
 			MaxReasoningEffortOverLimit: routing.ReasoningEffortOverLimitDeny,
-			ReasoningEffortMappings: []routing.ReasoningEffortMapping{
+			ReasoningEffortMappings: []accessview.ReasoningEffortMapping{
 				{From: "max", To: "xhigh"},
 			},
 		},
@@ -652,7 +654,7 @@ func TestAPIKeySnapshotPreservesIndependentRoutingPolicy(t *testing.T) {
 		ID: 1, UserID: 2, GroupID: &groupID, Key: "policy-snapshot", Status: billing.StatusActive,
 		User: &identity.User{ID: 2, Status: billing.StatusActive}, Group: &routing.Group{
 			ID: groupID,
-			RoutingPolicy: routing.GroupRoutingPolicy{
+			RoutingPolicy: accessview.GroupRoutingPolicy{
 				Enabled: true, RestrictModels: true, RestrictionModelSource: routing.BillingModelSourceUpstream,
 				ModelMapping: map[string]string{"alias": "real"}, AllowedModels: []string{"real"},
 				FeaturesConfig: map[string]any{"codex_image_generation_bridge": map[string]any{"openai": false}},
@@ -685,7 +687,7 @@ func TestHydrateTeamAPIKeyOnlyMapsMissingContextToMembershipError(t *testing.T) 
 		repoErr error  // supplied team repository failure
 		want    error  // expected returned failure identity
 	}{
-		{name: "team_missing", repoErr: team.ErrTeamNotFound, want: team.ErrTeamMembershipRequired},
+		{name: "team_missing", repoErr: team.ErrTeamNotFound, want: billing.ErrTeamMembershipRequired},
 		{name: "repository_failure", repoErr: repositoryFailure, want: repositoryFailure},
 	}
 

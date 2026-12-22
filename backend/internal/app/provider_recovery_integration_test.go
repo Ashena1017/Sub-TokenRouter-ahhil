@@ -14,18 +14,17 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Assembled provider health shares one core across platform and model observers
 // before reaching PostgreSQL. The persistent scenarios inspect Anthropic
-// session-window updates, model-scoped image cooldown, and unauthorized shadow
-// requests that contain the credential parent while leaving the shadow's own
-// state intact.
+// session-window updates, model-scoped image cooldown, and unauthorized OAuth requests.
 
 // TestNativeProviderHealthAssembly observes platform errors through the
 // application-assembled health graph. It checks shared core references,
 // persisted Anthropic reset/window state, model-only image limits, and
-// credential-parent containment for an unauthorized OpenAI shadow.
+// credential containment for an unauthorized OpenAI provider.
 func TestNativeProviderHealthAssembly(t *testing.T) {
 	f := newDatabaseFixture(t)
 	store := providerpostgres.NewProviderStore(f.client, f.db, providerpostgres.ProviderStoreOptions{})
@@ -38,7 +37,7 @@ func TestNativeProviderHealthAssembly(t *testing.T) {
 	require.NotNil(t, runtime.Recovery)
 
 	t.Run("anthropic window", func(t *testing.T) {
-		row, err := f.client.Provider.Create().SetName("test-health-window").SetPlatform(provider.PlatformAnthropic).SetType(provider.ProviderTypeOAuth).Save(t.Context())
+		row, err := f.client.Provider.Create().SetName("test-health-window").SetPlatform(capability.PlatformAnthropic).SetType(capability.ProviderTypeOAuth).Save(t.Context())
 		require.NoError(t, err)
 		value, err := store.GetByID(t.Context(), row.ID)
 		require.NoError(t, err)
@@ -59,7 +58,7 @@ func TestNativeProviderHealthAssembly(t *testing.T) {
 	})
 
 	t.Run("image scope", func(t *testing.T) {
-		row, err := f.client.Provider.Create().SetName("test-health-image").SetPlatform(provider.PlatformOpenAI).SetType(provider.ProviderTypeAPIKey).Save(t.Context())
+		row, err := f.client.Provider.Create().SetName("test-health-image").SetPlatform(capability.PlatformOpenAI).SetType(capability.ProviderTypeAPIKey).Save(t.Context())
 		require.NoError(t, err)
 		value, err := store.GetByID(t.Context(), row.ID)
 		require.NoError(t, err)
@@ -70,22 +69,16 @@ func TestNativeProviderHealthAssembly(t *testing.T) {
 		require.Nil(t, stored.RateLimitResetAt)
 	})
 
-	t.Run("shadow credential owner", func(t *testing.T) {
-		parent, err := f.client.Provider.Create().SetName("test-health-parent").SetPlatform(provider.PlatformOpenAI).SetType(provider.ProviderTypeOAuth).SetCredentials(map[string]any{"refresh_token": "fixture-refresh"}).Save(t.Context())
+	t.Run("OAuth provider unauthorized", func(t *testing.T) {
+		parent, err := f.client.Provider.Create().SetName("test-health-parent").SetPlatform(capability.PlatformOpenAI).SetType(capability.ProviderTypeOAuth).SetCredentials(map[string]any{"refresh_token": "fixture-refresh"}).Save(t.Context())
 		require.NoError(t, err)
-		shadow, err := f.client.Provider.Create().SetName("test-health-shadow").SetPlatform(provider.PlatformOpenAI).SetType(provider.ProviderTypeOAuth).SetParentProviderID(parent.ID).SetQuotaDimension(provider.QuotaDimensionSpark).Save(t.Context())
-		require.NoError(t, err)
-		value, err := store.GetByID(t.Context(), shadow.ID)
+		value, err := store.GetByID(t.Context(), parent.ID)
 		require.NoError(t, err)
 		result := observer.ApplyUpstreamError(t.Context(), value, provideradapter.HealthObservation{Status: 401, Body: []byte("unauthorized")})
 		require.True(t, result.StopScheduling)
 		owner, err := store.GetByID(t.Context(), parent.ID)
 		require.NoError(t, err)
-		stored, err := store.GetByID(t.Context(), shadow.ID)
-		require.NoError(t, err)
 		require.NotNil(t, owner.TempUnschedulableUntil)
-		require.Equal(t, provider.StatusActive, stored.Status)
-		require.Nil(t, stored.TempUnschedulableUntil)
 		require.Equal(t, "fixture-refresh", owner.GetCredential("refresh_token"))
 	})
 }

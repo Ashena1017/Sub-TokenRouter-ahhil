@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Toast, ToastType } from '@/types/ui'
 import type { PublicSettings } from '@/api/settings.types'
-import { getLocale, i18n } from '@/i18n'
+import i18n, { getLocale } from '@/i18n'
 import {
   checkUpdates as checkUpdatesAPI,
   type VersionInfo,
@@ -11,9 +11,8 @@ import {
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 
 // app.ts manages shared layout state, toast notifications, release information, and
-// public site settings. Loading uses a reference count so overlapping operations can
-// release their own contribution. Toast identifiers increase across resets, letting
-// delayed dismissals address the notification that created them.
+// public site settings. Toast identifiers increase monotonically, letting delayed
+// dismissals address the notification that created them.
 //
 // Public settings requests share one active promise, including forced refreshes.
 // Completed settings are cached by locale and copied into the browser's injected
@@ -25,13 +24,14 @@ import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 // consumers. Install Pinia before requesting the store; settings initialization and
 // remote loading remain separate actions controlled by application startup.
 export const useAppStore = defineStore('app', () => {
-  // Layout refs belong to the application shell and retain shared sidebar, loading, and
+  // Layout refs belong to the application shell and retain shared sidebar and
   // notification state across route component changes.
   const sidebarCollapsed = ref<boolean>(false)
   const mobileOpen = ref<boolean>(false)
   const sidebarScrollTop = ref<number>(0)
-  const loading = ref<boolean>(false)
   const toasts = ref<Toast[]>([])
+  const hasActiveToasts = computed(() => toasts.value.length > 0)
+  let versionGeneration = 0
 
   // Public settings refs hold branding and locale-tagged configuration;
   // publicSettingsRequest owns the single active read shared by normal and forced
@@ -42,10 +42,10 @@ export const useAppStore = defineStore('app', () => {
   const siteLogo = ref<string>('')
   const siteVersion = ref<string>('')
   const contactInfo = ref<string>('')
-  const apiBaseUrl = ref<string>('')
   const docUrl = ref<string>('')
   const cachedPublicSettings = ref<PublicSettings | null>(null)
   let publicSettingsRequest: Promise<PublicSettings | null> | null = null
+  let publicSettingsGeneration = 0
 
   // Version refs retain the last successful release response and track whether callers
   // can reuse it or a request is currently active.
@@ -60,35 +60,18 @@ export const useAppStore = defineStore('app', () => {
   // clears it. VersionBadge uses it to suppress the confirmed-current indicator.
   const versionWarning = ref<string>('')
 
-  // toastIdCounter increases across resets so a delayed toast dismissal cannot
+  // toastIdCounter increases monotonically so a delayed toast dismissal cannot
   // accidentally address a later notification.
   let toastIdCounter = 0
 
-  // Presentation selectors derive notification visibility, backend restrictions, and
-  // site branding from the current shared settings and notification records.
-  const hasActiveToasts = computed(() => toasts.value.length > 0)
+  // Presentation selectors derive backend restrictions and site branding from
+  // the current shared settings.
   const backendModeEnabled = computed(
     () => cachedPublicSettings.value?.backend_mode_enabled ?? false,
   )
   const siteName = computed(
     () => cachedPublicSettings.value?.site_name || defaultSiteName.value || 'TokenRouter',
   )
-
-  // loadingCount records outstanding loading contributions; reset clears it and ordinary
-  // releases clamp at zero to keep excess cleanup harmless.
-  const loadingCount = ref<number>(0)
-
-  // toggleSidebar toggles the shared desktop sidebar between collapsed and expanded
-  // states.
-  function toggleSidebar(): void {
-    sidebarCollapsed.value = !sidebarCollapsed.value
-  }
-
-  // setSidebarCollapsed assigns the shared desktop sidebar collapse state from the
-  // supplied flag.
-  function setSidebarCollapsed(collapsed: boolean): void {
-    sidebarCollapsed.value = collapsed
-  }
 
   // toggleMobileSidebar toggles the shared mobile sidebar between open and closed
   // states.
@@ -101,21 +84,9 @@ export const useAppStore = defineStore('app', () => {
     mobileOpen.value = open
   }
 
-  // setLoading acquires or releases one contribution to the shared loading indicator.
-  // Callers pair true with false for each operation; excess releases clamp the counter
-  // to zero and cannot make it negative.
-  function setLoading(isLoading: boolean): void {
-    if (isLoading) {
-      loadingCount.value++
-    } else {
-      loadingCount.value = Math.max(0, loadingCount.value - 1)
-    }
-    loading.value = loadingCount.value > 0
-  }
-
   // showToast appends a notification and returns its identifier for manual dismissal. A
   // supplied duration schedules removal in milliseconds, while undefined keeps the
-  // notification until callers dismiss or clear it.
+  // notification until callers dismiss it.
   function showToast(type: ToastType, message: string, duration?: number): string {
     const id = `toast-${++toastIdCounter}`
     const toast: Toast = {
@@ -128,7 +99,7 @@ export const useAppStore = defineStore('app', () => {
     toasts.value.push(toast)
     if (duration !== undefined) {
       // Each timeout retains its own notification identifier, so later removal is
-      // harmless when manual dismissal or reset has already cleared that notification.
+      // harmless when manual dismissal has already cleared that notification.
       setTimeout(() => {
         hideToast(id)
       }, duration)
@@ -173,58 +144,6 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  // clearAllToasts removes every active notification from the shared toast list.
-  function clearAllToasts(): void {
-    toasts.value = []
-  }
-
-  // withLoading runs an asynchronous operation while contributing to the shared loading
-  // indicator. It returns the operation result or propagates its error, releasing its
-  // loading contribution in either case.
-  async function withLoading<T>(operation: () => Promise<T>): Promise<T> {
-    setLoading(true)
-    try {
-      return await operation()
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // withLoadingAndError runs an asynchronous operation and reports failures through an
-  // error toast. It returns null after failure, preferring an explicit message, then the
-  // error message, then the translated unknown-error text; loading is released
-  // afterward.
-  async function withLoadingAndError<T>(
-    operation: () => Promise<T>,
-    errorMessage?: string,
-  ): Promise<T | null> {
-    setLoading(true)
-    try {
-      return await operation()
-    } catch (error) {
-      // Convert a rejected operation to a toast and null result, preferring caller text
-      // before server detail and the translated unknown-error message.
-      const message =
-        errorMessage ||
-        (error as { message?: string }).message ||
-        i18n.global.t('common.unknownError')
-      showError(message)
-      return null
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // reset restores sidebar collapse, loading count, and toast state to initial values.
-  // Public settings, version information, mobile visibility, and sidebar scroll position
-  // are retained for their separate consumers.
-  function reset(): void {
-    sidebarCollapsed.value = false
-    loading.value = false
-    loadingCount.value = 0
-    toasts.value = []
-  }
-
   // fetchVersion returns cached release data for an ordinary read after a successful
   // load. Cache admission precedes the busy check, so ordinary callers can receive a
   // cached snapshot during a forced refresh. Force bypasses that cache check and is
@@ -251,9 +170,13 @@ export const useAppStore = defineStore('app', () => {
       return null
     }
 
+    const currentGeneration = ++versionGeneration
     versionLoading.value = true
     try {
       const data = await checkUpdatesAPI(force)
+      if (currentGeneration !== versionGeneration) {
+        return null
+      }
       currentVersion.value = data.current_version
       latestVersion.value = data.latest_version
       hasUpdate.value = data.has_update
@@ -265,12 +188,15 @@ export const useAppStore = defineStore('app', () => {
     } catch (error) {
       // Keep the last release details available while marking discovery as failed;
       // administrators can retry instead of seeing a confirmed-current indicator.
-      versionWarning.value = i18n.global.t('version.checkFailed')
+      if (currentGeneration === versionGeneration)
+        versionWarning.value = i18n.global.t('version.checkFailed')
       versionLoaded.value = false
       console.error('Failed to fetch version:', error)
       return null
     } finally {
-      versionLoading.value = false
+      if (currentGeneration === versionGeneration) {
+        versionLoading.value = false
+      }
     }
   }
 
@@ -283,6 +209,19 @@ export const useAppStore = defineStore('app', () => {
     versionLoaded.value = false
     hasUpdate.value = false
     versionWarning.value = ''
+  }
+
+  // resetVersionState clears cached release details and invalidates any in-flight
+  // update check when the authenticated session ends or changes account.
+  function resetVersionState(): void {
+    versionGeneration++
+    versionLoaded.value = false
+    versionLoading.value = false
+    currentVersion.value = ''
+    latestVersion.value = ''
+    hasUpdate.value = false
+    buildType.value = 'source'
+    releaseInfo.value = null
   }
 
   // applySettings publishes public configuration to the injected browser object and
@@ -298,21 +237,16 @@ export const useAppStore = defineStore('app', () => {
     siteLogo.value = config.site_logo || ''
     siteVersion.value = config.version || ''
     contactInfo.value = config.contact_info || ''
-    apiBaseUrl.value = config.api_base_url || ''
     docUrl.value = config.doc_url || ''
     publicSettingsLoaded.value = true
   }
 
-  // fetchPublicSettings returns public configuration for the current locale and shares
-  // any active request. An active promise wins even over force, leaving locale retry
-  // handling to the API layer. When idle, ordinary reads reuse matching injected or
-  // stored settings, while force starts a request. Success publishes configuration
-  // before returning it. Synchronous and asynchronous request failures resolve to null;
-  // promise identity prevents completion from clearing another request's busy state.
+  // fetchPublicSettings returns public configuration for the current locale. Ordinary
+  // concurrent callers share the active request, while force starts a new generation
+  // that supersedes any in-flight request so stale pre-mutation data cannot overwrite
+  // newer settings.
   function fetchPublicSettings(force = false): Promise<PublicSettings | null> {
-    // Joining the active request precedes force and locale-cache checks, so all
-    // concurrent callers wait for the same API-layer locale handling.
-    if (publicSettingsRequest) {
+    if (publicSettingsRequest && !force) {
       return publicSettingsRequest
     }
 
@@ -328,6 +262,7 @@ export const useAppStore = defineStore('app', () => {
       return Promise.resolve({ ...cachedPublicSettings.value })
     }
 
+    const currentGeneration = ++publicSettingsGeneration
     // Mark the public-settings request active before invoking the API, and clear that
     // flag even when the API throws synchronously.
     publicSettingsLoading.value = true
@@ -336,15 +271,20 @@ export const useAppStore = defineStore('app', () => {
       apiRequest = fetchPublicSettingsAPI()
     } catch (error) {
       console.error('Failed to fetch public settings:', error)
-      publicSettingsLoading.value = false
+      if (currentGeneration === publicSettingsGeneration) {
+        publicSettingsRequest = null
+        publicSettingsLoading.value = false
+      }
       return Promise.resolve(null)
     }
 
     const request = apiRequest
-      // Successful public settings publish to both reactive state and browser
-      // configuration before the shared promise resolves to its consumers.
+      // Only the latest generation publishes to reactive state and injected config so
+      // an earlier superseded response cannot overwrite a forced refresh.
       .then((data) => {
-        applySettings(data)
+        if (currentGeneration === publicSettingsGeneration) {
+          applySettings(data)
+        }
         return data
       })
       .catch((error) => {
@@ -366,16 +306,6 @@ export const useAppStore = defineStore('app', () => {
     return request
   }
 
-  // clearPublicSettingsCache clears the reactive settings record and its loaded marker.
-  // It retains injected configuration and active work, so a later read or pending
-  // response can populate the store again.
-  function clearPublicSettingsCache(): void {
-    // Clear cached public configuration for future reads; injected settings and an
-    // already active request retain their separate ability to repopulate it.
-    publicSettingsLoaded.value = false
-    cachedPublicSettings.value = null
-  }
-
   // initFromInjectedConfig applies browser-injected public settings synchronously and
   // reports whether they existed. Startup calls it after installing Pinia and before
   // mounting, with locale freshness checked separately during bootstrap.
@@ -391,7 +321,6 @@ export const useAppStore = defineStore('app', () => {
     sidebarCollapsed,
     mobileOpen,
     sidebarScrollTop,
-    loading,
     toasts,
     publicSettingsLoaded,
     publicSettingsLoading,
@@ -399,7 +328,6 @@ export const useAppStore = defineStore('app', () => {
     siteLogo,
     siteVersion,
     contactInfo,
-    apiBaseUrl,
     docUrl,
     cachedPublicSettings,
     versionLoaded,
@@ -412,25 +340,17 @@ export const useAppStore = defineStore('app', () => {
     versionWarning,
     hasActiveToasts,
     backendModeEnabled,
-    toggleSidebar,
-    setSidebarCollapsed,
     toggleMobileSidebar,
     setMobileOpen,
-    setLoading,
-    showToast,
     showSuccess,
     showError,
     showInfo,
     showWarning,
     hideToast,
-    clearAllToasts,
-    withLoading,
-    withLoadingAndError,
-    reset,
     fetchVersion,
     clearVersionCache,
+    resetVersionState,
     fetchPublicSettings,
-    clearPublicSettingsCache,
     initFromInjectedConfig,
   }
 })

@@ -1,5 +1,9 @@
 import { apiClient } from '../client'
-import { buildExportIdempotencyKey } from '../usage'
+import {
+  executeIdempotent,
+  fingerprintIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+} from '../idempotency'
 import type {
   AdminUsageLog,
   CreateAdminUsageExportTaskRequest,
@@ -163,6 +167,32 @@ export async function list(
   return data
 }
 
+/** PerformanceTrendPoint keeps measured zeros separate from absent observations. */
+export interface PerformanceTrendPoint {
+  bucket: string // Local hour or date.
+  avg_ttft_ms: number | null // Captured first event or first output.
+  ttft_sample_count: number // Observed first responses.
+  avg_duration_ms: number | null // Mean upstream duration.
+  duration_sample_count: number // Observed request durations.
+  avg_tps: number | null // Mean per-request output speed.
+  tps_sample_count: number // Eligible completed streams.
+}
+
+/** getPerformanceTrend loads both performance cards under one cancellation signal. */
+export async function getPerformanceTrend(
+  params: AdminUsageQueryParams & {
+    granularity: 'hour' | 'day' // Local grouping interval.
+    nocache?: number // Force a fresh read.
+  },
+  options?: { signal?: AbortSignal },
+): Promise<{ points: PerformanceTrendPoint[] }> {
+  const { data } = await apiClient.get<{ points: PerformanceTrendPoint[] }>(
+    '/admin/usage/performance-trend',
+    { params, signal: options?.signal },
+  )
+  return data
+}
+
 /**
  * getStats retrieves usage statistics with optional filters (admin only). The
  * caller may cancel through the supplied AbortSignal. The function returns the
@@ -258,8 +288,21 @@ export async function listCleanupTasks(
 export async function createCleanupTask(
   payload: CreateUsageCleanupTaskRequest,
 ): Promise<UsageCleanupTask> {
-  const { data } = await apiClient.post<UsageCleanupTask>('/admin/usage/cleanup-tasks', payload)
-  return data
+  return executeIdempotent(
+    {
+      scope: 'admin:usage-cleanup-create',
+      keyPrefix: 'usage-cleanup',
+      operationKey: fingerprintIdempotencyPayload(payload),
+    },
+    async (idempotencyKey) => {
+      const { data } = await apiClient.post<UsageCleanupTask>(
+        '/admin/usage/cleanup-tasks',
+        payload,
+        { headers: { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey } },
+      )
+      return data
+    },
+  )
 }
 
 /**
@@ -308,11 +351,20 @@ export async function createExportTask(
     idempotencyKey?: string // Optional caller-managed idempotency replay token.
   },
 ): Promise<UsageExportTask> {
-  const idempotencyKey = options?.idempotencyKey || buildExportIdempotencyKey('admin-usage-export')
-  const { data } = await apiClient.post<UsageExportTask>('/admin/usage/export-tasks', payload, {
-    headers: { 'Idempotency-Key': idempotencyKey },
-  })
-  return data
+  return executeIdempotent(
+    {
+      scope: 'admin:usage-export-create',
+      keyPrefix: 'admin-usage-export',
+      operationKey: fingerprintIdempotencyPayload(payload),
+      idempotencyKey: options?.idempotencyKey,
+    },
+    async (idempotencyKey) => {
+      const { data } = await apiClient.post<UsageExportTask>('/admin/usage/export-tasks', payload, {
+        headers: { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey },
+      })
+      return data
+    },
+  )
 }
 
 /**
@@ -346,6 +398,7 @@ export async function createExportDownloadTicket(
 export const adminUsageAPI = {
   list,
   getStats,
+  getPerformanceTrend,
   searchUsers,
   searchApiKeys,
   listCleanupTasks,

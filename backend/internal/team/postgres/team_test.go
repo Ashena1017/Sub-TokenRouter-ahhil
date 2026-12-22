@@ -2,15 +2,19 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
 	keypostgres "github.com/TokenFlux/TokenRouter/internal/apikey/postgres"
 	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/team"
 )
 
@@ -25,7 +29,7 @@ func TestTeamRepositoryPreviewInvitationReturnsVerifiedSummary(t *testing.T) {
 	// the preview result and query expectations remain the test's reported
 	// observations.
 	t.Cleanup(func() { _ = db.Close() })
-	repo := NewTeamRepository(db, keypostgres.NewTeamKeys(db), billingpostgres.NewMemberUsageStore(db, nil))
+	repo := NewTeamRepositoryWithReports(db, keypostgres.NewTeamKeys(db), billingpostgres.NewMemberUsageStore(db, nil), timezone.NewCalendar(time.Local), nil)
 	now := time.Date(2026, 7, 28, 1, 0, 0, 0, time.UTC)
 	expiresAt := now.Add(time.Hour)
 	mock.ExpectQuery("SELECT ti.id, ti.email, ti.status, ti.expires_at, t.name").
@@ -52,7 +56,7 @@ func TestTeamRepositoryPreviewInvitationRejectsDifferentEmail(t *testing.T) {
 	// the preview result and query expectations remain the test's reported
 	// observations.
 	t.Cleanup(func() { _ = db.Close() })
-	repo := NewTeamRepository(db, keypostgres.NewTeamKeys(db), billingpostgres.NewMemberUsageStore(db, nil))
+	repo := NewTeamRepositoryWithReports(db, keypostgres.NewTeamKeys(db), billingpostgres.NewMemberUsageStore(db, nil), timezone.NewCalendar(time.Local), nil)
 	now := time.Date(2026, 7, 28, 1, 0, 0, 0, time.UTC)
 	mock.ExpectQuery("SELECT ti.id, ti.email, ti.status, ti.expires_at, t.name").
 		WithArgs("token-hash").
@@ -75,7 +79,7 @@ func TestTeamRepositoryPreviewInvitationMarksExpiredInvitation(t *testing.T) {
 	// the preview result and query expectations remain the test's reported
 	// observations.
 	t.Cleanup(func() { _ = db.Close() })
-	repo := NewTeamRepository(db, keypostgres.NewTeamKeys(db), billingpostgres.NewMemberUsageStore(db, nil))
+	repo := NewTeamRepositoryWithReports(db, keypostgres.NewTeamKeys(db), billingpostgres.NewMemberUsageStore(db, nil), timezone.NewCalendar(time.Local), nil)
 	now := time.Date(2026, 7, 28, 1, 0, 0, 0, time.UTC)
 	mock.ExpectQuery("SELECT ti.id, ti.email, ti.status, ti.expires_at, t.name").
 		WithArgs("token-hash").
@@ -113,12 +117,15 @@ func TestTransferTeamOwnershipUsesTwoOrderedUpdates(t *testing.T) {
 	// Expect demotion before promotion because the partial owner index
 	// constrains each statement; a single multirow role swap can encounter the
 	// still-existing owner.
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE team_memberships SET role = 'member'")).
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE team_memberships AS tm")).
 		WithArgs(int64(7), int64(11), int64(22), now).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE team_memberships SET role = 'owner'")).
 		WithArgs(int64(7), int64(11), int64(22), now).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE api_keys")).
+		WithArgs(int64(7), int64(11), now).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
 	require.NoError(t, transferTeamOwnership(context.Background(), tx, 7, 11, 22, now))
@@ -127,6 +134,14 @@ func TestTransferTeamOwnershipUsesTwoOrderedUpdates(t *testing.T) {
 	// its caller.
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestIsSerializationFailure checks that PostgreSQL SQLSTATE 40001 errors are
+// recognized for retry while unrelated errors are not.
+func TestIsSerializationFailure(t *testing.T) {
+	require.True(t, isSerializationFailure(fmt.Errorf("wrap: %w", &pq.Error{Code: "40001"})))
+	require.False(t, isSerializationFailure(&pq.Error{Code: "23505"}))
+	require.False(t, isSerializationFailure(errors.New("other")))
 }
 
 // invitationPreviewRows creates fresh mock rows with a pending invitation and

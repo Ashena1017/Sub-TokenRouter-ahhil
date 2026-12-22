@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // input_validation.go validates platform credential choices and normalizes Grok
@@ -26,7 +28,7 @@ import (
 // through unchanged, allowing creation and single editing to apply that
 // platform default.
 func NormalizeProviderConcurrency(platform, providerType string, concurrency int) int {
-	if platform == PlatformGrok && providerType == ProviderTypeOAuth {
+	if platform == capability.PlatformGrok && providerType == capability.ProviderTypeOAuth {
 		if concurrency <= 0 {
 			return 1
 		}
@@ -36,10 +38,11 @@ func NormalizeProviderConcurrency(platform, providerType string, concurrency int
 
 // NormalizeTextEndpointCredentials validates declared text endpoint modes and
 // legacy protocol selections. Nil records and platforms without declarations
-// are skipped. Creation stores missing mode defaults and stores a legacy
-// protocol default only when the unified selection key is absent; editing
-// validates missing defaults without persisting them. An absent credentials
-// map is initialized for both operations.
+// are skipped. Creation stores missing mode defaults and seeds the default
+// unified upstream_protocols selection when both api_protocol and
+// upstream_protocols are absent (without writing the deprecated api_protocol
+// key); editing validates missing defaults without persisting them. An absent
+// credentials map is initialized for both operations.
 //
 // The selected platform owns its recognized modes and mode rejection
 // diagnostics. Protocol validation precedes a mode-specific rejection,
@@ -53,7 +56,7 @@ func NormalizeTextEndpointCredentials(provider *Record, isCreate bool) error {
 	if provider == nil || !provider.HasProtocolEndpointDefaults() {
 		return nil
 	}
-	if provider.Type != ProviderTypeAPIKey {
+	if provider.Type != capability.ProviderTypeAPIKey {
 		return infraerrors.BadRequest("CN_PROVIDER_PROVIDER_TYPE_INVALID", "Kimi, Zhipu, DeepSeek, and MiniMax require API Key credentials")
 	}
 	if provider.Credentials == nil {
@@ -71,14 +74,14 @@ func NormalizeTextEndpointCredentials(provider *Record, isCreate bool) error {
 	if !knownMode {
 		return infraerrors.BadRequest("CN_PROVIDER_PROVIDER_MODE_INVALID", "provider_mode must be payg or coding")
 	}
-	// Interpret historical missing protocol keys for validation. Creation persists
-	// that legacy default only when a unified protocol set has not been supplied.
+	// Validate any caller-supplied legacy protocol key. Creation seeds the
+	// unified upstream_protocols default instead of writing legacy api_protocol.
 	protocol, _ := provider.Credentials["api_protocol"].(string)
 	protocol = strings.TrimSpace(protocol)
 	if protocol == "" {
 		protocol = APIProtocolChatCompletions
 		if _, unified := provider.Credentials[UpstreamProtocolsKey]; isCreate && !unified {
-			provider.Credentials["api_protocol"] = protocol
+			provider.Credentials[UpstreamProtocolsKey] = []protocolcore.ProtocolID{protocolcore.ProtocolOpenAIChatCompletions}
 		}
 	}
 	switch protocol {
@@ -104,7 +107,7 @@ func NormalizeTextEndpointCredentials(provider *Record, isCreate bool) error {
 // normalization, and nil settings or other platforms skip this
 // provider-specific validation.
 func ValidateGrokMediaEligibilityExtra(platform string, extra map[string]any) error {
-	if platform != PlatformGrok || extra == nil {
+	if platform != capability.PlatformGrok || extra == nil {
 		return nil
 	}
 	raw, exists := extra[GrokMediaEligibleExtraKey]
@@ -124,7 +127,7 @@ func ValidateGrokMediaEligibilityExtra(platform string, extra map[string]any) er
 // top-level map before removing a null override. Non-Grok settings are returned
 // as supplied, and nested values in a Grok copy remain shared.
 func NormalizeGrokMediaEligibilityExtra(platform string, extra map[string]any) (map[string]any, error) {
-	if platform != PlatformGrok {
+	if platform != capability.PlatformGrok {
 		return extra, nil
 	}
 	if err := ValidateGrokMediaEligibilityExtra(platform, extra); err != nil {
@@ -148,7 +151,7 @@ func NormalizeGrokMediaEligibilityExtra(platform string, extra map[string]any) (
 // presence separately from the full replacement. Nil or non-Grok providers
 // return the normalized map directly.
 func NormalizeGrokMediaEligibilityUpdateExtra(provider *Record, input *UpdateProviderInput, normalized map[string]any) (map[string]any, error) {
-	if provider == nil || provider.Platform != PlatformGrok {
+	if provider == nil || provider.Platform != capability.PlatformGrok {
 		return normalized, nil
 	}
 	if err := ValidateGrokMediaEligibilityExtra(provider.Platform, input.Extra); err != nil {

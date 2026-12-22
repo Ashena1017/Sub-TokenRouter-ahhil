@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -48,12 +49,12 @@ func (r *dashboardUserRatesRepoProbe) GetUserRealtimePerformance(_ context.Conte
 func TestDashboardHandler_SnapshotRatesSeparateUsers(t *testing.T) {
 	// This serial fixture owns the package snapshot cache until cleanup, so its
 	// actor-specific entries cannot leak into other handler scenarios.
-	dashboardSnapshotV2Cache = newSnapshotCache(30 * time.Second)
-	t.Cleanup(func() { dashboardSnapshotV2Cache = newSnapshotCache(30 * time.Second) })
+	dashboardSnapshotV2Cache = httpx.NewSnapshotCache(30 * time.Second)
+	t.Cleanup(func() { dashboardSnapshotV2Cache = httpx.NewSnapshotCache(30 * time.Second) })
 	repo := &dashboardUserRatesRepoProbe{
 		global: usage.DashboardStats{TotalRequests: 900, Rpm: 90, Tpm: 9000},
 	}
-	handler := NewDashboardHandler(usage.NewDashboardService(repo, nil, nil, nil), timezone.NewCalendar(time.UTC))
+	handler := NewDashboardHandler(usage.NewDashboardService(repo, nil, nil, nil, usage.DashboardReaders{UserPerformance: repo}), timezone.NewCalendar(time.UTC))
 	router := gin.New()
 	router.GET("/snapshot", handler.GetSnapshotV2)
 	base := "/snapshot?start_date=2001-01-01&end_date=2001-01-02&model=filtered&include_trend=false&include_model_stats=false&include_group_stats=false&include_users_trend=false"
@@ -70,7 +71,7 @@ func TestDashboardHandler_SnapshotRatesSeparateUsers(t *testing.T) {
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+tc.query, nil))
-		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, tc.cache, rec.Header().Get("X-Snapshot-Cache"))
 		var envelope struct {
 			Data dashboardSnapshotV2Response `json:"data"` // decoded snapshot response payload
@@ -83,7 +84,7 @@ func TestDashboardHandler_SnapshotRatesSeparateUsers(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"&user_id=9&include_stats=false", nil))
-	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), `"stats":`)
 	require.Equal(t, []int64{7, 8}, repo.users)
 	require.Equal(t, int64(90), repo.global.Rpm)

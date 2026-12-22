@@ -16,6 +16,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 )
 
 // request_patch.go prepares Grok request fields, tools, and replay history for
@@ -354,7 +355,7 @@ func (m BodyCodec) PatchGrokResponsesBody(body []byte, upstreamModel string) ([]
 func (m BodyCodec) PatchGrokResponsesBodyWithToolMap(
 	body []byte,
 	upstreamModel string,
-	dialect convert.Dialect,
+	dialect ir.Dialect,
 ) ([]byte, *convert.ToolMap, []ir.Loss, error) {
 	if !json.Valid(body) {
 		return nil, nil, nil, fmt.Errorf("invalid json request body")
@@ -426,28 +427,14 @@ func (m BodyCodec) PatchGrokResponsesBodyBase(body []byte, upstreamModel string)
 			}
 		}
 	}
-	// Apply the 4.5 parameter exclusions after capability normalization so the
-	// selected deployment receives neither penalty spelling nor its unsupported
-	// stop control.
-	if strings.EqualFold(upstreamModel, "grok-4.5") {
-		for _, unsupportedField := range []string{"presence_penalty", "presencePenalty", "frequency_penalty", "frequencyPenalty", "stop"} {
-			if gjson.GetBytes(out, unsupportedField).Exists() {
-				out, err = sjson.DeleteBytes(out, unsupportedField)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	// The recognized 4.20 family drops both logprob controls together; keeping one
-	// would still leave the unsupported request feature populated.
-	if m.GrokModelRejectsLogprobs(upstreamModel) {
-		for _, unsupportedField := range []string{"logprobs", "top_logprobs"} {
-			if gjson.GetBytes(out, unsupportedField).Exists() {
-				out, err = sjson.DeleteBytes(out, unsupportedField)
-				if err != nil {
-					return nil, err
-				}
+	// Apply shared modelrules Grok parameter exclusions after capability
+	// normalization so direct upstream patching and gateway DropFields enforce
+	// one set of model-level parameter bans.
+	for _, unsupportedField := range modelrules.GrokDropFields(upstreamModel) {
+		if gjson.GetBytes(out, unsupportedField).Exists() {
+			out, err = sjson.DeleteBytes(out, unsupportedField)
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -480,16 +467,6 @@ func (m BodyCodec) PatchGrokResponsesBodyBase(body []byte, upstreamModel string)
 		return nil, err
 	}
 	return out, nil
-}
-
-// GrokModelRejectsLogprobs recognizes the 4.20 prefix after the final model
-// qualifier.
-func (m BodyCodec) GrokModelRejectsLogprobs(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if slash := strings.LastIndex(model, "/"); slash >= 0 {
-		model = strings.TrimSpace(model[slash+1:])
-	}
-	return strings.HasPrefix(model, "grok-4.20")
 }
 
 // SanitizeGrokResponsesModelCapabilities removes reasoning controls when the
@@ -647,23 +624,6 @@ func (m BodyCodec) NormalizeGrokReasoningEffortValue(raw, model string) (string,
 	}
 	supported := attributes.EffortSupport(value)
 	return value, supported == nil || *supported
-}
-
-// GrokSupportsXHighReasoningEffort reports confirmed xhigh support from the
-// injected model attributes. Missing knowledge returns false here, even though
-// NormalizeGrokReasoningEffortValue retains an explicitly supplied effort when
-// model capability knowledge is absent.
-func (m BodyCodec) GrokSupportsXHighReasoningEffort(model string) bool {
-	supported := m.modelAttributes(model).EffortSupport("xhigh")
-	return supported != nil && *supported
-}
-
-// GrokSupportsReasoningEffort reports whether model attributes list an effort
-// control. A missing option list returns false. This is option-presence
-// reporting; individual effort support and disabled reasoning are evaluated
-// through the attributes' EffortSupport method.
-func (m BodyCodec) GrokSupportsReasoningEffort(model string) bool {
-	return m.modelAttributes(model).HasReasoningOption("effort")
 }
 
 // SanitizeGrokResponsesUnsupportedFields recursively deletes the selected

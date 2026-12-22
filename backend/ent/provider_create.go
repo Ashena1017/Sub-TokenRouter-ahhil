@@ -391,30 +391,16 @@ func (_c *ProviderCreate) SetNillableSessionWindowStatus(v *string) *ProviderCre
 	return _c
 }
 
-// SetParentProviderID sets the "parent_provider_id" field.
-func (_c *ProviderCreate) SetParentProviderID(v int64) *ProviderCreate {
-	_c.mutation.SetParentProviderID(v)
+// SetVersion sets the "version" field.
+func (_c *ProviderCreate) SetVersion(v int64) *ProviderCreate {
+	_c.mutation.SetVersion(v)
 	return _c
 }
 
-// SetNillableParentProviderID sets the "parent_provider_id" field if the given value is not nil.
-func (_c *ProviderCreate) SetNillableParentProviderID(v *int64) *ProviderCreate {
+// SetNillableVersion sets the "version" field if the given value is not nil.
+func (_c *ProviderCreate) SetNillableVersion(v *int64) *ProviderCreate {
 	if v != nil {
-		_c.SetParentProviderID(*v)
-	}
-	return _c
-}
-
-// SetQuotaDimension sets the "quota_dimension" field.
-func (_c *ProviderCreate) SetQuotaDimension(v provider.QuotaDimension) *ProviderCreate {
-	_c.mutation.SetQuotaDimension(v)
-	return _c
-}
-
-// SetNillableQuotaDimension sets the "quota_dimension" field if the given value is not nil.
-func (_c *ProviderCreate) SetNillableQuotaDimension(v *provider.QuotaDimension) *ProviderCreate {
-	if v != nil {
-		_c.SetQuotaDimension(*v)
+		_c.SetVersion(*v)
 	}
 	return _c
 }
@@ -437,40 +423,6 @@ func (_c *ProviderCreate) AddGroups(v ...*Group) *ProviderCreate {
 // SetProxy sets the "proxy" edge to the Proxy entity.
 func (_c *ProviderCreate) SetProxy(v *Proxy) *ProviderCreate {
 	return _c.SetProxyID(v.ID)
-}
-
-// SetParentID sets the "parent" edge to the Provider entity by ID.
-func (_c *ProviderCreate) SetParentID(id int64) *ProviderCreate {
-	_c.mutation.SetParentID(id)
-	return _c
-}
-
-// SetNillableParentID sets the "parent" edge to the Provider entity by ID if the given value is not nil.
-func (_c *ProviderCreate) SetNillableParentID(id *int64) *ProviderCreate {
-	if id != nil {
-		_c = _c.SetParentID(*id)
-	}
-	return _c
-}
-
-// SetParent sets the "parent" edge to the Provider entity.
-func (_c *ProviderCreate) SetParent(v *Provider) *ProviderCreate {
-	return _c.SetParentID(v.ID)
-}
-
-// AddChildIDs adds the "children" edge to the Provider entity by IDs.
-func (_c *ProviderCreate) AddChildIDs(ids ...int64) *ProviderCreate {
-	_c.mutation.AddChildIDs(ids...)
-	return _c
-}
-
-// AddChildren adds the "children" edges to the Provider entity.
-func (_c *ProviderCreate) AddChildren(v ...*Provider) *ProviderCreate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddChildIDs(ids...)
 }
 
 // AddUsageLogIDs adds the "usage_logs" edge to the UsageLog entity by IDs.
@@ -577,9 +529,9 @@ func (_c *ProviderCreate) defaults() error {
 		v := provider.DefaultSchedulable
 		_c.mutation.SetSchedulable(v)
 	}
-	if _, ok := _c.mutation.QuotaDimension(); !ok {
-		v := provider.DefaultQuotaDimension
-		_c.mutation.SetQuotaDimension(v)
+	if _, ok := _c.mutation.Version(); !ok {
+		v := provider.DefaultVersion
+		_c.mutation.SetVersion(v)
 	}
 	return nil
 }
@@ -650,13 +602,8 @@ func (_c *ProviderCreate) check() error {
 			return &ValidationError{Name: "session_window_status", err: fmt.Errorf(`ent: validator failed for field "Provider.session_window_status": %w`, err)}
 		}
 	}
-	if _, ok := _c.mutation.QuotaDimension(); !ok {
-		return &ValidationError{Name: "quota_dimension", err: errors.New(`ent: missing required field "Provider.quota_dimension"`)}
-	}
-	if v, ok := _c.mutation.QuotaDimension(); ok {
-		if err := provider.QuotaDimensionValidator(v); err != nil {
-			return &ValidationError{Name: "quota_dimension", err: fmt.Errorf(`ent: validator failed for field "Provider.quota_dimension": %w`, err)}
-		}
+	if _, ok := _c.mutation.Version(); !ok {
+		return &ValidationError{Name: "version", err: errors.New(`ent: missing required field "Provider.version"`)}
 	}
 	return nil
 }
@@ -797,9 +744,9 @@ func (_c *ProviderCreate) createSpec() (*Provider, *sqlgraph.CreateSpec) {
 		_spec.SetField(provider.FieldSessionWindowStatus, field.TypeString, value)
 		_node.SessionWindowStatus = &value
 	}
-	if value, ok := _c.mutation.QuotaDimension(); ok {
-		_spec.SetField(provider.FieldQuotaDimension, field.TypeEnum, value)
-		_node.QuotaDimension = value
+	if value, ok := _c.mutation.Version(); ok {
+		_spec.SetField(provider.FieldVersion, field.TypeInt64, value)
+		_node.Version = value
 	}
 	if nodes := _c.mutation.GroupsIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -836,39 +783,6 @@ func (_c *ProviderCreate) createSpec() (*Provider, *sqlgraph.CreateSpec) {
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
 		_node.ProxyID = &nodes[0]
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.ParentIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   provider.ParentTable,
-			Columns: []string{provider.ParentColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_node.ParentProviderID = &nodes[0]
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.ChildrenIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	if nodes := _c.mutation.UsageLogsIDs(); len(nodes) > 0 {
@@ -1401,33 +1315,21 @@ func (u *ProviderUpsert) ClearSessionWindowStatus() *ProviderUpsert {
 	return u
 }
 
-// SetParentProviderID sets the "parent_provider_id" field.
-func (u *ProviderUpsert) SetParentProviderID(v int64) *ProviderUpsert {
-	u.Set(provider.FieldParentProviderID, v)
+// SetVersion sets the "version" field.
+func (u *ProviderUpsert) SetVersion(v int64) *ProviderUpsert {
+	u.Set(provider.FieldVersion, v)
 	return u
 }
 
-// UpdateParentProviderID sets the "parent_provider_id" field to the value that was provided on create.
-func (u *ProviderUpsert) UpdateParentProviderID() *ProviderUpsert {
-	u.SetExcluded(provider.FieldParentProviderID)
+// UpdateVersion sets the "version" field to the value that was provided on create.
+func (u *ProviderUpsert) UpdateVersion() *ProviderUpsert {
+	u.SetExcluded(provider.FieldVersion)
 	return u
 }
 
-// ClearParentProviderID clears the value of the "parent_provider_id" field.
-func (u *ProviderUpsert) ClearParentProviderID() *ProviderUpsert {
-	u.SetNull(provider.FieldParentProviderID)
-	return u
-}
-
-// SetQuotaDimension sets the "quota_dimension" field.
-func (u *ProviderUpsert) SetQuotaDimension(v provider.QuotaDimension) *ProviderUpsert {
-	u.Set(provider.FieldQuotaDimension, v)
-	return u
-}
-
-// UpdateQuotaDimension sets the "quota_dimension" field to the value that was provided on create.
-func (u *ProviderUpsert) UpdateQuotaDimension() *ProviderUpsert {
-	u.SetExcluded(provider.FieldQuotaDimension)
+// AddVersion adds v to the "version" field.
+func (u *ProviderUpsert) AddVersion(v int64) *ProviderUpsert {
+	u.Add(provider.FieldVersion, v)
 	return u
 }
 
@@ -2015,38 +1917,24 @@ func (u *ProviderUpsertOne) ClearSessionWindowStatus() *ProviderUpsertOne {
 	})
 }
 
-// SetParentProviderID sets the "parent_provider_id" field.
-func (u *ProviderUpsertOne) SetParentProviderID(v int64) *ProviderUpsertOne {
+// SetVersion sets the "version" field.
+func (u *ProviderUpsertOne) SetVersion(v int64) *ProviderUpsertOne {
 	return u.Update(func(s *ProviderUpsert) {
-		s.SetParentProviderID(v)
+		s.SetVersion(v)
 	})
 }
 
-// UpdateParentProviderID sets the "parent_provider_id" field to the value that was provided on create.
-func (u *ProviderUpsertOne) UpdateParentProviderID() *ProviderUpsertOne {
+// AddVersion adds v to the "version" field.
+func (u *ProviderUpsertOne) AddVersion(v int64) *ProviderUpsertOne {
 	return u.Update(func(s *ProviderUpsert) {
-		s.UpdateParentProviderID()
+		s.AddVersion(v)
 	})
 }
 
-// ClearParentProviderID clears the value of the "parent_provider_id" field.
-func (u *ProviderUpsertOne) ClearParentProviderID() *ProviderUpsertOne {
+// UpdateVersion sets the "version" field to the value that was provided on create.
+func (u *ProviderUpsertOne) UpdateVersion() *ProviderUpsertOne {
 	return u.Update(func(s *ProviderUpsert) {
-		s.ClearParentProviderID()
-	})
-}
-
-// SetQuotaDimension sets the "quota_dimension" field.
-func (u *ProviderUpsertOne) SetQuotaDimension(v provider.QuotaDimension) *ProviderUpsertOne {
-	return u.Update(func(s *ProviderUpsert) {
-		s.SetQuotaDimension(v)
-	})
-}
-
-// UpdateQuotaDimension sets the "quota_dimension" field to the value that was provided on create.
-func (u *ProviderUpsertOne) UpdateQuotaDimension() *ProviderUpsertOne {
-	return u.Update(func(s *ProviderUpsert) {
-		s.UpdateQuotaDimension()
+		s.UpdateVersion()
 	})
 }
 
@@ -2800,38 +2688,24 @@ func (u *ProviderUpsertBulk) ClearSessionWindowStatus() *ProviderUpsertBulk {
 	})
 }
 
-// SetParentProviderID sets the "parent_provider_id" field.
-func (u *ProviderUpsertBulk) SetParentProviderID(v int64) *ProviderUpsertBulk {
+// SetVersion sets the "version" field.
+func (u *ProviderUpsertBulk) SetVersion(v int64) *ProviderUpsertBulk {
 	return u.Update(func(s *ProviderUpsert) {
-		s.SetParentProviderID(v)
+		s.SetVersion(v)
 	})
 }
 
-// UpdateParentProviderID sets the "parent_provider_id" field to the value that was provided on create.
-func (u *ProviderUpsertBulk) UpdateParentProviderID() *ProviderUpsertBulk {
+// AddVersion adds v to the "version" field.
+func (u *ProviderUpsertBulk) AddVersion(v int64) *ProviderUpsertBulk {
 	return u.Update(func(s *ProviderUpsert) {
-		s.UpdateParentProviderID()
+		s.AddVersion(v)
 	})
 }
 
-// ClearParentProviderID clears the value of the "parent_provider_id" field.
-func (u *ProviderUpsertBulk) ClearParentProviderID() *ProviderUpsertBulk {
+// UpdateVersion sets the "version" field to the value that was provided on create.
+func (u *ProviderUpsertBulk) UpdateVersion() *ProviderUpsertBulk {
 	return u.Update(func(s *ProviderUpsert) {
-		s.ClearParentProviderID()
-	})
-}
-
-// SetQuotaDimension sets the "quota_dimension" field.
-func (u *ProviderUpsertBulk) SetQuotaDimension(v provider.QuotaDimension) *ProviderUpsertBulk {
-	return u.Update(func(s *ProviderUpsert) {
-		s.SetQuotaDimension(v)
-	})
-}
-
-// UpdateQuotaDimension sets the "quota_dimension" field to the value that was provided on create.
-func (u *ProviderUpsertBulk) UpdateQuotaDimension() *ProviderUpsertBulk {
-	return u.Update(func(s *ProviderUpsert) {
-		s.UpdateQuotaDimension()
+		s.UpdateVersion()
 	})
 }
 

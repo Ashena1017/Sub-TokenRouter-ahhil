@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Administrative refresh needs the current credentials while retaining
 // eligibility for an explicitly disabled provider. These fixtures cover its
-// shared stop/lock path, copied callback input, shadow rejection before reading,
+// shared stop/lock path, copied callback input,
 // and omission of internal credential comparisons from JSON serialization.
 
 // managedRefreshReader counts current-row reads and supplies copied
@@ -32,7 +34,7 @@ func TestManagedRefreshSharesLockAndStopWithBackground(t *testing.T) {
 	api := NewOAuthRefreshAPI(repo, nil, RefreshOptions{})
 	entered := make(chan struct{})
 	done := make(chan error, 2)
-	observed := &Record{ID: 1, Platform: PlatformOpenAI, Type: ProviderTypeOAuth, Status: StatusActive}
+	observed := &Record{ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: StatusActive}
 	executor := &lifecycleRefreshExecutor{started: make(chan struct{}), release: make(chan struct{})}
 	// Hold the administrator callback after entry so normal refresh queues on its
 	// lock; stop cancellation then releases that owner before both results are
@@ -78,7 +80,7 @@ func (r *managedRefreshReader) GetByID(context.Context, int64) (*Record, error) 
 // returned status stays disabled, and the selected record retains its earlier
 // token.
 func TestManagedRefreshUsesLockTimeCredentialSnapshot(t *testing.T) {
-	observed := &Record{ID: 5, Platform: PlatformOpenAI, Type: ProviderTypeOAuth, Status: StatusDisabled, Credentials: map[string]any{"refresh_token": "selected"}}
+	observed := &Record{ID: 5, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: StatusDisabled, Credentials: map[string]any{"refresh_token": "selected"}}
 	current := CloneRecord(observed)
 	current.Credentials["refresh_token"] = "current"
 	reader := &managedRefreshReader{current: current}
@@ -92,19 +94,6 @@ func TestManagedRefreshUsesLockTimeCredentialSnapshot(t *testing.T) {
 	require.Equal(t, StatusDisabled, out.Status, "显式管理刷新保持禁用提供商资格")
 	require.Equal(t, "selected", observed.Credentials["refresh_token"])
 	require.Equal(t, int32(1), reader.reads.Load())
-}
-
-// TestManagedRefreshRejectsShadowBeforeReading supplies a Spark shadow and a nil
-// administrative callback. Validation returns the dedicated shadow error before
-// any store read or callback access can occur.
-func TestManagedRefreshRejectsShadowBeforeReading(t *testing.T) {
-	parent := int64(1)
-	reader := &managedRefreshReader{}
-	api := NewOAuthRefreshAPI(reader, nil, RefreshOptions{})
-	_, _, err := api.WithManagedRefresh(context.Background(), &Record{ID: 2, Platform: PlatformOpenAI, Type: ProviderTypeOAuth, ParentProviderID: &parent, QuotaDimension: QuotaDimensionSpark}, "unused", nil)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "SPARK_SHADOW_NO_REFRESH")
-	require.Zero(t, reader.reads.Load())
 }
 
 // TestManagedRefreshConditionIsNotHTTPInput marshals an update carrying the

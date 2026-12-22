@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/oauthpkce"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/google"
 )
 
 // oauth.go builds OAuth authorization values and selects Antigravity Hub
@@ -35,12 +35,6 @@ const (
 	// configuration does not provide an explicit OAuth application secret override.
 	bundledOAuthClientSecret = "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"
 
-	// AuthorizeURL selects the Google consent destination used with the
-	// configured scopes and S256 challenge.
-	AuthorizeURL = "https://accounts.google.com/o/oauth2/v2/auth"
-	// TokenURL selects the OAuth endpoint used for authorization-code exchange
-	// and refresh-token requests by Client.
-	TokenURL = "https://oauth2.googleapis.com/token"
 	// UserInfoURL selects the OAuth account endpoint queried with a bearer access
 	// token by Client.
 	UserInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
@@ -74,17 +68,10 @@ const (
 		"https://www.googleapis.com/auth/experimentsandconfigs " +
 		"https://www.googleapis.com/auth/aicode"
 
-	// SessionTTL bounds the authorization-session lifetime used by the owning
-	// OAuth session workflow outside this package.
-	SessionTTL = 30 * time.Minute
-
 	// URLAvailabilityTTL supplies the failure-expiry interval for the shared
 	// default endpoint tracker available to account and forwarding callers.
 	URLAvailabilityTTL = 5 * time.Minute
 
-	// antigravityProdBaseURL names the first default account-management endpoint
-	// and the ordinary free-tier forwarding route.
-	antigravityProdBaseURL = "https://cloudcode-pa.googleapis.com"
 	// antigravityDailyBaseURL names the alternate account endpoint also selected
 	// by paid or daily forwarding modes.
 	antigravityDailyBaseURL = "https://daily-cloudcode-pa.googleapis.com"
@@ -131,13 +118,9 @@ var (
 	// BaseURLs supplies account-management endpoint order and is read by
 	// forwarding selection; callers serialize any replacement with readers.
 	BaseURLs = []string{
-		antigravityProdBaseURL,  // preferred
-		antigravityDailyBaseURL, // alternate
+		google.CodeAssistBaseURL, // preferred
+		antigravityDailyBaseURL,  // alternate
 	}
-
-	// BaseURL is initialized from the first endpoint for NewAPIRequest and does
-	// not follow later BaseURLs replacement automatically.
-	BaseURL = BaseURLs[0]
 
 	// DefaultURLAvailability shares failure deadlines and last-success
 	// observations across request adapters using the configured default TTL.
@@ -371,18 +354,8 @@ func NewURLAvailability(ttl time.Duration) *URLAvailability {
 	}
 }
 
-// MarkUnavailable records a new recovery deadline for url under the tracker
-// lock. Repeated marking restarts its lifetime from the current time; the
-// endpoint need not belong to any selection list.
-func (u *URLAvailability) MarkUnavailable(url string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.unavailable[url] = time.Now().Add(u.ttl)
-}
-
 // MarkSuccess records url as the preferred endpoint and removes its failure
-// deadline under one lock. Selection uses that preference only when url occurs
-// in its supplied endpoint list.
+// deadline under one lock.
 func (u *URLAvailability) MarkSuccess(url string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -390,79 +363,16 @@ func (u *URLAvailability) MarkSuccess(url string) {
 	delete(u.unavailable, url)
 }
 
-// IsAvailable reports eligibility for an endpoint under the read lock. An
-// absent deadline is available; a recorded endpoint becomes available only
-// after its deadline, and expired entries remain stored.
-func (u *URLAvailability) IsAvailable(url string) bool {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	expiry, exists := u.unavailable[url]
-	if !exists {
-		return true
-	}
-	return time.Now().After(expiry)
-}
-
-// GetAvailableURLsWithBase returns eligible supplied endpoints with an
-// eligible last success first. An empty supplied list returns an empty result,
-// and endpoints outside that list are not introduced.
-//
-// One read lock and timestamp cover preference and all deadline checks. Other
-// entries retain source order; every occurrence matching lastSuccess is
-// skipped after its single preferred entry, while duplicates of other
-// endpoints remain. Expired failure records are read as eligible without
-// removal, keeping selection separate from mutation. Empty supplied entries
-// are also skipped when lastSuccess is empty by the same identity check.
-func (u *URLAvailability) GetAvailableURLsWithBase(baseURLs []string) []string {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-
-	// Use one timestamp while holding the shared state lock so expiry and
-	// preferred-endpoint decisions belong to the same selection snapshot.
-	now := time.Now()
-	result := make([]string, 0, len(baseURLs))
-
-	// Emit the eligible preferred endpoint once before scanning the remainder, so
-	// repeated occurrences of its identity do not produce repeated preferred
-	// entries.
-	if u.lastSuccess != "" {
-		found := slices.Contains(baseURLs, u.lastSuccess)
-		if found {
-			expiry, exists := u.unavailable[u.lastSuccess]
-			if !exists || now.After(expiry) {
-				result = append(result, u.lastSuccess)
-			}
-		}
-	}
-
-	for _, url := range baseURLs {
-		if url == u.lastSuccess {
-			continue
-		}
-		expiry, exists := u.unavailable[url]
-		if !exists || now.After(expiry) {
-			result = append(result, url)
-		}
-	}
-	return result
-}
-
-// GenerateRandomBytes delegates allocation and filling to the shared OAuth
-// randomness helper. Zero returns an empty slice; callers provide nonnegative
-// lengths, and current crypto/rand runtime failure terminates before returning
-// an entropy error.
-func GenerateRandomBytes(n int) ([]byte, error) { return oauthpkce.RandomBytes(n) }
-
 // GenerateState returns thirty-two random bytes encoded as unpadded base64url
 // OAuth state. The output has forty-three characters; callers store and
 // validate state in the owning authorization session workflow.
 func GenerateState() (string, error) {
 	// Thirty-two random bytes encode to forty-three unpadded state characters.
-	bytes, err := GenerateRandomBytes(32)
+	bytes, err := oauthpkce.RandomBytes(32)
 	if err != nil {
 		return "", err
 	}
-	return base64URLEncode(bytes), nil
+	return oauthpkce.Base64URL(bytes), nil
 }
 
 // GenerateSessionID returns sixteen random bytes encoded as a lowercase
@@ -470,25 +380,12 @@ func GenerateState() (string, error) {
 // storage and expiration are managed by the caller using that key.
 func GenerateSessionID() (string, error) {
 	// Sixteen random bytes become a thirty-two-character hexadecimal session key.
-	bytes, err := GenerateRandomBytes(16)
+	bytes, err := oauthpkce.RandomBytes(16)
 	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(bytes), nil
 }
-
-// GenerateCodeVerifier delegates a thirty-two-byte unpadded base64url verifier
-// to the shared PKCE helper. Callers retain it for the token exchange paired
-// with its challenge and authorization session.
-func GenerateCodeVerifier() (string, error) { return oauthpkce.Verifier() }
-
-// GenerateCodeChallenge returns the unpadded base64url SHA-256 digest of the
-// supplied verifier.
-func GenerateCodeChallenge(verifier string) string { return oauthpkce.Challenge(verifier) }
-
-// base64URLEncode encodes supplied bytes using unpadded URL-safe base64
-// spelling.
-func base64URLEncode(data []byte) string { return oauthpkce.Base64URL(data) }
 
 // BuildAuthorizationURL constructs the configured Google consent URL with S256
 // PKCE and offline access. State and challenge are query-encoded as supplied;
@@ -506,7 +403,7 @@ func BuildAuthorizationURL(state, codeChallenge string) string {
 	params.Set("prompt", "consent")
 	params.Set("include_granted_scopes", "true")
 
-	return fmt.Sprintf("%s?%s", AuthorizeURL, params.Encode())
+	return fmt.Sprintf("%s?%s", google.OAuthAuthorizeURL, params.Encode())
 }
 
 // ConfigureIdentity selects the OAuth secret and default User-Agent version.

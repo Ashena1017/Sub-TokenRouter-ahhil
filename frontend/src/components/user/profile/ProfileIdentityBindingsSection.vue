@@ -1,12 +1,14 @@
 <template>
   <div :class="props.embedded ? 'space-y-4' : 'card overflow-hidden'">
-    <div v-if="!props.embedded" class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+    <div v-if="!props.embedded" class="card-header">
       <h2 class="text-lg font-medium text-gray-900 dark:text-white">
         {{ t('profile.authBindings.title') }}
       </h2>
     </div>
 
-    <div :class="props.embedded ? 'space-y-4' : 'divide-y divide-gray-100 dark:divide-dark-700'">
+    <div
+      :class="props.embedded ? 'space-y-4' : 'divide-y divide-black/6 px-6 dark:divide-dark-700'"
+    >
       <div v-if="props.embedded">
         <p class="text-sm font-semibold text-gray-900 dark:text-white">
           {{ t('profile.authBindings.title') }}
@@ -14,7 +16,7 @@
       </div>
 
       <div v-for="item in visibleProviderItems" :key="item.provider" :class="rowClass">
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div class="flex min-w-0 flex-1 items-start gap-4">
             <div
               :class="providerIconClass(item.provider)"
@@ -177,6 +179,7 @@ import { useRoute } from 'vue-router'
 import {
   hasExplicitWeChatOAuthCapabilities,
   resolveWeChatOAuthStartStrict,
+  type PendingOAuthProvider,
   type WeChatOAuthPublicSettings,
 } from '@/api/auth'
 import {
@@ -186,7 +189,8 @@ import {
   unbindAuthIdentity,
 } from '@/api/user'
 import Icon from '@/components/icons/Icon.vue'
-import { useAppStore, useAuthStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type { User, UserAuthBindingStatus, UserAuthProvider } from '@/api/identity.types'
 
 // ProfileIdentityBindingsSection.vue manages email and external sign-in identities for the
@@ -207,9 +211,6 @@ import type { User, UserAuthBindingStatus, UserAuthProvider } from '@/api/identi
 // BindableProvider identifies external sign-in methods eligible for OAuth binding
 // operations.
 type BindableProvider = Exclude<UserAuthProvider, 'email'>
-// ConfigurableBindingProvider identifies providers whose binding availability comes from
-// public settings.
-type ConfigurableBindingProvider = 'linuxdo' | 'dingtalk' | 'oidc' | 'wechat'
 
 // Profile and provider-availability props determine the displayed account details and
 // binding actions; explicit WeChat capabilities retain their distinction from legacy
@@ -291,9 +292,9 @@ const compact = computed(() => props.compact)
 const rowClass = computed(() =>
   props.embedded
     ? compact.value
-      ? 'rounded-surface border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-900/40'
-      : 'rounded-surface border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/30'
-    : 'px-6 py-5',
+      ? 'rounded-surface border border-gray-100 bg-surface p-4 shadow-sm dark:border-dark-700'
+      : 'rounded-surface border border-gray-100 bg-surface-subtle p-4 dark:border-dark-700'
+    : 'py-5',
 )
 const emailBound = computed(() => getBindingStatus('email'))
 // userEmailChangeEnabled permits replacing a bound email only when loaded public settings
@@ -461,7 +462,7 @@ function getDisplayableEmail(user: User | null | undefined): string {
 // isProviderEnabledForBinding reads provider-specific availability from props or the strict
 // WeChat mode. Existing binding status and server can_bind permissions are applied
 // separately by the row construction.
-function isProviderEnabledForBinding(provider: ConfigurableBindingProvider): boolean {
+function isProviderEnabledForBinding(provider: PendingOAuthProvider): boolean {
   if (provider === 'linuxdo') {
     return props.linuxdoEnabled
   }
@@ -534,7 +535,7 @@ const providerItems = computed(() => [
 // isProviderConfigured reports whether the administrator enabled a provider at all. WeChat
 // counts as configured when either authorization flow is on, even when the current browser
 // cannot start that flow and its bind action stays hidden.
-function isProviderConfigured(provider: ConfigurableBindingProvider): boolean {
+function isProviderConfigured(provider: PendingOAuthProvider): boolean {
   if (provider !== 'wechat') {
     return isProviderEnabledForBinding(provider)
   }
@@ -583,7 +584,7 @@ function providerIconClass(provider: UserAuthProvider): string {
   if (provider === 'oidc') {
     return 'bg-sky-100 text-sky-600 dark:bg-sky-900/20 dark:text-sky-300'
   }
-  return 'bg-primary-100 text-primary-600 dark:bg-primary-900/20 dark:text-primary-300'
+  return 'bg-surface-subtle text-gray-600 dark:text-dark-300'
 }
 
 // providerSummary returns the displayable account email or empty text for external

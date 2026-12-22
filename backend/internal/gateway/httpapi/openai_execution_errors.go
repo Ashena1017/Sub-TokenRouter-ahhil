@@ -11,15 +11,19 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
 // openai_execution_errors.go formats forwarding failures for Messages, Chat,
-// and Responses clients while retaining protocol-specific error data.
-// Converted Chat and Messages errors need protocol-specific envelopes even
-// when the upstream rejection is already structured JSON. Messages wrapping
-// retains the raw error value, and invalid or absent error objects pass
+// Responses, and Gemini GenerateContent clients while retaining
+// protocol-specific error data.
+// Converted Chat, Messages, and Gemini errors need protocol-specific envelopes
+// even when the upstream rejection is already structured JSON. Messages
+// wrapping retains the raw error value, invalid or absent error objects pass
 // through as supplied so the HTTP adapter can preserve that upstream
-// representation.
+// representation, and Gemini output normalizes upstream rejections into Google
+// status envelopes.
 //
 // Passthrough output rebuilds selected errors using fixed client messages and
 // admits a validated Retry-After header. Compact output is offered the body
@@ -91,26 +95,6 @@ func WriteForwardAnthropicErrorBody(c *gin.Context, statusCode int, body []byte)
 	c.Data(statusCode, "application/json; charset=utf-8", wrapped)
 }
 
-// BuildForwardAnthropicStreamError encodes trimmed type and message in an
-// Anthropic SSE error. The returned string includes event and data lines with
-// a blank terminator; serialization failure uses the fixed policy-rejection
-// envelope.
-func BuildForwardAnthropicStreamError(errType, message string) string {
-	payload, err := json.Marshal(gin.H{
-		"type": "error",
-		"error": gin.H{
-			"type":    strings.TrimSpace(errType),
-			"message": strings.TrimSpace(message),
-		},
-	})
-	// A failed serialization still needs complete protocol framing; return the
-	// fixed rejection event so the caller can end the active client stream.
-	if err != nil {
-		return `event: error` + "\n" + `data: {"type":"error","error":{"type":"invalid_request_error","message":"Request blocked by upstream cyber-security policy"}}` + "\n\n"
-	}
-	return "event: error\ndata: " + string(payload) + "\n\n"
-}
-
 // WriteForwardChatError marks terminal response state before writing the Chat
 // JSON error, or emits a terminal SSE error frame when event-stream framing is
 // already committed. Callers provide the chosen client status and live context;
@@ -145,26 +129,6 @@ func WriteForwardChatErrorBody(c *gin.Context, statusCode int, body []byte) {
 	c.Data(statusCode, "application/json; charset=utf-8", body)
 }
 
-// BuildForwardChatStreamError encodes a trimmed classification code and
-// message in Chat SSE data. The error type is invalid_request_error, and a
-// serialization failure returns the fixed cyber-policy payload with complete
-// SSE termination.
-func BuildForwardChatStreamError(code, message string) string {
-	payload, err := json.Marshal(gin.H{
-		"error": gin.H{
-			"type":    "invalid_request_error",
-			"code":    strings.TrimSpace(code),
-			"message": strings.TrimSpace(message),
-		},
-	})
-	// A failed serialization still needs complete protocol framing; return the
-	// fixed rejection event so the caller can end the active client stream.
-	if err != nil {
-		return `data: {"error":{"type":"invalid_request_error","code":"cyber_policy","message":"Request blocked by upstream cyber-security policy"}}` + "\n\n"
-	}
-	return "data: " + string(payload) + "\n\n"
-}
-
 // WriteForwardResponsesFallbackError writes the selected error type and
 // message in Responses JSON. When event-stream framing is already committed, it
 // instead emits a terminal SSE failure event and records the intended status.
@@ -179,6 +143,34 @@ func WriteForwardResponsesFallbackError(c *gin.Context, statusCode int, errType,
 			"message": message,
 		},
 	})
+}
+
+// WriteForwardGoogleError writes a forwarding failure in Google Gemini JSON or
+// as an untimed terminal Google SSE error frame when event-stream framing is
+// already committed, marking response state committed against duplicate writes.
+func WriteForwardGoogleError(c *gin.Context, statusCode int, _, message string) {
+	if c == nil {
+		return
+	}
+	WriteGoogleError(c, statusCode, message)
+}
+
+// WriteForwardGoogleErrorBody extracts a sanitized error message from captured
+// upstream error bytes and writes it in the Google Gemini error envelope (or as
+// an untimed terminal Google SSE frame when CommittedSSE is true). Missing or
+// blank upstream messages fall back to HTTP status text or a generic message.
+func WriteForwardGoogleErrorBody(c *gin.Context, statusCode int, body []byte) {
+	if c == nil {
+		return
+	}
+	message := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(body)))
+	if message == "" {
+		message = http.StatusText(statusCode)
+	}
+	if message == "" {
+		message = "Upstream request failed"
+	}
+	WriteGoogleError(c, statusCode, message)
 }
 
 // WriteForwardPassthroughErrorHeaders installs JSON/no-store headers and

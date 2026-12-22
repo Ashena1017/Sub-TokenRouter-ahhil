@@ -6,6 +6,9 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // settings.go reads, validates, and saves Ops notification, alert, capture,
@@ -43,7 +46,6 @@ const (
 	SettingKeyOpsRuntimeLogConfig          = "ops_runtime_log_config"          // runtime logger override storage
 	SettingKeyOpsAlertRuntimeSettings      = "ops_alert_runtime_settings"      // evaluator cadence/silence/lease storage
 	SettingKeyOpsEmailNotificationConfig   = "ops_email_notification_config"   // alert and report preference storage
-	SettingKeyOpsAdvancedSettings          = "ops_advanced_settings"           // capture/quota/cleanup/display preference storage
 	SettingKeyOpsMetricsIntervalSeconds    = "ops_metrics_interval_seconds"    // system collector cadence storage
 )
 
@@ -71,7 +73,7 @@ func (s *OpsService) IsRealtimeMonitoringEnabled(ctx context.Context) bool {
 		// Treat missing or failed realtime reads as enabled after overall monitoring
 		// passes, so transient storage failure does not disable the live query
 		// surface.
-		if errors.Is(err, ErrSettingNotFound) {
+		if errors.Is(err, settings.ErrSettingNotFound) {
 			return true
 		}
 		return true
@@ -110,7 +112,7 @@ func (s *OpsService) GetEmailNotificationConfig(ctx context.Context) (*OpsEmailN
 		// A missing setting attempts one default write with the read context.
 		// Encoding or persistence failure is ignored, and the caller still receives
 		// defaults.
-		if errors.Is(err, ErrSettingNotFound) {
+		if errors.Is(err, settings.ErrSettingNotFound) {
 			if b, mErr := json.Marshal(defaultCfg); mErr == nil {
 				_ = s.settingRepo.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(b))
 			}
@@ -431,7 +433,7 @@ func (s *OpsService) GetOpsAlertRuntimeSettings(ctx context.Context) (*OpsAlertR
 		// A missing setting attempts one default write with the read context.
 		// Encoding or persistence failure is ignored, and the caller still receives
 		// defaults.
-		if errors.Is(err, ErrSettingNotFound) {
+		if errors.Is(err, settings.ErrSettingNotFound) {
 			if b, mErr := json.Marshal(defaultCfg); mErr == nil {
 				_ = s.settingRepo.Set(ctx, SettingKeyOpsAlertRuntimeSettings, string(b))
 			}
@@ -529,7 +531,7 @@ func defaultOpsAdvancedSettings() *OpsAdvancedSettings {
 			MinuteMetricsRetentionDays: 30,
 			HourlyMetricsRetentionDays: 30,
 		},
-		OpenAIProviderQuotaAutoPause:    OpsOpenAIProviderQuotaAutoPauseSettings{},
+		OpenAIProviderQuotaAutoPause:    providercore.QuotaAutoPauseSettings{},
 		IgnoreCountTokensErrors:         true,  // suppress captured count-token paths
 		IgnoreContextCanceled:           true,  // suppress matching cancellation markers
 		IgnoreNoAvailableProviders:      false, // retain provider-unavailable diagnostics
@@ -727,7 +729,7 @@ func (s *OpsService) UpdateOpsAdvancedSettings(ctx context.Context, cfg *OpsAdva
 	// Persist before publishing the snapshot and invoking consumers. A write
 	// failure leaves runtime publication untouched even though normalization has
 	// already mutated caller input.
-	if err := s.settingRepo.Set(ctx, SettingKeyOpsAdvancedSettings, string(raw)); err != nil {
+	if err := s.settingRepo.Set(ctx, settings.SettingKeyOpsAdvancedSettings, string(raw)); err != nil {
 		return nil, err
 	}
 	s.storeAdvancedSettingsSnapshot(cfg)
@@ -801,7 +803,7 @@ func (s *OpsService) GetMetricThresholds(ctx context.Context) (*OpsMetricThresho
 		// A missing setting attempts one default write with the read context.
 		// Encoding or persistence failure is ignored, and the caller still receives
 		// defaults.
-		if errors.Is(err, ErrSettingNotFound) {
+		if errors.Is(err, settings.ErrSettingNotFound) {
 			if b, mErr := json.Marshal(defaultCfg); mErr == nil {
 				_ = s.settingRepo.Set(ctx, SettingKeyOpsMetricThresholds, string(b))
 			}

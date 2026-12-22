@@ -1,16 +1,20 @@
 import type { LocalizedUpdate } from '@/i18n/content'
 import type {
+  ClaudeCodeClientType,
   GroupAdvancedSchedulerOverrides,
+  GroupAnthropicCacheBreakpointMode,
+  GroupAnthropicCacheBreakpointPolicy,
+  GroupAnthropicCacheTTLPolicy,
   GroupAnthropicContext1MPolicy,
   GroupAnthropicFastPolicy,
   GroupOpenAIFastDisallowedAction,
   GroupOpenAIFastTier,
   GroupRoutingPolicy,
   GroupSchedulerType,
+  ResponsesImagePolicy,
 } from '@/api/groups.types'
 import type { ProtocolID } from '@/api/protocols.types'
 import type { ReasoningEffortMappingRow } from '@/components/admin/group/groupsReasoningEffort'
-import type { CodexImageToolMode } from '@/utils/codexImageToolMode'
 
 // groupSettingsTypes.ts defines the editable group settings shared by the page and its form
 // sections. Draft fields use input-friendly values, while page submission builds API payloads.
@@ -43,9 +47,7 @@ export interface GroupSettingsDraft {
   // unavailable_fallback_group_id selects a replacement when the group is unavailable. Null
   // clears selection and update submission encodes clearing as zero.
   unavailable_fallback_group_id: number | null
-  // fallback_group_id_on_invalid_request selects invalid-request recovery. Null clears
   // selection and the update payload sends zero to remove the saved reference.
-  fallback_group_id_on_invalid_request: number | null
   availability_probe_protocol: ProtocolID | '' // empty selects automatic routing
   availability_probe_enabled: boolean // active probe enablement
   availability_probe_model_id: string // probe model identifier
@@ -62,8 +64,12 @@ export interface GroupSettingsDraft {
   // protocol_fallbacks stores conversion targets by client protocol. Missing keys use automatic
   // conversion, while empty arrays request native handling.
   protocol_fallbacks: Partial<Record<ProtocolID, ProtocolID[]>>
-  responses_image_policy: CodexImageToolMode // Responses image policy
+  default_image_model: string // Blank inherits the gateway image model.
+  responses_image_policy: ResponsesImagePolicy // Responses image policy
   claude_code_only: boolean // Claude Code restriction
+  // claude_code_allowed_clients selects the permitted official Claude Code launch surfaces when
+  // claude_code_only is enabled; new and unrestricted drafts pre-select all five surfaces.
+  claude_code_allowed_clients: ClaudeCodeClientType[] // permitted Claude Code client surfaces
   // fallback_group_id selects the client-restriction replacement group. Null clears selection
   // and update submission encodes the absent reference as zero.
   fallback_group_id: number | null
@@ -74,8 +80,16 @@ export interface GroupSettingsDraft {
   openai_fast_disallowed_action: GroupOpenAIFastDisallowedAction // disallowed accelerated tier action
   anthropic_fast_policy: GroupAnthropicFastPolicy // group Anthropic Fast Mode policy
   anthropic_context_1m_policy: GroupAnthropicContext1MPolicy // group Anthropic 1M context policy
+  // anthropic_cache_breakpoint_policy, anthropic_cache_breakpoint_mode, and
+  // anthropic_cache_ttl_policy configure group-scoped Claude prompt caching. Breakpoint mode
+  // applies when breakpoint policy is not passthrough, and explicit 5m or 1h TTL values take
+  // precedence over per-key forced 1h caching.
+  anthropic_cache_breakpoint_policy: GroupAnthropicCacheBreakpointPolicy // cache breakpoint insertion policy
+  anthropic_cache_breakpoint_mode: GroupAnthropicCacheBreakpointMode // cache breakpoint placement mode
+  anthropic_cache_ttl_policy: GroupAnthropicCacheTTLPolicy // cache lifetime override policy
   default_mapped_model: string // preserved default mapped model identifier
   rpm_limit: number // per-user group RPM limit; zero means unlimited
+  openai_persistent_enabled: boolean // allow persistent reasoning
   // max_reasoning_effort and max_reasoning_effort_over_limit configure the ceiling and its
   // excess action. An empty ceiling means unlimited reasoning and disables the action control;
   // the action applies when a nonempty ceiling is configured.
@@ -95,7 +109,6 @@ export interface GroupSettingsOption extends Record<string, unknown> {
 export interface GroupSettingsOptions {
   copyProviders: GroupSettingsOption[] // provider-copy group choices
   unavailableFallback: GroupSettingsOption[] // unavailable-group replacement choices
-  invalidRequestFallback: GroupSettingsOption[] // invalid-request replacement choices
   clientFallback: GroupSettingsOption[] // client-restriction replacement choices
   probeModels: GroupSettingsOption[] // requestable probe models
 }

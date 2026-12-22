@@ -115,10 +115,7 @@
                 />
                 <p class="input-hint">{{ geminiProviderTypeHint }}</p>
               </div>
-              <div
-                v-if="!isCNApiKeyProvider || editApiProtocol !== 'adaptive'"
-                data-provider-field="base-url"
-              >
+              <div v-if="!isCNApiKeyProvider" data-provider-field="base-url">
                 <label for="edit-provider-base-url" class="input-label">{{
                   t('admin.providers.baseUrl')
                 }}</label>
@@ -135,15 +132,6 @@
                   v-if="provider.platform === 'grok'"
                   class="mt-2"
                   @select="editBaseUrl = $event"
-                />
-                <CnBaseUrlPresets
-                  v-if="isCNApiKeyProvider"
-                  class="mt-2"
-                  :platform="cnPresetPlatform"
-                  :mode="editProviderMode"
-                  :protocol="editApiProtocol"
-                  :current-url="editBaseUrl"
-                  @select="onCnPresetSelect"
                 />
               </div>
               <div class="grid gap-4 md:grid-cols-2">
@@ -183,7 +171,7 @@
                 class="space-y-2"
               >
                 <div class="flex items-center gap-1">
-                  <span class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
+                  <span class="text-sm font-medium text-ink-ui">{{
                     t('admin.providers.cnProviders.zhipuTeam.title')
                   }}</span>
                   <HelpTooltip trigger="click" width-class="w-80">
@@ -364,7 +352,7 @@
               :groups="groups"
               data-tour="provider-form-groups"
             />
-            <div v-if="!isSparkShadow">
+            <div>
               <span class="input-label">{{ t('admin.providers.proxy') }}</span>
               <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
             </div>
@@ -654,6 +642,10 @@
 
           <UpstreamUsageConfigEditor
             v-if="resolvedUpstreamUsageAdapter"
+            v-model:ge-token-balance-query-key="geTokenBalanceQueryKey"
+            :has-ge-token-balance-query-key="
+              provider.credentials_status?.has_getoken_balance_query_key
+            "
             :enabled="upstreamUsageEnabled"
             :adapter="resolvedUpstreamUsageAdapter"
             :base-url="upstreamUsageBaseUrl"
@@ -696,7 +688,6 @@
             <p class="input-hint">{{ t('admin.providers.clientClass.securityHint') }}</p>
           </SettingsSection>
           <ProviderProtocolSelector
-            v-if="!provider.parent_provider_id"
             v-model="upstreamProtocols"
             v-model:image-modes="imageModes"
             :platform="provider.platform"
@@ -707,6 +698,17 @@
               )
             "
           />
+
+          <SettingsSection v-if="provider.platform === 'gemini'">
+            <SettingToggleRow
+              id="edit-provider-gemini-mixed-tools"
+              v-model="geminiMixedToolsEnabled"
+              :label="t('admin.providers.gemini.mixedTools.title')"
+              :hint="t('admin.providers.gemini.mixedTools.hint')"
+              setting="gemini_mixed_tools_enabled"
+              testid="edit-provider-gemini-mixed-tools-toggle"
+            />
+          </SettingsSection>
 
           <SettingsSection
             v-if="showCredentialsSection && provider.type === 'apikey' && endpointSlots.length > 0"
@@ -724,11 +726,7 @@
                 :placeholder="item.placeholder"
               />
               <CnBaseUrlPresets
-                v-if="
-                  isCNApiKeyProvider &&
-                  editApiProtocol === 'adaptive' &&
-                  isCnNativeApiProtocol(item.slot)
-                "
+                v-if="isCNApiKeyProvider && isCnNativeApiProtocol(item.slot)"
                 class="mt-2"
                 :platform="cnPresetPlatform"
                 :mode="editProviderMode"
@@ -754,6 +752,34 @@
             />
           </SettingsSection>
 
+          <SettingsSection
+            v-if="showClaudeCodeClientRestriction"
+            data-provider-field="claude-code-restriction"
+          >
+            <SettingToggleRow
+              id="edit-provider-claude-code-only"
+              v-model="claudeCodeOnlyEnabled"
+              :label="t('admin.providers.claudeCodeRestriction.title')"
+              :hint="
+                t(
+                  claudeCodeOnlyEnabled
+                    ? 'admin.providers.claudeCodeRestriction.enabled'
+                    : 'admin.providers.claudeCodeRestriction.disabled',
+                )
+              "
+              :help="t('admin.providers.claudeCodeRestriction.hint')"
+              setting="claude_code_only"
+            />
+            <Collapse :open="claudeCodeOnlyEnabled">
+              <SettingsSubpanel>
+                <ClaudeCodeClientTypesSelector
+                  id-prefix="edit-provider"
+                  v-model="claudeCodeAllowedClients"
+                />
+              </SettingsSubpanel>
+            </Collapse>
+          </SettingsSection>
+
           <HeaderOverrideFields
             v-if="headerOverrideCapable"
             v-model:enabled="headerOverrideEnabled"
@@ -767,6 +793,21 @@
               v-model="allowOverages"
               :label="t('admin.providers.allowOverages')"
               :help="t('admin.providers.allowOveragesTooltip')"
+            />
+          </SettingsSection>
+
+          <SettingsSection
+            v-if="provider.platform === 'deepseek' && provider.type === 'apikey'"
+            :title="t('admin.providers.sections.deepseek')"
+            data-provider-field="deepseek-user-id"
+          >
+            <SettingToggleRow
+              id="edit-provider-deepseek-user-id"
+              v-model="deepseekUserIdEnabled"
+              :label="t('admin.providers.deepseekUserId.title')"
+              :hint="t('admin.providers.deepseekUserId.hint')"
+              setting="deepseek_user_id_enabled"
+              testid="edit-provider-deepseek-user-id-toggle"
             />
           </SettingsSection>
 
@@ -813,7 +854,7 @@
                 :hint="t('admin.providers.openai.oauthPassthroughDesc')"
               />
               <SettingToggleRow
-                v-if="provider.type === 'oauth' && !isSparkShadow"
+                v-if="provider.type === 'oauth'"
                 id="edit-openai-flatten-namespaces"
                 v-model="openaiFlattenNamespacesEnabled"
                 :label="t('admin.providers.openai.flattenNamespaces')"
@@ -872,36 +913,34 @@
                   />
                 </SettingsSubpanel>
               </Collapse>
-              <template v-if="!isSparkShadow">
-                <SettingRow
-                  id="edit-codex-fingerprint-mode"
-                  label-for="edit-codex-fingerprint-mode-select"
-                  :label="t('admin.providers.openai.codexFingerprintMode')"
-                  :hint="t('admin.providers.openai.codexFingerprintModeDesc')"
-                  field
-                >
-                  <Select
-                    id="edit-codex-fingerprint-mode-select"
-                    v-model="codexFingerprintMode"
-                    data-testid="edit-codex-fingerprint-mode-select"
-                    :options="codexFingerprintModeOptions"
-                  />
-                </SettingRow>
-                <SettingRow
-                  id="edit-openai-plan-type"
-                  label-for="edit-openai-plan-type-select"
-                  :label="t('admin.providers.openai.planType')"
-                  :hint="t('admin.providers.openai.planTypeDesc')"
-                  field
-                >
-                  <Select
-                    id="edit-openai-plan-type-select"
-                    v-model="editPlanType"
-                    data-testid="openai-plan-type-select"
-                    :options="planTypeOptions"
-                  />
-                </SettingRow>
-              </template>
+              <SettingRow
+                id="edit-codex-fingerprint-mode"
+                label-for="edit-codex-fingerprint-mode-select"
+                :label="t('admin.providers.openai.codexFingerprintMode')"
+                :hint="t('admin.providers.openai.codexFingerprintModeDesc')"
+                field
+              >
+                <Select
+                  id="edit-codex-fingerprint-mode-select"
+                  v-model="codexFingerprintMode"
+                  data-testid="edit-codex-fingerprint-mode-select"
+                  :options="codexFingerprintModeOptions"
+                />
+              </SettingRow>
+              <SettingRow
+                id="edit-openai-plan-type"
+                label-for="edit-openai-plan-type-select"
+                :label="t('admin.providers.openai.planType')"
+                :hint="t('admin.providers.openai.planTypeDesc')"
+                field
+              >
+                <Select
+                  id="edit-openai-plan-type-select"
+                  v-model="editPlanType"
+                  data-testid="openai-plan-type-select"
+                  :options="planTypeOptions"
+                />
+              </SettingRow>
             </SettingsSection>
 
             <CodexImageToolModeSelector v-model="codexImageToolMode" />
@@ -1007,8 +1046,6 @@
           <AnthropicOAuthRequestFields
             v-if="isAnthropicOAuthLikeProvider"
             v-model:session-id-masking-enabled="sessionIdMaskingEnabled"
-            v-model:cache-ttl-enabled="cacheTTLOverrideEnabled"
-            v-model:cache-ttl-target="cacheTTLOverrideTarget"
             v-model:custom-base-url-enabled="customBaseUrlEnabled"
             v-model:custom-base-url="customBaseUrl"
           />
@@ -1043,11 +1080,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  hydrateProviderEditDraft,
-  supportsTLSFingerprint,
-  supportsProviderSchedulingThresholdOverridePlatform,
-} from '../form-model/providerFormHydration'
+import { hydrateProviderEditDraft } from '../form-model/providerFormHydration'
 import {
   buildProviderBasePatch,
   applyProviderProtocolPatch,
@@ -1058,13 +1091,21 @@ import {
   applyOpenAIModelMappingCredentials,
   applyOpenAICompactModelMapping,
   applyTempUnschedCredentials,
+  applyUpstreamUsageCredentials,
   applyProviderSchedulingThresholdCredentials,
-  type ProviderEditPatch,
 } from '../form-model/providerFormCredentials'
-import { applyProviderExtraPatch } from '../form-model/providerFormExtra'
 import {
+  applyClaudeCodeClientRestrictionExtra,
+  applyProviderExtraPatch,
+} from '../form-model/providerFormExtra'
+import {
+  CLAUDE_CODE_ALLOWED_CLIENTS_EXTRA_KEY,
+  CLAUDE_CODE_ONLY_EXTRA_KEY,
   GROK_CLIENT_TOOL_CACHE_EXTRA_KEY,
   createProviderEditDraft,
+  supportsClaudeCodeClientRestriction,
+  supportsProviderSchedulingThresholdOverridePlatform,
+  supportsTLSFingerprint,
 } from '../form-model/providerFormDraft'
 import Collapse from '@/components/common/Collapse.vue'
 
@@ -1082,13 +1123,19 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
-import type { Provider, OllamaCloudUsageState } from '@/api/admin/providers.types'
+import type {
+  Provider,
+  OllamaCloudUsageState,
+  SyncUpstreamModelsResult,
+  UpdateProviderRequest,
+} from '@/api/admin/providers.types'
 import type { Proxy } from '@/api/admin/proxies.types'
 import type { AdminGroupSummary } from '@/api/groups.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/provider/UpstreamRequestIdHeaderField.vue'
+import ClaudeCodeClientTypesSelector from '@/components/admin/ClaudeCodeClientTypesSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProviderModelMappingEditor from '@/components/provider/ProviderModelMappingEditor.vue'
 import ProxySelector from '@/components/admin/proxy/ProxySelector.vue'
@@ -1145,9 +1192,7 @@ import {
   isCnNativeApiProtocol,
   isCnProviderPlatform,
   providerModeChoices,
-  type CnProviderMode,
   type CnProviderPlatform,
-  type CnApiProtocol,
   type CnBaseUrlPreset,
   type CnNativeApiProtocol,
 } from '@/components/provider/form/providerEndpoints'
@@ -1155,8 +1200,8 @@ import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/forma
 import { VERTEX_LOCATION_OPTIONS, groupedProviderSelectOptions } from '@/constants/provider'
 import { supportsUpstreamBalanceAlert } from '@/utils/upstreamBalanceAlert'
 import { resolveUpstreamUsageConfig } from '@/utils/upstreamUsage'
-import type { SyncUpstreamModelsResult } from '@/api/admin/providers'
-import { firstModelMappingRowError, type QoderSite } from '@/composables/useModelWhitelist'
+import type { QoderSite } from '@/api/admin/qoder'
+import { firstModelMappingRowError } from '@/composables/useModelWhitelist'
 
 // EditProviderModal.vue presents provider settings, validates draft fields, and submits
 // administration updates. Authentication type and platform determine the visible controls
@@ -1167,9 +1212,7 @@ import { firstModelMappingRowError, type QoderSite } from '@/composables/useMode
 // Opening the dialog or replacing its provider restores the server values. CN endpoint
 // watchers remain suppressed through the next Vue tick so stored custom addresses survive
 // hydration. Submission checks redacted-secret presence without manufacturing replacement
-// secrets, loads protocol defaults only for independent providers, and reports the updated
-// response before requesting closure. Shadow providers keep the restricted credential
-// update selected by their model editor.
+// secrets, loads protocol defaults and reports the updated response before requesting closure.
 
 // draft owns the persistent form refs used by the template and serializers. UI request
 // progress and loaded option lists stay in this component for its mounted lifetime.
@@ -1183,11 +1226,12 @@ const {
   balanceAlert,
   upstreamUsageAdapter,
   upstreamUsageBaseUrl,
+  geTokenBalanceQueryKey,
   upstreamUsageWalletAccessToken,
   upstreamUsageWalletUserId,
   geminiProviderType,
+  geminiMixedToolsEnabled,
   geminiAIStudioTier,
-  editApiProtocol,
   editProviderMode,
   editZhipuOrganization,
   editZhipuProject,
@@ -1253,8 +1297,6 @@ const {
   tlsFingerprintProfileId,
   tlsFingerprintRouterId,
   sessionIdMaskingEnabled,
-  cacheTTLOverrideEnabled,
-  cacheTTLOverrideTarget,
   customBaseUrlEnabled,
   customBaseUrl,
   openaiPassthroughEnabled,
@@ -1274,6 +1316,9 @@ const {
   anthropicPassthroughEnabled,
   anthropicAPIKeyAuthScheme,
   webSearchEmulationMode,
+  claudeCodeOnlyEnabled,
+  claudeCodeAllowedClients,
+  deepseekUserIdEnabled,
   editQuotaLimit,
   editQuotaDailyLimit,
   editQuotaWeeklyLimit,
@@ -1329,9 +1374,27 @@ const { t } = useI18n()
 // update results in this dialog.
 const appStore = useAppStore()
 
-// isSparkShadow reports whether forwarding credentials and proxy selection belong to a
-// parent provider, hiding independent proxy editing.
-const isSparkShadow = computed(() => props.provider?.parent_provider_id != null)
+// showClaudeCodeClientRestriction gates provider-level Claude Code surface
+// controls to Anthropic providers and API Key providers with Anthropic Messages enabled.
+const showClaudeCodeClientRestriction = computed(() => {
+  if (!props.provider) return false
+  const authMode = String(
+    props.provider.credentials?.auth_mode ?? props.provider.credentials?.openai_auth_mode ?? '',
+  )
+  const effectiveProtocols: readonly string[] =
+    upstreamProtocols.value ??
+    (Array.isArray(props.provider.credentials?.upstream_protocols)
+      ? props.provider.credentials.upstream_protocols.filter(
+          (item): item is string => typeof item === 'string',
+        )
+      : undefined) ??
+    nativeProtocolOptions(props.provider.platform, props.provider.type, authMode)
+  return supportsClaudeCodeClientRestriction(
+    props.provider.platform,
+    props.provider.type,
+    effectiveProtocols,
+  )
+})
 
 // handleOllamaCloudUsageUpdated publishes refreshed Ollama usage through the provider
 // update event. When a provider remains selected, its existing fields accompany the new
@@ -1430,44 +1493,17 @@ const editAdaptiveProtocolOptions = computed<CNProtocolOption[]>(() => {
 // adaptive mode edits every native slot prefilled from presets; root-derived platforms
 // edit optional overrides whose placeholders follow the entered or official root.
 const endpointSlots = computed(() => {
-  const slots =
-    isCNApiKeyProvider.value && editApiProtocol.value === 'adaptive'
-      ? editAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
-      : derivedEndpointSlots(
-          props.provider?.type === 'apikey' ? props.provider.platform : '',
-          editBaseUrl.value,
-          editProviderMode.value,
-        )
+  const slots = isCNApiKeyProvider.value
+    ? editAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
+    : derivedEndpointSlots(
+        props.provider?.type === 'apikey' ? props.provider.platform : '',
+        editBaseUrl.value,
+        editProviderMode.value,
+      )
   return slots.map((item) => ({
     ...item,
     label: protocolName(ENDPOINT_SLOT_PROTOCOLS[item.slot]),
   }))
-})
-// Protocol changes translate the current endpoint into the adaptive map so changing editor
-// mode does not discard an administrator-entered relay address.
-watch(editApiProtocol, (protocol, previousProtocol) => {
-  if (!isCNApiKeyProvider.value || syncingForm.value) return
-  if (protocol === 'adaptive') {
-    const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
-    for (const item of editAdaptiveProtocolOptions.value) {
-      if (!editAdaptiveBaseUrls.value[item.value])
-        editAdaptiveBaseUrls.value[item.value] = defaults[item.value]
-    }
-    if (previousProtocol !== 'adaptive' && editBaseUrl.value.trim()) {
-      editAdaptiveBaseUrls.value[previousProtocol] = editBaseUrl.value.trim()
-    }
-    editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-    return
-  }
-  // Leaving adaptive mode selects the stored endpoint for the target protocol, using its
-  // platform preset only when that entry is empty.
-  if (previousProtocol === 'adaptive') {
-    editBaseUrl.value =
-      editAdaptiveBaseUrls.value[protocol] ||
-      defaultCNBaseUrl(props.provider!.platform, editProviderMode.value, protocol)
-    return
-  }
-  editBaseUrl.value = defaultCNBaseUrl(props.provider!.platform, editProviderMode.value, protocol)
 })
 // Billing-mode changes replace blank or previous-default adaptive endpoints while
 // retaining custom entries; the hydration guard prevents this policy from rewriting saved
@@ -1481,36 +1517,18 @@ watch(editProviderMode, (mode, previousMode) => {
     editProviderMode.value = effectiveMode
     return
   }
-  if (editApiProtocol.value === 'adaptive') {
-    const previousDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, previousMode)
-    const nextDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, mode)
-    for (const item of editAdaptiveProtocolOptions.value) {
-      if (
-        !editAdaptiveBaseUrls.value[item.value] ||
-        editAdaptiveBaseUrls.value[item.value] === previousDefaults[item.value]
-      ) {
-        editAdaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
-      }
+  const previousDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, previousMode)
+  const nextDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, mode)
+  for (const item of editAdaptiveProtocolOptions.value) {
+    if (
+      !editAdaptiveBaseUrls.value[item.value] ||
+      editAdaptiveBaseUrls.value[item.value] === previousDefaults[item.value]
+    ) {
+      editAdaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
     }
-    editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-    return
   }
-  editBaseUrl.value = defaultCNBaseUrl(props.provider!.platform, mode, editApiProtocol.value)
-})
-
-// onCnPresetSelect applies a CN preset to billing mode and endpoint drafts. The editor
-// switches to adaptive mode, copies the selected native endpoint, and uses its chat
-// endpoint for the shared base URL.
-function onCnPresetSelect(preset: {
-  mode: CnProviderMode // Selected CN billing mode.
-  protocol: CnApiProtocol // Preset native protocol selection.
-  url: string // Preset forwarding endpoint URL.
-}) {
-  editProviderMode.value = preset.mode
-  editApiProtocol.value = 'adaptive'
-  if (preset.protocol !== 'adaptive') editAdaptiveBaseUrls.value[preset.protocol] = preset.url
   editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-}
+})
 
 // onCnAdaptiveSlotPresetSelect applies a regional or official endpoint preset inside the
 // adaptive request tab without altering editProviderMode. Untouched sibling slots follow
@@ -1849,7 +1867,7 @@ const openAIClientClassOptions = computed(() => [
 // from selecting the Anthropic fallback; other platforms use their preset.
 const defaultBaseUrl = computed(() => {
   if (isCnProviderPlatform(props.provider?.platform)) {
-    return defaultCNBaseUrl(props.provider.platform, editProviderMode.value, editApiProtocol.value)
+    return defaultCNBaseUrl(props.provider.platform, editProviderMode.value, 'adaptive')
   }
   return platformApiKeyPreset.value.defaultBaseUrl
 })
@@ -1904,7 +1922,6 @@ const connectionFingerprint = computed(() =>
   JSON.stringify([
     editBaseUrl.value.trim(),
     editProviderMode.value,
-    editApiProtocol.value,
     editAdaptiveBaseUrls.value,
     geminiProviderType.value,
   ]),
@@ -2060,15 +2077,14 @@ const handleClose = () => {
 }
 
 // submitUpdateProvider submits a validated patch and reports the server response.
-// Independent providers load the protocol catalog before normalizing credentials; shadows
-// bypass that work because their parent owns forwarding configuration. Success publishes
+// Load the protocol catalog before normalizing credentials. Success publishes
 // the updated provider before requesting closure. API failures show an error and leave the
 // dialog open. The submitting flag covers catalog loading and persistence and is reset in
 // finally for either outcome.
-const submitUpdateProvider = async (providerID: number, updatePayload: ProviderEditPatch) => {
+const submitUpdateProvider = async (providerID: number, updatePayload: UpdateProviderRequest) => {
   submitting.value = true
   try {
-    if (props.provider && !props.provider.parent_provider_id) {
+    if (props.provider) {
       // Catalog defaults are resolved before credential normalization; awaiting them keeps
       // unknown selections from being replaced by an uninitialized option list.
       await loadProtocolCatalog()
@@ -2086,12 +2102,31 @@ const submitUpdateProvider = async (providerID: number, updatePayload: ProviderE
           ),
         ),
       )
+      const resolvedProtocols = (updatePayload.credentials as Record<string, unknown> | undefined)
+        ?.upstream_protocols as typeof upstreamProtocols.value
+      const claudeRestrictionSupported = supportsClaudeCodeClientRestriction(
+        props.provider.platform,
+        props.provider.type,
+        resolvedProtocols,
+      )
+      const persistedExtra = props.provider.extra as Record<string, unknown> | undefined
+      const hadClaudeRestrictionStored =
+        persistedExtra?.[CLAUDE_CODE_ONLY_EXTRA_KEY] !== undefined ||
+        persistedExtra?.[CLAUDE_CODE_ALLOWED_CLIENTS_EXTRA_KEY] !== undefined
+      if (claudeCodeOnlyEnabled.value || hadClaudeRestrictionStored || updatePayload.extra) {
+        const nextExtra: Record<string, unknown> = {
+          ...((updatePayload.extra as Record<string, unknown>) || persistedExtra || {}),
+        }
+        applyClaudeCodeClientRestrictionExtra(
+          nextExtra,
+          claudeRestrictionSupported,
+          claudeCodeOnlyEnabled.value,
+          claudeCodeAllowedClients.value,
+        )
+        updatePayload.extra = nextExtra
+      }
     }
-    if (
-      props.provider?.platform === 'openai' &&
-      props.provider.type === 'apikey' &&
-      !props.provider.parent_provider_id
-    ) {
+    if (props.provider?.platform === 'openai' && props.provider.type === 'apikey') {
       updatePayload.credentials = { ...updatePayload.credentials, ...imageModes.value }
     }
     const updatedProvider = await adminAPI.providers.update(providerID, updatePayload)
@@ -2123,6 +2158,14 @@ const handleSubmit = async () => {
 
   if (form.status !== 'active' && form.status !== 'inactive' && form.status !== 'error') {
     failAt(t('admin.providers.pleaseSelectStatus'), 'status')
+    return
+  }
+  if (
+    showClaudeCodeClientRestriction.value &&
+    claudeCodeOnlyEnabled.value &&
+    claudeCodeAllowedClients.value.length === 0
+  ) {
+    failAt(t('admin.providers.claudeCodeRestriction.clientsRequired'), 'claude-code-restriction')
     return
   }
   if (showModelRestriction.value || props.provider.platform === 'antigravity') {
@@ -2176,20 +2219,15 @@ const handleSubmit = async () => {
       // The endpoint map and shared URL represent the same CN forwarding settings;
       // update both from the edited native slots before serializing credentials.
       if (isCNApiKeyProvider.value) {
-        newCredentials.api_protocol = editApiProtocol.value
-        if (editApiProtocol.value === 'adaptive') {
-          const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
-          const protocolBaseUrls: Record<string, string> = {}
-          for (const item of editAdaptiveProtocolOptions.value) {
-            protocolBaseUrls[item.value] = (
-              editAdaptiveBaseUrls.value[item.value] || defaults[item.value]
-            ).trim()
-          }
-          newCredentials.api_base_urls = protocolBaseUrls
-          newCredentials.base_url = protocolBaseUrls.chat_completions
-        } else {
-          delete newCredentials.api_base_urls
+        const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
+        const protocolBaseUrls: Record<string, string> = {}
+        for (const item of editAdaptiveProtocolOptions.value) {
+          protocolBaseUrls[item.value] = (
+            editAdaptiveBaseUrls.value[item.value] || defaults[item.value]
+          ).trim()
         }
+        newCredentials.api_base_urls = protocolBaseUrls
+        newCredentials.base_url = protocolBaseUrls.chat_completions
         if (props.provider.platform === 'zhipu') {
           const organization = editZhipuOrganization.value.trim()
           const project = editZhipuProject.value.trim()
@@ -2213,15 +2251,15 @@ const handleSubmit = async () => {
         failAt(t('admin.providers.apiKeyIsRequired'), 'api-key')
         return
       }
-      // An empty wallet token means keep the server-stored secret, while the separately
-      // editable wallet user ID can be removed from credentials.
-      if (upstreamUsageWalletAccessToken.value.trim()) {
-        newCredentials.new_api_user_access_token = upstreamUsageWalletAccessToken.value.trim()
-      }
-      if (upstreamUsageWalletUserId.value.trim()) {
-        newCredentials.new_api_user_id = upstreamUsageWalletUserId.value.trim()
-      } else {
-        delete newCredentials.new_api_user_id
+      const walletError = applyUpstreamUsageCredentials(
+        draft,
+        resolvedUpstreamUsageAdapter.value,
+        newCredentials,
+        props.provider.credentials_status?.has_getoken_balance_query_key,
+      )
+      if (walletError) {
+        failAt(t(walletError), 'getoken-balance-query-key')
+        return
       }
 
       if (props.provider.platform === 'gemini') {
@@ -2362,21 +2400,17 @@ const handleSubmit = async () => {
       updatePayload.credentials = newCredentials
     }
     if (supportsOAuthLikeModelRestriction.value) {
-      // Spark shadows begin with an empty credential patch so inherited parent secrets and
-      // unrelated authentication fields cannot accompany their editable model mappings.
       const currentCredentials =
-        props.provider.platform === 'openai' && isSparkShadow.value
-          ? {}
-          : (updatePayload.credentials as Record<string, unknown>) ||
-            (props.provider.credentials as Record<string, unknown>) ||
-            {}
+        (updatePayload.credentials as Record<string, unknown>) ||
+        (props.provider.credentials as Record<string, unknown>) ||
+        {}
       const newCredentials: Record<string, unknown> = { ...currentCredentials }
 
       if (props.provider.platform === 'qoder') {
         applyQoderModelRestriction(draft, newCredentials)
         newCredentials.site = qoderSite.value
       } else if (props.provider.platform === 'openai') {
-        applyOpenAIModelMappingCredentials(draft, newCredentials, props.provider)
+        applyOpenAIModelMappingCredentials(draft, newCredentials)
       } else {
         applyPersistedModelRestriction(draft, newCredentials)
       }

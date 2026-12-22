@@ -4,18 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
-	"github.com/TokenFlux/TokenRouter/internal/settings"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
+	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
-// admin_settings.go prepares forwarding switches, client version overrides, and
-// prompt policies for string-valued settings storage. Preparation validates the
-// constrained TTFT and prompt-block values before producing that
-// representation, while a participant removes omitted fields so partial updates
-// retain their persisted values.
+// admin_settings.go reads and prepares forwarding switches, client version
+// overrides, and prompt policies for string-valued settings storage. Reading
+// applies established defaults and platform normalizers for the administration
+// view, while preparation validates constrained TTFT and prompt-block values
+// before a participant removes omitted fields so partial updates retain their
+// persisted values.
 //
 // A decoded administration object gives omitted fields the same zero values
 // as explicitly supplied false or empty values. The participant therefore
@@ -27,17 +30,15 @@ import (
 // shared by the management API and process-local runtime readers.
 const (
 	SettingKeyAntigravityUserAgentVersion      = "antigravity_user_agent_version"
-	SettingKeyBackendModeEnabled               = "backend_mode_enabled"
 	SettingKeyEnableIdentityPatch              = "enable_identity_patch"
 	SettingKeyGrokDefaultBaseURLMode           = "grok_default_base_url_mode"
 	SettingKeyGrokDefaultTextModel             = "grok_default_text_model"
 	SettingKeyIdentityPatchPrompt              = "identity_patch_prompt"
 	SettingKeyOpenAIAllowClaudeCodeCodexPlugin = "openai_allow_claude_code_codex_plugin"
 	SettingKeyOpenAICodexUserAgent             = "openai_codex_user_agent"
-	SettingKeyUserPromptReplacementConfig      = promptpolicy.SettingKeyUserPromptReplacementConfig
 )
 
-// AdminSettings contains administration inputs for gateway ingress and forwarding behavior.
+// AdminSettings contains gateway ingress and forwarding settings for administration reads and updates.
 type AdminSettings struct {
 	// Antigravity client version override
 	AntigravityUserAgentVersion string `json:"antigravity_user_agent_version"`
@@ -48,8 +49,6 @@ type AdminSettings struct {
 	ClaudeOAuthSystemPrompt string `json:"claude_oauth_system_prompt"`
 	// JSON system content blocks
 	ClaudeOAuthSystemPromptBlocks string `json:"claude_oauth_system_prompt_blocks"`
-	// one-hour Anthropic cache injection
-	EnableAnthropicCacheTTL1hInjection bool `json:"enable_anthropic_cache_ttl_1h_injection"`
 	// Claude billing attribution signing
 	EnableCCHSigning bool `json:"enable_cch_signing"`
 	// Anthropic system injection toggle
@@ -78,13 +77,11 @@ type AdminSettings struct {
 	OpenAICodexUserAgent string `json:"openai_codex_user_agent"`
 	// global upstream TTFT selection
 	TTFTMode string `json:"ttft_mode"`
-	// message cache-control rewrite toggle
-	RewriteMessageCacheControl bool `json:"rewrite_message_cache_control"`
 	// configured user-prompt replacement rules
 	UserPromptReplacementConfig *promptpolicy.UserPromptReplacementConfig `json:"user_prompt_replacement_config"`
 }
 
-// AdminSettingsRules supplies application-owned platform defaults and validators for preparation.
+// AdminSettingsRules supplies application-owned platform defaults and validators for administration reads and preparation.
 type AdminSettingsRules struct {
 	GrokDefaultTextModel string // model used for blank input
 	// NormalizeUserAgentVersion supplies Antigravity's accepted version form.
@@ -117,10 +114,10 @@ func PrepareAdminSettings(settings *AdminSettings, rules AdminSettingsRules) (ma
 	updates[SettingKeyIdentityPatchPrompt] = settings.IdentityPatchPrompt
 	updates[SettingKeyMinClaudeCodeVersion] = settings.MinClaudeCodeVersion
 	updates[SettingKeyMaxClaudeCodeVersion] = settings.MaxClaudeCodeVersion
-	updates[SettingKeyBackendModeEnabled] = strconv.FormatBool(settings.BackendModeEnabled)
-	mode := NormalizeTTFTMode(settings.TTFTMode)
-	if raw := strings.TrimSpace(settings.TTFTMode); raw != "" && !strings.EqualFold(raw, TTFTModeFirstEvent) && !strings.EqualFold(raw, TTFTModeFirstOutput) {
-		return nil, fmt.Errorf("%s must be one of: %s/%s", SettingKeyTTFTMode, TTFTModeFirstEvent, TTFTModeFirstOutput)
+	updates[settingscore.SettingKeyBackendModeEnabled] = strconv.FormatBool(settings.BackendModeEnabled)
+	mode := timing.NormalizeMode(settings.TTFTMode)
+	if raw := strings.TrimSpace(settings.TTFTMode); raw != "" && !strings.EqualFold(raw, timing.FirstEvent) && !strings.EqualFold(raw, timing.FirstOutput) {
+		return nil, fmt.Errorf("%s must be one of: %s/%s", SettingKeyTTFTMode, timing.FirstEvent, timing.FirstOutput)
 	}
 	updates[SettingKeyTTFTMode] = mode
 	updates[SettingKeyEnableFingerprintUnification] = strconv.FormatBool(settings.EnableFingerprintUnification)
@@ -132,8 +129,6 @@ func PrepareAdminSettings(settings *AdminSettings, rules AdminSettingsRules) (ma
 	updates[SettingKeyEnableClaudeOAuthSystemPromptInjection] = strconv.FormatBool(settings.EnableClaudeOAuthSystemPromptInjection)
 	updates[SettingKeyClaudeOAuthSystemPrompt] = settings.ClaudeOAuthSystemPrompt
 	updates[SettingKeyClaudeOAuthSystemPromptBlocks] = settings.ClaudeOAuthSystemPromptBlocks
-	updates[SettingKeyEnableAnthropicCacheTTL1hInjection] = strconv.FormatBool(settings.EnableAnthropicCacheTTL1hInjection)
-	updates[SettingKeyRewriteMessageCacheControl] = strconv.FormatBool(settings.RewriteMessageCacheControl)
 	updates[SettingKeyRequestCaptureEnabled] = strconv.FormatBool(settings.RequestCaptureEnabled)
 	updates[SettingKeyEnableClientDatelineNormalization] = strconv.FormatBool(settings.EnableClientDatelineNormalization)
 	updates[SettingKeyAntigravityUserAgentVersion] = rules.NormalizeUserAgentVersion(settings.AntigravityUserAgentVersion)
@@ -143,7 +138,7 @@ func PrepareAdminSettings(settings *AdminSettings, rules AdminSettingsRules) (ma
 	if err != nil {
 		return nil, err
 	}
-	updates[SettingKeyUserPromptReplacementConfig] = userPromptReplacementConfigJSON
+	updates[promptpolicy.SettingKeyUserPromptReplacementConfig] = userPromptReplacementConfigJSON
 	return updates, nil
 }
 
@@ -177,23 +172,23 @@ func NormalizeGrokDefaultBaseURLMode(mode string) string {
 // remove absent candidates after validation, preserving the distinction in the
 // string-valued storage update. For example, a supplied backend-mode false
 // persists as "false" while another omitted toggle produces no update.
-func AdminSettingsParticipant(rules AdminSettingsRules) settings.Participant {
-	keys := []string{SettingKeyAntigravityUserAgentVersion, SettingKeyBackendModeEnabled, SettingKeyClaudeOAuthSystemPrompt, SettingKeyClaudeOAuthSystemPromptBlocks, SettingKeyEnableAnthropicCacheTTL1hInjection, SettingKeyEnableCCHSigning, SettingKeyEnableClaudeOAuthSystemPromptInjection, SettingKeyEnableClientDatelineNormalization, SettingKeyEnableFingerprintUnification, SettingKeyEnableIdentityPatch, SettingKeyEnableMetadataPassthrough, SettingKeyGrokDefaultBaseURLMode, SettingKeyGrokDefaultTextModel, SettingKeyIdentityPatchPrompt, SettingKeyMaxClaudeCodeVersion, SettingKeyMinClaudeCodeVersion, SettingKeyOpenAIAllowClaudeCodeCodexPlugin, SettingKeyOpenAICodexUserAgent, SettingKeyTTFTMode, SettingKeyRequestCaptureEnabled, SettingKeyRewriteMessageCacheControl, SettingKeyUserPromptReplacementConfig}
-	return settings.Participant{Module: "gateway-forwarding", Fields: keys, Keys: keys, Prepare: func(_ context.Context, input settings.Fields, _ map[string]string) (settings.PreparedChange, error) {
+func AdminSettingsParticipant(rules AdminSettingsRules) settingscore.Participant {
+	keys := []string{SettingKeyRequestCaptureEnabled, SettingKeyAntigravityUserAgentVersion, settingscore.SettingKeyBackendModeEnabled, SettingKeyClaudeOAuthSystemPrompt, SettingKeyClaudeOAuthSystemPromptBlocks, SettingKeyEnableCCHSigning, SettingKeyEnableClaudeOAuthSystemPromptInjection, SettingKeyEnableClientDatelineNormalization, SettingKeyEnableFingerprintUnification, SettingKeyEnableIdentityPatch, SettingKeyEnableMetadataPassthrough, SettingKeyGrokDefaultBaseURLMode, SettingKeyGrokDefaultTextModel, SettingKeyIdentityPatchPrompt, SettingKeyMaxClaudeCodeVersion, SettingKeyMinClaudeCodeVersion, SettingKeyOpenAIAllowClaudeCodeCodexPlugin, SettingKeyOpenAICodexUserAgent, SettingKeyTTFTMode, promptpolicy.SettingKeyUserPromptReplacementConfig}
+	return settingscore.Participant{Module: "gateway-forwarding", Fields: keys, Keys: keys, Prepare: func(_ context.Context, input settingscore.Fields, _ map[string]string) (settingscore.PreparedChange, error) {
 		if len(input) == 0 {
-			return settings.PreparedChange{}, nil
+			return settingscore.PreparedChange{}, nil
 		}
 		raw, err := json.Marshal(input)
 		if err != nil {
-			return settings.PreparedChange{}, err
+			return settingscore.PreparedChange{}, err
 		}
 		var value AdminSettings
 		if err = json.Unmarshal(raw, &value); err != nil {
-			return settings.PreparedChange{}, err
+			return settingscore.PreparedChange{}, err
 		}
 		values, err := PrepareAdminSettings(&value, rules)
 		if err != nil {
-			return settings.PreparedChange{}, err
+			return settingscore.PreparedChange{}, err
 		}
 		// Decoding a partial object leaves omitted fields at their zero values.
 		// Remove their prepared defaults so this participant updates the supplied
@@ -203,6 +198,66 @@ func AdminSettingsParticipant(rules AdminSettingsRules) settings.Participant {
 				delete(values, key)
 			}
 		}
-		return settings.PreparedChange{Values: values}, nil
+		return settingscore.PreparedChange{Values: values}, nil
 	}}
+}
+
+// ReadAdminSettings interprets persisted gateway values for the administration
+// view. Supply the Antigravity version normalizer and Grok default model;
+// missing values enable identity patching, fingerprint unification, prompt
+// injection, and dateline normalization, while other switches default to false.
+//
+// Boolean values match the literal "true" rather than general boolean spellings.
+// Prompt text and version bounds are retained, TTFT and Grok URL modes are
+// normalized, and prompt replacement JSON uses its parser's default configuration
+// when it is absent or invalid.
+func ReadAdminSettings(settings map[string]string, rules AdminSettingsRules) *AdminSettings {
+	result := &AdminSettings{}
+	result.BackendModeEnabled = settings[settingscore.SettingKeyBackendModeEnabled] == "true"
+	if v, ok := settings[SettingKeyEnableIdentityPatch]; ok && v != "" {
+		result.EnableIdentityPatch = v == "true"
+	} else {
+		result.EnableIdentityPatch = true
+	}
+	result.IdentityPatchPrompt = settings[SettingKeyIdentityPatchPrompt]
+	result.GrokDefaultTextModel = strings.TrimSpace(settings[SettingKeyGrokDefaultTextModel])
+	if result.GrokDefaultTextModel == "" {
+		result.GrokDefaultTextModel = rules.GrokDefaultTextModel
+	}
+	result.GrokDefaultBaseURLMode = NormalizeGrokDefaultBaseURLMode(settings[SettingKeyGrokDefaultBaseURLMode])
+	result.MinClaudeCodeVersion = settings[SettingKeyMinClaudeCodeVersion]
+	result.MaxClaudeCodeVersion = settings[SettingKeyMaxClaudeCodeVersion]
+	result.TTFTMode = timing.NormalizeMode(settings[SettingKeyTTFTMode])
+	if v, ok := settings[SettingKeyEnableFingerprintUnification]; ok && v != "" {
+		result.EnableFingerprintUnification = v == "true"
+	} else {
+		result.EnableFingerprintUnification = true
+	}
+	result.EnableMetadataPassthrough = settings[SettingKeyEnableMetadataPassthrough] == "true"
+	result.EnableCCHSigning = settings[SettingKeyEnableCCHSigning] == "true"
+	if v, ok := settings[SettingKeyEnableClaudeOAuthSystemPromptInjection]; ok && v != "" {
+		result.EnableClaudeOAuthSystemPromptInjection = v == "true"
+	} else {
+		result.EnableClaudeOAuthSystemPromptInjection = true
+	}
+	result.ClaudeOAuthSystemPrompt = settings[SettingKeyClaudeOAuthSystemPrompt]
+	result.ClaudeOAuthSystemPromptBlocks = settings[SettingKeyClaudeOAuthSystemPromptBlocks]
+	if v, ok := settings[SettingKeyEnableClientDatelineNormalization]; ok && v != "" {
+		result.EnableClientDatelineNormalization = v == "true"
+	} else {
+		result.EnableClientDatelineNormalization = true
+	}
+	result.RequestCaptureEnabled = settings[SettingKeyRequestCaptureEnabled] == "true"
+	result.AntigravityUserAgentVersion = rules.NormalizeUserAgentVersion(settings[SettingKeyAntigravityUserAgentVersion])
+	result.OpenAICodexUserAgent = strings.TrimSpace(settings[SettingKeyOpenAICodexUserAgent])
+	result.OpenAIAllowClaudeCodeCodexPlugin = settings[SettingKeyOpenAIAllowClaudeCodeCodexPlugin] == "true"
+	result.UserPromptReplacementConfig = parseAdminPromptConfig(settings[promptpolicy.SettingKeyUserPromptReplacementConfig])
+	return result
+}
+
+// parseAdminPromptConfig parses replacement-policy JSON for the administration
+// view and logs invalid JSON through slog.Warn. Missing or invalid input returns
+// the prompt-policy parser's default configuration for display.
+func parseAdminPromptConfig(raw string) *promptpolicy.UserPromptReplacementConfig {
+	return promptpolicy.ParseConfig(raw, slog.Warn)
 }

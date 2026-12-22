@@ -30,11 +30,11 @@ import (
 type Attributes struct {
 	// DisplayNameLocalization, DisplayName, Context, InputLimit, OutputLimit,
 	// InputModalities, OutputModalities, Reasoning, ToolCall, StructuredOutput,
-	// Temperature, Attachment, TopP, ReasoningOptions, Interleaved, Conditions,
-	// and Media distinguish missing information from supplied values. Merge
-	// inherits nil fields and preserves explicit false values and empty lists.
-	// Validate requires supplied Context, InputLimit, and OutputLimit to be
-	// positive token counts.
+	// Temperature, Attachment, TopP, DefaultReasoningEffort, ReasoningOptions,
+	// Interleaved, Conditions, Responses, and Media distinguish missing
+	// information from supplied values. Merge inherits nil fields and preserves
+	// explicit false values and empty lists. Validate requires supplied Context,
+	// InputLimit, and OutputLimit to be positive token counts.
 	DisplayNameLocalization *locale.Update[string] `json:"display_name_localization,omitempty"` // localized display name edits
 	DisplayName             *string                `json:"display_name,omitempty"`              // default model display name
 	Context                 *int                   `json:"context,omitempty"`                   // tokens
@@ -48,10 +48,17 @@ type Attributes struct {
 	Temperature             *bool                  `json:"temperature,omitempty"`               // temperature parameter capability flag
 	Attachment              *bool                  `json:"attachment,omitempty"`                // attachment input capability flag
 	TopP                    *bool                  `json:"top_p,omitempty"`                     // top_p parameter capability flag
+	ServiceTiers            *[]string              `json:"service_tier,omitempty"`              // Explicit service tiers. Nil means unknown.
+	DefaultReasoningEffort  *string                `json:"default_reasoning_effort,omitempty"`  // catalog default reasoning effort level
 	ReasoningOptions        *[]ReasoningOption     `json:"reasoning_options,omitempty"`         // configurable reasoning control choices
 	Interleaved             *Interleaved           `json:"interleaved,omitempty"`               // interleaved reasoning representation choice
 	Conditions              *ParameterConditions   `json:"conditions,omitempty"`                // request state capability restrictions
+	Responses               *ResponsesCapabilities `json:"responses,omitempty"`                 // native OpenAI Responses capabilities
 	Media                   *MediaCapabilities     `json:"media,omitempty"`                     // media adapter parameter capabilities
+	// Operation records the catalog operation category (for example chat,
+	// embedding, image, video, speech, transcription, realtime, or decision).
+	// Empty means unknown; it is omitted from JSON serialization and overrides.
+	Operation string `json:"-"`
 }
 
 // Presentation contains model metadata for display; it does not authorize gateway requests.
@@ -69,10 +76,10 @@ type Presentation struct {
 // values are copied from both inputs. Nil patch fields inherit their base
 // values, while explicit false values and empty lists replace them.
 //
-// Media has its own field merge so a patch can replace image sizes while
-// retaining an existing reference limit. The final clone separates pointers,
-// slices, condition maps, and localization edits from the inputs before a
-// request or display consumer receives the result.
+// Responses and Media have their own field merges so a patch can replace one
+// sub-capability while retaining existing sibling flags or reference limits.
+// The final clone separates pointers, slices, condition maps, and localization
+// edits from the inputs before a request or display consumer receives the result.
 func Merge(base, patch Attributes) Attributes {
 	if patch.DisplayNameLocalization != nil {
 		base.DisplayNameLocalization = patch.DisplayNameLocalization
@@ -110,8 +117,14 @@ func Merge(base, patch Attributes) Attributes {
 	if patch.Attachment != nil {
 		base.Attachment = patch.Attachment
 	}
+	if patch.ServiceTiers != nil {
+		base.ServiceTiers = patch.ServiceTiers
+	}
 	if patch.TopP != nil {
 		base.TopP = patch.TopP
+	}
+	if patch.DefaultReasoningEffort != nil {
+		base.DefaultReasoningEffort = patch.DefaultReasoningEffort
 	}
 	if patch.ReasoningOptions != nil {
 		base.ReasoningOptions = patch.ReasoningOptions
@@ -122,7 +135,11 @@ func Merge(base, patch Attributes) Attributes {
 	if patch.Conditions != nil {
 		base.Conditions = patch.Conditions
 	}
+	base.Responses = mergeResponses(base.Responses, patch.Responses)
 	base.Media = mergeMedia(base.Media, patch.Media)
+	if patch.Operation != "" {
+		base.Operation = patch.Operation
+	}
 	return base.Clone()
 }
 
@@ -162,6 +179,9 @@ func (c *Catalog) ApplyAttributeSupplement(model string, body json.RawMessage) e
 	}
 	if !exists {
 		entry = Entry{Model: model, Provider: supplement.Provider, Source: "local_supplement"}
+		if supplement.Provider != "" {
+			entry = classifyModelOrigin(entry, nil)
+		}
 	}
 	entry = fillAttributeSupplement(entry, *supplement.Attributes)
 	c.Entries[key] = entry
@@ -175,7 +195,7 @@ func (c *Catalog) ApplyAttributeSupplement(model string, body json.RawMessage) e
 				c.publicEntries = map[string]Entry{}
 			}
 			c.publicEntries[key] = Entry{
-				Model: key, Provider: lab, Canonical: key,
+				Model: key, Provider: lab, Canonical: key, FirstParty: true,
 				Source: "local_supplement", Attributes: entry.Attributes, AttributeSources: entry.AttributeSources,
 			}
 		}
@@ -191,9 +211,9 @@ func (c *Catalog) ApplyAttributeSupplement(model string, body json.RawMessage) e
 // Source labels are cloned before missing catalog fields receive the
 // local_supplement label. Merge receives the supplement as its base and the
 // catalog attributes as its patch, giving populated catalog fields precedence
-// while cloning mutable values from both inputs. Media child fields follow
-// Merge's separate per-field rules; their top-level source label still follows
-// the presence of the catalog Media pointer.
+// while cloning mutable values from both inputs. Responses and Media child
+// fields follow Merge's separate per-field rules; their top-level source labels
+// still follow the presence of the catalog pointers.
 func fillAttributeSupplement(entry Entry, attributes Attributes) Entry {
 	known := map[string]struct{}{}
 	for _, field := range entry.Attributes.FieldNames() {
@@ -259,9 +279,15 @@ func Common(values []Attributes) (Attributes, bool) {
 	}
 	result := values[0]
 	first := values[0]
+	first.Operation = ""
 	different := false
 	for _, value := range values[1:] {
-		different = different || !reflect.DeepEqual(value, first)
+		comparable := value
+		comparable.Operation = ""
+		different = different || !reflect.DeepEqual(comparable, first)
+		if result.Operation != value.Operation {
+			result.Operation = ""
+		}
 		result.Context = MinimumLimit(result.Context, value.Context)
 		result.InputLimit = MinimumLimit(result.InputLimit, value.InputLimit)
 		result.OutputLimit = MinimumLimit(result.OutputLimit, value.OutputLimit)
@@ -270,8 +296,12 @@ func Common(values []Attributes) (Attributes, bool) {
 		result.StructuredOutput = commonBool(result.StructuredOutput, value.StructuredOutput)
 		result.Temperature = commonBool(result.Temperature, value.Temperature)
 		result.Attachment = commonBool(result.Attachment, value.Attachment)
+		result.ServiceTiers = IntersectStrings(result.ServiceTiers, value.ServiceTiers)
 		result.TopP = commonBool(result.TopP, value.TopP)
 		result.ReasoningOptions = commonReasoningOptions(result.ReasoningOptions, value.ReasoningOptions)
+		if result.DefaultReasoningEffort == nil || value.DefaultReasoningEffort == nil || *result.DefaultReasoningEffort != *value.DefaultReasoningEffort {
+			result.DefaultReasoningEffort = nil
+		}
 		var unavailable []string
 		result.Conditions, unavailable = commonConditions(result.Conditions, value.Conditions)
 		// Contradictory request conditions leave no state supported by both routes.
@@ -286,6 +316,7 @@ func Common(values []Attributes) (Attributes, bool) {
 				result.ToolCall = valuePointer(false)
 			}
 		}
+		result.Responses = commonResponses(result.Responses, value.Responses)
 		result.Media = commonMedia(result.Media, value.Media)
 		if !reflect.DeepEqual(result.Interleaved, value.Interleaved) {
 			result.Interleaved = nil

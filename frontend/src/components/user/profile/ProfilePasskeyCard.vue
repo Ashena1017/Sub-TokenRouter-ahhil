@@ -1,8 +1,6 @@
 <template>
   <div class="card">
-    <div
-      class="flex items-end justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700"
-    >
+    <div class="card-header flex items-center justify-between">
       <div>
         <h2 class="text-lg font-medium text-gray-900 dark:text-white">
           {{ t('profile.passkey.title') }}
@@ -60,11 +58,9 @@
 
         <ContentSkeleton v-if="loading" variant="list" :rows="3" class="py-4" />
 
-        <div
-          v-else-if="credentials.length === 0"
-          class="rounded-control border border-dashed border-gray-200 px-4 py-8 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-gray-400"
-        >
-          {{ t('profile.passkey.empty') }}
+        <div v-else-if="credentials.length === 0" class="empty-state empty-state-compact">
+          <Icon name="key" size="lg" class="empty-state-icon" />
+          <p class="empty-state-title">{{ t('profile.passkey.empty') }}</p>
         </div>
 
         <div v-else class="divide-y divide-gray-100 dark:divide-dark-700">
@@ -75,7 +71,7 @@
           >
             <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <Icon name="key" size="md" class="shrink-0 text-primary-500" />
+                <Icon name="key" size="md" class="shrink-0 text-gray-500 dark:text-dark-400" />
                 <p class="truncate font-medium text-gray-900 dark:text-white">
                   {{ credential.name }}
                 </p>
@@ -129,8 +125,8 @@ import Collapse from '@/components/common/Collapse.vue'
 
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { passkeyAPI, type PasskeyCredentialSummary } from '@/api'
-import { Icon } from '@/components/icons'
+import { passkeyAPI, type PasskeyCredentialSummary } from '@/api/passkey'
+import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 
 // ProfilePasskeyCard.vue manages the current account's stored passkeys and their display

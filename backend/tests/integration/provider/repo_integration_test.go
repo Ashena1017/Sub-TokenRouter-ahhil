@@ -4,8 +4,6 @@ package provider_test
 
 import (
 	"context"
-	"database/sql"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,13 +17,13 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/rediscache/codec"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // Provider persistence connects configuration and health changes with scheduler
@@ -68,18 +66,11 @@ type schedulerCacheRecorder struct {
 	setCtxErr    error                          // latest publication context error
 }
 
-// failAtomicSchedulerOutboxSQLExecutor injects a PostgreSQL constraint
-// violation into combined mutation/event statements.
-type failAtomicSchedulerOutboxSQLExecutor struct {
-	postgres.Executor // delegated fixture SQL executor
-}
-
-// cancelAfterAtomicMutationSQLExecutor cancels a caller after a combined
-// database mutation/event statement succeeds.
-type cancelAfterAtomicMutationSQLExecutor struct {
-	postgres.Executor // delegated fixture SQL executor
-	// cancel ends the caller context after a successful combined mutation/event
-	// statement; the fixture provides it before executing the selected SQL path.
+// cancelAfterOutboxWriteEvents cancels the caller context immediately after a
+// delegated outbox Write succeeds so tests can verify detached post-commit sync.
+type cancelAfterOutboxWriteEvents struct {
+	providerpostgres.ProviderEvents // delegated production publication events
+	// cancel terminates the caller context once Write finishes without error.
 	cancel context.CancelFunc
 }
 
@@ -103,30 +94,14 @@ func (s *schedulerCacheRecorder) SetProvider(ctx context.Context, value schedule
 	return nil
 }
 
-// ExecContext delegates SQL after replacing the final argument of an atomic
-// mutation/event statement with nil. That argument is event_type in the
-// exercised statement, whose NOT NULL violation lets PostgreSQL prove that the
-// earlier mutation also fails.
-func (e *failAtomicSchedulerOutboxSQLExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if strings.Contains(query, "WITH updated AS") && strings.Contains(query, "INSERT INTO scheduler_outbox") && len(args) > 0 {
-		args = append([]any(nil), args...)
-		// Replace the event argument on a copied slice so the caller keeps its
-		// arguments while the combined statement fails its NOT NULL constraint.
-		args[len(args)-1] = nil
-	}
-	return e.Executor.ExecContext(ctx, query, args...)
-}
-
-// ExecContext executes SQL, then cancels after a successful combined
-// mutation/event statement. It returns the original result and error, allowing
-// the test to observe publication's context after the caller context has been
-// canceled.
-func (e *cancelAfterAtomicMutationSQLExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	result, err := e.Executor.ExecContext(ctx, query, args...)
-	if err == nil && strings.Contains(query, "WITH updated AS") && strings.Contains(query, "INSERT INTO scheduler_outbox") {
+// Write delegates outbox persistence and cancels the caller context on success
+// so subsequent post-commit snapshot sync must detach from the caller context.
+func (e *cancelAfterOutboxWriteEvents) Write(ctx context.Context, exec postgres.Executor, event providerpostgres.ProviderEvent, providerID, groupID *int64, payload any) error {
+	err := e.ProviderEvents.Write(ctx, exec, event, providerID, groupID, payload)
+	if err == nil {
 		e.cancel()
 	}
-	return result, err
+	return err
 }
 
 // DeleteProvider records the removal ID and deletes any fixture-map entry. It
@@ -635,10 +610,10 @@ func (s *ProviderRepoSuite) TestListWithFilters() {
 		{
 			name: "filter_by_privacy_mode",
 			setup: func(client *dbent.Client) {
-				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-ok", Extra: map[string]any{"privacy_mode": openai.PrivacyModeTrainingOff}})
-				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-fail", Extra: map[string]any{"privacy_mode": openai.PrivacyModeFailed}})
+				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-ok", Extra: map[string]any{"privacy_mode": protocolopenai.PrivacyModeTrainingOff}})
+				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-fail", Extra: map[string]any{"privacy_mode": protocolopenai.PrivacyModeFailed}})
 			},
-			privacyMode: openai.PrivacyModeTrainingOff,
+			privacyMode: protocolopenai.PrivacyModeTrainingOff,
 			wantCount:   1,
 			validate: func(providers []providercore.Record) {
 				s.Require().Equal("privacy-ok", providers[0].Name)
@@ -649,7 +624,7 @@ func (s *ProviderRepoSuite) TestListWithFilters() {
 			setup: func(client *dbent.Client) {
 				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-unset", Extra: nil})
 				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-empty", Extra: map[string]any{"privacy_mode": ""}})
-				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-set", Extra: map[string]any{"privacy_mode": openai.PrivacyModeTrainingOff}})
+				mustCreateProvider(s.T(), client, &providercore.Record{Name: "privacy-set", Extra: map[string]any{"privacy_mode": protocolopenai.PrivacyModeTrainingOff}})
 			},
 			privacyMode: providercore.ProviderPrivacyModeUnsetFilter,
 			wantCount:   2,
@@ -702,19 +677,6 @@ func (s *ProviderRepoSuite) TestListByGroup() {
 	s.Require().Equal(acc2.ID, providers[0].ID, "expected acc2 first (provider priority=1)")
 }
 
-// TestListActive inserts active and disabled providers before querying active
-// records. The result contains exactly the named active fixture from the
-// transaction.
-func (s *ProviderRepoSuite) TestListActive() {
-	mustCreateProvider(s.T(), s.client, &providercore.Record{Name: "active1", Status: billing.StatusActive})
-	mustCreateProvider(s.T(), s.client, &providercore.Record{Name: "inactive1", Status: billing.StatusDisabled})
-
-	providers, err := s.repo.ListActive(s.ctx)
-	s.Require().NoError(err, "ListActive")
-	s.Require().Len(providers, 1)
-	s.Require().Equal("active1", providers[0].Name)
-}
-
 // TestListByPlatform creates providers on Anthropic and OpenAI before
 // requesting the Anthropic platform. Exactly one provider is returned and its
 // stored platform matches the request.
@@ -760,33 +722,22 @@ func (s *ProviderRepoSuite) TestPreload_And_VirtualFields() {
 	s.Require().Equal(group.ID, providers[0].GroupIDs[0])
 }
 
-// TestGroupBinding_And_BindGroups adds one membership, removes it, and replaces
-// the set with two groups. Reads after each operation report the expected
-// membership count and initial group ID.
+// TestGroupBinding_And_BindGroups replaces a provider's group set with two
+// groups and verifies the preloaded membership via GetByID.
 func (s *ProviderRepoSuite) TestGroupBinding_And_BindGroups() {
 	g1 := mustCreateGroup(s.T(), s.client, &routing.Group{Name: "g1"})
 	g2 := mustCreateGroup(s.T(), s.client, &routing.Group{Name: "g2"})
 	provider := mustCreateProvider(s.T(), s.client, &providercore.Record{Name: "acc"})
 
-	s.Require().NoError(s.repo.AddToGroup(s.ctx, provider.ID, g1.ID), "AddToGroup")
-	groups, err := s.repo.GetGroups(s.ctx, provider.ID)
-	s.Require().NoError(err, "GetGroups")
-	s.Require().Len(groups, 1, "expected 1 group")
-	s.Require().Equal(g1.ID, groups[0].ID)
-
-	s.Require().NoError(s.repo.RemoveFromGroup(s.ctx, provider.ID, g1.ID), "RemoveFromGroup")
-	groups, err = s.repo.GetGroups(s.ctx, provider.ID)
-	s.Require().NoError(err, "GetGroups after remove")
-	s.Require().Empty(groups, "expected 0 groups after remove")
-
 	s.Require().NoError(s.repo.BindGroups(s.ctx, provider.ID, []int64{g1.ID, g2.ID}), "BindGroups")
-	groups, err = s.repo.GetGroups(s.ctx, provider.ID)
-	s.Require().NoError(err, "GetGroups after bind")
-	s.Require().Len(groups, 2, "expected 2 groups after bind")
+	got, err := s.repo.GetByID(s.ctx, provider.ID)
+	s.Require().NoError(err, "GetByID after bind")
+	s.Require().Len(got.Groups, 2, "expected 2 groups after bind")
+	s.Require().ElementsMatch([]int64{g1.ID, g2.ID}, got.GroupIDs)
 }
 
 // TestBindGroups_EmptyList creates an existing group membership before passing
-// an empty replacement set. The repository succeeds and the following group
+// an empty replacement set. The repository succeeds and the following record
 // read returns no memberships.
 func (s *ProviderRepoSuite) TestBindGroups_EmptyList() {
 	provider := mustCreateProvider(s.T(), s.client, &providercore.Record{Name: "acc-empty"})
@@ -795,9 +746,10 @@ func (s *ProviderRepoSuite) TestBindGroups_EmptyList() {
 
 	s.Require().NoError(s.repo.BindGroups(s.ctx, provider.ID, []int64{}), "BindGroups empty")
 
-	groups, err := s.repo.GetGroups(s.ctx, provider.ID)
+	got, err := s.repo.GetByID(s.ctx, provider.ID)
 	s.Require().NoError(err)
-	s.Require().Empty(groups, "expected 0 groups after binding empty list")
+	s.Require().Empty(got.Groups, "expected 0 groups after binding empty list")
+	s.Require().Empty(got.GroupIDs, "expected 0 group IDs after binding empty list")
 }
 
 // TestListSchedulable creates an ordinary provider and another with a future
@@ -1574,10 +1526,11 @@ func (s *ProviderRepoSuite) TestGrokOAuthConditionalMutation_DetachesBoundedSnap
 	s.Require().NoError(err)
 	ctx, cancel := context.WithCancel(context.Background())
 	cacheRecorder := &schedulerCacheRecorder{}
-	repo := newProviderStoreContract(s.client, &cancelAfterAtomicMutationSQLExecutor{
-		Executor: s.sql,
-		cancel:   cancel,
-	}, cacheRecorder)
+	repo := newProviderStoreContract(s.client, s.sql, cacheRecorder)
+	repo.SetEvents(&cancelAfterOutboxWriteEvents{
+		ProviderEvents: providerPublicationEvents(repo, cacheRecorder),
+		cancel:         cancel,
+	})
 
 	applied, err := repo.SetGrokOAuthErrorIfCredentialsUnchanged(
 		ctx,
@@ -1614,7 +1567,8 @@ func TestGrokOAuthConditionalMutationRollsBackWhenOutboxInsertFails(t *testing.T
 		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM scheduler_outbox WHERE provider_id = $1", provider.ID)
 		_ = client.Provider.DeleteOneID(provider.ID).Exec(context.Background())
 	})
-	repo := newProviderStoreContract(client, &failAtomicSchedulerOutboxSQLExecutor{Executor: integrationDB}, nil)
+	repo := newProviderStoreContract(client, integrationDB, nil)
+	repo.SetEvents(failConfigurationOutbox{})
 
 	applied, err := repo.SetGrokOAuthErrorIfCredentialsUnchanged(
 		context.Background(),
@@ -1774,11 +1728,21 @@ func (s *ProviderRepoSuite) TestUpdateExtra_SchedulerNeutralSkipsOutboxAndSyncsF
 
 	var outboxCount int
 	s.Require().NoError(postgres.ScanSingleRow(s.ctx, s.sql, "SELECT COUNT(*) FROM scheduler_outbox WHERE provider_id = $1", []any{provider.ID}, &outboxCount))
-	s.Require().Zero(outboxCount)
+	s.Require().Equal(1, outboxCount, "MetaOnly usage keys must enqueue a scheduler outbox row")
+	s.Require().Equal(int64(1), got.Version, "MetaOnly Extra updates must not bump provider version from its initial value")
 	s.Require().Len(cacheRecorder.setProviders, 1)
 	s.Require().NotNil(cacheRecorder.providers[provider.ID])
 	s.Require().Equal(billing.StatusActive, cacheRecorder.providers[provider.ID].Status)
 	s.Require().Equal("2026-03-11T10:00:00Z", cacheRecorder.providers[provider.ID].Extra["codex_usage_updated_at"])
+
+	// Display-only SchedulerSyncNone keys continue skipping outbox insertion.
+	_, err = s.sql.ExecContext(s.ctx, "DELETE FROM scheduler_outbox WHERE provider_id = $1", provider.ID)
+	s.Require().NoError(err)
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, provider.ID, map[string]any{
+		providercore.OllamaCloudUsageSnapshotExtraKey: map[string]any{"status": "ok"},
+	}))
+	s.Require().NoError(postgres.ScanSingleRow(s.ctx, s.sql, "SELECT COUNT(*) FROM scheduler_outbox WHERE provider_id = $1", []any{provider.ID}, &outboxCount))
+	s.Require().Zero(outboxCount)
 }
 
 // TestUpdateExtra_ExhaustedCodexSnapshotSyncsSchedulerCache writes a fully used
@@ -1808,7 +1772,7 @@ func (s *ProviderRepoSuite) TestUpdateExtra_ExhaustedCodexSnapshotSyncsScheduler
 	var count int
 	err = postgres.ScanSingleRow(s.ctx, s.sql, "SELECT COUNT(*) FROM scheduler_outbox", nil, &count)
 	s.Require().NoError(err)
-	s.Require().Equal(0, count)
+	s.Require().Equal(1, count)
 	s.Require().Len(cacheRecorder.setProviders, 1)
 	s.Require().Equal(provider.ID, cacheRecorder.setProviders[0].ID)
 	s.Require().Equal(billing.StatusActive, cacheRecorder.setProviders[0].Status)
@@ -1873,47 +1837,6 @@ func (s *ProviderRepoSuite) TestGetByCRSAccountID_EmptyString() {
 	got, err := s.repo.GetByCRSAccountID(s.ctx, "")
 	s.Require().NoError(err)
 	s.Require().Nil(got)
-}
-
-// TestGetByCRSAccountID_ExcludesSparkShadow stores a CRS identifier on a Spark
-// shadow associated with a parent. Lookup returns nil, keeping that shadow
-// outside regular-provider CRS matching.
-func (s *ProviderRepoSuite) TestGetByCRSAccountID_ExcludesSparkShadow() {
-	crsID := "crs-shadow-only-99"
-	parent := mustCreateProvider(s.T(), s.client, &providercore.Record{
-		Name: "crs-mother", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
-	})
-	mustCreateProvider(s.T(), s.client, &providercore.Record{
-		Name: "crs-shadow", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
-		ParentProviderID: &parent.ID,
-		QuotaDimension:   providercore.QuotaDimensionSpark,
-		Extra:            map[string]any{"crs_account_id": crsID},
-	})
-
-	got, err := s.repo.GetByCRSAccountID(s.ctx, crsID)
-	s.Require().NoError(err)
-	s.Require().Nil(got, "spark 影子即便带 crs_account_id 也不应被 CRS 命中")
-}
-
-// TestListCRSAccountIDs_ExcludesSparkShadow assigns a CRS identifier to a
-// persisted Spark shadow. The returned identifier map omits that shadow's value
-// from the synchronization candidates.
-func (s *ProviderRepoSuite) TestListCRSAccountIDs_ExcludesSparkShadow() {
-	parent := mustCreateProvider(s.T(), s.client, &providercore.Record{
-		Name: "crs-list-mother", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
-	})
-	shadowCRSID := "crs-list-shadow-77"
-	mustCreateProvider(s.T(), s.client, &providercore.Record{
-		Name: "crs-list-shadow", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
-		ParentProviderID: &parent.ID,
-		QuotaDimension:   providercore.QuotaDimensionSpark,
-		Extra:            map[string]any{"crs_account_id": shadowCRSID},
-	})
-
-	ids, err := s.repo.ListCRSAccountIDs(s.ctx)
-	s.Require().NoError(err)
-	_, ok := ids[shadowCRSID]
-	s.Require().False(ok, "影子的 crs_account_id 不应进入 CRS 映射")
 }
 
 // TestBulkUpdate assigns the same new priority to two providers through one
@@ -2017,8 +1940,8 @@ func idsOfProviders(providers []providercore.Record) []int64 {
 func newProviderUsageContract(exec postgres.Executor, store *providerpostgres.ProviderStore, cache scheduler.SnapshotPublicationCache) *billingpostgres.ProviderUsageStore {
 	events := providerPublicationEvents(store, cache)
 	return billingpostgres.NewProviderUsageStore(exec, billingpostgres.ProviderUsageOptions{
-		Changed: func(ctx context.Context, id int64) error {
-			return events.Write(ctx, exec, providerpostgres.ProviderChanged, &id, nil, nil)
+		Changed: func(ctx context.Context, tx postgres.Executor, id int64) error {
+			return events.Write(ctx, tx, providerpostgres.ProviderChanged, &id, nil, nil)
 		},
 		Sync: events.SyncOne,
 	})

@@ -100,7 +100,7 @@ func TestModelAttributesRequestLanguage(t *testing.T) {
 		ctx := locale.WithLanguage(context.Background(), code)
 		single, err := service.ResolveModels(ctx, 1, models)
 		require.NoError(t, err)
-		batch, err := service.ResolveGroups(ctx, map[int64][]RequestableModel{1: models})
+		batch, err := resolveAttributeGroupsForTest(&service, ctx, map[int64][]RequestableModel{1: models})
 		require.NoError(t, err)
 		require.Equal(t, want, *single["model"].DisplayName)
 		require.Equal(t, single["model"], batch[1]["model"])
@@ -166,7 +166,7 @@ func TestModelAttributesBatchReads(t *testing.T) {
 		3: {{ID: "upstream"}},
 		4: {},
 	}
-	result, err := service.ResolveGroups(context.Background(), groups)
+	result, err := resolveAttributeGroupsForTest(&service, context.Background(), groups)
 	require.NoError(t, err)
 	require.Equal(t, 1, repo.batchCalls)
 	require.Zero(t, repo.singleCalls)
@@ -177,7 +177,7 @@ func TestModelAttributesBatchReads(t *testing.T) {
 	require.Nil(t, result[3]["upstream"].ToolCall)
 	require.Equal(t, 100, *result[3]["upstream"].OutputLimit)
 	config.Status = StatusDisabled
-	result, err = service.ResolveGroups(context.Background(), groups)
+	result, err = resolveAttributeGroupsForTest(&service, context.Background(), groups)
 	require.NoError(t, err)
 	require.Equal(t, 2, repo.batchCalls)
 	require.Nil(t, result[1]["alias-a"].ToolCall)
@@ -189,11 +189,11 @@ func TestModelAttributesBatchReads(t *testing.T) {
 func TestModelAttributesBatchEmptyAndFailure(t *testing.T) {
 	repo := &attributeRepoFixture{err: errors.New("database unavailable")}
 	service := ModelAttributeService{Repo: repo}
-	result, err := service.ResolveGroups(context.Background(), map[int64][]RequestableModel{1: {}})
+	result, err := resolveAttributeGroupsForTest(&service, context.Background(), map[int64][]RequestableModel{1: {}})
 	require.NoError(t, err)
 	require.Empty(t, result)
 	require.Zero(t, repo.batchCalls)
-	result, err = service.ResolveGroups(context.Background(), map[int64][]RequestableModel{1: {{ID: "model"}}})
+	result, err = resolveAttributeGroupsForTest(&service, context.Background(), map[int64][]RequestableModel{1: {{ID: "model"}}})
 	require.ErrorIs(t, err, repo.err)
 	require.Nil(t, result)
 	require.Equal(t, 1, repo.batchCalls)
@@ -250,13 +250,13 @@ func BenchmarkModelAttributeRoutes(b *testing.B) {
 				models[i].ID = fmt.Sprint("alias-", i)
 				for range count {
 					for _, wire := range []string{"openai_responses", "openai_chat_completions", "anthropic_messages"} {
-						models[i].AttributeTargets = append(models[i].AttributeTargets, modelrules.Target{Platform: "openai", ProviderType: "apikey", Model: "gpt-5.4", ClientProtocol: wire, UpstreamProtocol: "openai_responses"})
+						models[i].Routes = append(models[i].Routes, RequestableRoute{Target: modelrules.Target{Platform: "openai", ProviderType: "apikey", Model: "gpt-5.4", ClientProtocol: wire, UpstreamProtocol: "openai_responses"}})
 					}
 				}
 			}
 			b.ResetTimer()
 			for range b.N {
-				_, err := svc.ResolveGroups(context.Background(), map[int64][]RequestableModel{1: models})
+				_, err := resolveAttributeGroupsForTest(svc, context.Background(), map[int64][]RequestableModel{1: models})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -278,18 +278,18 @@ func TestModelAttributesReuseEquivalentRelays(t *testing.T) {
 	first := modelrules.Target{Platform: "openai", ProviderType: "apikey", Model: "model", BaseURL: "https://relay-a.example/v1"}
 	second := first
 	second.BaseURL = "https://relay-b.example/v1"
-	models := []RequestableModel{{ID: "alias", AttributeTargets: []modelrules.Target{first, second, first}}}
+	models := []RequestableModel{{ID: "alias", Routes: []RequestableRoute{{Target: first}, {Target: second}, {Target: first}}}}
 	result, err := svc.ResolveModels(context.Background(), 1, models)
 	require.NoError(t, err)
 	require.Equal(t, 1, lookups)
 	require.Equal(t, "Model", *result["alias"].DisplayName)
 	require.Equal(t, []string{"Model", "Model"}, result["alias"].SearchTerms)
 	require.False(t, result["alias"].RouteDifferences)
-	require.Equal(t, []modelrules.Target{first, second, first}, models[0].AttributeTargets)
+	require.Equal(t, []RequestableRoute{{Target: first}, {Target: second}, {Target: first}}, models[0].Routes)
 
 	official := first
 	official.BaseURL = "https://api.openai.com/v1"
-	models[0].AttributeTargets = append(models[0].AttributeTargets, official)
+	models[0].Routes = append(models[0].Routes, RequestableRoute{Target: official})
 	lookups = 0
 	_, err = svc.ResolveModels(context.Background(), 1, models)
 	require.NoError(t, err)
@@ -315,17 +315,32 @@ func BenchmarkModelAttributeDistinctRoutes(b *testing.B) {
 						baseURL = fmt.Sprintf("https://relay-%d.example/v1", provider)
 					}
 					for _, wire := range []string{"openai_responses", "openai_chat_completions", "anthropic_messages"} {
-						models[i].AttributeTargets = append(models[i].AttributeTargets, modelrules.Target{Platform: "openai", ProviderType: "apikey", Model: models[i].ID, BaseURL: baseURL, ClientProtocol: wire, UpstreamProtocol: "openai_responses"})
+						models[i].Routes = append(models[i].Routes, RequestableRoute{Target: modelrules.Target{Platform: "openai", ProviderType: "apikey", Model: models[i].ID, BaseURL: baseURL, ClientProtocol: wire, UpstreamProtocol: "openai_responses"}})
 					}
 				}
 			}
 			b.ResetTimer()
 			for range b.N {
-				_, err := svc.ResolveGroups(context.Background(), map[int64][]RequestableModel{1: models})
+				_, err := resolveAttributeGroupsForTest(svc, context.Background(), map[int64][]RequestableModel{1: models})
 				if err != nil {
 					b.Fatal(err)
 				}
 			}
 		})
 	}
+}
+
+func resolveAttributeGroupsForTest(s *ModelAttributeService, ctx context.Context, groups map[int64][]RequestableModel) (map[int64]map[string]modelcatalog.Presentation, error) {
+	session, ids, err := s.displayGroups(ctx, groups)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]map[string]modelcatalog.Presentation, len(ids))
+	for _, id := range ids {
+		out[id], err = session.DisplayModels(ctx, id, groups[id])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

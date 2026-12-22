@@ -1,11 +1,30 @@
 package payment
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/billing"
+)
 
 // checkout_draft_test.go checks the price currency retained when checkout
 // prepares a subscription order. The fixtures separate channel configuration,
 // optional plan labels, and enabled conversion so later order rendering can
 // use saved facts after global settings change.
+
+// TestOrderDailyLimitAmountInBaseCurrency_ExcludesFeeForSameCurrency ensures
+// legacy same-currency balance orders without a base_amount snapshot deduct
+// FeeAmount just like foreign-currency balance orders.
+func TestOrderDailyLimitAmountInBaseCurrency_ExcludesFeeForSameCurrency(t *testing.T) {
+	orders := []*Order{{
+		OrderType: OrderTypeBalance,
+		PayAmount: 103.50,
+		FeeAmount: 3.50,
+	}}
+	require.NoError(t, ValidateCheckoutDaily(orders, 1, 101))
+	require.Error(t, ValidateCheckoutDaily(orders, 1.01, 101))
+}
 
 // TestBuildCheckoutDraftCapturesSubscriptionPriceCurrency prepares subscriptions
 // with explicit and unspecified price labels. Only an enabled CNY conversion
@@ -25,7 +44,7 @@ func TestBuildCheckoutDraftCapturesSubscriptionPriceCurrency(t *testing.T) {
 		{"non-CNY direct price", "NZD", "NZD", 7, "NZD", "NZD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plan := &SubscriptionPlan{ID: 1, Name: "Plan", Price: 10, Currency: tc.planCurrency, ValidityDays: 30}
+			plan := &billing.SubscriptionPlan{ID: 1, Name: "Plan", Price: 10, Currency: tc.planCurrency, ValidityDays: 30}
 			draft := BuildCheckoutDraft(
 				CreateOrderRequest{OrderType: OrderTypeSubscription, PaymentType: TypeStripe, Locale: "en"},
 				&Buyer{ID: 1}, plan, &PaymentConfig{SubscriptionUSDToCNYRate: tc.rate}, 10, 10,

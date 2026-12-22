@@ -30,14 +30,14 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 
 	cases := []struct {
 		name            string
-		reasoning       ReasoningCapabilities
+		reasoning       ir.ReasoningCapabilities
 		stripEffort     bool
 		dropTemperature bool
 		wantEffort      string
 	}{
 		{
 			name: "gpt-5.4 explicitly supports none",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Efforts:       []string{"none", "low", "medium", "high", "xhigh"},
@@ -46,7 +46,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "kimi-for-coding explicitly supports none",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Efforts:       []string{"none", "low", "high", "max"},
@@ -56,7 +56,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "gpt-5 supports minimal without none",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Efforts:       []string{"minimal", "low", "medium", "high"},
@@ -66,7 +66,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "o3 and catalogued gpt-5-codex pure reasoning falls back to lowest tier low",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Toggle:        false,
@@ -77,7 +77,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "gpt-5.4-pro pure reasoning falls back to lowest tier medium",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Toggle:        false,
@@ -88,7 +88,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "deepseek-v4-pro toggleable model without none omits effort",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Toggle:        true,
@@ -98,7 +98,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "kimi-k2.6 toggle-only model without efforts omits effort",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Toggle:        true,
@@ -108,7 +108,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "kimi-k2.7-code fixed reasoning model without efforts omits effort",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Toggle:        false,
@@ -118,7 +118,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name: "gpt-4o non-reasoning model omits effort",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(false),
 			},
@@ -126,12 +126,12 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		},
 		{
 			name:       "uncatalogued model or zero Dialect ControlsKnown=false omits effort",
-			reasoning:  ReasoningCapabilities{ControlsKnown: false},
+			reasoning:  ir.ReasoningCapabilities{ControlsKnown: false},
 			wantEffort: "",
 		},
 		{
 			name: "StripEffort suppresses outgoing effort even when none is supported",
-			reasoning: ReasoningCapabilities{
+			reasoning: ir.ReasoningCapabilities{
 				ControlsKnown: true,
 				Supported:     boolPtr(true),
 				Efforts:       []string{"none", "low", "medium", "high"},
@@ -146,7 +146,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name+"/responses", func(t *testing.T) {
-			dialect := Dialect{
+			dialect := ir.Dialect{
 				Name:            "test_responses",
 				Reasoning:       tc.reasoning,
 				StripEffort:     tc.stripEffort,
@@ -187,7 +187,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		})
 
 		t.Run(tc.name+"/chat", func(t *testing.T) {
-			dialect := Dialect{
+			dialect := ir.Dialect{
 				Name:            "test_chat",
 				Reasoning:       tc.reasoning,
 				StripEffort:     tc.stripEffort,
@@ -229,17 +229,17 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 		zeroBudget := int64(0)
 		for _, sub := range []struct {
 			label      string
-			reasoning  ReasoningCapabilities
+			reasoning  ir.ReasoningCapabilities
 			wantEffort string
 		}{
 			{
 				label:      "unknown omits",
-				reasoning:  ReasoningCapabilities{ControlsKnown: false},
+				reasoning:  ir.ReasoningCapabilities{ControlsKnown: false},
 				wantEffort: "",
 			},
 			{
 				label: "none supported emits none",
-				reasoning: ReasoningCapabilities{
+				reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Efforts:       []string{"none", "low", "medium", "high"},
 				},
@@ -247,7 +247,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 			},
 			{
 				label: "minimal supported emits minimal",
-				reasoning: ReasoningCapabilities{
+				reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Efforts:       []string{"minimal", "low", "medium", "high"},
 				},
@@ -255,7 +255,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 			},
 			{
 				label: "pure reasoning emits low",
-				reasoning: ReasoningCapabilities{
+				reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Efforts:       []string{"low", "medium", "high"},
 				},
@@ -267,7 +267,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 				Messages:  []ir.Message{{Role: ir.RoleUser, Parts: []ir.Part{{Kind: ir.PartText, Text: "ping"}}}},
 				Reasoning: &ir.ReasoningConfig{BudgetTokens: &zeroBudget, Effort: "high"},
 			}
-			require.NoError(t, injectMessagesToChatDefaults(chatReq, Dialect{Reasoning: sub.reasoning}), sub.label)
+			require.NoError(t, injectMessagesToChatDefaults(chatReq, ir.Dialect{Reasoning: sub.reasoning}), sub.label)
 			require.Equal(t, sub.wantEffort, chatReq.Reasoning.Effort, sub.label)
 
 			respReq := &ir.Request{
@@ -275,7 +275,7 @@ func TestMessagesDisabledThinkingCapabilityGuard(t *testing.T) {
 				Messages:  []ir.Message{{Role: ir.RoleUser, Parts: []ir.Part{{Kind: ir.PartText, Text: "ping"}}}},
 				Reasoning: &ir.ReasoningConfig{BudgetTokens: &zeroBudget, Effort: "high", Summary: "auto"},
 			}
-			require.NoError(t, injectCrossProtocolResponsesDefaults(respReq, protocol.ProtocolAnthropicMessages, Dialect{Reasoning: sub.reasoning}), sub.label)
+			require.NoError(t, injectCrossProtocolResponsesDefaults(respReq, protocol.ProtocolAnthropicMessages, ir.Dialect{Reasoning: sub.reasoning}), sub.label)
 			require.Equal(t, sub.wantEffort, respReq.Reasoning.Effort, sub.label)
 			require.Empty(t, respReq.Reasoning.Summary, sub.label)
 		}
@@ -293,7 +293,7 @@ func TestQoderToolStrictDefaultByClientProtocol(t *testing.T) {
 		Route: Route{
 			Client:   protocol.ProtocolAnthropicMessages,
 			Upstream: protocol.ProtocolQoderChat,
-			Dialect:  Dialect{AllowBillingHeader: true},
+			Dialect:  ir.Dialect{AllowBillingHeader: true},
 		},
 	})
 	require.NoError(t, err)
@@ -327,7 +327,7 @@ func TestQoderToolStrictDefaultByClientProtocol(t *testing.T) {
 				Route: Route{
 					Client:   tc.proto,
 					Upstream: protocol.ProtocolQoderChat,
-					Dialect:  Dialect{AllowBillingHeader: true},
+					Dialect:  ir.Dialect{AllowBillingHeader: true},
 				},
 			})
 			require.NoError(t, exErr)
@@ -372,51 +372,51 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 
 	dialects := []struct {
 		name             string
-		dialect          Dialect
+		dialect          ir.Dialect
 		effort           string
 		wantThinkingJSON string
 		wantEffortJSON   string
 	}{
 		{
 			name:             "unknown controls low omits thinking",
-			dialect:          Dialect{Name: "anthropic"},
+			dialect:          ir.Dialect{Name: "anthropic"},
 			effort:           "low",
 			wantThinkingJSON: "",
 			wantEffortJSON:   `"effort":"low"`,
 		},
 		{
 			name:             "unknown controls minimal maps to low without thinking",
-			dialect:          Dialect{Name: "anthropic"},
+			dialect:          ir.Dialect{Name: "anthropic"},
 			effort:           "minimal",
 			wantThinkingJSON: "",
 			wantEffortJSON:   `"effort":"low"`,
 		},
 		{
 			name:             "unknown controls medium enables 4096 budget",
-			dialect:          Dialect{Name: "anthropic"},
+			dialect:          ir.Dialect{Name: "anthropic"},
 			effort:           "medium",
 			wantThinkingJSON: `"thinking":{"type":"enabled","budget_tokens":4096}`,
 			wantEffortJSON:   `"effort":"medium"`,
 		},
 		{
 			name:             "unknown controls high enables 10240 budget",
-			dialect:          Dialect{Name: "anthropic"},
+			dialect:          ir.Dialect{Name: "anthropic"},
 			effort:           "high",
 			wantThinkingJSON: `"thinking":{"type":"enabled","budget_tokens":10240}`,
 			wantEffortJSON:   `"effort":"high"`,
 		},
 		{
 			name:             "unknown controls max enables 32768 budget",
-			dialect:          Dialect{Name: "anthropic"},
+			dialect:          ir.Dialect{Name: "anthropic"},
 			effort:           "max",
 			wantThinkingJSON: `"thinking":{"type":"enabled","budget_tokens":32768}`,
 			wantEffortJSON:   `"effort":"max"`,
 		},
 		{
 			name: "claude-opus-4-6 dual budget and effort medium",
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name: "anthropic",
-				Reasoning: ReasoningCapabilities{
+				Reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Supported:     &yes,
 					Budget:        true,
@@ -430,9 +430,9 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 		},
 		{
 			name: "claude-sonnet-4-6 dual budget and effort xhigh clamps effort to high",
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name: "anthropic",
-				Reasoning: ReasoningCapabilities{
+				Reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Supported:     &yes,
 					Budget:        true,
@@ -446,10 +446,10 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 		},
 		{
 			name: "claude-opus-4-7 effort-only adaptive high",
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:            "anthropic",
 				DropTemperature: true,
-				Reasoning: ReasoningCapabilities{
+				Reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Supported:     &yes,
 					Efforts:       []string{"low", "medium", "high", "xhigh", "max"},
@@ -461,10 +461,10 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 		},
 		{
 			name: "claude-sonnet-5 effort-only adaptive medium",
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:            "anthropic",
 				DropTemperature: true,
-				Reasoning: ReasoningCapabilities{
+				Reasoning: ir.ReasoningCapabilities{
 					ControlsKnown: true,
 					Supported:     &yes,
 					Toggle:        true,
@@ -477,7 +477,7 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 		},
 		{
 			name: "strip effort suppresses both thinking and output_config",
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:        "anthropic",
 				StripEffort: true,
 			},
@@ -530,9 +530,9 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 				Route: Route{
 					Client:   src.proto,
 					Upstream: protocol.ProtocolAnthropicMessages,
-					Dialect: Dialect{
+					Dialect: ir.Dialect{
 						Name: "anthropic",
-						Reasoning: ReasoningCapabilities{
+						Reasoning: ir.ReasoningCapabilities{
 							ControlsKnown: true,
 							Supported:     &no,
 						},
@@ -564,4 +564,214 @@ func TestCrossProtocolMessagesThinkingActivationAndLawQ2(t *testing.T) {
 	dec2, err := DecodeRequest(protocol.ProtocolAnthropicMessages, upSame)
 	require.NoError(t, err)
 	require.Equal(t, dec1, dec2)
+}
+
+// TestGeminiThinkingDefaultsToOpenAIAndMessages converts Gemini GenerateContent
+// requests carrying zero thinkingBudget, positive thinkingBudget, and
+// thinkingLevel controls onto OpenAI Responses, Chat Completions, and Anthropic
+// Messages. Disabled budgets must guard effort="none" via Dialect.Reasoning and
+// omit summary, positive budgets must map to supported OpenAI effort tiers and
+// enforce the 1024-token Anthropic budget floor, and output limits below 128
+// must raise to 128 on OpenAI targets while satisfying Law Q4.
+func TestGeminiThinkingDefaultsToOpenAIAndMessages(t *testing.T) {
+	yes := true
+
+	t.Run("zero thinkingBudget disables thinking safely on Responses and Chat", func(t *testing.T) {
+		disabledGem := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":64,"thinkingConfig":{"thinkingBudget":0,"includeThoughts":true}}}`)
+
+		exNone, err := NewExchange(disabledGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolOpenAIResponses,
+				Dialect: ir.Dialect{
+					OmitStoreAndInclude: true,
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Efforts:       []string{"none", "low", "medium", "high"},
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-flash",
+		})
+		require.NoError(t, err)
+		upNone, err := exNone.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upNone), `"max_output_tokens":128`)
+		require.Contains(t, string(upNone), `"effort":"none"`)
+		require.NotContains(t, string(upNone), `"summary"`)
+
+		exMinimalChat, err := NewExchange(disabledGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolOpenAIChatCompletions,
+				Dialect: ir.Dialect{
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Efforts:       []string{"minimal", "low", "medium", "high"},
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-flash",
+		})
+		require.NoError(t, err)
+		upMinimalChat, err := exMinimalChat.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upMinimalChat), `"max_completion_tokens":128`)
+		require.Contains(t, string(upMinimalChat), `"reasoning_effort":"minimal"`)
+	})
+
+	t.Run("positive thinkingBudget maps to supported OpenAI effort and raises Anthropic budget floor", func(t *testing.T) {
+		smallBudgetGem := []byte(`{"contents":[{"role":"user","parts":[{"text":"solve"}]}],"generationConfig":{"maxOutputTokens":4096,"thinkingConfig":{"thinkingBudget":512}}}`)
+
+		exResp, err := NewExchange(smallBudgetGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolOpenAIResponses,
+				Dialect: ir.Dialect{
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Efforts:       []string{"medium", "high", "xhigh"},
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-pro",
+		})
+		require.NoError(t, err)
+		upResp, err := exResp.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upResp), `"effort":"medium"`)
+		require.Contains(t, string(upResp), `"summary":"auto"`)
+
+		exMsg, err := NewExchange(smallBudgetGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolAnthropicMessages,
+			},
+			ClientModel: "gemini-2.5-pro",
+		})
+		require.NoError(t, err)
+		upMsg, err := exMsg.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upMsg), `"budget_tokens":1024`)
+		require.Empty(t, testkit.ValidateMessagesRequest(upMsg, testkit.RequestValidationOptions{StrictTopLevel: true}))
+	})
+
+	t.Run("dynamic thinkingBudget=-1 activates budget or adaptive Messages thinking and medium OpenAI effort", func(t *testing.T) {
+		dynamicGem := []byte(`{"contents":[{"role":"user","parts":[{"text":"reason dynamically"}]}],"generationConfig":{"maxOutputTokens":16384,"thinkingConfig":{"thinkingBudget":-1}}}`)
+
+		// Budget-capable Anthropic model (such as claude-sonnet-4-5) must emit type="enabled" + budget_tokens, never type="adaptive".
+		exBudgetMsg, err := NewExchange(dynamicGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolAnthropicMessages,
+				Dialect: ir.Dialect{
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Budget:        true,
+						BudgetMin:     1024,
+						BudgetMax:     32000,
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-pro",
+		})
+		require.NoError(t, err)
+		upBudgetMsg, err := exBudgetMsg.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upBudgetMsg), `"thinking":{"type":"enabled","budget_tokens":10240}`)
+		require.NotContains(t, string(upBudgetMsg), `"type":"adaptive"`)
+		require.Empty(t, testkit.ValidateMessagesRequest(upBudgetMsg, testkit.RequestValidationOptions{StrictTopLevel: true}))
+
+		// Effort-only adaptive Claude model (such as claude-opus-4-7) still emits type="adaptive".
+		exAdaptiveMsg, err := NewExchange(dynamicGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolAnthropicMessages,
+				Dialect: ir.Dialect{
+					DropTemperature: true,
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Efforts:       []string{"low", "medium", "high", "xhigh", "max"},
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-pro",
+		})
+		require.NoError(t, err)
+		upAdaptiveMsg, err := exAdaptiveMsg.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upAdaptiveMsg), `"thinking":{"type":"adaptive"}`)
+
+		// OpenAI Responses model (such as gpt-5.4 defaulting to none) receives effort="medium" and summary="auto".
+		exRespDyn, err := NewExchange(dynamicGem, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolOpenAIResponses,
+				Dialect: ir.Dialect{
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Efforts:       []string{"none", "low", "medium", "high", "xhigh"},
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-pro",
+		})
+		require.NoError(t, err)
+		upRespDyn, err := exRespDyn.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upRespDyn), `"effort":"medium"`)
+		require.Contains(t, string(upRespDyn), `"summary":"auto"`)
+
+		// includeThoughts=true without budget/level activates medium effort on reasoning Responses models
+		// and omits the entire reasoning object when the target model does not support reasoning.
+		incOnly := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true}}}`)
+		exIncResp, err := NewExchange(incOnly, Options{
+			Route: Route{
+				Client:   protocol.ProtocolGeminiGenerateContent,
+				Upstream: protocol.ProtocolOpenAIResponses,
+				Dialect: ir.Dialect{
+					Reasoning: ir.ReasoningCapabilities{
+						ControlsKnown: true,
+						Supported:     &yes,
+						Efforts:       []string{"none", "low", "medium", "high"},
+					},
+				},
+			},
+			ClientModel: "gemini-2.5-pro",
+		})
+		require.NoError(t, err)
+		upIncResp, err := exIncResp.UpstreamRequest()
+		require.NoError(t, err)
+		require.Contains(t, string(upIncResp), `"effort":"medium"`)
+		require.Contains(t, string(upIncResp), `"summary":"auto"`)
+
+		no := false
+		withBudgetAndThoughts := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":1024,"includeThoughts":true}}}`)
+		for _, strip := range []bool{false, true} {
+			exNonReasoning, nrErr := NewExchange(withBudgetAndThoughts, Options{
+				Route: Route{
+					Client:   protocol.ProtocolGeminiGenerateContent,
+					Upstream: protocol.ProtocolOpenAIResponses,
+					Dialect: ir.Dialect{
+						StripEffort: strip,
+						Reasoning: ir.ReasoningCapabilities{
+							ControlsKnown: true,
+							Supported:     &no,
+						},
+					},
+				},
+				ClientModel: "gemini-2.5-pro",
+			})
+			require.NoError(t, nrErr)
+			upNonReasoning, nrErr := exNonReasoning.UpstreamRequest()
+			require.NoError(t, nrErr)
+			require.NotContains(t, string(upNonReasoning), `"reasoning"`)
+		}
+	})
 }

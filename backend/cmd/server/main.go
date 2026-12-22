@@ -9,9 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -24,6 +24,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	appserver "github.com/TokenFlux/TokenRouter/internal/server"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpconfig"
 	"github.com/TokenFlux/TokenRouter/internal/server/middleware"
 	"github.com/TokenFlux/TokenRouter/internal/setup"
 	"github.com/TokenFlux/TokenRouter/internal/web"
@@ -166,13 +168,13 @@ func runSetupServer(ctx context.Context, restarter *lifecycle.Restarter) (err er
 	}()
 	r := gin.New()
 	r.Use(middleware.Recovery())
-	r.Use(middleware.CORS(config.CORSConfig{}))
-	r.Use(middleware.SecurityHeaders(config.CSPConfig{Enabled: true, Policy: config.DefaultCSPPolicy}, nil))
+	r.Use(middleware.CORS(httpconfig.CORSConfig{}))
+	r.Use(middleware.SecurityHeaders(httpconfig.CSPConfig{Enabled: true, Policy: httpconfig.DefaultCSPPolicy}, nil))
 
 	setup.RegisterRoutes(r, restarter)
 
 	if web.HasEmbeddedFrontend() {
-		r.Use(web.ServeEmbeddedFrontend())
+		r.Use(web.ServeEmbeddedFrontendWithOverrideDir(filepath.Join(config.ResolveDataDir(""), "public")))
 	}
 
 	// The installation listener uses SERVER_HOST and SERVER_PORT before a runtime
@@ -181,23 +183,24 @@ func runSetupServer(ctx context.Context, restarter *lifecycle.Restarter) (err er
 	log.Printf("Setup wizard available at http://%s", addr)
 	log.Println("Complete the setup wizard to configure TokenRouter")
 
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	protocols.SetUnencryptedHTTP2(true)
+	srv := appserver.ProvideHTTPServer(appserver.Options{
+		Address:            addr,
+		ReadHeaderTimeout:  30,
+		IdleTimeout:        120,
+		MaxHeaderBytes:     64 * 1024,
+		MaxRequestBodySize: 16 << 20,
+		H2C: appserver.H2COptions{
+			Enabled:                      true,
+			MaxConcurrentStreams:         50,
+			IdleTimeout:                  75,
+			MaxReadFrameSize:             1 << 20,
+			MaxUploadBufferPerConnection: 2 << 20,
+			MaxUploadBufferPerStream:     512 << 10,
+		},
+	}, r)
 
-	server := &http.Server{
-		Addr:    addr,
-		Handler: r,
-		// Setup has a fixed header-read budget to bound incomplete installation
-		// requests before route handlers begin consuming their submitted configuration.
-		ReadHeaderTimeout: 30 * time.Second,
-		// Reuse browser connections within this two-minute idle window.
-		IdleTimeout: 120 * time.Second,
-		Protocols:   protocols,
-	}
-
-	lifecycle.TrackRequests(server, manager)
-	return lifecycle.Serve(ctx, server)
+	lifecycle.TrackRequests(srv, manager)
+	return lifecycle.Serve(ctx, srv)
 }
 
 // runMainServer loads bootstrap configuration and runs the constructed application.

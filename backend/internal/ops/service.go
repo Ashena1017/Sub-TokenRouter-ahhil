@@ -15,6 +15,8 @@ import (
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/querycache"
+	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // service.go records request errors and publishes runtime monitoring
@@ -78,14 +80,9 @@ type OpsService struct {
 	// is independent of runtimeSettings preference publication.
 	snapshotOnce  sync.Once         // single dashboard cache initializer
 	snapshotCache *querycache.Cache // short-lived dashboard snapshot cache
-	// realtimeOnce initializes realtime on first live access. RealtimeRuntime owns
-	// sampling and idle shutdown; its resource lifecycle is independent of the
-	// preference refresh loop.
-	realtimeOnce sync.Once        // single live runtime initializer
-	realtime     *RealtimeRuntime // lazily constructed live runtime
-	logging      LogControl       // assembled process logger control
-	opsRepo      OpsRepository    // observation and alert persistence
-	settingRepo  Settings         // runtime preference storage reader
+	logging       LogControl        // assembled process logger control
+	opsRepo       OpsRepository     // observation and alert persistence
+	settingRepo   Settings          // runtime preference storage reader
 	// cfg retains deployment options, logger callbacks, and hard monitoring
 	// policy. Callers keep this object immutable while request readers and
 	// background jobs consult it.
@@ -120,7 +117,7 @@ type OpsService struct {
 	// quotaAutoPauseSink publishes accepted defaults to the scheduler after
 	// persistence and snapshot publication. Bind it before concurrent updates;
 	// assignment has no separate mutex.
-	quotaAutoPauseSink func(OpsOpenAIProviderQuotaAutoPauseSettings)
+	quotaAutoPauseSink func(providercore.QuotaAutoPauseSettings)
 
 	// published immutable preference entry
 	// runtimeSettings publishes the completed monitoring/advanced entry
@@ -203,7 +200,7 @@ func (s *OpsService) SetCleanupReloader(r CleanupReloader) {
 // scheduler-preference callback and accepts nil to clear it. Bind before
 // concurrent settings writes; the callback runs after successful advanced
 // persistence and snapshot publication, outside the settings transaction.
-func (s *OpsService) SetOpenAIQuotaAutoPauseSettingsSink(sink func(OpsOpenAIProviderQuotaAutoPauseSettings)) {
+func (s *OpsService) SetOpenAIQuotaAutoPauseSettingsSink(sink func(providercore.QuotaAutoPauseSettings)) {
 	if s == nil {
 		return
 	}
@@ -324,7 +321,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyOpsMonitoringEnabled,
-		SettingKeyOpsAdvancedSettings,
+		settingscore.SettingKeyOpsAdvancedSettings,
 	})
 	if err != nil {
 		return err
@@ -335,7 +332,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		monitoringEnabled = parseOpsMonitoringEnabled(raw)
 	}
 	advanced := defaultOpsAdvancedSettings()
-	if raw, ok := values[SettingKeyOpsAdvancedSettings]; ok {
+	if raw, ok := values[settingscore.SettingKeyOpsAdvancedSettings]; ok {
 		// Decode over new defaults rather than the previous advanced value. A
 		// malformed record restores defaults for this preference while the separately
 		// loaded monitoring value still applies.
@@ -607,30 +604,6 @@ func SanitizeOpsUpstreamErrorsForQueue(entry *OpsInsertErrorLogInput) error {
 	return sanitizeOpsUpstreamErrors(entry)
 }
 
-// RecordError prepares and persists the supplied mutable entry synchronously
-// with ctx. Nil input, disabled monitoring, or missing repository skips
-// recording successfully. Preparation can change timestamps, classification,
-// and diagnostics in place; write failures are logged and returned.
-func (s *OpsService) RecordError(ctx context.Context, entry *OpsInsertErrorLogInput) error {
-	prepared, ok, err := s.prepareErrorLogInput(ctx, entry)
-	if err != nil {
-		logger.LegacyPrintf("service.ops", "[Ops] RecordError prepare failed: %v", err)
-		return err
-	}
-	if !ok {
-		return nil
-	}
-
-	if _, err := s.opsRepo.InsertErrorLog(ctx, prepared); err != nil {
-		// A synchronous write failure remains visible to the caller after preparation
-		// has changed the input. Log it once here and return the same repository
-		// error.
-		logger.LegacyPrintf("service.ops", "[Ops] RecordError failed: %v", err)
-		return err
-	}
-	return nil
-}
-
 // RecordErrorBatch prepares each supplied mutable entry and writes eligible
 // observations once, using single insertion for one survivor and batch
 // insertion for more. Empty input or no survivors returns nil. Preparation
@@ -780,7 +753,7 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 		msg := strings.TrimSpace(*entry.UpstreamErrorMessage)
 		msg = logredact.SanitizeUpstreamQueries(msg)
 		// Keep the selected message within its UTF-8 byte budget after query redaction.
-		msg = truncateString(msg, 2048)
+		msg = logredact.TruncateUTF8(msg, 2048)
 		if strings.TrimSpace(msg) == "" {
 			entry.UpstreamErrorMessage = nil
 		} else {
@@ -846,19 +819,19 @@ func sanitizeOpsUpstreamErrors(entry *OpsInsertErrorLogInput) error {
 
 		// Bound attribution and endpoint labels by UTF-8 bytes before serialization.
 		// Endpoint text is shortened here without redacting credentials inside it.
-		out.Platform = truncateString(strings.TrimSpace(out.Platform), 32)
-		out.ProviderName = truncateString(strings.TrimSpace(out.ProviderName), 128)
-		out.UpstreamRequestID = truncateString(strings.TrimSpace(out.UpstreamRequestID), 128)
-		out.UpstreamURL = truncateString(strings.TrimSpace(out.UpstreamURL), 2048)
+		out.Platform = logredact.TruncateUTF8(strings.TrimSpace(out.Platform), 32)
+		out.ProviderName = logredact.TruncateUTF8(strings.TrimSpace(out.ProviderName), 128)
+		out.UpstreamRequestID = logredact.TruncateUTF8(strings.TrimSpace(out.UpstreamRequestID), 128)
+		out.UpstreamURL = logredact.TruncateUTF8(strings.TrimSpace(out.UpstreamURL), 2048)
 		if body := strings.TrimSpace(out.UpstreamResponseBody); body != "" {
 			out.UpstreamResponseBody, _ = sanitizeErrorBodyForStorage(body, OpsErrorLogQueueBodyMaxBytes)
 		} else {
 			out.UpstreamResponseBody = ""
 		}
-		out.Kind = truncateString(strings.TrimSpace(out.Kind), 64)
-		out.Stage = truncateString(strings.TrimSpace(out.Stage), 64)
-		out.Scope = truncateString(strings.TrimSpace(out.Scope), 64)
-		out.Reason = truncateString(strings.TrimSpace(out.Reason), 128)
+		out.Kind = logredact.TruncateUTF8(strings.TrimSpace(out.Kind), 64)
+		out.Stage = logredact.TruncateUTF8(strings.TrimSpace(out.Stage), 64)
+		out.Scope = logredact.TruncateUTF8(strings.TrimSpace(out.Scope), 64)
+		out.Reason = logredact.TruncateUTF8(strings.TrimSpace(out.Reason), 128)
 
 		if out.ProviderID < 0 {
 			out.ProviderID = 0
@@ -872,7 +845,7 @@ func sanitizeOpsUpstreamErrors(entry *OpsInsertErrorLogInput) error {
 
 		// Attempt messages keep a separate UTF-8 byte budget after query redaction.
 		msg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(out.Message))
-		msg = truncateString(msg, 2048)
+		msg = logredact.TruncateUTF8(msg, 2048)
 		out.Message = msg
 
 		detail := strings.TrimSpace(out.Detail)
@@ -1483,7 +1456,7 @@ func sanitizeErrorBodyForStorage(raw string, maxBytes int) (sanitized string, tr
 	// path retains fitting content, so producer redaction remains necessary for
 	// plain credentials.
 	if maxBytes > 0 && len(raw) > maxBytes {
-		return truncateString(raw, maxBytes), true
+		return logredact.TruncateUTF8(raw, maxBytes), true
 	}
 	return raw, false
 }
@@ -1505,9 +1478,3 @@ func isContextDoneError(ctx context.Context, err error) bool {
 	// context remains live.
 	return errors.Is(ctxErr, context.Canceled) || errors.Is(ctxErr, context.DeadlineExceeded)
 }
-
-// truncateString delegates a byte prefix to logredact.TruncateUTF8, returning
-// empty for nonpositive limits. Fitting input stays supplied even with invalid
-// UTF-8; the shortened path removes trailing bytes until the whole prefix is
-// valid.
-func truncateString(s string, max int) string { return logredact.TruncateUTF8(s, max) }

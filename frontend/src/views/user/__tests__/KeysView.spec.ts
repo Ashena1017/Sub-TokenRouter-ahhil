@@ -3,6 +3,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 import type { ApiKey } from '@/api/keys.types'
+import GroupBadge from '@/components/common/GroupBadge.vue'
+import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import enDashboard from '@/i18n/locales/en/dashboard'
 import KeysView from '../KeysView.vue'
 
@@ -140,7 +142,7 @@ const messages: Record<string, string> = {
   'team.scopeSwitch': 'Switch key scope',
 }
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/keys', () => ({
   keysAPI: {
     list: listKeys,
     create: vi.fn(),
@@ -151,12 +153,21 @@ vi.mock('@/api', () => ({
     toggleStatus,
     getBillingOptions,
   },
+}))
+
+vi.mock('@/api/auth', () => ({
   authAPI: {
     getPublicSettings,
   },
+}))
+
+vi.mock('@/api/usage', () => ({
   usageAPI: {
     getDashboardApiKeysUsage,
   },
+}))
+
+vi.mock('@/api/groups', () => ({
   userGroupsAPI: {
     getAvailable: getAvailableGroups,
     getUserGroupRates,
@@ -367,16 +378,6 @@ const IconStub = {
   template: '<span data-test="icon">{{ name }}</span>',
 }
 
-// GroupOptionItemStub exposes whether capacity data reaches the user group row while
-// rendering its name for ordinary selection assertions.
-const GroupOptionItemStub = {
-  name: 'GroupOptionItem',
-  inheritAttrs: false,
-  props: ['name', 'capacity'],
-  template:
-    '<span data-test="group-option-item" :data-has-capacity="capacity ? \'true\' : \'false\'">{{ name }}</span>',
-}
-
 // TfCliImportDialogStub exposes the selected key name when visible so overflow-menu tests
 // verify page-to-dialog identity without starting local discovery.
 const TfCliImportDialogStub = {
@@ -413,9 +414,6 @@ const mountView = async (settle = true, realSelect = false) => {
         UseKeyModal: true,
         TfCliImportDialog: TfCliImportDialogStub,
         EndpointPopover: true,
-        GroupBadge: true,
-        GroupOptionItem: GroupOptionItemStub,
-        PlatformIcon: true,
         Teleport: true,
       },
     },
@@ -1033,173 +1031,50 @@ describe('user KeysView column settings', () => {
     expect(select?.props('options')[0].label).toBe('English group')
   })
 
-  it('按展示品牌筛选创建密钥的分组并显示四个厂商卡片', async () => {
-    getAvailableGroups.mockResolvedValue([
-      { id: 1, name: 'claude', display_brand: 'Anthropic', rate_multiplier: 1 },
-      { id: 2, name: 'gpt', display_brand: 'OpenAI', rate_multiplier: 1 },
-      { id: 3, name: 'deepseek', display_brand: 'DeepSeek', rate_multiplier: 1 },
-      { id: 4, name: 'gemini', display_brand: 'Gemini', rate_multiplier: 1 },
-    ])
-
-    const wrapper = await mountView()
-    await getButtonByText(wrapper, 'Create API Key').trigger('click')
-    await nextTick()
-
-    expect(wrapper.findAll('input[data-testid^="key-provider-"]')).toHaveLength(4)
-    expect(
-      wrapper.find('input[data-testid="key-provider-anthropic"]').attributes('disabled'),
-    ).toBeUndefined()
-    expect(
-      wrapper.find('input[data-testid="key-provider-domestic"]').attributes('disabled'),
-    ).toBeUndefined()
-
-    const groupSelect = wrapper
-      .findAllComponents({ name: 'Select' })
-      .find((select) => select.attributes('data-tour') === 'key-form-group')!
-    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([
-      1,
-    ])
-
-    await groupSelect.vm.$emit('update:modelValue', 1)
-    await wrapper.get('input[data-testid="key-provider-domestic"]').setValue('domestic')
-    await nextTick()
-
-    const domesticGroupSelect = wrapper
-      .findAllComponents({ name: 'Select' })
-      .find((select) => select.attributes('data-tour') === 'key-form-group')!
-    expect(
-      domesticGroupSelect.props('options').map((option: { value: number }) => option.value),
-    ).toEqual([3])
-    expect(domesticGroupSelect.props('modelValue')).toBeNull()
-    expect(
-      wrapper.get('input[data-testid="key-provider-domestic"]').attributes('data-group-count'),
-    ).toBe('1')
-  })
-
-  it('disables provider cards without available groups', async () => {
-    getAvailableGroups.mockResolvedValue([
-      { id: 1, name: 'Claude', display_brand: 'Anthropic', rate_multiplier: 1 },
-    ])
-    const wrapper = await mountView()
-
-    await getButtonByText(wrapper, 'Create API Key').trigger('click')
-    await nextTick()
-
-    for (const provider of ['openai', 'domestic', 'other']) {
-      expect(
-        wrapper.get(`input[data-testid="key-provider-${provider}"]`).attributes('disabled'),
-      ).toBeDefined()
-    }
-  })
-
-  it.each(['ordinary', 'composite'] as const)(
-    'sorts %s key creation groups by effective rate within the selected provider',
-    async (keyType) => {
-      const availableGroups = [
-        { id: 42, name: 'Claude high', display_brand: 'Anthropic', rate_multiplier: 10 },
-        { id: 43, name: 'Claude free override', display_brand: 'Anthropic', rate_multiplier: 0.5 },
-        { id: 44, name: 'Claude discounted', display_brand: 'Anthropic', rate_multiplier: 1 },
-        { id: 45, name: 'Claude standard', display_brand: 'Anthropic', rate_multiplier: 0.2 },
-        {
-          id: 46,
-          name: 'Claude higher override',
-          display_brand: 'Anthropic',
-          rate_multiplier: 0.1,
-        },
-        { id: 47, name: 'Claude middle', display_brand: 'Anthropic', rate_multiplier: 0.3 },
-        { id: 48, name: 'Claude free', display_brand: 'Anthropic', rate_multiplier: 0 },
-        { id: 49, name: 'GPT', display_brand: 'OpenAI', rate_multiplier: 0.01 },
-      ]
-      const originalGroupIds = availableGroups.map((group) => group.id)
-      getAvailableGroups.mockResolvedValue(availableGroups)
-      getUserGroupRates.mockResolvedValue({ 43: 0, 44: 0.2, 46: 2 })
-      const wrapper = await mountView()
-
-      await getButtonByText(wrapper, 'Create API Key').trigger('click')
-      if (keyType === 'composite') {
-        await wrapper.get('[data-test="composite-key-toggle"]').trigger('click')
-      }
-      await nextTick()
-
-      const groupSelect =
-        keyType === 'composite'
-          ? wrapper.get('[data-test="composite-group-editor"]').findComponent({ name: 'Select' })
-          : wrapper
-              .findAllComponents({ name: 'Select' })
-              .find((select) => select.attributes('data-tour') === 'key-form-group')!
-      const options = groupSelect.props('options')
-      expect(options.map((option: { value: number }) => option.value)).toEqual([
-        43, 48, 44, 45, 47, 46, 42,
-      ])
-      expect(
-        options.map(
-          (option: { rate: number; userRate: number | null }) => option.userRate ?? option.rate,
-        ),
-      ).toEqual([0, 0, 0.2, 0.2, 0.3, 2, 10])
-      expect(availableGroups.map((group) => group.id)).toEqual(originalGroupIds)
-      wrapper.unmount()
-    },
-  )
-
-  it('reorders creation groups when effective rates finish loading', async () => {
-    let resolveRates!: (rates: Record<number, number>) => void
-    getUserGroupRates.mockReturnValue(
-      new Promise<Record<number, number>>((resolve) => {
-        resolveRates = resolve
-      }),
-    )
-    getAvailableGroups.mockResolvedValue([
-      { id: 42, name: 'Claude standard', display_brand: 'Anthropic', rate_multiplier: 0.2 },
-      { id: 43, name: 'Claude premium', display_brand: 'Anthropic', rate_multiplier: 1 },
-    ])
-    const wrapper = await mountView()
-
-    await getButtonByText(wrapper, 'Create API Key').trigger('click')
-    await nextTick()
-    const groupSelect = wrapper
-      .findAllComponents({ name: 'Select' })
-      .find((select) => select.attributes('data-tour') === 'key-form-group')!
-    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([
-      42, 43,
-    ])
-    await groupSelect.vm.$emit('update:modelValue', 42)
-
-    resolveRates({ 43: 0.1 })
-    await flushPromises()
-
-    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([
-      43, 42,
-    ])
-    expect(groupSelect.props('modelValue')).toBe(42)
-    wrapper.unmount()
-  })
-
-  it('keeps all available groups in their original order when editing an API key', async () => {
+  // Two groups have personal rates but only one allows display. The key badge,
+  // inline menu and creation choices must hide both rates together while the
+  // other group still shows its explicit zero override.
+  it('按分组隐藏密钥标签和选择器中的基础倍率与个人倍率', async () => {
+    const hidden = { id: 42, name: 'Private', rate_multiplier: 2, hide_rate_multiplier: true }
+    const visible = { id: 43, name: 'Standard', rate_multiplier: 1.5 }
     listKeys.mockResolvedValueOnce({
-      items: [{ ...createApiKey(), group_id: 1 }],
+      items: [{ ...createApiKey(), group_id: hidden.id, group: hidden }],
       total: 1,
       page: 1,
       page_size: 20,
       pages: 1,
     })
-    getAvailableGroups.mockResolvedValue([
-      { id: 1, name: 'Claude', display_brand: 'Anthropic', rate_multiplier: 1 },
-      { id: 2, name: 'GPT', display_brand: 'OpenAI', rate_multiplier: 0.1 },
-    ])
+    getAvailableGroups.mockResolvedValue([hidden, visible])
+    getUserGroupRates.mockResolvedValue({ 42: 0.75, 43: 0 })
     const wrapper = await mountView()
+    expect(wrapper.getComponent(GroupBadge).text()).toBe('Private')
+    await wrapper.get('[title="keys.clickToChangeGroup"]').trigger('click')
+    const options = wrapper.findAllComponents(GroupOptionItem)
+    expect(options[0].text()).toContain('Private')
+    expect(options[0].text()).not.toContain('2x')
+    expect(options[0].text()).not.toContain('0.75x')
+    expect(options[1].text()).toContain('1.5x')
+    expect(options[1].text()).toContain('0x')
 
-    await getButtonByText(wrapper, 'Edit').trigger('click')
+    await getButtonByText(wrapper, 'Create API Key').trigger('click')
     await flushPromises()
-
-    expect(wrapper.findAll('input[data-testid^="key-provider-"]')).toHaveLength(0)
-    const groupSelect = wrapper
+    const select = wrapper
       .findAllComponents({ name: 'Select' })
-      .find((select) => select.attributes('data-tour') === 'key-form-group')!
-    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([
-      1, 2,
-    ])
+      .find((item) => item.attributes('data-tour') === 'key-form-group')!
+    const hiddenOption = select
+      .props('options')
+      .find((option: { value: number }) => option.value === hidden.id)
+    expect(hiddenOption).toBeDefined()
+    expect(hiddenOption).not.toHaveProperty('rate')
+    expect(hiddenOption).not.toHaveProperty('userRate')
+    expect(select.props('options')).toContainEqual(
+      expect.objectContaining({ value: visible.id, rate: 1.5, userRate: 0 }),
+    )
+    wrapper.unmount()
   })
 
+  // A user-visible group response also contains provider capacity observations. The test
+  // protects omission of that capacity data from inline and form selector presentations.
   it('用户侧分组选择器不展示或投影容量数据', async () => {
     getAvailableGroups.mockResolvedValueOnce([
       {
@@ -1227,9 +1102,7 @@ describe('user KeysView column settings', () => {
 
     await wrapper.get('[title="keys.clickToChangeGroup"]').trigger('click')
     await nextTick()
-    expect(wrapper.get('[data-test="group-option-item"]').attributes('data-has-capacity')).toBe(
-      'false',
-    )
+    expect(wrapper.getComponent(GroupOptionItem).props('capacity')).toBeUndefined()
 
     await getButtonByText(wrapper, 'Create API Key').trigger('click')
     await nextTick()
@@ -1953,5 +1826,30 @@ describe('user KeysView column settings', () => {
         force_claude_1h_cache: false,
       }),
     )
+  })
+
+  // Keys with positive lifetime quotas render progress bars across healthy, warning,
+  // and exhausted usage levels. The test protects green styling below eighty percent
+  // capacity while retaining yellow and red thresholds at eighty and one hundred percent.
+  it('uses emerald for quota progress bars with sufficient remaining capacity', async () => {
+    listKeys.mockResolvedValueOnce({
+      items: [
+        { ...createApiKey(), id: 1, name: 'healthy-quota-key', quota: 100, quota_used: 30 },
+        { ...createApiKey(), id: 2, name: 'warning-quota-key', quota: 100, quota_used: 80 },
+        { ...createApiKey(), id: 3, name: 'exhausted-quota-key', quota: 100, quota_used: 100 },
+      ],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+
+    const bars = wrapper.findAll('[data-test="key-quota-progress-fill"]')
+    expect(bars).toHaveLength(3)
+    expect(bars[0].classes()).toContain('bg-emerald-500')
+    expect(bars[0].classes()).not.toContain('bg-primary-500')
+    expect(bars[1].classes()).toContain('bg-yellow-500')
+    expect(bars[2].classes()).toContain('bg-red-500')
   })
 })

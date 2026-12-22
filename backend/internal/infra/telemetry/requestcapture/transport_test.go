@@ -32,6 +32,25 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
 
+// TestClientRespectsCaptureScope attaches an archive to a generation request.
+// The output download borrows its context but skips recording, and a missing
+// client or transport never causes capture to select one on the caller's behalf.
+func TestClientRespectsCaptureScope(t *testing.T) {
+	ctx := context.WithValue(t.Context(), telemetry.RequestID, telemetry.NewRequestID())
+	inbound, finish := NewArchive(t.TempDir()).Begin(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), nil)
+	require.NotNil(t, finish)
+	defer finish(0, http.StatusOK)
+	ctx = inbound.Context()
+	require.Nil(t, Client(ctx, nil, 0))
+	client := &http.Client{}
+	require.Same(t, client, Client(ctx, client, 0))
+	client.Transport = &http.Transport{}
+	download := telemetry.WithoutRequestCapture(ctx)
+	require.Nil(t, FromContext(download))
+	require.Same(t, client, Client(download, client, 0))
+	require.NotSame(t, client, Client(ctx, client, 0))
+}
+
 func TestTransportRewindAndDialFailure(t *testing.T) {
 	root := t.TempDir()
 	ctx := context.WithValue(t.Context(), telemetry.RequestID, telemetry.NewRequestID())

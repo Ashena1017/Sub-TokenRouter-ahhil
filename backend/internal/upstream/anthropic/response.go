@@ -11,6 +11,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -19,12 +20,11 @@ import (
 // models, tools, and cache usage.
 // Buffered Messages responses carry cache counts used both for billing and
 // client-visible usage. Ordinary processing resolves compatible cached_tokens
-// aliases and cache TTL classification, then restores a matching mapped model
-// and tool aliases before sending the body.
+// aliases, then restores a matching mapped model and tool aliases before
+// sending the body.
 //
-// Passthrough uses the compatible usage parser and can present ordinary input
-// as cache-read tokens in the downstream JSON. Its returned usage keeps the
-// parsed upstream counters so billing retains its own conversion point. Raw
+// Passthrough reads compatible usage from the same response that reaches
+// the client. Tool name restoration leaves the reported counts intact. Raw
 // response observations precede presentation edits in both paths. Body reads
 // and JSON validation finish before output, while header and content-type
 // policy come from the options. These readers borrow the response body; the
@@ -39,10 +39,6 @@ type ResponseOptions struct {
 	ReadBody            func(io.Reader) ([]byte, error)
 	InvalidJSON         func(context.Context, *http.Response, []byte, error) error
 	PreserveContentType bool
-	// ForceCacheBilling asks the passthrough buffered reader to present
-	// positive input as cache reads in its JSON. Returned local usage retains
-	// the parsed upstream counters.
-	ForceCacheBilling bool
 }
 
 // NonStreamResponse reads and emits a buffered Messages response and returns
@@ -51,12 +47,12 @@ type ResponseOptions struct {
 // responses use InvalidJSON; other malformed JSON returns a parse error.
 //
 // Raw observations run before cache, model, and tool presentation edits.
-// Positive cached_tokens fills a zero cache-read count, resolved TTL overrides
-// update detail buckets, and a mapped model is replaced only at the matching
+// Positive cached_tokens fills a zero cache-read count. TTL details come
+// from the upstream usage. A mapped model is replaced only at the matching
 // model path. Header policy and PreserveContentType choose the output metadata.
 // OutputContext.Data retains sink failures in that context; this function
 // returns the read or parse result alongside the accumulated usage.
-func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.OutputContext, options ResponseOptions, originalModel, mappedModel string) (*upstream.TokenUsage, error) {
+func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.OutputContext, options ResponseOptions, originalModel, mappedModel string) (*protocol.TokenUsage, error) {
 	if options.UpdateWindow != nil {
 		options.UpdateWindow(ctx, resp.Header)
 	}
@@ -67,7 +63,7 @@ func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.Out
 	}
 
 	var response struct {
-		Usage upstream.TokenUsage `json:"usage"` // decoded upstream token usage
+		Usage protocol.TokenUsage `json:"usage"` // decoded upstream token usage
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
@@ -108,23 +104,6 @@ func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.Out
 		}
 	}
 
-	// The callback resolves current TTL classification. Apply that category to
-	// local usage first, then write changed detail buckets so client
-	// presentation can follow the selected billing counts.
-	if overrideTarget, ok := options.override(ctx); ok {
-		if ApplyCacheTTLOverride(&response.Usage, overrideTarget) {
-			// Each TTL path edit is best effort after local reclassification. A
-			// failed edit retains its prior client bytes while later successful
-			// edits can still reflect available categories.
-			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens", response.Usage.CacheCreation5mTokens); err == nil {
-				body = newBody
-			}
-			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens", response.Usage.CacheCreation1hTokens); err == nil {
-				body = newBody
-			}
-		}
-	}
-
 	// Provider mapping can change the response's model identity. Restore the
 	// client name only at a matching model path so other text containing that
 	// name retains its own content.
@@ -158,17 +137,17 @@ func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.Out
 // HTTP responses must contain valid JSON before observations and output
 // proceed.
 //
-// ForceCacheBilling can move input tokens into the downstream cache-read field,
-// while the returned usage keeps its parsed counters. Upstream content type is
-// trimmed and defaults to application/json, and tool aliases are restored
-// before emission. OutputContext.Data retains sink errors separately from this
-// function's read, validation, and presentation-update errors.
+// The reader extracts ordinary input, cache reads, and cache creation from
+// the upstream body before restoring tool names. Those counts stay separate
+// in the client response and returned usage. The upstream content type is
+// trimmed and defaults to application/json. OutputContext.Data retains sink
+// errors separately from this function's read and validation errors.
 func NonStreamResponsePassthrough(
 	ctx context.Context,
 	resp *http.Response,
 	c *upstream.OutputContext,
 	options ResponseOptions,
-) (*upstream.TokenUsage, error) {
+) (*protocol.TokenUsage, error) {
 	if options.UpdateWindow != nil {
 		options.UpdateWindow(ctx, resp.Header)
 	}
@@ -189,15 +168,6 @@ func NonStreamResponsePassthrough(
 		options.Observe(wire.ObserveMessage(string(body)))
 	}
 	usage := wire.ParseClaudeUsageFromResponseBody(body)
-	// Forced cache presentation belongs to downstream JSON. Keep the parsed
-	// usage value unchanged here so completion can apply its own billing
-	// conversion once to the upstream counters.
-	if options.ForceCacheBilling && usage.InputTokens > 0 {
-		body, err = ClassifyResponseInputAsCacheRead(body, usage)
-		if err != nil {
-			return nil, err
-		}
-	}
 
 	if options.WriteHeaders != nil {
 		options.WriteHeaders(c.Writer.Header(), resp.Header)
@@ -229,30 +199,4 @@ func ReplaceModelInResponseBody(body []byte, fromModel, toModel string) []byte {
 		return newBody
 	}
 	return body
-}
-
-// ClassifyResponseInputAsCacheRead returns JSON presenting ordinary input as
-// cache-read usage. Callers supply nonnil usage corresponding to body; the
-// helper reads those counters without mutation and returns an error if either
-// JSON update fails.
-//
-// The destination cache-read count adds the supplied cache-read and input
-// counts, while the returned input field is zero. For input five and cache
-// reads seven, the response presents zero and twelve while usage retains five
-// and seven. No partially classified bytes are returned after a later path
-// failure, leaving the caller to handle that failed presentation as one
-// operation.
-func ClassifyResponseInputAsCacheRead(body []byte, usage *upstream.TokenUsage) ([]byte, error) {
-	// The downstream cache-read value includes the parsed input count. Apply
-	// both path updates to the candidate body and return it only after both
-	// succeed, keeping local usage untouched.
-	classified, err := sjson.SetBytes(body, "usage.input_tokens", 0)
-	if err != nil {
-		return nil, fmt.Errorf("classify forced cache billing input tokens: %w", err)
-	}
-	classified, err = sjson.SetBytes(classified, "usage.cache_read_input_tokens", usage.CacheReadInputTokens+usage.InputTokens)
-	if err != nil {
-		return nil, fmt.Errorf("classify forced cache billing cache read tokens: %w", err)
-	}
-	return classified, nil
 }

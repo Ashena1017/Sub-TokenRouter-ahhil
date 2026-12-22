@@ -21,6 +21,7 @@ import (
 	idempotencytest "github.com/TokenFlux/TokenRouter/internal/idempotency/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	groupdto "github.com/TokenFlux/TokenRouter/internal/routing/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
@@ -409,7 +410,7 @@ func setupGroupAdminContractRouter() (*gin.Engine, *groupAdminFixture) {
 	source := &groupAdminFixture{groups: []routing.Group{{ID: 2, Name: "group", Status: billing.StatusActive, CreatedAt: now, UpdatedAt: now}}}
 	key := &apikey.APIKey{ID: 10, UserID: 1, Key: "sk-test", Name: "test", Status: billing.StatusActive, CreatedAt: now, UpdatedAt: now}
 	handler := NewGroupHandler(source, GroupResources{Keys: func(context.Context, int64, int, int) ([]keydto.APIKey[groupdto.Group], int64, error) {
-		return []keydto.APIKey[groupdto.Group]{*keydto.APIKeyFromKey(key, func(g *routing.Group) *groupdto.Group { return groupdto.GroupFromRouting(apikey.RoutingGroup(g)) })}, 1, nil
+		return []keydto.APIKey[groupdto.Group]{*keydto.APIKeyFromKey(key, func(g *routing.Group) *groupdto.Group { return groupdto.GroupFromRouting(routing.CloneGroup(g)) })}, 1, nil
 	}})
 	router := gin.New()
 	RegisterGroupRoutes(router.Group("/api/v1/admin"), handler)
@@ -599,12 +600,11 @@ func TestGroupSummaryRetainsListFieldsAndDetailRetainsConfiguration(t *testing.T
 	group := &source.groups[0]
 	group.Status = "inactive"
 	group.ModelRouting = map[string][]int64{strings.Repeat("model-", 2000): {1, 2, 3}}
-	group.ModelsListConfig = routing.GroupModelsListConfig{Enabled: true, Models: []string{"gpt-test"}}
+	group.ModelsListConfig = accessview.GroupModelsListConfig{Enabled: true, Models: []string{"gpt-test"}}
 	group.ProviderCount = 3
 	group.SortOrder = 10
 	group.ClaudeCodeOnly = true
-	fallbackID := int64(9)
-	group.FallbackGroupIDOnInvalidRequest = &fallbackID
+	group.IdentityDiscountExempt = true
 
 	get := func(path string) string {
 		rec := httptest.NewRecorder()
@@ -619,7 +619,7 @@ func TestGroupSummaryRetainsListFieldsAndDetailRetainsConfiguration(t *testing.T
 		require.Contains(t, body, `"provider_count":3`)
 		require.Contains(t, body, `"sort_order":10`)
 		require.Contains(t, body, `"claude_code_only":true`)
-		require.Contains(t, body, `"fallback_group_id_on_invalid_request":9`)
+		require.Contains(t, body, `"identity_discount_exempt":true`)
 		require.NotContains(t, body, `"model_routing"`)
 		require.NotContains(t, body, `"models_list_config"`)
 		require.Less(t, len(body), 1500)

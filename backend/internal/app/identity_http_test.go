@@ -236,7 +236,7 @@ func newUserBindingAuth(users identitycore.UserRepository, refresh identitycore.
 	options := &identitycore.AuthOptions{JWT: identitycore.SessionOptions{Secret: cfg.Auth.JWT.Secret, AccessTokenExpireMinutes: cfg.Auth.JWT.AccessTokenTTLMinutes}}
 	deps := &identitycore.AuthDependencies{Users: users, RefreshTokens: refresh, Options: options, Settings: settings, Email: email}
 	state := identitypostgres.NewAuthState(nil, deps)
-	core := identitycore.NewAuthService(deps, &identitypostgres.AuthRepository{State: state})
+	core := identitycore.NewAuthService(deps, state)
 	state.Rules = core
 	return core
 }
@@ -269,14 +269,6 @@ func (s *userHandlerRepoStub) GetByID(context.Context, int64) (*identitycore.Use
 // email. Nested references retain fixture ownership, matching the shared record
 // used by these profile and email-binding scenarios.
 func (s *userHandlerRepoStub) GetByEmail(context.Context, string) (*identitycore.User, error) {
-	cloned := *s.user
-	return &cloned, nil
-}
-
-// GetFirstAdmin returns an outer copy of the fixture user without checking
-// role. The user is required, and nested references remain shared rather than
-// implementing an administrator search repository.
-func (s *userHandlerRepoStub) GetFirstAdmin(context.Context) (*identitycore.User, error) {
 	cloned := *s.user
 	return &cloned, nil
 }
@@ -377,13 +369,13 @@ func (s *userHandlerRepoStub) BatchSetConcurrency(context.Context, []int64, int)
 
 // AdjustBalance rejects unsupported financial mutation in this profile-only
 // user fixture.
-func (s *userHandlerRepoStub) AdjustBalance(ctx context.Context, id int64, delta float64) (identitycore.BalanceChange, error) {
+func (s *userHandlerRepoStub) AdjustBalance(ctx context.Context, id int64, delta float64) (billing.BalanceChange, error) {
 	panic("unexpected AdjustBalance call")
 }
 
 // SetBalance rejects unsupported balance replacement in the profile-only user
 // fixture.
-func (s *userHandlerRepoStub) SetBalance(ctx context.Context, id int64, value float64) (identitycore.BalanceChange, error) {
+func (s *userHandlerRepoStub) SetBalance(ctx context.Context, id int64, value float64) (billing.BalanceChange, error) {
 	panic("unexpected SetBalance call")
 }
 
@@ -1187,7 +1179,7 @@ func TestUserHandlerBindEmailIdentityRejectsWrongCurrentPasswordForBoundEmail(t 
 	emailService := identitycore.NewEmailChallenges(emailCache, nil)
 	// Enable user_email_change_enabled to reach password validation; a disabled setting returns 403 first.
 	settingService := newUserBindingSettings(&userHandlerSettingRepoStub{values: map[string]string{
-		identitycore.SettingKeyUserEmailChangeEnabled: "true",
+		settings.SettingKeyUserEmailChangeEnabled: "true",
 	}}, cfg)
 	authService := newUserBindingAuth(repo, nil, cfg, settingService, emailService)
 	handler := identityhttp.NewUserHandler(newUserProfileCore(t, repo), authService, nil, nil)

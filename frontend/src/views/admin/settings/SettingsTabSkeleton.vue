@@ -61,20 +61,6 @@ const gatewayCard = computed(() => gatewayCards[props.gatewaySection])
 <template>
   <template v-if="tab === 'security'">
     <SettingsCard
-      :title="t('admin.settings.adminApiKey.title')"
-      :description="t('admin.settings.adminApiKey.description')"
-    >
-      <SettingsSection>
-        <SettingsNotice tone="warning">{{
-          t('admin.settings.adminApiKey.securityWarning')
-        }}</SettingsNotice>
-        <div class="flex items-center justify-between gap-4">
-          <Skeleton :width="144" :height="16" class="min-w-0" />
-          <Skeleton :width="84" :height="36" class="shrink-0 rounded-control" />
-        </div>
-      </SettingsSection>
-    </SettingsCard>
-    <SettingsCard
       :title="t('admin.settings.registration.title')"
       :description="t('admin.settings.registration.description')"
     >
@@ -82,7 +68,7 @@ const gatewayCard = computed(() => gatewayCards[props.gatewaySection])
         <div
           v-for="key in ['enableRegistration', 'emailVerification', 'promoCode', 'invitationCode']"
           :key="key"
-          class="flex items-start justify-between gap-4"
+          class="flex items-center justify-between gap-4"
         >
           <div class="min-w-0">
             <p class="text-sm font-medium">{{ t(`admin.settings.registration.${key}`) }}</p>
@@ -137,7 +123,7 @@ const gatewayCard = computed(() => gatewayCards[props.gatewaySection])
       :description="t(`admin.settings.features.${feature}.description`)"
     >
       <SettingsSection>
-        <div class="flex items-start justify-between gap-4">
+        <div class="flex items-center justify-between gap-4">
           <div>
             <p class="text-sm font-medium">{{ t(`admin.settings.features.${feature}.enabled`) }}</p>
             <p class="input-hint">{{ t(`admin.settings.features.${feature}.enabledHint`) }}</p>
@@ -209,7 +195,7 @@ const gatewayCard = computed(() => gatewayCards[props.gatewaySection])
     :description="t('admin.settings.payment.description')"
   >
     <SettingsSection>
-      <div class="flex items-start justify-between gap-4">
+      <div class="flex items-center justify-between gap-4">
         <div>
           <p class="text-sm font-medium">{{ t('admin.settings.payment.enabled') }}</p>
           <p class="input-hint">{{ t('admin.settings.payment.enabledHint') }}</p>
@@ -260,7 +246,7 @@ const gatewayCard = computed(() => gatewayCards[props.gatewaySection])
       :description="t('admin.settings.subscriptionExpiryNotify.description')"
     >
       <SettingsSection>
-        <div class="flex items-start justify-between gap-4">
+        <div class="flex items-center justify-between gap-4">
           <div>
             <p class="text-sm font-medium">{{
               t('admin.settings.subscriptionExpiryNotify.enabled')

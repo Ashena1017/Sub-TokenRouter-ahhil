@@ -16,6 +16,15 @@ import (
 // value. Consumers therefore choose the policy or display fields appropriate to
 // their operation.
 
+// Group scheduler names select basic or advanced provider ordering after
+// admission checks complete.
+const (
+	// GroupSchedulerTypeBasic selects basic provider ordering.
+	GroupSchedulerTypeBasic GroupSchedulerType = "basic"
+	// GroupSchedulerTypeAdvanced selects the shared advanced scoring rules.
+	GroupSchedulerTypeAdvanced GroupSchedulerType = "advanced"
+)
+
 // GroupConfig contains persisted group policy and query-specific display
 // information. CloneGroupConfig detaches its declared collections and optional
 // scalar pointers for retained snapshots; nested feature values follow
@@ -40,7 +49,7 @@ type GroupConfig struct {
 	// scheduling. Unset pointer fields inherit gateway settings; validated
 	// supplied values, including false and permitted zeros, take precedence during
 	// parameter merging.
-	AdvancedSchedulerOverrides GroupAdvancedSchedulerOverrides
+	AdvancedSchedulerOverrides policy.GroupAdvancedSchedulerOverrides
 	DisplayBrand               string  // administrator-selected display brand
 	RateMultiplier             float64 // group user-price multiplier
 	// IdentityDiscountExempt skips discount memberships when billing resolves
@@ -61,18 +70,17 @@ type GroupConfig struct {
 	// target. Gateway callers supply that identity and the target group's flag.
 	SessionIsolationEnabled bool
 
-	AllowImageGeneration      bool // legacy image-generation permission
-	AllowBatchImageGeneration bool // legacy batch-generation permission
+	AllowImageGeneration bool // legacy image-generation permission
 
-	// ClaudeCodeOnly triggers client checks before selection; FallbackGroupID
-	// supplies the next group when the client is rejected. The entry reauthorizes
-	// a selected target group before execution.
-	ClaudeCodeOnly  bool   // Claude Code client restriction
-	FallbackGroupID *int64 // client-restriction fallback group
-	// FallbackGroupIDOnInvalidRequest supplies the configured target for invalid
-	// Anthropic requests. Its entry consumer determines whether the specific
-	// failure permits this fallback.
-	FallbackGroupIDOnInvalidRequest *int64
+	// ClaudeCodeOnly, ClaudeCodeAllowedClients, and FallbackGroupID govern
+	// restricted-client admission; FallbackGroupID supplies the next group when
+	// the client is rejected. Nil ClaudeCodeAllowedClients permits all five
+	// official surfaces for legacy in-memory fixtures, while the entry
+	// reauthorizes a selected target group before execution.
+	ClaudeCodeOnly           bool                            // Claude Code client restriction
+	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType // permitted official Claude Code surfaces
+	FallbackGroupID          *int64                          // client-restriction fallback group
+
 	// UnavailableFallbackGroupID supplies the administrator's preferred target
 	// when this group is unavailable. API-key admission also checks the key's
 	// permission to use that fallback.
@@ -101,11 +109,7 @@ type GroupConfig struct {
 	// permitted targets and order.
 	ProtocolFallbacks    map[protocol.ProtocolID][]protocol.ProtocolID
 	ResponsesImagePolicy string // Responses image-tool policy selection
-	// AllowMessagesDispatch is retained for persisted compatibility. Group
-	// administration derives it from AllowedProtocols so complete protocol
-	// selections govern Messages admission.
-	AllowMessagesDispatch bool
-	AllowLive             bool // retained legacy Live permission
+	DefaultImageModel    string // Empty inherits the default image model.
 	// ForceOpenAIFast represents the legacy priority request. Group administration
 	// derives it from OpenAIFastPolicy when saving the mutually exclusive
 	// acceleration policy.
@@ -118,11 +122,17 @@ type GroupConfig struct {
 	// empty OpenAIFastDisallowedAction resolves to downgrade during normalization.
 	OpenAIFastAllowedTiers     []string // permitted accelerated tier identifiers
 	OpenAIFastDisallowedAction string   // disallowed accelerated tier action
-	// AnthropicFastPolicy and AnthropicContext1MPolicy control Anthropic Fast
-	// Mode and 1M Context beta headers on Messages routes. Empty values resolve
-	// to filter for Fast Mode and pass for 1M Context during normalization.
-	AnthropicFastPolicy      string // selected Anthropic Fast Mode policy
-	AnthropicContext1MPolicy string // selected Anthropic 1M Context policy
+	// AnthropicFastPolicy, AnthropicContext1MPolicy, and the Anthropic cache
+	// fields control Anthropic Fast Mode, 1M Context beta headers, prompt-cache
+	// breakpoint injection, and cache TTL rewrites on Messages routes. Empty
+	// values resolve to filter for Fast Mode, pass for 1M Context, passthrough
+	// for cache breakpoints, explicit for breakpoint mode, and follow_request
+	// for cache TTL during normalization.
+	AnthropicFastPolicy            string // selected Anthropic Fast Mode policy
+	AnthropicContext1MPolicy       string // selected Anthropic 1M Context policy
+	AnthropicCacheBreakpointPolicy string // selected Anthropic cache breakpoint policy
+	AnthropicCacheBreakpointMode   string // selected Anthropic cache breakpoint mode
+	AnthropicCacheTTLPolicy        string // selected Anthropic cache TTL policy
 
 	// RequireOAuthOnly rejects runtime candidates outside the provider's OAuth or
 	// Setup Token classification. Association validation and catalogue filtering
@@ -142,6 +152,9 @@ type GroupConfig struct {
 	// separately.
 	RPMLimit int
 
+	// OpenAIPersistentDisabled keeps zero-value groups permissive while allowing
+	// administrators to block persistent reasoning independently of the fixed effort ceiling.
+	OpenAIPersistentDisabled bool
 	// MaxReasoningEffort caps ranked effort after request mappings. Empty means no
 	// ceiling; the execution consumer checks the selected provider's supported
 	// effort values.
@@ -161,10 +174,6 @@ type GroupConfig struct {
 	ActiveProviderCount      int64     // active associated provider count
 	RateLimitedProviderCount int64     // rate-limited associated provider count
 }
-
-// GroupAdvancedSchedulerOverrides aliases the scheduler policy's optional group
-// parameter overrides.
-type GroupAdvancedSchedulerOverrides = policy.GroupAdvancedSchedulerOverrides
 
 // GroupAvailabilityProbeConfig records the model, schedule, and attempt budget
 // for probes.
@@ -218,3 +227,30 @@ type ReasoningEffortMapping struct {
 // GroupSchedulerType names the selection strategy applied after provider
 // eligibility checks.
 type GroupSchedulerType string
+
+// AllowsClaudeCodeClient reports whether detected satisfies this group's
+// Claude Code client restriction. Nil or unrestricted groups return true, while
+// restricted groups require a matching surface in ClaudeCodeAllowedClients
+// (treating nil as all five official surfaces for legacy in-memory fixtures).
+func (g *GroupConfig) AllowsClaudeCodeClient(detected protocol.ClaudeCodeClientType) bool {
+	if g == nil || !g.ClaudeCodeOnly {
+		return true
+	}
+	return protocol.AllowsClaudeCodeClient(g.ClaudeCodeOnly, g.ClaudeCodeAllowedClients, detected)
+}
+
+// AllowsOpenAIPersistent reports whether this group permits OpenAI Responses
+// persistent reasoning. Nil and zero-value groups return true so fixtures stay
+// permissive unless persistent mode has been disabled.
+func (g *GroupConfig) AllowsOpenAIPersistent() bool {
+	return g == nil || !g.OpenAIPersistentDisabled
+}
+
+// SetOpenAIPersistentEnabled updates the group's OpenAI Responses persistent
+// reasoning permission from positive database or API configuration values.
+func (g *GroupConfig) SetOpenAIPersistentEnabled(enabled bool) {
+	if g == nil {
+		return
+	}
+	g.OpenAIPersistentDisabled = !enabled
+}

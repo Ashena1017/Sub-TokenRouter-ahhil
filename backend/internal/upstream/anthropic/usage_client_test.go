@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -34,6 +35,7 @@ type ClaudeUsageServiceSuite struct {
 // usageRequestCapture holds credential Headers observed by the usage test
 // server.
 type usageRequestCapture struct {
+	agent         string // Outbound versioned usage identity.
 	authorization string // observed bearer Header
 	anthropicBeta string // observed OAuth beta
 }
@@ -55,6 +57,7 @@ func (s *ClaudeUsageServiceSuite) TestFetchUsage_Success() {
 	var captured usageRequestCapture
 
 	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured.agent = r.UserAgent()
 		captured.authorization = r.Header.Get("Authorization")
 		captured.anthropicBeta = r.Header.Get("anthropic-beta")
 
@@ -80,6 +83,7 @@ func (s *ClaudeUsageServiceSuite) TestFetchUsage_Success() {
 	require.Equal(s.T(), 34.0, resp.SevenDay.Utilization, "SevenDay utilization mismatch")
 	require.Equal(s.T(), 56.0, resp.SevenDaySonnet.Utilization, "SevenDaySonnet utilization mismatch")
 
+	require.Equal(s.T(), "claude-code/"+CLIVersion(), captured.agent)
 	require.Equal(s.T(), "Bearer at", captured.authorization, "Authorization header mismatch")
 	require.Equal(s.T(), "oauth-2025-04-20", captured.anthropicBeta, "anthropic-beta header mismatch")
 }
@@ -105,6 +109,38 @@ func (s *ClaudeUsageServiceSuite) TestFetchUsage_NonOK() {
 	require.Error(s.T(), err)
 	require.ErrorContains(s.T(), err, "status 401")
 	require.ErrorContains(s.T(), err, "nope")
+}
+
+// TestFetchUsage_BoundsErrorAndSuccessBodies checks that non-200 error bodies
+// are redacted and truncated, and oversized 200 JSON responses are rejected.
+func (s *ClaudeUsageServiceSuite) TestFetchUsage_BoundsErrorAndSuccessBodies() {
+	s.fetcher = &UsageClient{
+		UsageURL:          "https://api.anthropic.com/api/oauth/usage",
+		AllowPrivateHosts: true,
+	}
+
+	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/err":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, "access_token=secret-tok "+strings.Repeat("x", 4096))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, strings.Repeat("y", (4<<20)+1))
+		}
+	}))
+
+	s.fetcher.UsageURL = s.srv.URL + "/err"
+	_, err := s.fetcher.FetchUsageWithOptions(context.Background(), &UsageFetchOptions{AccessToken: "at"})
+	require.Error(s.T(), err)
+	require.ErrorContains(s.T(), err, "status 400")
+	require.NotContains(s.T(), err.Error(), "secret-tok")
+	require.ErrorContains(s.T(), err, "...(truncated)")
+
+	s.fetcher.UsageURL = s.srv.URL + "/ok"
+	_, err = s.fetcher.FetchUsageWithOptions(context.Background(), &UsageFetchOptions{AccessToken: "at"})
+	require.ErrorContains(s.T(), err, "upstream response body too large")
 }
 
 // TestFetchUsage_BadJSON serves a successful status with malformed JSON from a

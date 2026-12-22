@@ -16,7 +16,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 )
@@ -128,7 +127,7 @@ func BuildClaudeTestRequest(projectID, mappedModel string, prompts ...string) ([
 		replayScheme = ir.SchemeAntigravityClaude
 	case strings.HasPrefix(lowerModel, "gemini-"):
 		replayScheme = ir.SchemeGemini
-		placeholderToken = gemini.DummyThoughtSignature
+		placeholderToken = protocol.DummyThoughtSignature
 	}
 
 	outputLimit := modelrules.AntigravityDefaultOutputLimit
@@ -140,16 +139,16 @@ func BuildClaudeTestRequest(projectID, mappedModel string, prompts ...string) ([
 		budgetMax = *budget
 	}
 
-	dialect := convert.Dialect{
+	dialect := ir.Dialect{
 		Name:              "antigravity",
 		ReplayScheme:      replayScheme,
-		SchemaDialect:     convert.SchemaAntigravity,
+		SchemaDialect:     ir.SchemaAntigravity,
 		PlaceholderToken:  placeholderToken,
 		OmitStopSequences: resolved.Rules.OmitStopSequences,
 		DropTemperature:   resolved.Attributes.Temperature != nil && !*resolved.Attributes.Temperature,
 		DropTopP:          resolved.Attributes.TopP != nil && !*resolved.Attributes.TopP,
 		DropTopK:          slices.Contains(resolved.Rules.DropFields, "top_k"),
-		Reasoning: convert.ReasoningCapabilities{
+		Reasoning: ir.ReasoningCapabilities{
 			ForceBudget:    isClaude,
 			BudgetMax:      budgetMax,
 			AdaptiveBudget: resolved.Rules.AdaptiveThinkingBudget,
@@ -165,7 +164,7 @@ func BuildClaudeTestRequest(projectID, mappedModel string, prompts ...string) ([
 			Dialect:  dialect,
 		},
 		ClientModel: mappedModel,
-		Runtime:     convert.DefaultRuntime(),
+		Runtime:     ir.DefaultRuntime(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("convert claude probe request: %w", err)

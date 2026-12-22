@@ -9,6 +9,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // Provider mapper responses are checked both as DTO values and serialized JSON
@@ -161,12 +162,12 @@ func TestProviderFromServiceShallow_PreservesZivvAdapterSelection(t *testing.T) 
 		Now: time.Now, LoadLocation: time.LoadLocation,
 		ID: 11, Type: capability.ProviderTypeAPIKey,
 		Extra: map[string]any{provider.UpstreamUsageQueryExtraKey: map[string]any{
-			"enabled": true, "adapter": provider.UpstreamUsageAdapterZivv,
+			"enabled": true, "adapter": usageview.UpstreamUsageAdapterZivv,
 		}},
 	}
 	got := ProviderFromRecordShallow(src)
 	require.Equal(t, map[string]any{
-		"enabled": true, "adapter": provider.UpstreamUsageAdapterZivv,
+		"enabled": true, "adapter": usageview.UpstreamUsageAdapterZivv,
 	}, got.Extra[provider.UpstreamUsageQueryExtraKey])
 }
 
@@ -230,7 +231,7 @@ func TestProviderFromRecordShallowDerouterRoundTrip(t *testing.T) {
 		ID: 19, Type: capability.ProviderTypeAPIKey, Platform: capability.PlatformAnthropic,
 		Credentials: map[string]any{"base_url": "https://forward.example.test", "api_key": "account-secret"},
 		Extra: map[string]any{provider.UpstreamUsageQueryExtraKey: map[string]any{
-			"enabled": true, "adapter": provider.UpstreamUsageAdapterDerouter, "base_url": "https://management.example.test",
+			"enabled": true, "adapter": usageview.UpstreamUsageAdapterDerouter, "base_url": "https://management.example.test",
 		}},
 	}
 	got := ProviderFromRecordShallow(src)
@@ -274,4 +275,22 @@ func TestProviderMonthlyQuotaResponse(t *testing.T) {
 			require.Equal(t, "2026-04-30T09:00:00Z", *got.QuotaMonthlyResetAt)
 		}
 	}
+}
+
+// TestProviderFromRecordShallowGeToken exposes only the wallet key's presence.
+func TestProviderFromRecordShallowGeToken(t *testing.T) {
+	src := &provider.Record{
+		Now: time.Now, LoadLocation: time.LoadLocation,
+		ID: 22, Type: capability.ProviderTypeAPIKey, Platform: capability.PlatformOpenAI,
+		Credentials: map[string]any{"api_key": "model-secret", provider.GeTokenBalanceQueryCredentialKey: "balance-secret"},
+		Extra: map[string]any{provider.UpstreamUsageQueryExtraKey: map[string]any{
+			"enabled": true, "adapter": "getoken", "getoken_balance_query_key": "legacy-secret",
+		}},
+	}
+	got := ProviderFromRecordShallow(src)
+	require.Equal(t, map[string]any{"enabled": true, "adapter": "getoken"}, got.Extra[provider.UpstreamUsageQueryExtraKey])
+	require.True(t, got.CredentialsStatus["has_getoken_balance_query_key"])
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "-secret")
 }

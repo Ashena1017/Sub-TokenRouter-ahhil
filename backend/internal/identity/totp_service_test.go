@@ -86,9 +86,9 @@ func newTotpVMService(t *testing.T, user *User, emailVerifyEnabled bool) (*TotpS
 	userRepo := &totpVMUserRepoStub{user: user}
 	values := map[string]string{}
 	if emailVerifyEnabled {
-		values[SettingKeyEmailVerifyEnabled] = "true"
+		values[settingscore.SettingKeyEmailVerifyEnabled] = "true"
 	}
-	settingSvc := NewRuntimeSettings(&totpVMSettingRepoStub{values: values}, settingscore.ErrSettingNotFound)
+	settingSvc := NewRuntimeSettings(&totpVMSettingRepoStub{values: values})
 	return NewTotpService(userRepo, nil, nil, totpVerificationSettings{runtime: settingSvc}, nil, nil), userRepo
 }
 

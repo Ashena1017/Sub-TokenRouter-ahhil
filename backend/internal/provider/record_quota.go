@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/notification/contract"
 )
 
 // record_quota.go reads provider quota limits, usage counters, notification
@@ -21,14 +22,9 @@ import (
 // while leaving counter rollover to the billing writer.
 
 const (
-	// Notification labels construct dimension-specific Extra keys and supply the
-	// missing threshold interpretation used by daily, weekly, monthly, and total quota
-	// readers.
-	thresholdTypeFixed = "fixed"   // fixed quota notification threshold
-	quotaDimDaily      = "daily"   // daily quota notification dimension
-	quotaDimWeekly     = "weekly"  // weekly quota notification dimension
-	quotaDimMonthly    = "monthly" // monthly quota notification dimension
-	quotaDimTotal      = "total"   // total quota notification dimension
+	// thresholdTypeFixed supplies the missing threshold interpretation used by
+	// daily, weekly, monthly, and total quota readers.
+	thresholdTypeFixed = "fixed" // fixed quota notification threshold
 )
 
 // GetQuotaLimit reads the total provider quota limit in USD. Nonpositive limits
@@ -183,14 +179,14 @@ func (r *Record) QuotaNotifyConfig(dim string) (enabled bool, threshold float64,
 // GetQuotaNotifyDailyEnabled reads the daily quota notification switch from
 // Extra.
 func (r *Record) GetQuotaNotifyDailyEnabled() bool {
-	e, _, _ := r.QuotaNotifyConfig(quotaDimDaily)
+	e, _, _ := r.QuotaNotifyConfig(contract.QuotaDimDaily)
 	return e
 }
 
 // GetQuotaNotifyDailyThreshold reads the configured daily quota notification
 // threshold value.
 func (r *Record) GetQuotaNotifyDailyThreshold() float64 {
-	_, t, _ := r.QuotaNotifyConfig(quotaDimDaily)
+	_, t, _ := r.QuotaNotifyConfig(contract.QuotaDimDaily)
 	return t
 }
 
@@ -199,35 +195,35 @@ func (r *Record) GetQuotaNotifyDailyThreshold() float64 {
 // nonempty values remain for the notification consumer to validate or
 // interpret.
 func (r *Record) GetQuotaNotifyDailyThresholdType() string {
-	_, _, tt := r.QuotaNotifyConfig(quotaDimDaily)
+	_, _, tt := r.QuotaNotifyConfig(contract.QuotaDimDaily)
 	return tt
 }
 
 // GetQuotaNotifyWeeklyEnabled reads the weekly quota notification switch from
 // Extra.
 func (r *Record) GetQuotaNotifyWeeklyEnabled() bool {
-	e, _, _ := r.QuotaNotifyConfig(quotaDimWeekly)
+	e, _, _ := r.QuotaNotifyConfig(contract.QuotaDimWeekly)
 	return e
 }
 
 // GetQuotaNotifyMonthlyEnabled reads the monthly quota notification switch from
 // Extra.
 func (r *Record) GetQuotaNotifyMonthlyEnabled() bool {
-	e, _, _ := r.QuotaNotifyConfig(quotaDimMonthly)
+	e, _, _ := r.QuotaNotifyConfig(contract.QuotaDimMonthly)
 	return e
 }
 
 // GetQuotaNotifyWeeklyThreshold reads the configured weekly quota notification
 // threshold value.
 func (r *Record) GetQuotaNotifyWeeklyThreshold() float64 {
-	_, t, _ := r.QuotaNotifyConfig(quotaDimWeekly)
+	_, t, _ := r.QuotaNotifyConfig(contract.QuotaDimWeekly)
 	return t
 }
 
 // GetQuotaNotifyMonthlyThreshold reads the configured monthly quota notification
 // threshold value.
 func (r *Record) GetQuotaNotifyMonthlyThreshold() float64 {
-	_, t, _ := r.QuotaNotifyConfig(quotaDimMonthly)
+	_, t, _ := r.QuotaNotifyConfig(contract.QuotaDimMonthly)
 	return t
 }
 
@@ -236,7 +232,7 @@ func (r *Record) GetQuotaNotifyMonthlyThreshold() float64 {
 // saved strings are returned for the notification consumer's own threshold
 // handling.
 func (r *Record) GetQuotaNotifyWeeklyThresholdType() string {
-	_, _, tt := r.QuotaNotifyConfig(quotaDimWeekly)
+	_, _, tt := r.QuotaNotifyConfig(contract.QuotaDimWeekly)
 	return tt
 }
 
@@ -245,21 +241,21 @@ func (r *Record) GetQuotaNotifyWeeklyThresholdType() string {
 // saved strings are returned for the notification consumer's own threshold
 // handling.
 func (r *Record) GetQuotaNotifyMonthlyThresholdType() string {
-	_, _, tt := r.QuotaNotifyConfig(quotaDimMonthly)
+	_, _, tt := r.QuotaNotifyConfig(contract.QuotaDimMonthly)
 	return tt
 }
 
 // GetQuotaNotifyTotalEnabled reads the total quota notification switch from
 // Extra.
 func (r *Record) GetQuotaNotifyTotalEnabled() bool {
-	e, _, _ := r.QuotaNotifyConfig(quotaDimTotal)
+	e, _, _ := r.QuotaNotifyConfig(contract.QuotaDimTotal)
 	return e
 }
 
 // GetQuotaNotifyTotalThreshold reads the configured total quota notification
 // threshold value.
 func (r *Record) GetQuotaNotifyTotalThreshold() float64 {
-	_, t, _ := r.QuotaNotifyConfig(quotaDimTotal)
+	_, t, _ := r.QuotaNotifyConfig(contract.QuotaDimTotal)
 	return t
 }
 
@@ -268,23 +264,8 @@ func (r *Record) GetQuotaNotifyTotalThreshold() float64 {
 // consumer interprets other supplied nonempty strings when applying the
 // threshold.
 func (r *Record) GetQuotaNotifyTotalThresholdType() string {
-	_, _, tt := r.QuotaNotifyConfig(quotaDimTotal)
+	_, _, tt := r.QuotaNotifyConfig(contract.QuotaDimTotal)
 	return tt
-}
-
-// LastFixedDailyReset delegates the preceding local daily reset date to
-// billing. Supply a nonnil timezone and the intended clock hour; equality with
-// today's reset selects today and earlier times select the preceding calendar
-// day.
-func LastFixedDailyReset(hour int, tz *time.Location, now time.Time) time.Time {
-	return billing.LastFixedDailyReset(hour, tz, now)
-}
-
-// LastFixedWeeklyReset delegates the preceding local weekly reset date to
-// billing. Supply a nonnil timezone, Sunday-zero weekday, and intended clock
-// hour; the selected boundary moves back a week before its matching-day reset.
-func LastFixedWeeklyReset(day, hour int, tz *time.Location, now time.Time) time.Time {
-	return billing.LastFixedWeeklyReset(day, hour, tz, now)
 }
 
 // IsFixedDailyPeriodExpired compares a stored start with the most recent
@@ -301,7 +282,7 @@ func (r *Record) IsFixedDailyPeriodExpired(periodStart time.Time) bool {
 		// UTC to compare the stored start with a usable reset date for admission.
 		tz = time.UTC
 	}
-	lastReset := LastFixedDailyReset(r.GetQuotaDailyResetHour(), tz, r.now())
+	lastReset := billing.LastFixedDailyReset(r.GetQuotaDailyResetHour(), tz, r.now())
 	return periodStart.Before(lastReset)
 }
 
@@ -319,7 +300,7 @@ func (r *Record) IsFixedWeeklyPeriodExpired(periodStart time.Time) bool {
 		// UTC to compare the stored start with a usable reset date for admission.
 		tz = time.UTC
 	}
-	lastReset := LastFixedWeeklyReset(r.GetQuotaWeeklyResetDay(), r.GetQuotaWeeklyResetHour(), tz, r.now())
+	lastReset := billing.LastFixedWeeklyReset(r.GetQuotaWeeklyResetDay(), r.GetQuotaWeeklyResetHour(), tz, r.now())
 	return periodStart.Before(lastReset)
 }
 
@@ -401,16 +382,6 @@ func (r *Record) HasAnyQuotaLimit() bool {
 		r.GetQuotaDailyLimit() > 0 ||
 		r.GetQuotaWeeklyLimit() > 0 ||
 		r.GetQuotaMonthlyLimit() > 0
-}
-
-// IsPeriodExpired compares real elapsed time since periodStart with dur. A zero
-// start is expired so the next usage increment can initialize it; this helper
-// uses time.Since independently of Record.Now.
-func IsPeriodExpired(periodStart time.Time, dur time.Duration) bool {
-	if periodStart.IsZero() {
-		return true // The next usage increment initializes an unused period.
-	}
-	return time.Since(periodStart) >= dur
 }
 
 // isRollingPeriodExpired compares elapsed time against dur using the record's

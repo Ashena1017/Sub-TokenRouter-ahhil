@@ -186,15 +186,12 @@ export function getAntigravityTierId(
 
 /**
  * resolveAntigravityPlanType maps live usage tier observations, saved plan_type
- * credentials, legacy load_code_assist metadata, or parent plans into the
+ * credentials or legacy load_code_assist metadata into the
  * normalized subscription label consumed by PlatformTypeBadge. Non-Antigravity
  * rows, unknown markers, and missing metadata return undefined.
  */
 export function resolveAntigravityPlanType(
-  provider:
-    | (Pick<Provider, 'platform' | 'credentials' | 'extra'> & { parent_plan_type?: string })
-    | null
-    | undefined,
+  provider: Pick<Provider, 'platform' | 'credentials' | 'extra'> | null | undefined,
   observedUsage?: Pick<ProviderUsageInfo, 'subscription_tier' | 'subscription_tier_raw'> | null,
 ): string | undefined {
   if (!provider || provider.platform !== 'antigravity') return undefined
@@ -216,42 +213,8 @@ export function resolveAntigravityPlanType(
     mapRawTier(observedUsage?.subscription_tier_raw) ||
     mapRawTier(observedUsage?.subscription_tier) ||
     mapRawTier((provider.credentials as Record<string, unknown> | undefined)?.plan_type) ||
-    mapRawTier(getAntigravityTierId(provider)) ||
-    mapRawTier(provider.parent_plan_type)
+    mapRawTier(getAntigravityTierId(provider))
   )
-}
-
-/**
- * getAntigravityTierLabelKey maps a recognized Antigravity tier ID to its i18n key.
- */
-export function getAntigravityTierLabelKey(tierId: string | null): string | null {
-  switch (tierId) {
-    case 'free-tier':
-      return 'admin.providers.tier.free'
-    case 'g1-pro-tier':
-      return 'admin.providers.tier.pro'
-    case 'g1-ultra-tier':
-      return 'admin.providers.tier.ultra'
-    default:
-      return null
-  }
-}
-
-/**
- * getAntigravityTierBadgeClass selects the badge color classes for a recognized
- * Antigravity tier ID.
- */
-export function getAntigravityTierBadgeClass(tierId: string | null): string {
-  switch (tierId) {
-    case 'free-tier':
-      return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-200'
-    case 'g1-pro-tier':
-      return 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300'
-    case 'g1-ultra-tier':
-      return 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300'
-    default:
-      return ''
-  }
 }
 
 /**

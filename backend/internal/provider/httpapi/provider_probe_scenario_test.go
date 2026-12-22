@@ -24,7 +24,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
@@ -632,9 +632,8 @@ func TestProviderTestServiceKimiZhipuDeepSeekUsesConfiguredProtocol(t *testing.T
 				ID: 3, Platform: capability.PlatformDeepseek, Type: capability.ProviderTypeAPIKey, Concurrency: 1,
 				Credentials: map[string]any{"api_key": "deepseek-key", "api_protocol": providercore.APIProtocolResponses, "base_url": "https://relay.example"},
 			},
-			wantPath: "/v1/responses",
-			// Responses providers use the OpenAI probe and its default model when none is supplied.
-			wantModel:  openai.DefaultTestModel,
+			wantPath:   "/v1/responses",
+			wantModel:  "deepseek-custom",
 			wantHeader: "Authorization",
 		},
 	}
@@ -645,7 +644,7 @@ func TestProviderTestServiceKimiZhipuDeepSeekUsesConfiguredProtocol(t *testing.T
 			upstream := &textAPIKeyTestHTTP{}
 			service := newTextAPIKeyProtocolTestCore(repo.GetByID, upstream)
 			recorder := httptest.NewRecorder()
-			require.Error(t, service.Test(t.Context(), providercore.TestRequest{ProviderID: test.provider.ID, Prompt: "hi", Mode: providercore.ProviderTestModeDefault, Type: func() *string { kind := providercore.ProviderTestTypeText; return &kind }()}, NewTestEventSink(recorder)))
+			require.Error(t, service.Test(t.Context(), providercore.TestRequest{ProviderID: test.provider.ID, Model: test.wantModel, Prompt: "hi", Mode: providercore.ProviderTestModeDefault, Type: func() *string { kind := providercore.ProviderTestTypeText; return &kind }()}, NewTestEventSink(recorder)))
 
 			require.NotNil(t, upstream.request)
 			require.Equal(t, "relay.example", upstream.request.URL.Hostname())
@@ -791,11 +790,8 @@ func TestProviderTestService_TestProviderConnection_GrokExplicitImageUsesMediaEn
 	require.Contains(t, recorder.Body.String(), "data:image/png;base64,aGVsbG8=")
 }
 
-// TestProviderTestService_TestProviderConnection_GrokDefaultsEmptyModelTo45
-// probes Grok OAuth with empty model input and a mapping for the default name.
-// Default selection occurs after mapping, so the outgoing model stays the
-// current default.
-func TestProviderTestService_TestProviderConnection_GrokDefaultsEmptyModelTo45(t *testing.T) {
+// TestGrokProbeRequiresModel checks rejection before any upstream exchange.
+func TestGrokProbeRequiresModel(t *testing.T) {
 	provider := &providercore.Record{
 		ID:          16,
 		Name:        "grok-oauth-default-model",
@@ -808,8 +804,6 @@ func TestProviderTestService_TestProviderConnection_GrokDefaultsEmptyModelTo45(t
 			"access_token":  "grok-access-token",
 			"refresh_token": "grok-refresh-token",
 			"expires_at":    time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
-			// The default model is selected after provider mapping, so this mapping key is skipped for empty input.
-			"model_mapping": map[string]any{"grok-4.5": "grok-4.3"},
 		},
 	}
 	repo := &grokTestStoreFixture{providersByID: map[int64]*providercore.Record{provider.ID: provider}}
@@ -830,9 +824,9 @@ func TestProviderTestService_TestProviderConnection_GrokDefaultsEmptyModelTo45(t
 
 	err := executeGrokProviderTest(t, svc, provider, recorder, "", "", providercore.ProviderTestModeDefault)
 
-	require.NoError(t, err)
-	require.Equal(t, xai.DefaultResponsesModel, gjson.GetBytes(upstream.lastBody, "model").String())
-	require.Contains(t, recorder.Body.String(), `"model":"grok-4.5"`)
+	require.ErrorContains(t, err, "model_id")
+	require.Empty(t, upstream.lastBody)
+	require.NotContains(t, recorder.Body.String(), "test_start")
 }
 
 // TestProviderTestService_Grok429PersistsRateLimitReset returns Grok 429 with
@@ -1026,7 +1020,7 @@ func TestProviderTestServiceOpenAICompactAgentIdentityUsesFreshAssertion(t *test
 		Schedulable: true,
 		Concurrency: 1,
 		Credentials: map[string]any{
-			"auth_mode":                  providercore.OpenAIAuthModeAgentIdentity,
+			"auth_mode":                  capability.OpenAIAuthModeAgentIdentity,
 			"agent_runtime_id":           key.RuntimeID,
 			"agent_private_key":          privateKey,
 			"task_id":                    key.TaskID,
@@ -1068,7 +1062,7 @@ func TestProviderTestServiceOpenAICompactAgentIdentityRecoversInvalidTaskOnce(t 
 		Schedulable: true,
 		Concurrency: 1,
 		Credentials: map[string]any{
-			"auth_mode":          providercore.OpenAIAuthModeAgentIdentity,
+			"auth_mode":          capability.OpenAIAuthModeAgentIdentity,
 			"agent_runtime_id":   key.RuntimeID,
 			"agent_private_key":  privateKey,
 			"task_id":            "task-compact-old",
@@ -1146,12 +1140,12 @@ func TestProviderTestService_TestProviderConnection_OpenAICompactOAuthUsesNative
 	require.Equal(t, "https://chatgpt.com/backend-api/codex/responses", upstream.lastReq.URL.String())
 	require.Equal(t, "chatgpt.com", upstream.lastReq.Host)
 	require.Equal(t, "text/event-stream", upstream.lastReq.Header.Get("Accept"))
-	require.Equal(t, openai.CodexCLIVersion, upstream.lastReq.Header.Get("Version"))
+	require.Equal(t, clientmeta.CodexCLIVersion, upstream.lastReq.Header.Get("Version"))
 	require.NotEmpty(t, upstream.lastReq.Header.Get("Session_Id"))
 	require.Contains(t, upstream.lastReq.Header.Get("x-codex-beta-features"), "remote_compaction_v2")
 	require.Equal(t, upstreamcore.HTTPUpstreamProfileOpenAI, upstreamcore.HTTPUpstreamProfileFromContext(upstream.lastReq.Context()))
-	require.Equal(t, openai.CodexCLIUserAgent, upstream.lastReq.Header.Get("User-Agent"))
-	require.Equal(t, openai.CodexDefaultOriginator, upstream.lastReq.Header.Get("Originator"))
+	require.Equal(t, clientmeta.CodexCLIUserAgent, upstream.lastReq.Header.Get("User-Agent"))
+	require.Equal(t, "codex-tui", upstream.lastReq.Header.Get("Originator"))
 	require.Equal(t, "chatgpt-acc", upstream.lastReq.Header.Get("chatgpt-account-id"))
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.lastBody, "model").String())
 	require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
@@ -1658,26 +1652,6 @@ func TestProviderTestService_OpenAIImageAPIKeyHandlesURLAndEmptyImages(t *testin
 	}
 }
 
-// TestProviderTestServiceSkipsShadow loads a credential shadow with its parent
-// absent from the store. The probe returns the parent-resolution error before
-// it can construct a usable credential request.
-func TestProviderTestServiceSkipsShadow(t *testing.T) {
-	pid := int64(100)
-	shadow := &providercore.Record{
-		ID:               200,
-		Platform:         capability.PlatformOpenAI,
-		Type:             capability.ProviderTypeOAuth,
-		ParentProviderID: &pid,
-	}
-	repo := &openAIProbeStore{openAIProbeRecords: openAIProbeRecords{providersByID: map[int64]*providercore.Record{shadow.ID: shadow}}}
-	svc := &provideradapter.OpenAIProviderTest{Attributes: probeModelAttributes, Store: repo}
-	c, _ := newTestContext()
-
-	err := executeOpenAIProbeRequest(t, svc, c, 200, "", "", "")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "resolve spark shadow parent")
-}
-
 // TestProviderTestService_OpenAISuccessPersistsSnapshotFromHeaders returns a
 // completed OAuth stream with reversed primary/secondary window durations. The
 // captured Extra maps percentages to five-hour and seven-day windows and event
@@ -1713,12 +1687,71 @@ func TestProviderTestService_OpenAISuccessPersistsSnapshotFromHeaders(t *testing
 	req := upstream.requests[0]
 	require.Equal(t, upstreamcore.HTTPUpstreamProfileOpenAI, upstreamcore.HTTPUpstreamProfileFromContext(req.Context()))
 	require.Equal(t, "responses=experimental", req.Header.Get("OpenAI-Beta"))
-	require.Equal(t, openai.CodexDefaultOriginator, req.Header.Get("Originator"))
-	require.Equal(t, openai.CodexCLIUserAgent, req.Header.Get("User-Agent"))
+	require.Equal(t, "codex-tui", req.Header.Get("Originator"))
+	require.Equal(t, clientmeta.CodexCLIUserAgent, req.Header.Get("User-Agent"))
 	require.NotEmpty(t, repo.updatedExtra)
 	require.Equal(t, 42.0, repo.updatedExtra["codex_5h_used_percent"])
 	require.Equal(t, 88.0, repo.updatedExtra["codex_7d_used_percent"])
 	require.Contains(t, recorder.Body.String(), "test_complete")
+}
+
+// TestOpenAIProbeModelInstructions captures automatically classified Responses
+// probes under both credential types. The offline catalog must support the
+// selected models, and a single provider mapping must select the outgoing instructions.
+func TestOpenAIProbeModelInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		name      string         // probe scenario name
+		auth      string         // provider credential type
+		requested string         // optional test model
+		mapping   map[string]any // configured provider redirects
+		want      string         // expected upstream model
+	}{
+		{name: "api-key", auth: capability.ProviderTypeAPIKey, requested: "gpt-5.4", want: "gpt-5.4"},
+		{name: "oauth", auth: capability.ProviderTypeOAuth, requested: "gpt-6-luna", want: "gpt-6-luna"},
+		{name: "explicit", auth: capability.ProviderTypeOAuth, requested: "gpt-6.2-sol", want: "gpt-6.2-sol"},
+		{
+			name:      "mapped-selection",
+			auth:      capability.ProviderTypeOAuth,
+			requested: "  gpt-6-luna  ",
+			mapping: map[string]any{
+				"gpt-6-luna":    "gpt-6.3-astra",
+				"gpt-6.3-astra": "gpt-6.1-sol",
+			},
+			want: "gpt-6.3-astra",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := newTestContext()
+			upstream := &openAIProbeTransport{
+				resp: newJSONResponse(http.StatusOK, "data: {\"type\":\"response.completed\"}\n\n"),
+			}
+			svc := &provideradapter.OpenAIProviderTest{
+				Attributes:  probeModelAttributes,
+				Transport:   upstream,
+				ValidateURL: (egress.OperatorURLPolicy{}).Validate,
+			}
+			provider := &providercore.Record{
+				ID:          90,
+				Platform:    capability.PlatformOpenAI,
+				Type:        tc.auth,
+				Concurrency: 1,
+				Credentials: map[string]any{
+					"access_token":  "test-token",
+					"api_key":       "test-key",
+					"model_mapping": tc.mapping,
+				},
+			}
+			err := executeOpenAIProbe(t, svc, ctx, provider, tc.requested, "ping", "")
+			require.NoError(t, err)
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, tc.want, gjson.GetBytes(upstream.lastBody, "model").String())
+			require.Equal(t, "ping", gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String())
+			got := gjson.GetBytes(upstream.lastBody, "instructions").String()
+			if got == "" || got != openai.DefaultCodexSynthInstructions(tc.want) {
+				t.Fatalf("probe used the wrong instructions for %q", tc.want)
+			}
+		})
+	}
 }
 
 // TestProviderTestService_OpenAIOAuthTestDoesNotRedirectBareGPT56 probes an
@@ -1781,67 +1814,6 @@ func TestProviderTestService_OpenAIOAuthUsesConfiguredUserAgent(t *testing.T) {
 	require.Len(t, upstream.requests, 1)
 	require.Equal(t, "codex-tui/9.9.0 test-terminal", upstream.requests[0].Header.Get("User-Agent"))
 	require.Equal(t, "codex-tui", upstream.requests[0].Header.Get("Originator"))
-}
-
-// TestProviderTestService_OpenAIShadowUsesParentCredentialsAndShadowModel loads
-// a Spark shadow with its parent fixture record. The outgoing request uses
-// parent token/account hints and the shadow's requested model, then emits
-// success.
-func TestProviderTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *testing.T) {
-	ctx, recorder := newTestContext()
-
-	resp := newJSONResponse(http.StatusOK, "")
-	resp.Body = io.NopCloser(strings.NewReader(`data: {"type":"response.completed"}
-
-`))
-
-	parentID := int64(100)
-	parent := &providercore.Record{
-		ID:       parentID,
-		Platform: capability.PlatformOpenAI,
-		Type:     capability.ProviderTypeOAuth,
-		Status:   billing.StatusActive,
-		Credentials: map[string]any{
-			"access_token":       "parent-token",
-			"chatgpt_account_id": "org-parent",
-		},
-	}
-	shadow := &providercore.Record{
-		ID:               200,
-		Platform:         capability.PlatformOpenAI,
-		Type:             capability.ProviderTypeOAuth,
-		Status:           billing.StatusActive,
-		ParentProviderID: &parentID,
-		QuotaDimension:   providercore.QuotaDimensionSpark,
-		Concurrency:      2,
-		Credentials: map[string]any{
-			"model_mapping": map[string]any{
-				"gpt-5.3-codex-spark": "gpt-5.3-codex-spark",
-			},
-		},
-	}
-
-	repo := &openAIProbeStore{
-		openAIProbeRecords: openAIProbeRecords{
-			providersByID: map[int64]*providercore.Record{
-				parentID: parent,
-				200:      shadow,
-			},
-		},
-	}
-	upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
-	svc := &provideradapter.OpenAIProviderTest{Attributes: probeModelAttributes, Store: repo, Transport: upstream}
-
-	err := executeOpenAIProbeRequest(t, svc, ctx, shadow.ID, "gpt-5.3-codex-spark", "", "")
-	require.NoError(t, err)
-	require.Len(t, upstream.requests, 1)
-	req := upstream.requests[0]
-	require.Equal(t, "Bearer parent-token", req.Header.Get("Authorization"))
-	require.Equal(t, "org-parent", req.Header.Get("chatgpt-account-id"))
-	body, err := io.ReadAll(req.Body)
-	require.NoError(t, err)
-	require.Equal(t, "gpt-5.3-codex-spark", gjson.GetBytes(body, "model").String())
-	require.Contains(t, recorder.Body.String(), `"success":true`)
 }
 
 // TestProviderTestService_OpenAIStreamEOFBeforeCompletedFails ends an OAuth
@@ -2511,27 +2483,17 @@ func TestProviderTestService_AutomaticOpenAIProbeFallsBackToProviderTLSProfile(t
 }
 
 // TestProviderTestService_AutomaticOpenAIProbeEmptyUserAgentParticipatesInRouting
-// runs background probes without an explicit agent for a shadow and an ordinary
-// provider. Parent-derived or built-in client identity participates in router
-// matching and selects the expected agent/profile.
+// verifies that configured and built-in probe agents participate in TLS routing.
 func TestProviderTestService_AutomaticOpenAIProbeEmptyUserAgentParticipatesInRouting(t *testing.T) {
-	parentID := int64(1301)
-	parent := providercore.Record{
-		ID:       parentID,
+	custom := providercore.Record{
+		ID:       1301,
 		Platform: capability.PlatformOpenAI,
 		Type:     capability.ProviderTypeOAuth,
 		Credentials: map[string]any{
 			"access_token": "parent-token",
 			"user_agent":   "codex_vscode/0.144.1 parent-terminal",
 		},
-	}
-	shadow := providercore.Record{
-		ID:               1302,
-		Platform:         capability.PlatformOpenAI,
-		Type:             capability.ProviderTypeOAuth,
-		ParentProviderID: &parentID,
-		QuotaDimension:   providercore.QuotaDimensionSpark,
-		Concurrency:      1,
+		Concurrency: 1,
 		Extra: map[string]any{
 			"enable_tls_fingerprint":     true,
 			"tls_fingerprint_profile_id": int64(10),
@@ -2562,8 +2524,8 @@ func TestProviderTestService_AutomaticOpenAIProbeEmptyUserAgentParticipatesInRou
 	}{
 		{
 			name:            "凭据提供商自定义 UA",
-			providers:       []providercore.Record{parent, shadow},
-			providerID:      shadow.ID,
+			providers:       []providercore.Record{custom},
+			providerID:      custom.ID,
 			pattern:         "codex_vscode/0.144.1 parent-terminal",
 			routeProfileID:  20,
 			expectedUA:      "codex_vscode/0.144.1 parent-terminal",
@@ -2573,9 +2535,9 @@ func TestProviderTestService_AutomaticOpenAIProbeEmptyUserAgentParticipatesInRou
 			name:            "内置 Codex UA",
 			providers:       []providercore.Record{defaultProvider},
 			providerID:      defaultProvider.ID,
-			pattern:         openai.CodexCLIUserAgent,
+			pattern:         clientmeta.CodexCLIUserAgent,
 			routeProfileID:  0,
-			expectedUA:      openai.CodexCLIUserAgent,
+			expectedUA:      clientmeta.CodexCLIUserAgent,
 			expectedProfile: "Built-in Default (Node.js 24.x)",
 		},
 	}
@@ -2860,7 +2822,7 @@ func TestProviderTestService_QoderPATRebuildsSessionForConnectionTest(t *testing
 		UserInfo: &qoderProviderTestOAuthClientStub{},
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.NoError(t, err)
 	require.Equal(t, []int64{provider.ID}, tokenSource.invalidated)
@@ -2868,7 +2830,7 @@ func TestProviderTestService_QoderPATRebuildsSessionForConnectionTest(t *testing
 
 // TestProviderTestService_QoderProbesUserInfoBeforeStream probes a COSY session
 // with a controlled user-info client before completion. The client receives the
-// session token and streaming uses the default auto model selector.
+// session token and streaming uses the explicit auto model selector.
 func TestProviderTestService_QoderProbesUserInfoBeforeStream(t *testing.T) {
 	ctx, recorder := newQoderProviderTestContext()
 	provider := &providercore.Record{
@@ -2889,7 +2851,7 @@ func TestProviderTestService_QoderProbesUserInfoBeforeStream(t *testing.T) {
 		UserInfo: oauthClient,
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.NoError(t, err)
 	require.Equal(t, "session-token", oauthClient.token)
@@ -2919,7 +2881,7 @@ func TestProviderTestService_QoderWrappedErrorIsVisible(t *testing.T) {
 		UserInfo: &qoderProviderTestOAuthClientStub{},
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.Error(t, err)
 	body := recorder.Body.String()
@@ -2951,7 +2913,7 @@ func TestProviderTestService_QoderReasoningOnlyDoesNotEmitContent(t *testing.T) 
 		UserInfo: &qoderProviderTestOAuthClientStub{},
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.NoError(t, err)
 	body := recorder.Body.String()
@@ -2999,7 +2961,7 @@ func TestProviderTestService_QoderUsesHTTPUpstreamForProxyAndTLS(t *testing.T) {
 		Profiles:  &egressadapter.TLSProfiles{},
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.NoError(t, err)
 	require.Contains(t, recorder.Body.String(), `"text":"OK"`)
@@ -3048,7 +3010,7 @@ func TestProviderTestService_QoderDefaultUserInfoProbeUsesHTTPUpstream(t *testin
 		Profiles:  &egressadapter.TLSProfiles{},
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.NoError(t, err)
 	require.Contains(t, recorder.Body.String(), `"text":"OK"`)
@@ -3094,7 +3056,7 @@ func TestProviderTestService_QoderUserInfoProbeRedactsSensitiveErrorBody(t *test
 		UserInfo:  nil,
 	}
 
-	err := executeQoderTest(t, ctx, svc, provider, "", "", "")
+	err := executeQoderTest(t, ctx, svc, provider, "auto", "", "")
 
 	require.Error(t, err)
 	body := recorder.Body.String()
@@ -3418,7 +3380,7 @@ func probeAgentTasks(store *probeAgentStore, endpoint string, invalidator *probe
 			return provideradapter.RegisterAgentIdentityTask(ctx, value, endpoint)
 		},
 		Persist: func(ctx context.Context, value *providercore.Record, credentials map[string]any) error {
-			_, err := providercore.PersistCredentials(ctx, store, value, credentials, nil)
+			_, err := providercore.PersistCredentials(ctx, store, value, credentials)
 			return err
 		},
 	}
@@ -3538,14 +3500,9 @@ func (r openAIProbeRecords) GetByID(_ context.Context, id int64) (*providercore.
 }
 
 // configureOpenAIProbe fills missing preparation, routing and TLS callbacks
-// from a production probe policy. Existing callbacks remain selected, and
-// available store lookup becomes the policy's credential-parent reader for this
-// executor.
+// from a production probe policy and preserves existing callbacks.
 func configureOpenAIProbe(executor *provideradapter.OpenAIProviderTest) {
-	policy := &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: gateway.DefaultOpenAICodexUserAgent}
-	if executor.Store != nil {
-		policy.Read = executor.Store.GetByID
-	}
+	policy := &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: clientmeta.CodexBrowserUserAgent}
 	if executor.Prepare == nil {
 		executor.Prepare = policy.Prepare
 	}
@@ -3604,7 +3561,13 @@ func executeOpenAIImageOAuthProbe(t *testing.T, executor *provideradapter.OpenAI
 // configureOpenAIProbe.
 func openAIProbeCore(executor *provideradapter.OpenAIProviderTest) *providercore.TestService {
 	configureOpenAIProbe(executor)
-	targets := &provideradapter.TestTargets{Read: executor.Store.GetByID, OpenAI: executor, Native: &provideradapter.NativeProtocolTest{Transport: executor.Transport, Store: executor.Store, ValidateURL: executor.ValidateURL, Responses: executor}}
+	reader, ok := executor.Store.(interface {
+		GetByID(context.Context, int64) (*providercore.Record, error)
+	})
+	if !ok {
+		panic("OpenAI probe dispatch fixture requires a provider reader")
+	}
+	targets := &provideradapter.TestTargets{Read: reader.GetByID, OpenAI: executor, Native: &provideradapter.NativeProtocolTest{Transport: executor.Transport, Store: executor.Store, ValidateURL: executor.ValidateURL, Responses: executor}}
 	return providercore.NewTestService(targets, providercore.TestOptions{Now: time.Now, Error: func(string) {}, WriteError: func(error) {}})
 }
 
@@ -3711,7 +3674,7 @@ func newOpenAIAutomaticProbeTestService(t *testing.T, values []providercore.Reco
 		records.providersByID[values[i].ID] = &values[i]
 	}
 	store := &openAIProbeStore{openAIProbeRecords: records}
-	policy := &provideradapter.OpenAIProbePolicy{Available: true, Read: store.GetByID, DefaultBrowserUserAgent: gateway.DefaultOpenAICodexUserAgent, Profiles: profileService, ManualProfiles: profileService}
+	policy := &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: clientmeta.CodexBrowserUserAgent, Profiles: profileService, ManualProfiles: profileService}
 	if router != nil {
 		routers := egress.NewTLSFingerprintRouterService(&automaticProbeRouterStore{values: []*egress.TLSFingerprintRouter{router}}, nil)
 		// Router matching uses routes loaded during Start. Register Stop with the
@@ -3881,4 +3844,24 @@ func executeQoderTest(t *testing.T, output *qoderTestOutputFixture, executor *pr
 // capability data while unknown identities retain an absent output declaration.
 func probeModelAttributes(_ context.Context, value *providercore.Record, _ int64, model, protocol string) (modelrules.Resolution, error) {
 	return testkit.OfflineView().Resolve(value.ModelAttributeTarget(model, protocol), modelcatalog.Attributes{}), nil
+}
+
+// TestExplicitProbeModelAcrossProtocols ensures that no branch repeats mapping or substitutes its own model.
+func TestExplicitProbeModelAcrossProtocols(t *testing.T) {
+	for _, platform := range []string{capability.PlatformKimi, capability.PlatformDeepseek} {
+		t.Run(platform, func(t *testing.T) {
+			value := adaptiveNativeProtocolTestProvider(406, platform)
+			value.Credentials["model_mapping"] = map[string]any{"alias": "chosen", "chosen": "wrong"}
+			svc, transport := adaptiveNativeProtocolTestService(value, adaptiveTextAPIKeyChatTestResponse(), adaptiveTextAPIKeyAnthropicTestResponse(), adaptiveTextAPIKeyResponsesTestResponse())
+			c, _ := newTestContext()
+			require.ErrorContains(t, executeOpenAIProbeRequest(t, svc, c, value.ID, "  ", "", providercore.ProviderTestModeDefault), "model_id")
+			require.Empty(t, transport.requests)
+			c, _ = newTestContext()
+			require.NoError(t, executeOpenAIProbeRequest(t, svc, c, value.ID, "alias", "", providercore.ProviderTestModeDefault))
+			require.Len(t, transport.bodies, 3)
+			for _, body := range transport.bodies {
+				require.Equal(t, "chosen", gjson.GetBytes(body, "model").String())
+			}
+		})
+	}
 }

@@ -40,6 +40,9 @@ const (
 	scopeMetadata
 	scopeThinking
 	scopeReasoning
+	scopeExperimentalReasoning
+	scopePersistentReasoning
+	scopeAudioFormat
 	scopeOutputConfig
 	scopeStreamOptions
 	scopeGenerationConfig
@@ -350,7 +353,7 @@ func childObjectScope(parent fieldScope, key string) fieldScope {
 			return scopeStreamOptions
 		case "metadata":
 			return scopeMetadata
-		case "response", "session":
+		case "response", "session", "generateContentRequest", "generate_content_request":
 			return scopeRoot
 		case "generationConfig", "generation_config":
 			return scopeGenerationConfig
@@ -360,6 +363,22 @@ func childObjectScope(parent fieldScope, key string) fieldScope {
 			return scopeToolChoice
 		default:
 			return scopeExactDupOnly
+		}
+	case scopeReasoning:
+		if key == "experimental" {
+			return scopeExperimentalReasoning
+		}
+	case scopeExperimentalReasoning:
+		if key == "persistent" {
+			return scopePersistentReasoning
+		}
+	case scopeInputItem:
+		if key == "reasoning" {
+			return scopeReasoning
+		}
+	case scopeInputContentPart:
+		if key == "format" {
+			return scopeAudioFormat
 		}
 	case scopeGenerationConfig:
 		switch key {
@@ -396,9 +415,8 @@ func childObjectScope(parent fieldScope, key string) fieldScope {
 			return scopeUsageCacheWriteDetails
 		}
 		return scopeExactDupOnly
-	default:
-		return scopeExactDupOnly
 	}
+	return scopeExactDupOnly
 }
 
 // childArrayElemScope selects the validation scope for object elements inside a
@@ -411,7 +429,9 @@ func childArrayElemScope(parent fieldScope, key string) fieldScope {
 			return scopeMessage
 		case "system":
 			return scopeSystemBlock
-		case "input":
+		case "input", "prompt":
+			// OAuth can promote a prompt array to input after validation. Apply
+			// the same canonical field checks before either spelling reaches policy.
 			return scopeInputItem
 		case "contents":
 			return scopeGeminiContent
@@ -616,10 +636,12 @@ func buildCanonicalFieldsByScope() [fieldScopeCount]map[string]string {
 	register(scopeRoot,
 		"model", "messages", "system", "system_instruction", "systemInstruction",
 		"input", "instructions", "prompt", "contents", "tools", "tool_choice",
+		"toolConfig", "tool_config", "generateContentRequest", "generate_content_request",
 		"generation_config", "generationConfig", "stream", "stream_options",
 		"max_tokens", "max_completion_tokens", "max_output_tokens",
 		"thinking", "reasoning", "reasoning_effort", "output_config",
 		"service_tier", "speed", "previous_response_id", "metadata",
+		"user", "user_id",
 		"prompt_cache_key", "background", "size", "quality", "n",
 		"output_format", "image", "images", "mask", "resolution",
 		"duration", "reference_images", "sdp", "session", "response",
@@ -627,7 +649,10 @@ func buildCanonicalFieldsByScope() [fieldScopeCount]map[string]string {
 	)
 	register(scopeMetadata, "user_id")
 	register(scopeThinking, "type", "budget_tokens")
-	register(scopeReasoning, "effort")
+	register(scopeReasoning, "effort", "experimental")
+	register(scopeExperimentalReasoning, "persistent")
+	register(scopePersistentReasoning, "deadline")
+	register(scopeAudioFormat, "type", "sample_rate")
 	register(scopeOutputConfig, "effort")
 	register(scopeStreamOptions, "include_usage")
 	register(scopeGenerationConfig,
@@ -643,6 +668,7 @@ func buildCanonicalFieldsByScope() [fieldScopeCount]map[string]string {
 	register(scopeGeminiImageConfig,
 		"imageSize", "image_size",
 		"aspectRatio", "aspect_ratio",
+		"background",
 	)
 	register(scopeMessage, "role", "content", "tool_calls")
 	register(scopeMessageContentBlock,
@@ -651,10 +677,10 @@ func buildCanonicalFieldsByScope() [fieldScopeCount]map[string]string {
 	register(scopeToolCall, "type", "function")
 	register(scopeSystemBlock, "type", "text")
 	register(scopeInputItem,
-		"type", "role", "content", "output", "summary", "tools",
+		"type", "role", "content", "output", "summary", "tools", "execution", "reasoning", "video_id", "file_id",
 	)
 	register(scopeInputContentPart,
-		"type", "text", "image_url", "file_url", "file_data",
+		"type", "text", "image_url", "file_url", "file_data", "audio_url", "input_audio", "file_id", "video_id", "execution", "format",
 	)
 	register(scopeGeminiContent, "role", "parts")
 	register(scopeGeminiPart,
@@ -663,7 +689,7 @@ func buildCanonicalFieldsByScope() [fieldScopeCount]map[string]string {
 		"functionResponse", "function_response",
 	)
 	register(scopeTool,
-		"type", "name", "model", "function", "parameters", "input_schema",
+		"type", "name", "model", "function", "parameters", "input_schema", "execution",
 	)
 	register(scopeToolFunction, "name", "parameters", "arguments")
 	register(scopeToolChoice, "type", "name", "function")

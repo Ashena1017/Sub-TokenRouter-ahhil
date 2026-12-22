@@ -10,6 +10,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
+	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 )
 
@@ -45,18 +47,21 @@ func TestCompletionRuntimeOwnsIsolatedRatesAndSharedRecorders(t *testing.T) {
 	cfg := &config.Config{}
 	repo := &completionRateScopeFixture{value: 2}
 	rates := provideGatewayBillingRates(repo, cfg)
-	health := &providerHealthRuntime{Health: provider.NewHealthService(nil, nil, provider.HealthOptions{})}
+	health := &providerHealthRuntime{Health: provider.NewHealthService(nil, provider.HealthOptions{})}
 	tasks := lifecycle.NewTasks()
-	recorders := ProvideGatewayCompletionRecorders(nil, rates, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, health, nil, tasks, cfg)
+	recorders := ProvideGatewayCompletionRecorders(nil, rates, nil, nil, nil, nil, nil, nil, nil, nil, nil, health, tasks, cfg)
 	require.Zero(t, repo.calls)
 	prices := &billing.PriceResolver{}
-	forward := messageAttemptBindings(nil, nil, nil, nil, nil, nil, nil, recorders, &messageHTTPBindings{}, nil, nil, nil, cfg, nil, nil, nil, nil, prices)
-	require.Same(t, prices, forward.Pricing.Resolver)
-	openai := provideOpenAIAttemptBindings(nil, nil, nil, nil, nil, nil, recorders, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	unified := &gatewayhttp.UnifiedTextExecutor{Pricing: &admission.ModelPricing{Resolver: prices}}
+	openai := provideTransportBindings(nil, nil, nil, nil, nil, nil, recorders, nil, nil, nil, unified)
+	forward := provideTextAttemptBindings(openai, nil, nil, unified, nil)
+	require.Same(t, prices, unified.Pricing.Resolver)
+	require.NotNil(t, forward.Forward.Exchange)
+	require.Same(t, recorders.OpenAI, forward.Recorder)
+
 	cache := provideAnthropicPromptCache()
 	text := openAITextExecution(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, cache, func() time.Duration { return time.Hour }, nil)
 
-	require.Same(t, recorders.Forward, forward.Recorder)
 	require.Same(t, recorders.OpenAI, openai.Recorder)
 	// Bind a digest and look it up through a longer chain to check the
 	// text bindings retain the prompt cache instance supplied during construction.
@@ -66,14 +71,15 @@ func TestCompletionRuntimeOwnsIsolatedRatesAndSharedRecorders(t *testing.T) {
 	cacheKey, _ := text.PromptCache.Find(5, 7, "s:a-u:b-a:c")
 	require.Equal(t, "cache-key", cacheKey)
 	require.NotSame(t, recorders.Forward, recorders.OpenAI)
-	require.NotSame(t, rates.Forward, rates.OpenAI)
+	require.Same(t, rates.Forward, rates.OpenAI)
 	require.Zero(t, repo.calls)
 	require.Equal(t, 2.0, rates.Forward.Resolve(t.Context(), 7, 9, 1))
 	repo.value = 3
+	require.Equal(t, 2.0, rates.OpenAI.Resolve(t.Context(), 7, 9, 1))
+	require.Equal(t, 1, repo.calls)
+	rates.Forward.InvalidateGroup(9)
 	require.Equal(t, 3.0, rates.OpenAI.Resolve(t.Context(), 7, 9, 1))
-	require.Equal(t, 2.0, rates.Forward.Resolve(t.Context(), 7, 9, 1))
 	require.Equal(t, 2, repo.calls)
-	require.Same(t, recorders.Forward, forward.Recorder)
 	require.Same(t, recorders.OpenAI, openai.Recorder)
 	require.NoError(t, tasks.Stop(t.Context()))
 }

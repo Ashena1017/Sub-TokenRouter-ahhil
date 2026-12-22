@@ -100,7 +100,7 @@ type PromptExpansionFunds interface {
 	// Settle applies the supplied command through the shared billing transaction.
 	// Prompt commands request wallet funding and RequireAvailableBalance, and
 	// matching financial identities return Applied false after an earlier commit.
-	Settle(context.Context, *billing.UsageBillingCommand) (*billing.UsageBillingApplyResult, error)
+	Apply(context.Context, *billing.UsageBillingCommand) (*billing.UsageBillingApplyResult, error)
 }
 
 // PromptExpander coordinates text generation, transient recovery, and wallet billing.
@@ -238,7 +238,7 @@ func (s *PromptExpander) Expand(ctx context.Context, scope CreativeRunScope, inp
 		}
 	}
 	command := record.Command
-	applied, err := s.Funds.Settle(ctx, &command)
+	applied, err := s.Funds.Apply(ctx, &command)
 	if err != nil {
 		if errors.Is(err, billing.ErrTaskInsufficientBalance) {
 			return nil, ErrCreativeInsufficientBalance

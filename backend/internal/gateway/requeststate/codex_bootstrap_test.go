@@ -37,7 +37,7 @@ func TestNormalizeCodexAutomationBootstrapSupportedLastRunValues(t *testing.T) {
 			if tt.crlf {
 				output = strings.ReplaceAll(output, "\n", "\r\n")
 			}
-			got, changed := NormalizeCodexAutomationBootstrap(codexAutomationBootstrapBody(t, output, ""))
+			got, changed := normalizeCodexAutomationBootstrapForTest(codexAutomationBootstrapBody(t, output, ""))
 			require.True(t, changed)
 			require.Equal(t, "message", gjson.GetBytes(got, "input.0.type").String())
 			require.Equal(t, "user", gjson.GetBytes(got, "input.0.role").String())
@@ -53,14 +53,14 @@ func TestNormalizeCodexAutomationBootstrapSupportedLastRunValues(t *testing.T) {
 // on the second pass.
 func TestNormalizeCodexAutomationBootstrapHeartbeat(t *testing.T) {
 	output := `<heartbeat><automation_id>wiki</automation_id></heartbeat>`
-	got, changed := NormalizeCodexAutomationBootstrap(codexAutomationBootstrapBody(t, output, ""))
+	got, changed := normalizeCodexAutomationBootstrapForTest(codexAutomationBootstrapBody(t, output, ""))
 	require.True(t, changed)
 	require.Equal(t, "message", gjson.GetBytes(got, "input.0.type").String())
 	require.Equal(t, "user", gjson.GetBytes(got, "input.0.role").String())
 	require.Equal(t, output, gjson.GetBytes(got, "input.0.content.0.text").String())
 	require.False(t, gjson.GetBytes(got, "input.0.call_id").Exists())
 
-	again, changedAgain := NormalizeCodexAutomationBootstrap(got)
+	again, changedAgain := normalizeCodexAutomationBootstrapForTest(got)
 	require.False(t, changedAgain)
 	require.Equal(t, got, again)
 }
@@ -126,7 +126,7 @@ func TestNormalizeCodexAutomationBootstrapRejectsUnsafeShapes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, changed := NormalizeCodexAutomationBootstrap(tt.body)
+			got, changed := normalizeCodexAutomationBootstrapForTest(tt.body)
 			require.False(t, changed)
 			require.Equal(t, tt.body, got)
 		})
@@ -155,7 +155,7 @@ func TestNormalizeCodexAutomationBootstrapRejectsUnsafeHeartbeatShapes(t *testin
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := codexAutomationBootstrapBody(t, tt.output, "")
-			got, changed := NormalizeCodexAutomationBootstrap(body)
+			got, changed := normalizeCodexAutomationBootstrapForTest(body)
 			require.False(t, changed)
 			require.Equal(t, body, got)
 		})
@@ -170,13 +170,13 @@ func TestNormalizeCodexAutomationBootstrapPreservesOrderAndIsIdempotent(t *testi
 	output := codexAutomationBootstrap("wiki", "never", automationBootstrapPrompt)
 	body := []byte(`{"model":"gpt-5","input":[{"type":"message","role":"user","content":"before"},{"type":"function_call_output","namespace":"codex_app","name":"automation_update","output":` + mustJSON(t, output) + `},{"type":"message","role":"user","content":"after"}]}`)
 
-	got, changed := NormalizeCodexAutomationBootstrap(body)
+	got, changed := normalizeCodexAutomationBootstrapForTest(body)
 	require.True(t, changed)
 	require.Equal(t, "before", gjson.GetBytes(got, "input.0.content").String())
 	require.Equal(t, output, gjson.GetBytes(got, "input.1.content.0.text").String())
 	require.Equal(t, "after", gjson.GetBytes(got, "input.2.content").String())
 
-	again, changedAgain := NormalizeCodexAutomationBootstrap(got)
+	again, changedAgain := normalizeCodexAutomationBootstrapForTest(got)
 	require.False(t, changedAgain)
 	require.Equal(t, got, again)
 }
@@ -200,7 +200,7 @@ func TestNormalizeCodexDelegationBootstrapSupportedTools(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"` + tt.namespace + `","name":"` + tt.tool + `","output":"` + delegationEnvelope + `"` + tt.callID + `}]}`)
-			got, changed := NormalizeCodexDelegationBootstrap(body)
+			got, changed := normalizeCodexDelegationBootstrapForTest(body)
 			require.True(t, changed)
 			require.Equal(t, "message", gjson.GetBytes(got, "input.0.type").String())
 			require.Equal(t, "user", gjson.GetBytes(got, "input.0.role").String())
@@ -235,7 +235,7 @@ func TestNormalizeCodexDelegationBootstrapRejectsUnsafeShapes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := []byte(`{"model":"gpt-5","input":[` + tt.item + `]` + tt.extra + `}`)
-			got, changed := NormalizeCodexDelegationBootstrap(body)
+			got, changed := normalizeCodexDelegationBootstrapForTest(body)
 			require.False(t, changed)
 			require.Equal(t, body, got)
 		})
@@ -249,7 +249,7 @@ func TestNormalizeCodexDelegationBootstrapRejectsUnsafeShapes(t *testing.T) {
 func TestNormalizeCodexDelegationBootstrapWithHistoricalContext(t *testing.T) {
 	body := []byte(`{"model":"gpt-5","previous_response_id":"resp-1","input":[{"type":"function_call_output","namespace":"codex_app","name":"send_message_to_thread","output":"` + delegationEnvelope + `"},{"type":"function_call","call_id":"call-1"},{"type":"function_call_output","call_id":"call-1","output":"done"},{"type":"item_reference","id":"item-1"},{"type":"computer_call","call_id":"call-2"}]}`)
 
-	got, changed := NormalizeCodexDelegationBootstrap(body)
+	got, changed := normalizeCodexDelegationBootstrapForTest(body)
 	require.True(t, changed)
 	require.Equal(t, "message", gjson.GetBytes(got, "input.0.type").String())
 	require.Equal(t, "user", gjson.GetBytes(got, "input.0.role").String())
@@ -278,7 +278,7 @@ func TestNormalizeCodexDelegationBootstrapPreviousResponseID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":"` + delegationEnvelope + `"}]` + tt.value + `}`)
-			got, changed := NormalizeCodexDelegationBootstrap(body)
+			got, changed := normalizeCodexDelegationBootstrapForTest(body)
 			require.Equal(t, tt.changed, changed)
 			if !tt.changed {
 				require.Equal(t, body, got)
@@ -316,7 +316,7 @@ func TestNormalizeCodexDelegationBootstrapRejectsDuplicateMembers(t *testing.T) 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := []byte(tt.body)
-			got, changed := NormalizeCodexDelegationBootstrap(body)
+			got, changed := normalizeCodexDelegationBootstrapForTest(body)
 			require.False(t, changed)
 			require.Equal(t, body, got)
 		})
@@ -329,7 +329,7 @@ func TestNormalizeCodexDelegationBootstrapRejectsDuplicateMembers(t *testing.T) 
 // json.Number decoding.
 func TestNormalizeCodexDelegationBootstrapPreservesExactNumbers(t *testing.T) {
 	body := []byte(`{"model":"gpt-5","metadata":{"integer":9007199254740993},"input":[{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":"` + delegationEnvelope + `"}]}`)
-	got, changed := NormalizeCodexDelegationBootstrap(body)
+	got, changed := normalizeCodexDelegationBootstrapForTest(body)
 	require.True(t, changed)
 	require.Equal(t, "9007199254740993", gjson.GetBytes(got, "metadata.integer").Raw)
 }
@@ -356,7 +356,7 @@ func TestNormalizeCodexDelegationBootstrapRequiresCompleteEnvelope(t *testing.T)
 	}
 	for _, envelope := range malformed {
 		body := []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":` + mustJSON(t, envelope) + `}]}`)
-		got, changed := NormalizeCodexDelegationBootstrap(body)
+		got, changed := normalizeCodexDelegationBootstrapForTest(body)
 		require.False(t, changed, envelope)
 		require.Equal(t, body, got)
 	}
@@ -368,13 +368,13 @@ func TestNormalizeCodexDelegationBootstrapRequiresCompleteEnvelope(t *testing.T)
 // converted bytes.
 func TestNormalizeCodexDelegationBootstrapPreservesOrderAndIsIdempotent(t *testing.T) {
 	body := []byte(`{"model":"gpt-5","input":[{"type":"message","role":"user","content":"before"},{"type":"function_call_output","namespace":"codex_tui","name":"send_message_to_thread","output":"` + delegationEnvelope + `"},{"type":"message","role":"user","content":"after"}]}`)
-	got, changed := NormalizeCodexDelegationBootstrap(body)
+	got, changed := normalizeCodexDelegationBootstrapForTest(body)
 	require.True(t, changed)
 	require.Equal(t, "before", gjson.GetBytes(got, "input.0.content").String())
 	require.Equal(t, delegationEnvelope, gjson.GetBytes(got, "input.1.content.0.text").String())
 	require.Equal(t, "after", gjson.GetBytes(got, "input.2.content").String())
 
-	again, changedAgain := NormalizeCodexDelegationBootstrap(got)
+	again, changedAgain := normalizeCodexDelegationBootstrapForTest(got)
 	require.False(t, changedAgain)
 	require.Equal(t, got, again)
 }
@@ -386,7 +386,7 @@ func TestNormalizeCodexDelegationBootstrapPreservesOrderAndIsIdempotent(t *testi
 func TestNormalizeCodexBootstrapsCombinedPassAndZeroAllocClean(t *testing.T) {
 	autoOut := codexAutomationBootstrap("wiki", "never", automationBootstrapPrompt)
 	autoBody := codexAutomationBootstrapBody(t, autoOut, "")
-	autoGot, autoChanged, delegChanged := NormalizeCodexBootstraps(autoBody)
+	autoGot, autoChanged, delegChanged := normalizeCodexBootstrapsForTest(autoBody)
 	require.True(t, autoChanged)
 	require.False(t, delegChanged)
 	require.Equal(t, "message", gjson.GetBytes(autoGot, "input.0.type").String())
@@ -395,27 +395,27 @@ func TestNormalizeCodexBootstrapsCombinedPassAndZeroAllocClean(t *testing.T) {
 		`{"type":"function_call_output","call_id":"call-1","output":"ok"},` +
 		`{"type":"function_call_output","namespace":"codex_tui","name":"send_message_to_thread","output":` + mustJSON(t, delegationEnvelope) + `}` +
 		`]}`)
-	got, mixedAutoChanged, mixedDelegChanged := NormalizeCodexBootstraps(mixed)
+	got, mixedAutoChanged, mixedDelegChanged := normalizeCodexBootstrapsForTest(mixed)
 	require.False(t, mixedAutoChanged)
 	require.True(t, mixedDelegChanged)
 	require.Equal(t, "function_call_output", gjson.GetBytes(got, "input.0.type").String())
 	require.Equal(t, "message", gjson.GetBytes(got, "input.1.type").String())
 
 	escaped := []byte(`{"model":"gpt-5","input":[{"type":"function_\u0063all_output","namespace":"codex_tui","name":"send_message_to_thread","output":` + mustJSON(t, delegationEnvelope) + `}]}`)
-	escapedGot, escapedAuto, escapedDeleg := NormalizeCodexBootstraps(escaped)
+	escapedGot, escapedAuto, escapedDeleg := normalizeCodexBootstrapsForTest(escaped)
 	require.False(t, escapedAuto)
 	require.True(t, escapedDeleg)
 	require.Equal(t, "message", gjson.GetBytes(escapedGot, "input.0.type").String())
 
 	dupKey := []byte(`{"model":"gpt-5","model":"gpt-5-mini","input":[{"type":"function_call_output","namespace":"codex_tui","name":"send_message_to_thread","output":` + mustJSON(t, delegationEnvelope) + `}]}`)
-	dupGot, dupAuto, dupDeleg := NormalizeCodexBootstraps(dupKey)
+	dupGot, dupAuto, dupDeleg := normalizeCodexBootstrapsForTest(dupKey)
 	require.False(t, dupAuto)
 	require.False(t, dupDeleg)
 	require.Equal(t, dupKey, dupGot)
 
 	clean := buildSyntheticBootstrapHistory(64 * 1024)
 	allocs := testing.AllocsPerRun(20, func() {
-		out, a, d := NormalizeCodexBootstraps(clean)
+		out, a, d := normalizeCodexBootstrapsForTest(clean)
 		if a || d || len(out) != len(clean) {
 			t.Fatal("unexpected bootstrap change on clean payload")
 		}
@@ -550,7 +550,7 @@ func BenchmarkNormalizeCodexBootstraps_NoCandidate(b *testing.B) {
 			b.SetBytes(int64(len(payload)))
 			b.ResetTimer()
 			for range b.N {
-				_, _, _ = NormalizeCodexBootstraps(payload)
+				_, _, _ = normalizeCodexBootstrapsForTest(payload)
 			}
 		})
 	}
@@ -617,181 +617,23 @@ func mustJSON(t *testing.T, value string) string {
 	return string(encoded)
 }
 
-// TestNormalizeCodexBootstrapsSequentialCompatibility supplies automation and
-// delegation candidates, escaped keys, and duplicate members. Sequential entry
-// points retain historical tool outputs and decline ambiguous bootstrap repairs.
-func TestNormalizeCodexBootstrapsSequentialCompatibility(t *testing.T) {
-	autoOut := codexAutomationBootstrap("wiki", "never", automationBootstrapPrompt)
-	autoBody := codexAutomationBootstrapBody(t, autoOut, "")
-	autoGot, autoChanged := NormalizeCodexAutomationBootstrap(autoBody)
-	autoGot, delegChanged := NormalizeCodexDelegationBootstrap(autoGot)
-	require.True(t, autoChanged)
-	require.False(t, delegChanged)
-	require.Equal(t, "message", gjson.GetBytes(autoGot, "input.0.type").String())
-
-	mixed := []byte(`{"model":"gpt-5","input":[` +
-		`{"type":"function_call_output","call_id":"call-1","output":"ok"},` +
-		`{"type":"function_call_output","namespace":"codex_tui","name":"send_message_to_thread","output":` + mustJSON(t, delegationEnvelope) + `}` +
-		`]}`)
-	got, mixedAutoChanged := NormalizeCodexAutomationBootstrap(mixed)
-	got, mixedDelegChanged := NormalizeCodexDelegationBootstrap(got)
-	require.False(t, mixedAutoChanged)
-	require.True(t, mixedDelegChanged)
-	require.Equal(t, "function_call_output", gjson.GetBytes(got, "input.0.type").String())
-	require.Equal(t, "message", gjson.GetBytes(got, "input.1.type").String())
-
-	escaped := []byte(`{"model":"gpt-5","input":[{"type":"function_\u0063all_output","namespace":"codex_tui","name":"send_message_to_thread","output":` + mustJSON(t, delegationEnvelope) + `}]}`)
-	escapedGot, escapedAuto := NormalizeCodexAutomationBootstrap(escaped)
-	escapedGot, escapedDeleg := NormalizeCodexDelegationBootstrap(escapedGot)
-	require.False(t, escapedAuto)
-	require.True(t, escapedDeleg)
-	require.Equal(t, "message", gjson.GetBytes(escapedGot, "input.0.type").String())
-
-	dupKey := []byte(`{"model":"gpt-5","model":"gpt-5-mini","input":[{"type":"function_call_output","namespace":"codex_tui","name":"send_message_to_thread","output":` + mustJSON(t, delegationEnvelope) + `}]}`)
-	dupGot, dupAuto := NormalizeCodexAutomationBootstrap(dupKey)
-	dupGot, dupDeleg := NormalizeCodexDelegationBootstrap(dupGot)
-	require.False(t, dupAuto)
-	require.False(t, dupDeleg)
-	require.Equal(t, dupKey, dupGot)
+func normalizeCodexBootstrapsForTest(body []byte) ([]byte, bool, bool) {
+	normalized, result := NormalizeCodexBootstrapsForClient(body, false)
+	return normalized, result.AutomationChanged, result.DelegationChanged
 }
 
-// TestInspectCodexBootstrapContextReportsFirstBlocker checks fixed diagnostic
-// reasons against the normalizer's admission decisions. Null fields and hosted
-// search history retain their rejection behavior, and inspection leaves input
-// unchanged while reporting the first blocking position.
-func TestInspectCodexBootstrapContextReportsFirstBlocker(t *testing.T) {
-	delegation := `{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":` + mustJSON(t, delegationEnvelope) + `}`
-	automation := `{"type":"function_call_output","namespace":"codex_app","name":"automation_update","output":` + mustJSON(t, codexAutomationBootstrap("wiki", "never", automationBootstrapPrompt)) + `}`
-	userMessage := `{"type":"message","role":"user","content":"context"}`
-	hostedSearch := `{"type":"tool_search_output","execution":"server","call_id":null,"tools":[]}`
-	tests := []struct {
-		name       string // diagnostic case label
-		body       string // complete request JSON
-		automation bool   // automation candidate policy
-		reason     string // expected fixed reason
-		index      int    // expected blocking position
-		changed    bool   // expected normalizer conversion
-	}{
-		{
-			name:   "root type wins before invalid input",
-			body:   `{"previous_response_id":null,"input":false}`,
-			reason: "previous_response_id_type",
-			index:  -1,
-		},
-		{
-			name:       "automation previous response is disallowed",
-			body:       `{"previous_response_id":"resp-1","input":[` + automation + `]}`,
-			automation: true,
-			reason:     "previous_response_id_nonempty",
-			index:      -1,
-		},
-		{
-			name:    "delegation previous response is allowed",
-			body:    `{"previous_response_id":"resp-1","input":[` + delegation + `]}`,
-			reason:  "ready",
-			index:   -1,
-			changed: true,
-		},
-		{
-			name:   "input is not an array",
-			body:   `{"input":{}}`,
-			reason: "input_not_array",
-			index:  -1,
-		},
-		{
-			name:    "candidate null call ID",
-			body:    `{"input":[` + userMessage + `,` + strings.TrimSuffix(delegation, "}") + `,"call_id":null}]}`,
-			reason:  "ready",
-			index:   -1,
-			changed: true,
-		},
-		{
-			name:   "candidate identified call",
-			body:   `{"input":[` + strings.TrimSuffix(delegation, "}") + `,"call_id":"call-1"}]}`,
-			reason: "candidate_call_id_nonempty",
-			index:  0,
-		},
-		{
-			name:    "candidate blank call ID",
-			body:    `{"input":[` + strings.TrimSuffix(delegation, "}") + `,"call_id":"  "}]}`,
-			reason:  "ready",
-			index:   -1,
-			changed: true,
-		},
-		{
-			name:   "reference lacks identity",
-			body:   `{"input":[` + delegation + `,{"type":"item_reference","id":" "}]}`,
-			reason: "item_reference_disallowed",
-			index:  1,
-		},
-		{
-			name:       "automation rejects identified reference",
-			body:       `{"input":[` + automation + `,{"type":"item_reference","id":"item-1"}]}`,
-			automation: true,
-			reason:     "item_reference_disallowed",
-			index:      1,
-		},
-		{
-			name:   "hosted search retains context rejection",
-			body:   `{"input":[` + delegation + `,` + hostedSearch + `]}`,
-			reason: "tool_history_disallowed",
-			index:  1,
-		},
-		{
-			name:   "first history blocker wins before candidate",
-			body:   `{"input":[` + userMessage + `,` + hostedSearch + `,` + strings.TrimSuffix(delegation, "}") + `,"call_id":null}]}`,
-			reason: "tool_history_disallowed",
-			index:  1,
-		},
-		{
-			name:       "automation rejects identified tool history",
-			body:       `{"input":[` + automation + `,{"type":"function_call_output","call_id":"call-1","output":"ok"}]}`,
-			automation: true,
-			reason:     "tool_history_disallowed",
-			index:      1,
-		},
-		{
-			name:    "delegation retains identified history",
-			body:    `{"input":[{"type":"function_call_output","call_id":"call-1","output":"ok"},` + delegation + `,{"type":"item_reference","id":"item-1"}]}`,
-			reason:  "ready",
-			index:   -1,
-			changed: true,
-		},
-		{
-			name:   "ready does not imply a bootstrap candidate",
-			body:   `{"input":[` + userMessage + `]}`,
-			reason: "ready",
-			index:  -1,
-		},
+func normalizeCodexDelegationBootstrapForTest(body []byte) ([]byte, bool) {
+	normalized, result := NormalizeCodexBootstrapsForClient(body, false)
+	if !result.DelegationChanged {
+		return body, false
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var request map[string]any
-			require.NoError(t, json.Unmarshal([]byte(tt.body), &request))
-			original, err := json.Marshal(request)
-			require.NoError(t, err)
-			candidate := IsCodexDelegationCandidate
-			if tt.automation {
-				candidate = IsCodexAutomationCandidate
-			}
-			input, reason, index := inspectCodexBootstrapContext(request, candidate, !tt.automation)
-			require.Equal(t, tt.reason, reason)
-			require.Equal(t, tt.index, index)
-			if reason == "ready" {
-				require.Equal(t, request["input"], input)
-			} else {
-				require.Nil(t, input)
-			}
-			afterInspection, err := json.Marshal(request)
-			require.NoError(t, err)
-			require.Equal(t, original, afterInspection)
+	return normalized, true
+}
 
-			body := []byte(tt.body)
-			normalized, changed := NormalizeCodexCallOutputBootstrap(body, candidate, !tt.automation)
-			require.Equal(t, tt.changed, changed)
-			if !changed {
-				require.Equal(t, body, normalized)
-			}
-		})
+func normalizeCodexAutomationBootstrapForTest(body []byte) ([]byte, bool) {
+	normalized, result := NormalizeCodexBootstrapsForClient(body, false)
+	if !result.AutomationChanged {
+		return body, false
 	}
+	return normalized, true
 }

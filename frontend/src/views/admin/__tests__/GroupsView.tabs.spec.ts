@@ -27,7 +27,6 @@ const { groups, providers, showError } = vi.hoisted(() => ({
     getModelsListCandidates: vi.fn(),
     getUsageSummary: vi.fn(),
     getCapacitySummary: vi.fn(),
-    getLiveCapability: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
   },
@@ -172,7 +171,6 @@ beforeEach(() => {
   groups.getModelsListCandidates.mockResolvedValue(['gpt-test'])
   groups.getUsageSummary.mockResolvedValue([])
   groups.getCapacitySummary.mockResolvedValue([])
-  groups.getLiveCapability.mockResolvedValue({ supported: true })
   groups.create.mockResolvedValue({ id: 43 })
   groups.update.mockResolvedValue({ id: 42 })
 })
@@ -182,9 +180,29 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-// Both editor modes start with visible marketplace tags. Saving and reopening carries each
+// Both forms default to discovery, preserve the independent custom list setting,
+// and restore an explicit opt-out on the next edit.
+it.each(['create', 'edit'] as const)('%s 独立保存 Codex 模型清单开关', async (mode) => {
+  const wrapper = await open(mode, 'mixed', {})
+  const selector = '[data-setting="codex_model_catalog"]'
+  const control = wrapper.get(selector)
+  expect(control.attributes('aria-checked')).toBe('true')
+  await control.trigger('click')
+  await wrapper.get(`#${mode}-group-form`).trigger('submit')
+  await flushPromises()
+  const payload =
+    mode === 'create' ? groups.create.mock.calls[0][0] : groups.update.mock.calls[0][1]
+  expect(payload.routing_policy.features_config.codex_model_catalog).toBe(false)
+  expect(payload.models_list_config.enabled).toBe(false)
+  const reopened = await open('edit', 'mixed', { routing_policy: payload.routing_policy })
+  expect(reopened.get(selector).attributes('aria-checked')).toBe('false')
+  await reopened.get(selector).trigger('click')
+  expect(reopened.get(selector).attributes('aria-checked')).toBe('true')
+})
+
+// Both editor modes start with visible discounts and user rates. Saving and reopening carries each
 // independent switch through payload and hydration, while edits retain unrelated compatibility settings.
-it.each(['create', 'edit'] as const)('%s 保存并重新打开模型广场标签开关', async (mode) => {
+it.each(['create', 'edit'] as const)('%s 保存并重新打开优惠和用户倍率显示开关', async (mode) => {
   const policy = {
     ...defaultRoutingPolicy(),
     features_config: { web_search_emulation: { anthropic: true } },
@@ -222,9 +240,9 @@ it.each(['create', 'edit'] as const)('%s 保存并重新打开模型广场标签
   })
 })
 
-// A failed group update leaves the marketplace display draft open for retry.
-// The selected hidden tags remain in the form after the request is rejected.
-it('保存失败后保留模型广场标签开关的草稿', async () => {
+// A failed group update leaves the display draft open for retry.
+// Both discount and user rate preferences survive the rejected request.
+it('保存失败后保留优惠和用户倍率显示开关的草稿', async () => {
   const wrapper = await open('edit', 'mixed')
   const discount = wrapper.get('[data-setting="show_marketplace_max_discount"]')
   const multiplier = wrapper.get('[data-setting="show_marketplace_rate_multiplier"]')
@@ -840,9 +858,11 @@ it('在请求策略页签支持禁用 Ultra Fast 并提交允许档位与处理�
   })
 })
 
-// Creating a group defaults Anthropic Fast Mode to filter and 1M context to pass, while editing
-// hydrates saved Anthropic policies and submits updated selections from the request tab.
-it('在请求策略页签支持配置 Anthropic Fast Mode 与 1M 上下文策略', async () => {
+// Creating a group defaults Anthropic Fast Mode to filter, 1M context to pass, and prompt cache
+// controls to passthrough/explicit/follow_request with the breakpoint mode subpanel hidden until
+// enabled. Editing hydrates saved Anthropic policies and submits updated selections from the
+// request tab.
+it('在请求策略页签支持配置 Anthropic Fast Mode、1M 上下文与提示词缓存策略', async () => {
   const created = await open('create', 'anthropic')
   await tab(created, 'request')
   const createFastSelect = created
@@ -851,19 +871,37 @@ it('在请求策略页签支持配置 Anthropic Fast Mode 与 1M 上下文策略
   const createContext1mSelect = created
     .findAllComponents(Select)
     .find((item) => item.attributes('data-setting') === 'anthropic_context_1m_policy')!
+  const createCacheBreakpointSelect = created
+    .findAllComponents(Select)
+    .find((item) => item.attributes('data-setting') === 'anthropic_cache_breakpoint_policy')!
+  const createCacheTTLSelect = created
+    .findAllComponents(Select)
+    .find((item) => item.attributes('data-setting') === 'anthropic_cache_ttl_policy')!
+  const createCacheModeBefore = created
+    .findAllComponents(Select)
+    .find((item) => item.attributes('data-setting') === 'anthropic_cache_breakpoint_mode')
   expect(createFastSelect.props('modelValue')).toBe('filter')
   expect(createContext1mSelect.props('modelValue')).toBe('pass')
+  expect(createCacheBreakpointSelect.props('modelValue')).toBe('passthrough')
+  expect(createCacheTTLSelect.props('modelValue')).toBe('follow_request')
+  expect(createCacheModeBefore).toBeUndefined()
 
   await created.get('#create-group-form').trigger('submit')
   await flushPromises()
   expect(groups.create.mock.lastCall?.[0]).toMatchObject({
     anthropic_fast_policy: 'filter',
     anthropic_context_1m_policy: 'pass',
+    anthropic_cache_breakpoint_policy: 'passthrough',
+    anthropic_cache_breakpoint_mode: 'explicit',
+    anthropic_cache_ttl_policy: 'follow_request',
   })
 
   const wrapper = await open('edit', 'anthropic', {
     anthropic_fast_policy: 'follow_request',
     anthropic_context_1m_policy: 'filter',
+    anthropic_cache_breakpoint_policy: 'converted_only',
+    anthropic_cache_breakpoint_mode: 'top_level',
+    anthropic_cache_ttl_policy: '1h',
   })
   await tab(wrapper, 'request')
 
@@ -873,11 +911,26 @@ it('在请求策略页签支持配置 Anthropic Fast Mode 与 1M 上下文策略
   const context1mSelect = wrapper
     .findAllComponents(Select)
     .find((item) => item.attributes('data-setting') === 'anthropic_context_1m_policy')!
+  const cacheBreakpointSelect = wrapper
+    .findAllComponents(Select)
+    .find((item) => item.attributes('data-setting') === 'anthropic_cache_breakpoint_policy')!
+  const cacheModeSelect = wrapper
+    .findAllComponents(Select)
+    .find((item) => item.attributes('data-setting') === 'anthropic_cache_breakpoint_mode')!
+  const cacheTTLSelect = wrapper
+    .findAllComponents(Select)
+    .find((item) => item.attributes('data-setting') === 'anthropic_cache_ttl_policy')!
   expect(fastSelect.props('modelValue')).toBe('follow_request')
   expect(context1mSelect.props('modelValue')).toBe('filter')
+  expect(cacheBreakpointSelect.props('modelValue')).toBe('converted_only')
+  expect(cacheModeSelect.props('modelValue')).toBe('top_level')
+  expect(cacheTTLSelect.props('modelValue')).toBe('1h')
 
   fastSelect.vm.$emit('update:modelValue', 'force_fast')
   context1mSelect.vm.$emit('update:modelValue', 'block')
+  cacheBreakpointSelect.vm.$emit('update:modelValue', 'rewrite')
+  cacheModeSelect.vm.$emit('update:modelValue', 'explicit')
+  cacheTTLSelect.vm.$emit('update:modelValue', '5m')
   await flushPromises()
 
   await wrapper.get('#edit-group-form').trigger('submit')
@@ -885,5 +938,8 @@ it('在请求策略页签支持配置 Anthropic Fast Mode 与 1M 上下文策略
   expect(groups.update.mock.lastCall?.[1]).toMatchObject({
     anthropic_fast_policy: 'force_fast',
     anthropic_context_1m_policy: 'block',
+    anthropic_cache_breakpoint_policy: 'rewrite',
+    anthropic_cache_breakpoint_mode: 'explicit',
+    anthropic_cache_ttl_policy: '5m',
   })
 })

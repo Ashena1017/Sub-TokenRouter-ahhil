@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
@@ -80,25 +81,26 @@ type toolRecord struct {
 // StreamDecoder decodes upstream Google Gemini GenerateContent SSE frames into
 // sequential canonical IR events enforcing all seven invariants of section 3.5.
 type StreamDecoder struct {
-	seq           ir.Sequencer              // enforces single-open-part sequential event emission
-	usage         streamUsageTracker        // merges sparse non-null usageMetadata observations
-	grounding     groundingState            // captures first non-empty grounding queries and chunks
-	started       bool                      // whether EventResponseStart has been emitted
-	terminated    bool                      // whether EventResponseEnd or EventError was emitted
-	sawFinish     bool                      // whether candidates[0].finishReason arrived
-	finishReason  string                    // recorded terminal Gemini FinishReason enum
-	sawToolCall   bool                      // whether any PartToolCall was emitted in this stream
-	nextSlot      int                       // next sequential part index allocated for Sequencer
-	activeSlot    int                       // sequential part index of currently open part
-	openKind      openChannelKind           // kind of the currently open part
-	seenText      []byte                    // cumulative UTF-8 bytes observed across open PartText deltas
-	seenThinking  []byte                    // cumulative UTF-8 bytes observed across open PartReasoning deltas
-	openSig       string                    // pending thoughtSignature for open text or thought part
-	openUnknown   map[string]jsontext.Value // pending Extra members for open text or thought part
-	activeTool    *toolRecord               // currently open tool call awaiting completion
-	prevToolBatch []toolBatchItem           // complete pure-tool batch from immediately preceding frame
-	closedByID    map[string]closedToolInfo // explicit functionCall.id -> closed part metadata
-	lateRevisions []LateToolSignature       // pending late signature revisions for convert CallMemory
+	seq             ir.Sequencer              // enforces single-open-part sequential event emission
+	usage           streamUsageTracker        // merges sparse non-null usageMetadata observations
+	grounding       groundingState            // captures first non-empty grounding queries and chunks
+	started         bool                      // whether EventResponseStart has been emitted
+	terminated      bool                      // whether EventResponseEnd or EventError was emitted
+	sawFinish       bool                      // whether candidates[0].finishReason arrived
+	finishReason    string                    // recorded terminal Gemini FinishReason enum
+	sawToolCall     bool                      // whether any PartToolCall was emitted in this stream
+	nextSlot        int                       // next sequential part index allocated for Sequencer
+	activeSlot      int                       // sequential part index of currently open part
+	openKind        openChannelKind           // kind of the currently open part
+	seenText        []byte                    // cumulative UTF-8 bytes observed across open PartText deltas
+	seenThinking    []byte                    // cumulative UTF-8 bytes observed across open PartReasoning deltas
+	openIncremental bool                      // true once open text or thought slot confirmed incremental deltas
+	openSig         string                    // pending thoughtSignature for open text or thought part
+	openUnknown     map[string]jsontext.Value // pending Extra members for open text or thought part
+	activeTool      *toolRecord               // currently open tool call awaiting completion
+	prevToolBatch   []toolBatchItem           // complete pure-tool batch from immediately preceding frame
+	closedByID      map[string]closedToolInfo // explicit functionCall.id -> closed part metadata
+	lateRevisions   []LateToolSignature       // pending late signature revisions for convert CallMemory
 }
 
 // NewStreamDecoder allocates a fresh stateful StreamDecoder for one upstream
@@ -480,16 +482,19 @@ func (d *StreamDecoder) processSingleStreamPart(
 	}
 }
 
-// processStreamThought appends incremental thought deltas onto an open
-// PartReasoning part or closes the active part before opening a fresh
-// PartReasoning slot. When d.openSig is already populated and wp carries a
-// distinct signature or non-cumulative text, splitting preserves every signature
-// in parity with buffered DecodeResponse (Law S2).
+// processStreamThought appends incremental or cumulative thought chunks onto an
+// open PartReasoning slot or closes the active part before opening a fresh
+// PartReasoning slot. Gemini SSE carries no explicit block delimiters, so once
+// an open thought block receives a non-empty thoughtSignature, subsequent
+// unsigned deltas, empty redacted frames, or distinct signatures split into a
+// new slot. Only cumulative snapshots repeating the identical non-empty
+// signature and extending seenThinking stay in the active block, preserving
+// every signature in parity with buffered DecodeResponse (Law S2).
 func (d *StreamDecoder) processStreamThought(events *[]ir.Event, wp wirePart) error {
 	mustSplit := d.openKind != openThought ||
 		len(d.openUnknown) > 0 ||
 		len(wp.Unknown) > 0 ||
-		(d.openSig != "" && ((wp.ThoughtSignature != "" && wp.ThoughtSignature != d.openSig) || !isCumulativeTextContinuation(d.seenThinking, *wp.Text)))
+		shouldSplitSignedStreamPart(d.openSig, wp.ThoughtSignature, d.openIncremental, d.seenThinking, *wp.Text)
 
 	if mustSplit {
 		if err := d.closeCurrentOpenPart(events); err != nil {
@@ -497,6 +502,7 @@ func (d *StreamDecoder) processStreamThought(events *[]ir.Event, wp wirePart) er
 		}
 		d.openKind = openThought
 		d.seenThinking = d.seenThinking[:0]
+		d.openIncremental = false
 		d.openSig = ""
 		d.openUnknown = nil
 		slot := d.allocatePartSlot()
@@ -512,7 +518,7 @@ func (d *StreamDecoder) processStreamThought(events *[]ir.Event, wp wirePart) er
 	}
 
 	var delta string
-	delta, d.seenThinking = computeGeminiTextDelta(d.seenThinking, *wp.Text)
+	delta, d.seenThinking, d.openIncremental = computeGeminiTextDelta(d.seenThinking, *wp.Text, d.openIncremental)
 	if wp.ThoughtSignature != "" {
 		d.openSig = wp.ThoughtSignature
 	}
@@ -529,15 +535,18 @@ func (d *StreamDecoder) processStreamThought(events *[]ir.Event, wp wirePart) er
 	return nil
 }
 
-// processStreamText appends incremental visible text deltas onto an open
-// PartText part or closes the active part before opening a fresh PartText slot.
-// When d.openSig is already populated and wp carries a distinct signature or
-// non-cumulative text, splitting preserves per-block Part.Token signatures under Law S2.
+// processStreamText appends incremental or cumulative visible text chunks onto
+// an open PartText slot or closes the active part before opening a fresh
+// PartText slot. Because Gemini SSE attaches a block's thoughtSignature to its
+// closing part without explicit block-end frames, any subsequent unsigned delta,
+// empty frame, or distinct signature after d.openSig is populated starts a new
+// PartText block. Cumulative snapshots repeating the same non-empty signature
+// continue the active slot, keeping per-block Part.Token alignment under Law S2.
 func (d *StreamDecoder) processStreamText(events *[]ir.Event, wp wirePart) error {
 	mustSplit := d.openKind != openText ||
 		len(d.openUnknown) > 0 ||
 		len(wp.Unknown) > 0 ||
-		(d.openSig != "" && ((wp.ThoughtSignature != "" && wp.ThoughtSignature != d.openSig) || !isCumulativeTextContinuation(d.seenText, *wp.Text)))
+		shouldSplitSignedStreamPart(d.openSig, wp.ThoughtSignature, d.openIncremental, d.seenText, *wp.Text)
 
 	if mustSplit {
 		if err := d.closeCurrentOpenPart(events); err != nil {
@@ -545,6 +554,7 @@ func (d *StreamDecoder) processStreamText(events *[]ir.Event, wp wirePart) error
 		}
 		d.openKind = openText
 		d.seenText = d.seenText[:0]
+		d.openIncremental = false
 		d.openSig = ""
 		d.openUnknown = nil
 		slot := d.allocatePartSlot()
@@ -557,7 +567,7 @@ func (d *StreamDecoder) processStreamText(events *[]ir.Event, wp wirePart) error
 	}
 
 	var delta string
-	delta, d.seenText = computeGeminiTextDelta(d.seenText, *wp.Text)
+	delta, d.seenText, d.openIncremental = computeGeminiTextDelta(d.seenText, *wp.Text, d.openIncremental)
 	if wp.ThoughtSignature != "" {
 		d.openSig = wp.ThoughtSignature
 	}
@@ -574,10 +584,28 @@ func (d *StreamDecoder) processStreamText(events *[]ir.Event, wp wirePart) error
 	return nil
 }
 
+// shouldSplitSignedStreamPart reports whether an incoming thought or text part
+// must close an already-signed open block (openSig != "") and open a new slot.
+// Unsigned follow-up deltas, distinct signatures, incremental streams, and
+// empty redacted chunks always split, while non-empty cumulative snapshots
+// repeating openSig continue the open slot.
+func shouldSplitSignedStreamPart(openSig, nextSig string, openIncremental bool, seen []byte, nextText string) bool {
+	if openSig == "" {
+		return false
+	}
+	if nextSig != openSig || openIncremental {
+		return true
+	}
+	if strings.TrimSuffix(nextText, "\u0000") == "" {
+		return true
+	}
+	return !isCumulativeTextContinuation(seen, nextText)
+}
+
 // isCumulativeTextContinuation reports whether incoming continues seen under
 // cumulative prefix streaming after stripping a single trailing NUL byte. Empty
-// incoming chunks return true, whereas empty seen buffers with non-empty
-// incoming chunks return false.
+// incoming chunks return true, whereas empty seen buffers or short single-token
+// prefix overlaps below the 3-rune multi-character cumulative threshold return false.
 func isCumulativeTextContinuation(seen []byte, incoming string) bool {
 	cleaned := strings.TrimSuffix(incoming, "\u0000")
 	if cleaned == "" {
@@ -586,7 +614,13 @@ func isCumulativeTextContinuation(seen []byte, incoming string) bool {
 	if len(seen) == 0 {
 		return false
 	}
-	return stringHasBytesPrefix(cleaned, seen) || bytesHaveStringPrefix(seen, cleaned)
+	if len(cleaned) >= len(seen) && stringHasBytesPrefix(cleaned, seen) {
+		return isPlausibleCumulativePrefixBytes(seen)
+	}
+	if bytesHaveStringPrefix(seen, cleaned) {
+		return isPlausibleCumulativePrefixString(cleaned)
+	}
+	return false
 }
 
 // processStreamFunctionCall reconciles incoming functionCall parts against
@@ -890,6 +924,7 @@ func (d *StreamDecoder) closeCurrentOpenPart(events *[]ir.Event) error {
 		})...)
 		d.openKind = openNone
 		d.seenThinking = d.seenThinking[:0]
+		d.openIncremental = false
 		d.openSig = ""
 		d.openUnknown = nil
 		return nil
@@ -984,7 +1019,7 @@ func (d *StreamDecoder) reopenAndCloseIncompleteTool(events *[]ir.Event, slot in
 // closeTextPartWithAnnotations emits EventPartEnd for d's open PartText slot
 // with accumulated d.seenText, optional grounding anns, and any pending
 // thoughtSignature stored in Part.Token. After pushing EventPartEnd, it resets
-// d.openKind, d.seenText, d.openSig, and d.openUnknown.
+// d.openKind, d.seenText, d.openIncremental, d.openSig, and d.openUnknown.
 func (d *StreamDecoder) closeTextPartWithAnnotations(events *[]ir.Event, anns []ir.Annotation) error {
 	var tok *ir.ReplayToken
 	if d.openSig != "" {
@@ -1004,6 +1039,7 @@ func (d *StreamDecoder) closeTextPartWithAnnotations(events *[]ir.Event, anns []
 	})...)
 	d.openKind = openNone
 	d.seenText = d.seenText[:0]
+	d.openIncremental = false
 	d.openSig = ""
 	d.openUnknown = nil
 	return nil
@@ -1046,6 +1082,7 @@ func (d *StreamDecoder) abortOpenPartForError(events *[]ir.Event) {
 			Part:  &endPart,
 		})...)
 		d.seenThinking = d.seenThinking[:0]
+		d.openIncremental = false
 		d.openSig = ""
 		d.openUnknown = nil
 	case openTool:
@@ -1062,27 +1099,85 @@ func (d *StreamDecoder) abortOpenPartForError(events *[]ir.Event) {
 // multi-thousand-frame streams. It strips a single trailing NUL byte from
 // incoming and retains seen unchanged when incoming becomes empty.
 //
-// When incoming extends seen as a cumulative prefix, computeGeminiTextDelta
-// returns only the newly added suffix and overwrites seen in place; when
-// incoming is a shorter or equal prefix of seen, it suppresses duplicate or
-// rewound output; otherwise it treats incoming as an incremental fragment and
-// appends its bytes onto seen.
-func computeGeminiTextDelta(seen []byte, incoming string) (string, []byte) {
+// Before incremental mode is confirmed on the active part, incoming chunks that
+// extend, replay, or rewind a plausible cumulative snapshot prefix (at least
+// three runes spanning two distinct characters) deduplicate cumulative output;
+// shorter or repeated single-character tokens (such as Markdown fences, heading
+// hashes, numbers, or indentation spaces) and any non-prefix chunk switch the
+// active part permanently to incremental appending so opening tokens never drop bytes.
+func computeGeminiTextDelta(seen []byte, incoming string, incremental bool) (string, []byte, bool) {
 	incoming = strings.TrimSuffix(incoming, "\u0000")
 	if incoming == "" {
-		return "", seen
+		return "", seen, incremental
 	}
-	if stringHasBytesPrefix(incoming, seen) {
-		delta := incoming[len(seen):]
-		seen = append(seen[:0], incoming...)
-		return delta, seen
+	if len(seen) == 0 {
+		return incoming, append(seen[:0], incoming...), false
 	}
-	// Suppress shorter or equal incoming prefixes emitted by duplicate or rewound
-	// cumulative SSE relays while retaining the longest observed seen history.
-	if bytesHaveStringPrefix(seen, incoming) {
-		return "", seen
+	if !incremental {
+		if len(incoming) > len(seen) && stringHasBytesPrefix(incoming, seen) && isPlausibleCumulativePrefixBytes(seen) {
+			delta := incoming[len(seen):]
+			seen = append(seen[:0], incoming...)
+			return delta, seen, false
+		}
+		if len(incoming) == len(seen) && stringHasBytesPrefix(incoming, seen) && isPlausibleCumulativePrefixBytes(seen) {
+			return "", seen, false
+		}
+		// Suppress shorter incoming prefixes emitted by rewound cumulative SSE
+		// relays when the shared prefix meets the multi-rune cumulative threshold.
+		if len(incoming) < len(seen) && bytesHaveStringPrefix(seen, incoming) && isPlausibleCumulativePrefixString(incoming) {
+			return "", seen, false
+		}
 	}
-	return incoming, append(seen, incoming...)
+	return incoming, append(seen, incoming...), true
+}
+
+// isPlausibleCumulativePrefixBytes reports whether prefix contains at least
+// three UTF-8 runes and at least two distinct characters so cumulative snapshot
+// detection ignores short or uniform BPE tokens such as "`", "1", "##", or "   ".
+func isPlausibleCumulativePrefixBytes(prefix []byte) bool {
+	if len(prefix) < 3 {
+		return false
+	}
+	var first rune
+	runes := 0
+	distinct := false
+	for idx := 0; idx < len(prefix); {
+		r, width := utf8.DecodeRune(prefix[idx:])
+		idx += width
+		if runes == 0 {
+			first = r
+		} else if r != first {
+			distinct = true
+		}
+		runes++
+		if runes >= 3 && distinct {
+			return true
+		}
+	}
+	return false
+}
+
+// isPlausibleCumulativePrefixString reports whether prefix contains at least
+// three UTF-8 runes and at least two distinct characters without copying prefix.
+func isPlausibleCumulativePrefixString(prefix string) bool {
+	if len(prefix) < 3 {
+		return false
+	}
+	var first rune
+	runes := 0
+	distinct := false
+	for _, r := range prefix {
+		if runes == 0 {
+			first = r
+		} else if r != first {
+			distinct = true
+		}
+		runes++
+		if runes >= 3 && distinct {
+			return true
+		}
+	}
+	return false
 }
 
 // stringHasBytesPrefix reports whether s starts with the exact byte sequence in prefix

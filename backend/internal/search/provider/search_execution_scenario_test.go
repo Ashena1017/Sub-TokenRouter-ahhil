@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/search"
+	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 )
 
 // Production Manager selection can execute Brave through a local HTTP server
@@ -50,17 +51,12 @@ func TestManager_SearchWithBestProvider_UsesFirstAvailable(t *testing.T) {
 	*braveSearchURL = *u.URL
 	defer func() { *braveSearchURL = origURL }()
 
-	m := NewManager([]ProviderConfig{
+	m := NewManager([]contract.ProviderConfig{
 		{Type: "brave", APIKey: "k1"},
 		{Type: "tavily", APIKey: "k2"},
 	}, nil)
-	// Populate both fixture entries before execution; this request selects the
-	// empty direct-proxy key while the server-URL key remains additional cache
-	// setup.
-	m.clientCache[srvBrave.URL] = srvBrave.Client()
-	m.clientCache[""] = srvBrave.Client()
 
-	resp, providerName, err := m.SearchWithBestProvider(context.Background(), SearchRequest{Query: "test"})
+	resp, providerName, err := m.SearchWithBestProvider(context.Background(), contract.SearchRequest{Query: "test"})
 	require.NoError(t, err)
 	require.Equal(t, "brave", providerName)
 	require.Len(t, resp.Results, 1)
@@ -89,14 +85,11 @@ func TestManager_SearchWithBestProvider_NilRedis(t *testing.T) {
 	*braveSearchURL = *u.URL
 	defer func() { *braveSearchURL = origURL }()
 
-	m := NewManager([]ProviderConfig{
+	m := NewManager([]contract.ProviderConfig{
 		{Type: "brave", APIKey: "k", QuotaLimit: 100},
 	}, nil)
-	// Install the local server client before executing the Manager so its
-	// direct-proxy cache lookup uses the fixture exchange transport.
-	m.clientCache[""] = srv.Client()
 
-	resp, _, err := m.SearchWithBestProvider(context.Background(), SearchRequest{Query: "test"})
+	resp, _, err := m.SearchWithBestProvider(context.Background(), contract.SearchRequest{Query: "test"})
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
 }
@@ -104,7 +97,7 @@ func TestManager_SearchWithBestProvider_NilRedis(t *testing.T) {
 // NewManager constructs a fixture Manager and exposes its injected real
 // executor. The second argument is ignored and quota state is nil; tests
 // populate clientCache before starting searches.
-func NewManager(configs []ProviderConfig, _ any) *managerFixture {
+func NewManager(configs []contract.ProviderConfig, _ any) *managerFixture {
 	executor := NewExecutor()
 	return &managerFixture{Manager: search.NewManager(configs, nil, executor, nil), Executor: executor}
 }

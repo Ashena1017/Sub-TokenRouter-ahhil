@@ -24,11 +24,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	pricingprovider "github.com/TokenFlux/TokenRouter/internal/billing/provider"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
@@ -42,11 +43,13 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	opscore "github.com/TokenFlux/TokenRouter/internal/ops"
 	opsprovider "github.com/TokenFlux/TokenRouter/internal/ops/provider"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/testutil"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
@@ -228,7 +231,7 @@ func TestResponsesWebSocketCredentialFailoverLoop(t *testing.T) {
 		cancel()
 		var closeErr coderws.CloseError
 		require.ErrorAs(t, err, &closeErr)
-		require.Contains(t, closeErr.Reason, forwardcore.GrokCredentialUnavailableClientMessage)
+		require.Contains(t, closeErr.Reason, failover.GrokCredentialUnavailableClientMessage)
 		require.Equal(t, 1, repo.selectorCalls())
 		require.Empty(t, upstream.providerHits())
 	})
@@ -267,8 +270,8 @@ func TestOpsWebSocketCredentialFailoverSuccessDoesNotCreateRequestError(t *testi
 	router.Use(gatewayhttp.OpsErrorLoggerMiddleware(ops, queue, gatewayhttp.OpsObservationAccess{}))
 	router.GET("/openai/v1/responses", func(c *gin.Context) {
 		c.Set(gatewayhttp.OpsUpstreamErrorsKey, []*opscore.OpsUpstreamErrorEvent{{
-			Stage: string(forwardcore.GatewayFailureStageProviderAuth), Scope: string(forwardcore.GatewayFailureScopeProvider),
-			Reason: string(forwardcore.GrokCredentialReasonRevoked), Message: "Grok OAuth credentials require provider action",
+			Stage: string(failover.GatewayFailureStageProviderAuth), Scope: string(failover.GatewayFailureScopeProvider),
+			Reason: string(failover.GrokCredentialReasonRevoked), Message: "Grok OAuth credentials require provider action",
 		}})
 	})
 
@@ -282,12 +285,12 @@ func TestOpsWebSocketCredentialFailoverSuccessDoesNotCreateRequestError(t *testi
 	require.Equal(t, int64(1), queue.health.Length)
 	job := <-queue.jobs
 	require.Equal(t, http.StatusOK, job.entry.StatusCode)
-	require.Equal(t, string(forwardcore.GatewayFailureStageProviderAuth), job.entry.ErrorPhase)
+	require.Equal(t, string(failover.GatewayFailureStageProviderAuth), job.entry.ErrorPhase)
 	require.NotNil(t, job.entry.UpstreamErrorsJSON)
-	events, err := opscore.ParseOpsUpstreamErrors(*job.entry.UpstreamErrorsJSON)
-	require.NoError(t, err)
+	var events []*opscore.OpsUpstreamErrorEvent
+	require.NoError(t, json.Unmarshal([]byte(*job.entry.UpstreamErrorsJSON), &events))
 	require.Len(t, events, 1)
-	require.Equal(t, string(forwardcore.GatewayFailureStageProviderAuth), events[0].Stage)
+	require.Equal(t, string(failover.GatewayFailureStageProviderAuth), events[0].Stage)
 }
 
 // TestOpsWebSocketCredentialFailoverExhaustedIsRecorded presents exhausted
@@ -301,14 +304,14 @@ func TestOpsWebSocketCredentialFailoverExhaustedIsRecorded(t *testing.T) {
 	router.Use(gatewayhttp.OpsErrorLoggerMiddleware(ops, queue, gatewayhttp.OpsObservationAccess{}))
 	router.GET("/openai/v1/responses", func(c *gin.Context) {
 		c.Set(gatewayhttp.OpsUpstreamErrorsKey, []*opscore.OpsUpstreamErrorEvent{{
-			Stage: string(forwardcore.GatewayFailureStageProviderAuth), Scope: string(forwardcore.GatewayFailureScopeProvider),
-			Reason: string(forwardcore.GrokCredentialReasonRevoked), Message: "Grok OAuth credentials require provider action",
+			Stage: string(failover.GatewayFailureStageProviderAuth), Scope: string(failover.GatewayFailureScopeProvider),
+			Reason: string(failover.GrokCredentialReasonRevoked), Message: "Grok OAuth credentials require provider action",
 		}})
-		closeOpenAIWSFailoverExhausted(c, nil, &forwardcore.UpstreamFailoverError{
-			Stage:              forwardcore.GatewayFailureStageProviderAuth,
-			Scope:              forwardcore.GatewayFailureScopeProvider,
-			Reason:             forwardcore.GrokCredentialReasonRevoked,
-			NextProviderAction: forwardcore.NextProviderStop,
+		closeOpenAIWSFailoverExhausted(c, nil, &failover.UpstreamFailoverError{
+			Stage:              failover.GatewayFailureStageProviderAuth,
+			Scope:              failover.GatewayFailureScopeProvider,
+			Reason:             failover.GrokCredentialReasonRevoked,
+			NextProviderAction: failover.NextProviderStop,
 		})
 	})
 
@@ -323,7 +326,7 @@ func TestOpsWebSocketCredentialFailoverExhaustedIsRecorded(t *testing.T) {
 	job := <-queue.jobs
 	require.Equal(t, "provider_auth", job.entry.ErrorPhase)
 	require.Equal(t, http.StatusServiceUnavailable, job.entry.StatusCode)
-	require.Equal(t, forwardcore.GrokCredentialUnavailableClientMessage, job.entry.ErrorMessage)
+	require.Equal(t, failover.GrokCredentialUnavailableClientMessage, job.entry.ErrorMessage)
 }
 
 // TestOpenAIResponsesWebSocket_SetsClientTransportWSWhenUpgradeValid sends
@@ -626,7 +629,7 @@ func TestOpenAIResponsesWebSocket_ContentModerationBlocksFirstFrame(t *testing.T
 
 	repo := &contentModerationHandlerTestRepo{}
 	settingRepo := &contentModerationHandlerSettingRepo{values: map[string]string{
-		moderation.SettingKeyRiskControlEnabled:      "true",
+		settings.SettingKeyRiskControlEnabled:        "true",
 		moderation.SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	moderationSvc := newHTTPModeration(t, settingRepo,
@@ -720,7 +723,7 @@ func TestOpenAIRecordForwardResultCyberWarning_RecordsWSV2TerminalWarning(t *tes
 	require.NoError(t, err)
 	repo := &contentModerationHandlerTestRepo{}
 	settingRepo := &contentModerationHandlerSettingRepo{values: map[string]string{
-		moderation.SettingKeyRiskControlEnabled:      "true",
+		settings.SettingKeyRiskControlEnabled:        "true",
 		moderation.SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	moderationSvc := newHTTPModeration(t, settingRepo, repo)
@@ -742,9 +745,9 @@ func TestOpenAIRecordForwardResultCyberWarning_RecordsWSV2TerminalWarning(t *tes
 			Name: "openai-1",
 		},
 	}
-	result := &forwardcore.OpenAIResult{
-		Model: "gpt-5.4",
-		UpstreamWarning: &forwardcore.UpstreamWarning{
+	result := &gatewayexecution.Observation{
+		ModelIdentity: gatewayexecution.ModelIdentity{Model: "gpt-5.4"},
+		UpstreamWarning: &gatewayexecution.UpstreamWarning{
 			ResponseBody: []byte(`{"type":"response.failed","response":{"error":{"message":"This request may pose a cybersecurity risk."}}}`),
 			Message:      "This request may pose a cybersecurity risk.",
 		},
@@ -773,7 +776,7 @@ func TestOpenAIRecordForwardErrorCyberWarning_RecordsWSV2TerminalWarning(t *test
 	require.NoError(t, err)
 	repo := &contentModerationHandlerTestRepo{}
 	settingRepo := &contentModerationHandlerSettingRepo{values: map[string]string{
-		moderation.SettingKeyRiskControlEnabled:      "true",
+		settings.SettingKeyRiskControlEnabled:        "true",
 		moderation.SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	moderationSvc := newHTTPModeration(t, settingRepo, repo)
@@ -796,7 +799,7 @@ func TestOpenAIRecordForwardErrorCyberWarning_RecordsWSV2TerminalWarning(t *test
 		},
 	}
 	err = fmt.Errorf("openai ws fallback: missing_final_response: %w", &openAIHandlerTestWarningError{
-		warning: &forwardcore.UpstreamWarning{
+		warning: &gatewayexecution.UpstreamWarning{
 			ResponseBody: []byte(`{"type":"response.failed","error":{"type":"safety_error","message":"This request has been flagged for potentially high-risk cyber activity."}}`),
 			Message:      "This request has been flagged for potentially high-risk cyber activity.",
 		},
@@ -1101,16 +1104,14 @@ func TestOpenAIResponsesWebSocket_FailoverOnUpstreamUsageLimitEvent(t *testing.T
 		nil, rateLimitSvc,
 
 		nil,
-		nil, completionInput11, newOpenAIExecutionCredentialsForTest(providerRepo,
-
-			nil), nil,
+		nil, completionInput11, newOpenAIExecutionCredentialsForTest(nil), nil,
 		nil,
 		nil,
 
 		nil,
 		nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, nil, completionInput10, billingCacheSvc, completionInput11, nil, completionHealth{rateLimitSvc.Core}, true)
+	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, nil, completionInput10, billingCacheSvc, completionInput11, nil, completionHealth{rateLimitSvc.Core})
 
 	cache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
@@ -1324,10 +1325,9 @@ func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClien
 	completionInput13 := &providercore.DeferredService{}
 	gatewaySvc, gatewaySvcChoices, gatewaySvcCredentialPort := newOpenAIExecutionAndSelectionFixture(
 		providerRepo, nil, cfg, nil, nil, rateLimitSvc,
-		nil, nil, completionInput13, newOpenAIExecutionCredentialsForTest(providerRepo,
-			nil), nil, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
+		nil, nil, completionInput13, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, nil, completionInput12, billingCacheSvc, completionInput13, nil, completionHealth{rateLimitSvc.Core}, true)
+	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, nil, completionInput12, billingCacheSvc, completionInput13, nil, completionHealth{rateLimitSvc.Core})
 
 	cache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -1535,7 +1535,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				ModelMapping: tc.groupMapping,
 			}},
 			groupPlatforms: map[int64]string{groupID: capability.PlatformOpenAI},
-		}, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricingprovider.LoadPricingLocation},
+		}, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricing.LoadPricingLocation},
 		)
 	}
 
@@ -1551,16 +1551,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		nil, nil,
 
 		nil,
-		nil, completionInput15, newOpenAIExecutionCredentialsForTest(providerRepo,
-
-			nil), nil,
+		nil, completionInput15, newOpenAIExecutionCredentialsForTest(nil), nil,
 		nil,
 		pricingConfigSvc,
 
 		nil,
 		nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, completionInput14, billingCacheSvc, completionInput15, pricingConfigSvc, nil, true)
+	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, completionInput14, billingCacheSvc, completionInput15, pricingConfigSvc, nil)
 
 	cache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
@@ -1683,7 +1681,7 @@ func (r *wsTurnKeys) GetByKeyForAuth(context.Context, string) (*apikey.APIKey, e
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.key == nil {
-		return nil, apikey.ErrAPIKeyNotFound
+		return nil, billing.ErrAPIKeyNotFound
 	}
 	return apikey.CopyAPIKey(r.key), nil
 }
@@ -1715,7 +1713,7 @@ func (r *wsTurnGroups) GetByIDLite(context.Context, int64) (*routing.Group, erro
 	value := r.group
 	// Copy protocol storage before unlocking so later permission replacement cannot
 	// alter the allowed-protocol view already returned for an earlier authentication lookup.
-	value.AllowedProtocols = append([]capability.ProtocolID(nil), r.group.AllowedProtocols...)
+	value.AllowedProtocols = append([]protocol.ProtocolID(nil), r.group.AllowedProtocols...)
 	return &value, nil
 }
 
@@ -1728,7 +1726,7 @@ func (r *wsTurnGroups) revokeWS() {
 	defer r.mu.Unlock()
 	// Keep HTTP Responses permission while removing WebSocket permission under
 	// the same lock used by lookups, isolating revocation to the follow-up protocol.
-	r.group.AllowedProtocols = []capability.ProtocolID{capability.ProtocolOpenAIResponses}
+	r.group.AllowedProtocols = []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}
 }
 
 // newOpenAIWSPassthroughHandlerHarness opens a Responses WebSocket backed by a
@@ -1747,7 +1745,7 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string) *ope
 	gatewayCache := testutil.NewRedisGatewayCache(t)
 
 	settingRepo := &contentModerationHandlerSettingRepo{values: map[string]string{
-		moderation.SettingKeyRiskControlEnabled:          "true",
+		settings.SettingKeyRiskControlEnabled:            "true",
 		moderation.SettingKeyCyberSessionBlockEnabled:    "true",
 		moderation.SettingKeyCyberSessionBlockTTLSeconds: "60",
 		moderation.SettingKeyContentModerationConfig:     `{"enabled":true,"mode":"observe","cyber_warning_enabled":true,"all_groups":true}`,
@@ -1792,9 +1790,9 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string) *ope
 	completionInput16 := billingtestkit.Calculator(nil, nil)
 	completionInput17 := &providercore.DeferredService{}
 	gatewaySvc, gatewaySvcChoices, gatewaySvcCredentialPort := newOpenAIExecutionAndSelectionFixture(
-		providerRepo, gatewayCache, cfg, nil, nil, nil, nil, nil, completionInput17, newOpenAIExecutionCredentialsForTest(providerRepo, nil), nil, nil, nil, settingSvc, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
+		providerRepo, gatewayCache, cfg, nil, nil, nil, nil, nil, completionInput17, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, settingSvc, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, completionInput16, billingCacheSvc, completionInput17, nil, nil, true)
+	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, completionInput16, billingCacheSvc, completionInput17, nil, nil)
 
 	concurrencyCache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn:     func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -1809,7 +1807,7 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string) *ope
 		GroupID: &groupID,
 		User:    &identity.User{ID: 1751, Status: billing.StatusActive},
 	}
-	apiKey.Group = &routing.Group{ID: groupID, Status: "active", AllowedProtocols: []capability.ProtocolID{capability.ProtocolResponsesWebSocket}}
+	apiKey.Group = &routing.Group{ID: groupID, Status: "active", AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolResponsesWebSocket}}
 	keys := &wsTurnKeys{key: apikey.CopyAPIKey(apiKey)}
 	groups := &wsTurnGroups{group: *apiKey.Group}
 	keyService := testkit.NewService(keys, nil, groups, nil, nil, nil, nil)
@@ -2165,8 +2163,8 @@ func testOpenAIWSRevokedAccessRejectsFollowup(t *testing.T, revoke func(*openAIW
 // leaves the request body unread.
 func TestOpenAIWSAssemblyUpgradeAndStopBoundaries(t *testing.T) {
 	activity := &gatewayRequestActivity{Operations: lifecycle.NewOperations("ws-entry-contract")}
-	common := provideOpenAIAttemptBindings(nil, nil, nil, nil, nil, nil, GatewayCompletionRecorders{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h := provideResponsesWSHTTP(nil, nil, nil, nil, common, nil, nil, nil, activity, nil, nil, nil, nil)
+	common := provideTransportBindings(nil, nil, nil, nil, nil, nil, GatewayCompletionRecorders{}, nil, nil, nil, nil)
+	h := provideResponsesWSHTTP(nil, nil, nil, nil, common, nil, nil, nil, activity, nil, nil, nil, nil, nil)
 	for _, step := range []struct {
 		name    string // Admission boundary case name.
 		upgrade bool   // Supply valid upgrade headers.
@@ -2382,9 +2380,9 @@ func TestOpenAIResponsesWebSocket_BidirectionalContinuationWithHTTP(t *testing.T
 	calc := billingtestkit.Calculator(nil, nil)
 	deferredSvc := &providercore.DeferredService{}
 	gatewaySvc, gatewaySvcChoices, gatewaySvcCredentialPort := newOpenAIExecutionAndSelectionFixture(
-		providerRepo, gatewayCache, cfg, nil, nil, nil, &mixedHTTPTransport{}, nil, deferredSvc, newOpenAIExecutionCredentialsForTest(providerRepo, nil), nil, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
+		providerRepo, gatewayCache, cfg, nil, nil, nil, &mixedHTTPTransport{}, nil, deferredSvc, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, calc, billingCacheSvc, deferredSvc, nil, nil, true)
+	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, calc, billingCacheSvc, deferredSvc, nil, nil)
 
 	concurrencyCache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn:     func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -2393,7 +2391,7 @@ func TestOpenAIResponsesWebSocket_BidirectionalContinuationWithHTTP(t *testing.T
 	group := &routing.Group{
 		ID:               groupID,
 		Status:           billing.StatusActive,
-		AllowedProtocols: []capability.ProtocolID{capability.ProtocolOpenAIResponses, capability.ProtocolResponsesWebSocket},
+		AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket},
 	}
 	userAKey := &apikey.APIKey{
 		ID:      1861,
@@ -2532,7 +2530,7 @@ func TestOpenAIResponsesWebSocket_LocalWarmupBindsOwnerWithoutProviderAffinity(t
 			Credentials: map[string]any{
 				"api_key":            "sk-bridge",
 				"base_url":           upstream.URL + "/v1",
-				"upstream_protocols": []string{string(capability.ProtocolOpenAIResponses)},
+				"upstream_protocols": []string{string(protocol.ProtocolOpenAIResponses)},
 			},
 		},
 	}
@@ -2552,9 +2550,9 @@ func TestOpenAIResponsesWebSocket_LocalWarmupBindsOwnerWithoutProviderAffinity(t
 	calc := billingtestkit.Calculator(nil, nil)
 	deferredSvc := &providercore.DeferredService{}
 	gatewaySvc, gatewaySvcChoices, gatewaySvcCredentialPort := newOpenAIExecutionAndSelectionFixture(
-		providerRepo, gatewayCache, cfg, nil, nil, nil, &mixedHTTPTransport{}, nil, deferredSvc, newOpenAIExecutionCredentialsForTest(providerRepo, nil), nil, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
+		providerRepo, gatewayCache, cfg, nil, nil, nil, &mixedHTTPTransport{}, nil, deferredSvc, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, calc, billingCacheSvc, deferredSvc, nil, nil, true)
+	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, calc, billingCacheSvc, deferredSvc, nil, nil)
 
 	concurrencyCache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn:     func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -2564,9 +2562,9 @@ func TestOpenAIResponsesWebSocket_LocalWarmupBindsOwnerWithoutProviderAffinity(t
 		ID:               groupID,
 		Hydrated:         true,
 		Status:           billing.StatusActive,
-		AllowedProtocols: []capability.ProtocolID{capability.ProtocolOpenAIResponses, capability.ProtocolResponsesWebSocket},
-		ProtocolFallbacks: map[capability.ProtocolID][]capability.ProtocolID{
-			capability.ProtocolResponsesWebSocket: {capability.ProtocolOpenAIResponses},
+		AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket},
+		ProtocolFallbacks: map[protocol.ProtocolID][]protocol.ProtocolID{
+			protocol.ProtocolResponsesWebSocket: {protocol.ProtocolOpenAIResponses},
 		},
 	}
 	userAKey := &apikey.APIKey{
@@ -2606,7 +2604,7 @@ func TestOpenAIResponsesWebSocket_LocalWarmupBindsOwnerWithoutProviderAffinity(t
 		if c.GetHeader("X-Test-User") == "B" {
 			activeKey = userBKey
 		}
-		c.Request = c.Request.WithContext(requeststate.WithClientProtocol(c.Request.Context(), capability.ProtocolResponsesWebSocket))
+		c.Request = c.Request.WithContext(requeststate.WithClientProtocol(c.Request.Context(), protocol.ProtocolResponsesWebSocket))
 		c.Set(string(keyhttp.ContextKeyAPIKey), activeKey)
 		c.Set(string(authctx.ContextKeyUser), authctx.AuthSubject{UserID: activeKey.UserID, Concurrency: 2})
 		c.Next()
@@ -2674,6 +2672,6 @@ func TestOpenAIResponsesWebSocket_LocalWarmupBindsOwnerWithoutProviderAffinity(t
 // closeOpenAIWSFailoverExhausted presents a provider failure through the shared
 // WebSocket close helper. It delegates error classification to
 // FailoverPresentation and records stream failure in Ops even when conn is nil.
-func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, err *forwardcore.UpstreamFailoverError) {
+func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, err *failover.UpstreamFailoverError) {
 	gatewayhttp.CloseResponsesWSFailure(c, conn, wshttp.FailoverPresentation(err), gatewayhttp.MarkOpsStreamFailure)
 }

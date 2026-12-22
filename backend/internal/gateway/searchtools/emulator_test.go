@@ -56,6 +56,11 @@ type outputStub struct {
 	started bool // synthetic stream start observed
 }
 
+type countingSourceStub struct {
+	searcher Searcher
+	calls    int
+}
+
 // SearchWithBestProvider records the supplied request and optional ordering
 // event, then returns its fixed result/vendor plus configured error. Tests
 // call it synchronously and inspect retained request fields after execution.
@@ -201,20 +206,73 @@ func TestEmulatorPolicyShortCircuit(t *testing.T) {
 	id := int64(1)
 	core := NewEmulator(sourceStub{}, settings, pricingConfig, nil, nil, nil)
 	input := PolicyInput{Body: []byte(`{"tools":[{"type":"web_search"}]}`), GroupID: &id}
-	require.False(t, core.ShouldEmulate(context.Background(), input))
+	_, ok := core.ResolveSearcher(context.Background(), input)
+	require.False(t, ok)
 	require.Zero(t, settings.calls)
 	core.source = sourceStub{&searchStub{}}
 	input.Body = []byte(`{"tools":[]}`)
-	require.False(t, core.ShouldEmulate(context.Background(), input))
+	_, ok = core.ResolveSearcher(context.Background(), input)
+	require.False(t, ok)
 	require.Zero(t, settings.calls)
 	input.Body = []byte(`{"tools":[{"type":"web_search"}]}`)
 	input.Mode = "enabled"
-	require.True(t, core.ShouldEmulate(context.Background(), input))
+	_, ok = core.ResolveSearcher(context.Background(), input)
+	require.True(t, ok)
 	require.Zero(t, pricingConfig.calls)
 	input.Mode = "disabled"
-	require.False(t, core.ShouldEmulate(context.Background(), input))
+	_, ok = core.ResolveSearcher(context.Background(), input)
+	require.False(t, ok)
 	require.Zero(t, pricingConfig.calls)
 	input.Mode = "default"
-	require.True(t, core.ShouldEmulate(context.Background(), input))
+	_, ok = core.ResolveSearcher(context.Background(), input)
+	require.True(t, ok)
 	require.Equal(t, 1, pricingConfig.calls)
+}
+
+// TestEmulatorEmptyQuerySkipsOnAcceptedAndReusesSnapshot verifies that an empty
+// query fails before invoking OnAccepted, and that Execute reuses a searcher
+// snapshotted by ResolveSearcher without calling source.Current a second time.
+func TestEmulatorEmptyQuerySkipsOnAcceptedAndReusesSnapshot(t *testing.T) {
+	provider := &searchStub{}
+	src := &countingSourceStub{searcher: provider}
+	core := NewEmulator(src, &settingStub{enabled: true}, nil, time.Now, func() string { return "12345678-1234-1234-1234-123456789abc" }, nil)
+
+	for _, body := range []string{
+		`{"messages":[{"role":"user","content":""}]}`,
+		`{"messages":[{"role":"user","content":"   "}]}`,
+	} {
+		accepted := false
+		_, err := core.Execute(context.Background(), Request{
+			Body:       []byte(body),
+			OnAccepted: func() { accepted = true },
+			Searcher:   provider,
+		}, &outputStub{})
+		require.Error(t, err)
+		require.False(t, accepted, "OnAccepted must not run when query is blank")
+	}
+	require.Zero(t, provider.calls)
+
+	snap, ok := core.ResolveSearcher(context.Background(), PolicyInput{
+		Body: []byte(`{"tools":[{"type":"web_search"}]}`),
+		Mode: "enabled",
+	})
+	require.True(t, ok)
+	require.Same(t, provider, snap)
+	require.Equal(t, 1, src.calls)
+
+	// Simulate hot reload clearing the published manager between admission and execution.
+	src.searcher = nil
+	res, err := core.Execute(context.Background(), Request{
+		Body:     []byte(`{"messages":[{"role":"user","content":"hello"}]}`),
+		Searcher: snap,
+	}, &outputStub{})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, 1, src.calls, "Execute must reuse snapshotted searcher without rereading Current")
+	require.Equal(t, 1, provider.calls)
+}
+
+func (s *countingSourceStub) Current() Searcher {
+	s.calls++
+	return s.searcher
 }

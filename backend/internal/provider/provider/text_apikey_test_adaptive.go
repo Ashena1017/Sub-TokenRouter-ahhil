@@ -17,39 +17,28 @@ import (
 // text_apikey_test_adaptive.go tests enabled Kimi, Zhipu, and DeepSeek native
 // protocols in sequence, optionally narrowed to one selected protocol. An empty
 // selection checks enabled Chat, Messages, and Responses endpoints in that
-// order, ending at the first failed endpoint.
+// order, ending at the first failed endpoint, or probes the first enabled
+// standalone DeepSeek tool when no text protocol is enabled.
 //
 // Each endpoint can emit content and status events, but completion is
 // suppressed until every selected endpoint succeeds. Chat owns its start event;
 // tests without Chat commit one start before the other endpoints run. Model
-// preparation applies one mapping for Messages and Responses, while Chat
-// delegates its original supplied model to the fixed executor. Messages and
-// Responses run through the native exchange shared with OpenCode probes, which
+// preparation applies one provider mapping to all three endpoints.
+// Messages and Responses share the OpenCode native exchange, which
 // sends stateless Kimi and DeepSeek Responses and attempts provider error
 // persistence after an authentication failure.
 
-// ExecuteAdaptive tests one selected text protocol or every enabled protocol.
-// Disabled or empty selections fail before an upstream request. Blank Messages
-// and Responses models retain the OpenAI probe default; Chat uses the platform
-// target's supplied defaultModel.
+// ExecuteAdaptive tests one selected text or standalone DeepSeek tool protocol,
+// or every enabled text protocol (falling back to the first enabled DeepSeek
+// tool on tool-only providers). Disabled or empty selections fail before an
+// upstream request.
 //
 // Chat, Messages, and Responses execute in order and stop on the first
 // failure. Completion suppression prevents intermediate stream readers from
 // marking the whole probe successful. Chat owns its start event, while a
 // selection without Chat emits one before its first request. The original run
 // owns cancellation, output errors, and the final completion event.
-func (s *NativeProtocolTest) ExecuteAdaptive(c *TestRun, value *providercore.Record, modelID string, prompt string, defaultModel string, selected protocol.ProtocolID) error {
-	testModelID := strings.TrimSpace(modelID)
-	if testModelID == "" {
-		testModelID = openai.DefaultTestModel
-	}
-	testModelID = mappedTestModel(value, testModelID)
-	if c.ProtocolRoute.ClientProtocol != "" {
-		if _, err := resolveProbeType(c.Context, s.Attributes, value, c.GroupID, testModelID, string(selected), providercore.ProviderTestTypeText); err != nil {
-			return (TestStreamOutput{}).Error(c, err.Error())
-		}
-	}
-
+func (s *NativeProtocolTest) ExecuteAdaptive(c *TestRun, value *providercore.Record, modelID string, prompt string, selected protocol.ProtocolID) error {
 	authToken := strings.TrimSpace(value.GetOpenAIProtocolAPIKey())
 	if authToken == "" {
 		return (TestStreamOutput{}).Error(c, "No API key available")
@@ -64,11 +53,49 @@ func (s *NativeProtocolTest) ExecuteAdaptive(c *TestRun, value *providercore.Rec
 	if len(enabled) == 0 {
 		return (TestStreamOutput{}).Error(c, "No upstream protocols enabled")
 	}
+	// Dispatch standalone DeepSeek tool probes before text-model attribute checks
+	// so group-routed availability probes on /v1/tools/* never validate gpt-4o-mini.
 	if selected != "" {
 		if !slices.Contains(enabled, selected) {
 			return (TestStreamOutput{}).Error(c, fmt.Sprintf("Upstream protocol %s is not enabled", selected))
 		}
+		if toolKind, ok := deepSeekToolKindForProtocol(selected); ok {
+			c.Begin(true)
+			(TestStreamOutput{}).SendEvent(c, providercore.TestEvent{Type: "test_start", Model: toolKind.LogicalModel()})
+			if err := s.executeDeepSeekTool(c, value, prompt, authToken, toolKind); err != nil {
+				return err
+			}
+			c.SetSuppressCompletion(false)
+			(TestStreamOutput{}).SendEvent(c, providercore.TestEvent{Type: "test_complete", Success: true})
+			return nil
+		}
 		enabled = []protocol.ProtocolID{selected}
+	} else if !hasEnabledTextProtocol(enabled) {
+		// Providers enabling only standalone DeepSeek tools have no Chat, Messages, or
+		// Responses endpoints; probe their first enabled tool instead of succeeding empty.
+		toolProto, ok := firstEnabledDeepSeekToolProtocol(enabled)
+		if !ok {
+			return (TestStreamOutput{}).Error(c, "No testable upstream protocols enabled")
+		}
+		toolKind, _ := deepSeekToolKindForProtocol(toolProto)
+		c.Begin(true)
+		(TestStreamOutput{}).SendEvent(c, providercore.TestEvent{Type: "test_start", Model: toolKind.LogicalModel()})
+		if err := s.executeDeepSeekTool(c, value, prompt, authToken, toolKind); err != nil {
+			return err
+		}
+		c.SetSuppressCompletion(false)
+		(TestStreamOutput{}).SendEvent(c, providercore.TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
+
+	testModelID := mappedTestModel(value, strings.TrimSpace(modelID))
+	if strings.TrimSpace(testModelID) == "" {
+		return (TestStreamOutput{}).Error(c, "model_id is required for provider tests")
+	}
+	if c.ProtocolRoute.ClientProtocol != "" {
+		if _, err := resolveProbeType(c.Context, s.Attributes, value, c.GroupID, testModelID, string(selected), providercore.ProviderTestTypeText); err != nil {
+			return (TestStreamOutput{}).Error(c, err.Error())
+		}
 	}
 	c.Begin(false)
 	// The fixed Chat executor commits its own start event. When Chat is absent,
@@ -78,7 +105,7 @@ func (s *NativeProtocolTest) ExecuteAdaptive(c *TestRun, value *providercore.Rec
 		(TestStreamOutput{}).SendEvent(c, providercore.TestEvent{Type: "test_start", Model: testModelID})
 	}
 	if slices.Contains(enabled, protocol.ProtocolOpenAIChatCompletions) {
-		if err := s.executeChat(c, value, modelID, prompt, defaultModel); err != nil {
+		if err := s.Execute(c, value, testModelID, prompt); err != nil {
 			return err
 		}
 	}
@@ -169,7 +196,7 @@ func messagesBaseURLMisconfigHint(baseURL string) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"API protocol is anthropic but base_url (%s) looks like an OpenAI-compatible endpoint; set base_url to the provider's Anthropic endpoint (for example https://open.bigmodel.cn/api/anthropic) or switch api_protocol.",
+		"API protocol is anthropic but base_url (%s) looks like an OpenAI-compatible endpoint; set base_url to the provider's Anthropic endpoint (for example https://open.bigmodel.cn/api/anthropic) or update upstream_protocols.",
 		baseURL,
 	)
 }

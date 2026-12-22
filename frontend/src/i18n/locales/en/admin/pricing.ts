@@ -383,7 +383,6 @@ export default {
       title: 'Billing settings',
       defaultPrice: 'Empty uses default; 0 is free',
       invalidNumber: 'Prices and multipliers must be finite nonnegative numbers',
-      invalidHold: 'The hold multiplier cannot be lower than the discount multiplier',
       invalidPeak: 'Enter valid peak times; end must be after start on the same day',
       peak_rate_enabled: 'Peak multiplier (token billing only)',
       peak_start: 'Peak start',
@@ -391,8 +390,6 @@ export default {
       peak_rate_multiplier: 'Peak multiplier',
       long_context_pricing_enabled: 'Enable built-in long-context pricing',
       free_openai_fast: 'Charge OpenAI Fast at Standard prices',
-      batch_image_discount_multiplier: 'Batch image discount multiplier',
-      batch_image_hold_multiplier: 'Batch image hold multiplier',
       web_search_price_per_call: 'Codex web search (USD/call)',
       search_price_per_1k: 'Tool search (USD/1K calls)',
       audio_realtime_price_per_min: 'Realtime audio (USD/minute)',
@@ -400,11 +397,13 @@ export default {
       audio_stt_price_per_hour: 'STT (USD/hour)',
       deepseek_search_price_per_1k: 'DeepSeek Search (USD/1K calls)',
       deepseek_fetch_price_per_1k: 'DeepSeek Fetch (USD/1K calls)',
+      deepseek_ocr_price_per_1k_pages: 'DeepSeek OCR (USD/1K pages)',
+      deepseek_tts_price_per_10k_chars: 'DeepSeek TTS (USD/10K characters)',
+      deepseek_asr_price_per_hour: 'DeepSeek ASR (USD/hour)',
       deepseek_model_tool_billing_enabled: 'Charge DeepSeek model server-side web tools',
       platforms: {
         general: 'General',
         openai: 'OpenAI / Codex',
-        gemini: 'Gemini / Vertex',
         grok: 'Grok / xAI',
         deepseek: 'DeepSeek',
       },
@@ -415,10 +414,6 @@ export default {
           'Apply an additional multiplier to token charges during the configured hours, using the server time zone. The end must be later than the start on the same day.',
         free_openai_fast:
           'Charge users Standard prices for OpenAI Fast requests while keeping the upstream Fast tier. Provider cost statistics retain the Fast cost.',
-        batch_image_discount_multiplier:
-          'Applies to Gemini API and Vertex batch image jobs. Multiply the regular per-image price by this value for settlement; 0 is free.',
-        batch_image_hold_multiplier:
-          'Reserve the regular per-image price multiplied by this value on submission, then release the difference after completion. Must be at least the discount multiplier.',
         web_search_price_per_call: 'Per-call price for Codex web searches.',
         search_price_per_1k:
           'Applies to Grok web search, X search and related tools. Charges are prorated by actual calls and added to model charges.',
@@ -432,6 +427,12 @@ export default {
           'Applies to standalone DeepSeek Search (/v1/tools/search) and DeepSeek Codex Alpha Search queries. Prorated per billable call; default is $0.75/1K.',
         deepseek_fetch_price_per_1k:
           'Applies to standalone DeepSeek Fetch (/v1/tools/fetch) and DeepSeek Codex Alpha Search page opens. Prorated per billable call; default is $0.75/1K.',
+        deepseek_ocr_price_per_1k_pages:
+          'Applies to standalone DeepSeek OCR (/v1/tools/ocr), prorated by the reported page count; default is $0.225/1K pages.',
+        deepseek_tts_price_per_10k_chars:
+          'Applies to standalone DeepSeek TTS (/v1/tools/tts), prorated by the submitted text character count; default is $0.45/10K characters.',
+        deepseek_asr_price_per_hour:
+          'Applies to standalone DeepSeek ASR (/v1/tools/asr), prorated by the reported audio duration in hours; default is $0.116/hour.',
         deepseek_model_tool_billing_enabled:
           'Off by default because DeepSeek waives tool fees for model API server-side search and fetch. When enabled, observed server_tool_use calls are billed at the Search and Fetch rates below in addition to model tokens.',
       },
@@ -485,9 +486,11 @@ export default {
         image_input: 'Image input tokens',
         image_output: 'Image output tokens',
         peak: 'Current built-in peak multiplier',
+        image_512: 'Per-image fallback 512',
         image_1K: 'Per-image fallback 1K',
         image_2K: 'Per-image fallback 2K',
         image_4K: 'Per-image fallback 4K',
+        image_8K: 'Per-image fallback 8K',
         max_reasoning: 'Max reasoning multiplier',
       },
     },
@@ -603,6 +606,7 @@ export default {
       fastMultiplier: 'Fast / Priority Multiplier',
       ultrafastMultiplier: 'Ultrafast Multiplier',
       maxReasoningEffortMultiplier: 'Max reasoning multiplier',
+      defaultMaxReasoningMultiplier: 'Default {multiplier}',
       fable51DefaultMaxReasoningMultiplier: 'Default 3',
       multiplierPlaceholder: 'Use default',
       inputMultiplier: 'Input multiplier',
@@ -626,6 +630,7 @@ export default {
       cacheWrite1hPriceShort: 'Cache W 1h',
       cacheReadPriceShort: 'Cache R',
       imageInputPrice: 'Image Input',
+      imageInputPricePlaceholder: 'Blank uses text input price, 0 is free',
       imageTokenPrice: 'Image Output',
       imageOutputPrice: 'Image Output Price',
       pricePlaceholder: 'Default',

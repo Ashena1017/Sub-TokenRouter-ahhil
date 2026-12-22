@@ -45,7 +45,6 @@ const {
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   testWebSearchEmulation,
-  getAdminApiKey,
   getOverloadCooldownSettings,
   getOpenAI403CooldownSettings,
   updateOpenAI403CooldownSettings,
@@ -80,7 +79,6 @@ const {
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   testWebSearchEmulation: vi.fn(),
-  getAdminApiKey: vi.fn(),
   getOverloadCooldownSettings: vi.fn(),
   getOpenAI403CooldownSettings: vi.fn(),
   updateOpenAI403CooldownSettings: vi.fn(),
@@ -143,7 +141,7 @@ const localeRef = await vi.hoisted(async () => {
   return ref('zh-CN')
 })
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/admin', () => ({
   adminAPI: {
     settings: {
       getSettings,
@@ -153,7 +151,6 @@ vi.mock('@/api', () => ({
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       testWebSearchEmulation,
-      getAdminApiKey,
       getOverloadCooldownSettings,
       getOpenAI403CooldownSettings,
       updateOpenAI403CooldownSettings,
@@ -191,7 +188,7 @@ vi.mock('@/api/marketplace', () => ({
   getMarketplaceStats,
 }))
 
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/app', () => ({
   // useAppStore exposes notification and public settings spies to the mounted page.
   useAppStore: () => ({
     showError,
@@ -241,9 +238,10 @@ vi.mock('@/composables/useBalanceDisplay', () => ({
   }),
 }))
 
+// A deep link selects the initial panel before navigation becomes interactive.
+const useRoute = vi.hoisted(() => vi.fn(() => ({ query: {}, hash: '' })))
 vi.mock('vue-router', () => ({
-  // useRoute supplies an empty route so the page selects its default tab.
-  useRoute: () => ({ query: {}, hash: '' }),
+  useRoute,
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -317,6 +315,9 @@ vi.mock('vue-i18n', async () => {
     'admin.settings.paymentVisibleMethods.sourceRequiredError':
       '{title} 已启用，请先选择支付来源。',
     'admin.settings.payment.configGuide': '查看支付配置说明',
+    'payment.methods.stripe': 'Stripe',
+    'payment.methods.alipay': '支付宝',
+    'payment.methods.wxpay': '微信支付',
     'admin.settings.gatewaySections.label': '网关设置分类',
     'admin.settings.gatewaySections.general': '通用',
     'admin.settings.gatewaySections.anthropic': 'Anthropic',
@@ -700,11 +701,6 @@ const baseSettingsResponse = {
   oidc_connect_userinfo_email_path: '',
   oidc_connect_userinfo_id_path: '',
   oidc_connect_userinfo_username_path: '',
-  enable_model_fallback: false,
-  fallback_model_anthropic: '',
-  fallback_model_openai: '',
-  fallback_model_gemini: '',
-  fallback_model_antigravity: '',
   grok_default_text_model: 'grok-4.5',
   grok_cross_client_model_map_enabled: false,
   enable_identity_patch: false,
@@ -914,7 +910,6 @@ describe('admin SettingsView payment visible method controls', () => {
     updateSettings.mockReset()
     getWebSearchEmulationConfig.mockReset()
     updateWebSearchEmulationConfig.mockReset()
-    getAdminApiKey.mockReset()
     getOverloadCooldownSettings.mockReset()
     getOpenAI403CooldownSettings.mockReset()
     updateOpenAI403CooldownSettings.mockReset()
@@ -949,10 +944,6 @@ describe('admin SettingsView payment visible method controls', () => {
     updateWebSearchEmulationConfig.mockResolvedValue({
       enabled: false,
       providers: [],
-    })
-    getAdminApiKey.mockResolvedValue({
-      exists: false,
-      masked_key: '',
     })
     getOverloadCooldownSettings.mockResolvedValue({
       enabled: true,
@@ -2003,52 +1994,6 @@ describe('admin SettingsView payment visible method controls', () => {
     )
   })
 
-  // Anthropic one-hour cache TTL injection loads as enabled from the server. A
-  // form submission retains that enabled value in the outgoing gateway settings
-  // payload.
-  it('submits Anthropic cache TTL injection gateway setting', async () => {
-    getSettings.mockResolvedValueOnce({
-      ...baseSettingsResponse,
-      enable_anthropic_cache_ttl_1h_injection: true,
-    })
-
-    const wrapper = mountView()
-
-    await flushPromises()
-    await wrapper.find('form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(updateSettings).toHaveBeenCalledTimes(1)
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        enable_anthropic_cache_ttl_1h_injection: true,
-      }),
-    )
-  })
-
-  // Message cache-control rewriting loads as enabled in the persisted settings
-  // response. Submitting the loaded form includes that switch in the bulk
-  // gateway settings payload.
-  it('submits message cache_control rewrite gateway setting', async () => {
-    getSettings.mockResolvedValueOnce({
-      ...baseSettingsResponse,
-      rewrite_message_cache_control: true,
-    })
-
-    const wrapper = mountView()
-
-    await flushPromises()
-    await wrapper.find('form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(updateSettings).toHaveBeenCalledTimes(1)
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        rewrite_message_cache_control: true,
-      }),
-    )
-  })
-
   // Claude OAuth prompt settings load with surrounding whitespace and injection
   // disabled. Saving trims prompt text and JSON text while retaining the
   // disabled injection switch.
@@ -3006,7 +2951,6 @@ describe('admin SettingsView security tab controls', () => {
     updateSettings.mockReset()
     getWebSearchEmulationConfig.mockReset()
     updateWebSearchEmulationConfig.mockReset()
-    getAdminApiKey.mockReset()
     getOverloadCooldownSettings.mockReset()
     getOpenAI403CooldownSettings.mockReset()
     updateOpenAI403CooldownSettings.mockReset()
@@ -3042,10 +2986,6 @@ describe('admin SettingsView security tab controls', () => {
     updateWebSearchEmulationConfig.mockResolvedValue({
       enabled: false,
       providers: [],
-    })
-    getAdminApiKey.mockResolvedValue({
-      exists: false,
-      masked_key: '',
     })
     getOverloadCooldownSettings.mockResolvedValue({
       enabled: true,
@@ -3093,6 +3033,21 @@ describe('admin SettingsView security tab controls', () => {
     })
     fetchPublicSettings.mockResolvedValue(undefined)
     adminSettingsFetch.mockResolvedValue(undefined)
+  })
+
+  // Registration remains available while the retired credential has neither a
+  // loading placeholder nor an editor in the security panel.
+  it('shows registration without a global credential during and after loading', async () => {
+    useRoute.mockReturnValueOnce({ query: { tab: 'security' }, hash: '' })
+    const pending = Promise.withResolvers<typeof baseSettingsResponse>()
+    getSettings.mockReturnValueOnce(pending.promise)
+    const wrapper = mountView()
+    expect(wrapper.text()).toContain('admin.settings.registration.title')
+    expect(wrapper.text()).not.toContain('admin.settings.adminApiKey.title')
+    pending.resolve(baseSettingsResponse)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="frontend-url-input"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('admin.settings.adminApiKey.title')
   })
 
   // Password reset and email verification are disabled when the frontend URL

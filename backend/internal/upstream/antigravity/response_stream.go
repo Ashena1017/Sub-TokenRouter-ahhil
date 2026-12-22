@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolgemini "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -62,7 +62,7 @@ type (
 		// Usage references collected adapter observations; streaming paths can
 		// return this shared state after disconnect, while Executor separately
 		// observes raw usage.
-		Usage *upstream.TokenUsage
+		Usage *protocol.TokenUsage
 
 		// ClientDisconnect reports a failed client write or a handled
 		// cancelled/read-failure path according to the selected response adapter.
@@ -87,7 +87,7 @@ func (s *ResponseAdapter) HandleGeminiStreamingResponse(c *upstream.OutputContex
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
-	result := &StreamResult{Usage: &upstream.TokenUsage{}}
+	result := &StreamResult{Usage: &protocol.TokenUsage{}}
 	observed, err := s.readGeminiStream(resp, s.UnwrapV1InternalResponse, func(event upstream.GeminiStreamEvent) error {
 		if len(event.Data) == 0 {
 			return nil
@@ -147,7 +147,7 @@ func (s *ResponseAdapter) HandleGeminiStreamToNonStreaming(c *upstream.OutputCon
 	}, s.observeRaw)
 	usage := protocolgemini.NativeUsageProjection(protocolgemini.NativeExtractGeminiUsage(observed.UsageJSON))
 	if usage == nil {
-		usage = &upstream.TokenUsage{}
+		usage = &protocol.TokenUsage{}
 	}
 	result := &StreamResult{Usage: usage}
 	if err != nil {
@@ -159,25 +159,6 @@ func (s *ResponseAdapter) HandleGeminiStreamToNonStreaming(c *upstream.OutputCon
 	}
 	c.Data(http.StatusOK, "application/json", body)
 	return result, c.Err()
-}
-
-// ExtractImageInputSize returns trimmed imageSize from decoded Gemini
-// generation image settings. Invalid JSON, absent generation/image settings,
-// and blank size return empty; the helper follows the shared Gemini wire field
-// spelling.
-func (s *ResponseAdapter) ExtractImageInputSize(body []byte) string {
-	// A failed complete request decode supplies no selected image size. Return
-	// empty text so callers retain their ordinary image-size default or policy.
-	var req protocolgemini.GeminiRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return ""
-	}
-
-	if req.GenerationConfig != nil && req.GenerationConfig.ImageConfig != nil {
-		return strings.TrimSpace(req.GenerationConfig.ImageConfig.ImageSize)
-	}
-
-	return ""
 }
 
 // observeRaw forwards data synchronously to the optional callback without

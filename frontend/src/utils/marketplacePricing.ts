@@ -2,19 +2,31 @@ import { customRef, type Ref } from 'vue'
 import type { MarketplaceModelPricing } from '@/api/marketplace.types'
 
 /**
- * marketplacePricing.ts classifies public quotes, lists available video units, and
- * caches locale-aware decimal formatters for repeated marketplace price rendering.
- * Explicit zero amounts remain visible as free prices, while absent or invalid amounts
- * cannot make a request or media quote priced. Named video resolutions remain separate
- * from the optional default price so consumers can identify each row's applicability.
+ * marketplacePricing.ts classifies public quotes, lists available video and request
+ * units, and caches locale-aware decimal formatters for repeated marketplace price
+ * rendering. Explicit zero amounts remain visible as free prices, while absent or
+ * invalid amounts cannot make a media or unit quote priced. Named video resolutions
+ * remain separate from the optional default price so consumers can identify each row's
+ * applicability.
  *
- * Classification combines price status, pricing mode, and valid unit amounts. Video
- * entries filter blank labels and invalid amounts before numeric label sorting, then
- * append a valid default with a distinct row key so a resolution literally named
- * default stays addressable. Decimal formatters and the resolved default number locale
- * stay cached across repeated lookups, while browser languagechange events and test
- * constructor swaps clear cached formatters and notify reactive subscribers together.
+ * Classification combines price status, pricing mode, and valid media or request
+ * amounts. Video entries filter blank labels and invalid amounts before numeric label
+ * sorting, then append a valid default with a distinct row key so a resolution literally
+ * named default stays addressable. Request entries preserve server card order across
+ * labeled tiers and canonical operation units. Decimal formatters and the resolved
+ * default number locale stay cached across repeated lookups, while browser
+ * languagechange events and test constructor swaps clear cached formatters and notify
+ * reactive subscribers together.
  */
+
+/**
+ * ImagePriceEntry represents one available per-image public resolution quote row.
+ */
+export interface ImagePriceEntry {
+  key: '1k' | '2k' | '4k' | '8k' // stable resolution tier identifier
+  label: '1K' | '2K' | '4K' | '8K' // visible resolution label
+  price: number // quoted amount per image
+}
 
 /**
  * VideoPriceEntry represents one available per-second public video quote row.
@@ -26,10 +38,41 @@ export interface VideoPriceEntry {
 }
 
 /**
+ * RequestPriceEntry represents one available per-request or standalone-tool unit row.
+ */
+export interface RequestPriceEntry {
+  key: string // stable price row identifier
+  label: string | null // configured tier label, or null for unlabeled/tool rows
+  unit: string | null // canonical unit code ('request', '1k_calls', '1k_pages', '10k_chars', 'hour')
+  price: number // quoted amount per unit
+}
+
+/**
+ * imagePricingEntries lists valid per-image resolution quotes in canonical 1K–8K order.
+ * Explicit zero prices remain visible as free tiers, while missing, negative, or
+ * nonfinite amounts are omitted from the returned list.
+ */
+export function imagePricingEntries(pricing: MarketplaceModelPricing): ImagePriceEntry[] {
+  const candidates: Array<{
+    key: ImagePriceEntry['key'] // resolution tier key
+    label: ImagePriceEntry['label'] // resolution display label
+    price: number | undefined // optional price per image
+  }> = [
+    { key: '1k', label: '1K', price: pricing.image_price_1k },
+    { key: '2k', label: '2K', price: pricing.image_price_2k },
+    { key: '4k', label: '4K', price: pricing.image_price_4k },
+    { key: '8k', label: '8K', price: pricing.image_price_8k },
+  ]
+  return candidates.flatMap((item) =>
+    isUnitPrice(item.price) ? [{ key: item.key, label: item.label, price: item.price }] : [],
+  )
+}
+
+/**
  * hasImagePricing reports an available finite nonnegative image unit price.
  */
 function hasImagePricing(pricing: MarketplaceModelPricing): boolean {
-  return [pricing.image_price_1k, pricing.image_price_2k, pricing.image_price_4k].some(isUnitPrice)
+  return imagePricingEntries(pricing).length > 0
 }
 
 /**
@@ -37,6 +80,87 @@ function hasImagePricing(pricing: MarketplaceModelPricing): boolean {
  */
 function isUnitPrice(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+/**
+ * requestPricingEntries lists valid per-request and standalone-tool unit quotes in
+ * server card order. Explicit zero prices remain visible as free units, while missing,
+ * negative, or nonfinite amounts are omitted from the returned list.
+ */
+export function requestPricingEntries(pricing: MarketplaceModelPricing): RequestPriceEntry[] {
+  if (!pricing.request_units?.length && isUnitPrice(pricing.per_request_price)) {
+    return [
+      { key: 'request', label: null, unit: 'fixed_request', price: pricing.per_request_price },
+    ]
+  }
+  return (pricing.request_units ?? []).flatMap((item, index) => {
+    if (!item || !isUnitPrice(item.usd_per_unit)) {
+      return []
+    }
+    const label = item.label?.trim() || null
+    const unit = item.unit?.trim() || null
+    return [
+      {
+        key: `request:${index}:${label ?? ''}:${unit ?? 'unit'}`,
+        label,
+        unit,
+        price: item.usd_per_unit,
+      },
+    ]
+  })
+}
+
+/**
+ * requestUnitRowLabel selects the localized row label for a request-unit quote. A
+ * non-empty custom tier label takes precedence, while unlabeled entries resolve their
+ * canonical DeepSeek operation unit or the default per-request label.
+ */
+export function requestUnitRowLabel(
+  entry: Pick<RequestPriceEntry, 'label' | 'unit'>,
+  translate: (key: string) => string,
+): string {
+  if (entry.label) {
+    return entry.label
+  }
+  switch (entry.unit) {
+    case 'fixed_request':
+      return translate('marketplace.perRequestPrice')
+    case '1k_calls':
+      return translate('marketplace.unitCalls')
+    case '1k_pages':
+      return translate('marketplace.unitPages')
+    case '10k_chars':
+      return translate('marketplace.unitChars')
+    case 'hour':
+      return translate('marketplace.unitDuration')
+    default:
+      return translate('marketplace.defaultRequestPrice')
+  }
+}
+
+/**
+ * requestUnitSuffix selects the localized unit suffix for a request-unit quote.
+ * Canonical operation codes map to their scale-specific suffixes, while custom tier
+ * labels use per-unit wording and unlabeled fallbacks use per-request wording.
+ */
+export function requestUnitSuffix(
+  entry: Pick<RequestPriceEntry, 'label' | 'unit'>,
+  translate: (key: string) => string,
+): string {
+  switch (entry.unit) {
+    case '1k_calls':
+      return translate('marketplace.per1kCalls')
+    case '1k_pages':
+      return translate('marketplace.per1kPages')
+    case '10k_chars':
+      return translate('marketplace.per10kChars')
+    case 'hour':
+      return translate('marketplace.perHour')
+    case 'request':
+      return translate('marketplace.perRequest')
+    default:
+      return entry.label ? translate('marketplace.perUnit') : translate('marketplace.perRequest')
+  }
 }
 
 /**
@@ -69,16 +193,15 @@ export function videoPricingEntries(pricing: MarketplaceModelPricing): VideoPric
  * unavailable status returns unpriced even when amount fields remain populated, and
  * token mode is accepted directly after the status check.
  *
- * Request, image, and video modes additionally require a finite nonnegative unit
- * price. This distinguishes zero-cost quotes from missing or invalid amounts: a free
- * unit is priced, while a request or media mode with no usable quote remains unpriced.
- * Unknown modes also remain unpriced.
+ * Per-request, image, and video modes additionally require at least one finite
+ * nonnegative unit price. This distinguishes zero-cost quotes from missing or invalid
+ * amounts: a free unit is priced, while a mode with no usable quote remains unpriced.
  */
 export function pricingKind(
   pricing: MarketplaceModelPricing,
 ): 'token' | 'per_request' | 'image' | 'video' | 'unpriced' {
   if (pricing.price_status !== 'priced') return 'unpriced'
-  if (pricing.pricing_mode === 'per_request' && isUnitPrice(pricing.per_request_price)) {
+  if (pricing.pricing_mode === 'per_request' && requestPricingEntries(pricing).length > 0) {
     return 'per_request'
   }
   if (pricing.pricing_mode === 'video' && videoPricingEntries(pricing).length > 0) return 'video'
@@ -175,15 +298,6 @@ export const defaultNumberLocale: Readonly<Ref<string>> = customRef<string>((tra
     },
   }
 })
-
-/**
- * resolveDefaultNumberLocale returns the cached runtime default Intl.NumberFormat
- * locale. Reactive callers reading through this helper subscribe to default-locale
- * invalidation without constructing a fresh formatter on repeated lookups.
- */
-export function resolveDefaultNumberLocale(): string {
-  return defaultNumberLocale.value
-}
 
 /**
  * numberFormatLocaleKey builds a collision-free cache prefix for explicit or default

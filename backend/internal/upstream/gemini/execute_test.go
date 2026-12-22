@@ -94,7 +94,6 @@ func localTarget(t *testing.T, server *httptest.Server, clientKind string, strea
 		Model:      "gemini-fixture",
 		Mode:       mode,
 		Exchange: ExchangeOptions{
-			MaxRetries:      1,
 			RequestIDHeader: "x-request-id",
 			Build: func(ctx context.Context) (*http.Request, string, error) {
 				req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(`{"contents":[]}`))
@@ -108,15 +107,12 @@ func localTarget(t *testing.T, server *httptest.Server, clientKind string, strea
 				return res, err
 			},
 			CheckPolicy: func(_ context.Context, res *http.Response) (bool, *http.Response) { return false, res },
-			ShouldRetry: func(int) bool { return false },
 			ReadError:   func(res *http.Response) []byte { body, _ := io.ReadAll(res.Body); return body },
 			Observe:     func(ExchangeNotice) {},
 			SetError:    func(int, string, string) {},
 			Sanitize:    func(s string) string { return s },
 			Message:     func(b []byte) string { return string(b) },
 			Detail:      func([]byte) string { return "" },
-			BuildError:  func(err error) error { return err },
-			FinalError:  errors.New,
 		},
 		Response: ResponseOptions{
 			ReadBody: io.ReadAll,
@@ -271,7 +267,6 @@ func TestExecuteGeminiCountFallbackIsNotUsage(t *testing.T) {
 	defer server.Close()
 	var closes atomic.Int32
 	target, input := localTarget(t, server, "native", false, &closes)
-	target.Exchange.ShouldRetry = func(int) bool { return true }
 	target.Exchange.CountFallback = true
 	target.Exchange.EstimateCount = func() int { return 17 }
 	sink := &executeSink{}
@@ -308,7 +303,7 @@ func TestExecuteGeminiCancelledRequestDoesNotReachServer(t *testing.T) {
 // response handling while the request context remains active. It checks that
 // the executor retains the failure without classifying the client as canceled.
 func TestExecuteGeminiIndependentDeadlineIsUpstreamFailure(t *testing.T) {
-	options := cancellationExchangeOptions()
+	options := exchangeTestOptions()
 	options.Do = func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("fixture"))}, nil
 	}

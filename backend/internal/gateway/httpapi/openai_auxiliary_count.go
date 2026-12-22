@@ -10,14 +10,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	protocolforward "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tokenestimate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
-	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -121,6 +119,7 @@ func (s *OpenAIAuxiliary) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("get access token: %w", err)
 	}
 
+	ctx = gatewayprovider.WithClientModelIfAbsent(ctx, prepared.OriginalModel)
 	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, provider, upstreamBody, token)
 	if err != nil {
 		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
@@ -172,33 +171,14 @@ func (s *OpenAIAuxiliary) ForwardCountTokensAsAnthropic(
 				writeAnthropicCountTokensError(c, http.StatusNotFound, "not_found_error", "Token counting is not supported by upstream")
 				return nil
 			}
-			var decision providercore.UpstreamErrorDecision
-			if provider.Record.Platform == capability.PlatformGrok {
-				decision = gatewayprovider.ApplyGrokExecutionHealth(ctx, s.Output.GrokHealth, provider, resp.StatusCode, resp.Header, respBody, "", prepared.UpstreamModel)
-			} else {
-				decision = gatewayprovider.ApplyOpenAIResponseHealth(ctx, s.Output.Health, provider, resp.StatusCode, resp.Header, respBody, false, prepared.UpstreamModel)
-			}
+			decision := s.Output.ApplyHTTPFailure(ctx, resp, provider, respBody, prepared.UpstreamModel)
 			if decision.ShouldReturnGenericError() {
 				writeAnthropicCountTokensError(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 				return fmt.Errorf("input_tokens upstream error: %d (not in custom error codes)", resp.StatusCode)
 			}
-			defaultFailover := gatewayprovider.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMsg, respBody)
-			if provider.Record.Platform == capability.PlatformGrok {
-				defaultFailover = gatewayprovider.ShouldFailoverGrokResponse(resp.StatusCode, respBody)
+			if failure := (gatewayprovider.OpenAIFailoverPolicy{Health: s.Output.Health}).ResponseFailure(provider, resp, respBody, upstreamMsg, decision); failure != nil {
+				return failure
 			}
-			// Keep the captured HTTP body and headers with retry
-			// classification, letting an outer counting caller
-			// distinguish provider recovery from already-written
-			// terminal output.
-			if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
-				return &protocolforward.UpstreamFailoverError{
-					StatusCode:              resp.StatusCode,
-					ResponseBody:            respBody,
-					ResponseHeaders:         resp.Header.Clone(),
-					RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-				}
-			}
-
 			upstreamDetail := ""
 			if s.Output.Options.LogUpstreamErrorBody {
 				maxBytes := s.Output.Options.LogUpstreamErrorBodyMaxBytes
@@ -263,7 +243,8 @@ func (s *OpenAIAuxiliary) buildInputTokensUpstreamRequest(
 		}
 	}
 
-	options := s.Requests.ResponseOptions(ctx, c, provider, token, targetURL, false)
+	wireModel, _ := readOpenAIRoutingBodyFields(body)
+	options := s.Requests.responseOptions(ctx, c, provider, token, targetURL, wireModel, false, "http")
 	options.ForwardHeaders = func() http.Header {
 		if c == nil || c.Request == nil {
 			return nil

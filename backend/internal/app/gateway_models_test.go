@@ -12,13 +12,16 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
+	keytestkit "github.com/TokenFlux/TokenRouter/internal/apikey/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	pricingprovider "github.com/TokenFlux/TokenRouter/internal/billing/provider"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/modeldisplay"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
@@ -27,9 +30,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/routing/testkit"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/gemini"
 )
 
 // gateway_models_test.go checks configured provider candidates, group policy,
@@ -127,44 +130,81 @@ type codexModelsRemovalProviderRepo struct {
 }
 
 // TestGeminiV1BetaListUsesMixedGroupCapabilitiesAndAliases lists Gemini
-// candidates from a mixed group with custom choices and Key aliases. It checks
-// supported models and alias response shapes, then individual lookup accepts
-// only the listed available Gemini names.
+// candidates from a mixed group with custom choices and Key aliases across
+// automatic conversion and native-only fallback modes. Default automatic
+// conversion exposes converted Anthropic models alongside native Gemini models
+// and aliases, while an explicit empty gemini_generate_content fallback list
+// restricts listing and single-model lookup to native Gemini models.
 func TestGeminiV1BetaListUsesMixedGroupCapabilitiesAndAliases(t *testing.T) {
 	groupID := int64(42)
 	source := &gatewayModelsProviderRepoStub{byGroup: map[int64][]provider.Record{groupID: {
 		{ID: 1, Platform: "gemini", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"gemini-2.5-pro", "gemini-custom", "gemini-2.5-flash"}}},
 		{ID: 2, Platform: "anthropic", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"claude-sonnet-4-6"}}},
 	}}}
-	handler := newGatewayModelsHandlerForTest(source)
-	key := &apikey.APIKey{GroupID: &groupID, Group: &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}, ModelsListConfig: routing.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-2.5-pro", "gemini-custom", "phantom", "claude-sonnet-4-6"}}}, ModelMapping: map[string]string{"my-gemini": "gemini-2.5-pro", "custom-alias": "gemini-custom", "unlisted-alias": "gemini-2.5-flash", "wildcard-*": "gemini-2.5-pro"}}
+	key := &apikey.APIKey{GroupID: &groupID, Group: &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}, ModelsListConfig: accessview.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-2.5-pro", "gemini-custom", "phantom", "claude-sonnet-4-6"}}}, ModelMapping: map[string]string{"my-gemini": "gemini-2.5-pro", "custom-alias": "gemini-custom", "unlisted-alias": "gemini-2.5-flash", "wildcard-*": "gemini-2.5-pro"}}
+	handler := newGatewayModelsHandlerWithPricingConfigForTest(
+		source,
+		routing.NewPricingConfigService(modelCatalogueEmptyPrices{}, nil, routing.PricingConfigOptions{
+			ReadGroup: func(_ context.Context, _ int64) (*routing.Group, error) { return key.Group, nil },
+		}),
+	)
+
+	// Default automatic protocol conversion includes converted claude-sonnet-4-6.
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
 	c.Set(string(keyhttp.ContextKeyAPIKey), key)
 	handler.GeminiV1BetaListModels(c)
 	require.Equal(t, 200, rec.Code)
-	var got gemini.ModelsListResponse
+	var got modeldisplay.GeminiModelsList
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	require.Len(t, got.Models, 4)
-	pro := gemini.Model{Name: "models/gemini-2.5-pro", DisplayName: "gemini-2.5-pro", SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent"}}
-	custom := gemini.Model{Name: "models/gemini-custom", DisplayName: "gemini-custom", SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent"}}
-	require.Equal(t, []gemini.Model{pro, custom}, got.Models[:2])
-	pro.Name, pro.DisplayName = "models/my-gemini", "my-gemini"
-	custom.Name, custom.DisplayName = "models/custom-alias", "custom-alias"
-	require.ElementsMatch(t, []gemini.Model{pro, custom}, got.Models[2:])
+	require.Len(t, got.Models, 5)
+	pro := modeldisplay.GeminiModel{Name: "models/gemini-2.5-pro", DisplayName: "gemini-2.5-pro", SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent"}}
+	custom := modeldisplay.GeminiModel{Name: "models/gemini-custom", DisplayName: "gemini-custom", SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent"}}
+	claude := modeldisplay.GeminiModel{Name: "models/claude-sonnet-4-6", DisplayName: "claude-sonnet-4-6", SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent"}}
+	require.Equal(t, []modeldisplay.GeminiModel{pro, custom, claude}, got.Models[:3])
+	aliasPro := pro
+	aliasPro.Name, aliasPro.DisplayName = "models/my-gemini", "my-gemini"
+	aliasCustom := custom
+	aliasCustom.Name, aliasCustom.DisplayName = "models/custom-alias", "custom-alias"
+	require.ElementsMatch(t, []modeldisplay.GeminiModel{aliasPro, aliasCustom}, got.Models[3:])
 	for _, test := range []struct {
 		name   string // requested model identity
 		status int    // expected resource status
-	}{{"my-gemini", 200}, {"gemini-2.5-pro", 200}, {"phantom", 404}, {"gemini-2.5-flash", 404}, {"claude-sonnet-4-6", 404}} {
+	}{{"my-gemini", 200}, {"gemini-2.5-pro", 200}, {"claude-sonnet-4-6", 200}, {"phantom", 404}, {"gemini-2.5-flash", 404}} {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models/"+test.name, nil)
 		c.Params = gin.Params{{Key: "model", Value: "/" + test.name}}
 		c.Set(string(keyhttp.ContextKeyAPIKey), key)
+		gatewayhttp.ApplyAPIKeyModelRedirect(c, key)
 		handler.GeminiV1BetaGetModel(c)
 		require.Equal(t, test.status, rec.Code, test.name)
 	}
+
+	// Locking gemini_generate_content to native-only ([]) excludes claude-sonnet-4-6.
+	key.Group.ProtocolFallbacks = map[protocol.ProtocolID][]protocol.ProtocolID{
+		protocol.ProtocolGeminiGenerateContent: {},
+	}
+	recNative := httptest.NewRecorder()
+	cNative, _ := gin.CreateTestContext(recNative)
+	cNative.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+	cNative.Set(string(keyhttp.ContextKeyAPIKey), key)
+	handler.GeminiV1BetaListModels(cNative)
+	require.Equal(t, 200, recNative.Code)
+	var gotNative modeldisplay.GeminiModelsList
+	require.NoError(t, json.Unmarshal(recNative.Body.Bytes(), &gotNative))
+	require.Len(t, gotNative.Models, 4)
+	require.Equal(t, []modeldisplay.GeminiModel{pro, custom}, gotNative.Models[:2])
+	require.ElementsMatch(t, []modeldisplay.GeminiModel{aliasPro, aliasCustom}, gotNative.Models[2:])
+
+	recClaudeNative := httptest.NewRecorder()
+	cClaudeNative, _ := gin.CreateTestContext(recClaudeNative)
+	cClaudeNative.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models/claude-sonnet-4-6", nil)
+	cClaudeNative.Params = gin.Params{{Key: "model", Value: "/claude-sonnet-4-6"}}
+	cClaudeNative.Set(string(keyhttp.ContextKeyAPIKey), key)
+	handler.GeminiV1BetaGetModel(cClaudeNative)
+	require.Equal(t, 404, recClaudeNative.Code)
 }
 
 // TestGeminiV1BetaCustomListCannotInventProviders supplies a custom Gemini
@@ -174,7 +214,7 @@ func TestGeminiV1BetaCustomListCannotInventProviders(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
-	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{Group: &routing.Group{ID: 42, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}, ModelsListConfig: routing.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-2.5-pro"}}}})
+	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{Group: &routing.Group{ID: 42, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}, ModelsListConfig: accessview.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-2.5-pro"}}}})
 	provideModelsHTTP(nil, nil, nil, nil, nil, nil).GeminiV1BetaListModels(c)
 	require.Equal(t, 200, rec.Code)
 	require.JSONEq(t, `{"models":[]}`, rec.Body.String())
@@ -190,7 +230,7 @@ func TestGeminiV1BetaForcedAntigravityKeepsGroupRestrictions(t *testing.T) {
 		{ID: 2, Platform: "gemini", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"gemini-2.5-pro"}}},
 	}}}
 	handler := newGatewayModelsHandlerForTest(source)
-	group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}, ModelsListConfig: routing.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-3-flash", "gemini-2.5-pro"}}}
+	group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}, ModelsListConfig: accessview.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-3-flash", "gemini-2.5-pro"}}}
 	for _, allowed := range []bool{true, false} {
 		if !allowed {
 			group.AllowedProtocols = nil
@@ -206,7 +246,7 @@ func TestGeminiV1BetaForcedAntigravityKeepsGroupRestrictions(t *testing.T) {
 			continue
 		}
 		require.Equal(t, 200, rec.Code)
-		var got gemini.ModelsListResponse
+		var got modeldisplay.GeminiModelsList
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		require.Len(t, got.Models, 1)
 		require.Equal(t, "models/gemini-3-flash", got.Models[0].Name)
@@ -341,7 +381,7 @@ func newGatewayModelsPricingConfigServiceForTest(groupID int64, platform string,
 	}
 	return testkit.NewPricingConfigService(repo, nil, routing.PricingConfigOptions{
 		Warn: slog.Warn,
-		Now:  time.Now, LoadLocation: pricingprovider.
+		Now:  time.Now, LoadLocation: pricing.
 			LoadPricingLocation,
 	},
 	)
@@ -540,7 +580,7 @@ func TestGatewayModelsCompositeKeyFiltersPreferredSubscriptionMappings(t *testin
 	context.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	context.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		IsComposite: true,
-		BillingMode: apikey.APIKeyBillingModeSubscription,
+		BillingMode: billing.APIKeyBillingModeSubscription,
 		User: &identity.User{
 			Status:        billing.StatusActive,
 			AllowedGroups: []int64{allowedGroupID, blockedGroupID},
@@ -551,7 +591,7 @@ func TestGatewayModelsCompositeKeyFiltersPreferredSubscriptionMappings(t *testin
 		},
 	})
 	context.Set(string(gatewayhttp.ContextKeyAPIKeyBilling), &billing.APIKeyBillingContext{
-		Mode:      apikey.APIKeyBillingModeSubscription,
+		Mode:      billing.APIKeyBillingModeSubscription,
 		Source:    "subscription",
 		Available: true,
 		Subscription: &billing.UserSubscription{Plan: &billing.SubscriptionPlan{
@@ -913,7 +953,7 @@ func TestGatewayModels_CustomModelsListDisabledKeepsOriginalModels(t *testing.T)
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: false,
 				Models:  []string{"gpt-5.5"},
 			},
@@ -963,7 +1003,7 @@ func TestGatewayModels_CustomModelsListFiltersAndOrdersMappedModels(t *testing.T
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"gpt-5.5", "missing-model", "gpt-5.4"},
 			},
@@ -1009,7 +1049,7 @@ func TestGatewayModels_CustomModelsListKeepsConcreteModelAllowedByWildcardMappin
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"claude-sonnet-4-6"},
 			},
@@ -1062,7 +1102,7 @@ func TestGatewayModels_AnthropicCustomModelsListIncludesOAuthClaudeAndMappedDeep
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"claude-fable-5", "claude-opus-4-8", "deepseek-v4-pro"},
 			},
@@ -1113,7 +1153,7 @@ func TestGatewayModels_DisabledCustomListUsesConfiguredModels(t *testing.T) {
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: false,
 				Models:  []string{"claude-fable-5", "deepseek-v4-pro"},
 			},
@@ -1157,7 +1197,7 @@ func TestGatewayModels_AnthropicCustomModelsListDoesNotAddModelsOutsideResolvedC
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"claude-opus-4-6-thinking", "claude-sonnet-4-5"},
 			},
@@ -1202,7 +1242,7 @@ func TestGatewayModels_CustomModelsListCanReturnEmptyWhenSelectionsUnavailable(t
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"gpt-5.5"},
 			},
@@ -1239,7 +1279,7 @@ func TestGatewayModels_CustomModelsListFiltersConfiguredModels(t *testing.T) {
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"gpt-5.5", "legacy-gpt-2024", "gpt-5.4"},
 			},
@@ -1276,7 +1316,7 @@ func TestGatewayModels_OpenAICustomModelsListKeepsOpenAIResponseShapeForConfigur
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"gpt-5.5", "gpt-5.4"},
 			},
@@ -1349,7 +1389,7 @@ func TestGatewayModels_QoderCustomModelsListFiltersConfiguredModels(t *testing.T
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"deepseek-v4-pro", "claude-sonnet-4-6", "lite"},
 			},
@@ -1419,7 +1459,7 @@ func TestGatewayModels_CustomListIntersectsPricingConfigFilteredModels(t *testin
 		Status:             billing.StatusActive,
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceRequested,
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:     []string{"allowed-model"},
 			InputPrice: &price,
 		}},
@@ -1432,7 +1472,7 @@ func TestGatewayModels_CustomListIntersectsPricingConfigFilteredModels(t *testin
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
 		Group: &routing.Group{
 			ID: groupID,
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"blocked-model", "allowed-model"},
 			},
@@ -1562,23 +1602,18 @@ func TestGatewayRoutesModelsWithClientVersionUsesLocalList(t *testing.T) {
 }
 
 // TestGatewayRoutesCodexModelsManifestPathIsRemoved requests the retired Codex
-// model manifest and a valid sideband call path. It checks manifest NotFound,
-// sideband dispatch, retained Responses POST registration, and shared
-// model-route handler identities.
+// model manifest and former Live sideband path. It checks NotFound for both,
+// retained Responses POST registration, and shared model-route handler
+// identities.
 func TestGatewayRoutesCodexModelsManifestPathIsRemoved(t *testing.T) {
 	router := newGatewayRoutesTestRouter(capability.PlatformOpenAI)
 
-	req := httptest.NewRequest(http.MethodGet, "/backend-api/codex/models?client_version=0.144.0", nil)
-	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, req)
-	require.Equal(t, http.StatusNotFound, recorder.Code)
-
-	// This valid call-shaped path must avoid the removed-manifest NotFound
-	// result, distinguishing sideband dispatch from the retired fixed models endpoint.
-	req = httptest.NewRequest(http.MethodGet, "/backend-api/codex/call_test", nil)
-	recorder = httptest.NewRecorder()
-	router.ServeHTTP(recorder, req)
-	require.NotEqual(t, http.StatusNotFound, recorder.Code)
+	for _, path := range []string{"/backend-api/codex/models?client_version=0.144.0", "/backend-api/codex/call_test"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, req)
+		require.Equal(t, http.StatusNotFound, recorder.Code, path)
+	}
 
 	registered := make(map[string]string)
 	for _, route := range router.Routes() {
@@ -1587,4 +1622,202 @@ func TestGatewayRoutesCodexModelsManifestPathIsRemoved(t *testing.T) {
 	require.NotEmpty(t, registered[http.MethodPost+" /backend-api/codex/responses"])
 	require.Empty(t, registered[http.MethodGet+" /backend-api/codex/models"])
 	require.Equal(t, registered[http.MethodGet+" /v1/models"], registered[http.MethodGet+" /models"])
+}
+
+// TestProtocolLabCodexCatalogEffortBranches exercises the full resolver and
+// both registered discovery paths. The base supports high, but the provider
+// redirects that effort to a model that cannot use tools at high. A separate
+// mapping hits a non-whitelisted target and must not fall back to the base.
+func TestProtocolLabCodexCatalogEffortBranches(t *testing.T) {
+	attrs := modelcatalog.Attributes{
+		Context: new(48000), InputModalities: new([]string{"text", "image"}), OutputModalities: new([]string{"text"}),
+		ToolCall: new(true), Reasoning: new(true), DefaultReasoningEffort: new("medium"),
+		ReasoningOptions: new([]modelcatalog.ReasoningOption{{Type: "effort", Values: []*string{new("low"), new("medium"), new("high"), new("max")}}}),
+	}
+	variant := attrs.Clone()
+	variant.Context = new(32000)
+	variant.Conditions = new(modelcatalog.ParameterConditions{"tool_call": {Efforts: []string{"medium"}}})
+	for _, strip := range []bool{false, true} {
+		t.Run(map[bool]string{true: "stripped", false: "forwarded"}[strip], func(t *testing.T) {
+			lab := newProtocolLabRouter(t, labOptions{
+				AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses},
+				Providers: []labProvider{
+					{
+						Platform: "openai", Models: []string{"base", "variant"}, ModelMapping: map[string]string{"coding": "base"},
+						Credentials: map[string]any{
+							provider.EffortModelMappingCredentialKey:            map[string]any{"coding": map[string]any{"high": "variant", "low": "blocked"}},
+							provider.EffortModelMappingStripEffortCredentialKey: strip,
+						},
+					},
+					{Platform: "anthropic", Model: "converted", EnabledProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages}},
+				},
+				ModelAttributeRules: []routing.ModelAttributeRule{{Models: []string{"base", "converted"}, Attributes: attrs}, {Models: []string{"variant"}, Attributes: variant}},
+			})
+			lab.groupMu.Lock()
+			lab.group.ModelsListConfig = accessview.GroupModelsListConfig{Enabled: true, Models: []string{"coding", "converted"}}
+			lab.group.MaxReasoningEffort = "high"
+			lab.groupMu.Unlock()
+			get := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+lab.APIKey)
+				req.Header.Set("User-Agent", "codex-tui/0.177.4")
+				w := httptest.NewRecorder()
+				lab.ServeHTTP(w, req)
+				return w
+			}
+			for _, path := range []string{"/v1/models?format=codex", "/models?client_version=0.177.4"} {
+				w := get(path)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				list := gjson.Parse(w.Body.String())
+				require.JSONEq(t, `["coding","converted"]`, list.Get("models.#.slug").Raw)
+				// Only the stripped high branch accepts tools, so only it can
+				// constrain the ordinary model's 48K window.
+				require.Equal(t, map[bool]int64{true: 32000, false: 48000}[strip], list.Get("models.0.context_window").Int())
+				want := `["medium"]`
+				if strip {
+					want = `["medium","high"]`
+				}
+				require.JSONEq(t, want, list.Get("models.0.supported_reasoning_levels.#.effort").Raw)
+			}
+			lab.groupMu.Lock()
+			lab.group.RoutingPolicy = accessview.GroupRoutingPolicy{Enabled: true, FeaturesConfig: map[string]any{"codex_model_catalog": false}}
+			lab.groupMu.Unlock()
+			require.Equal(t, http.StatusForbidden, get("/v1/models?format=codex").Code)
+			standard := get("/models?client_version=0.177.4")
+			require.JSONEq(t, `["coding","converted"]`, gjson.Get(standard.Body.String(), "data.#.id").Raw)
+			require.False(t, gjson.Get(standard.Body.String(), "models").Exists())
+		})
+	}
+}
+
+// TestProtocolLabCatalogOAuthOnly verifies discovery and request admission
+// agree for a non-API-key credential that is not an OAuth session.
+func TestProtocolLabCatalogOAuthOnly(t *testing.T) {
+	for _, only := range []bool{true, false} {
+		t.Run(map[bool]string{true: "restricted", false: "open"}[only], func(t *testing.T) {
+			const model = "claude-sonnet-4-6"
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(buildUpstreamTextSSE(protocol.ProtocolAnthropicMessages, model, "lab", "OK")))
+			}))
+			defer up.Close()
+			lab := newProtocolLabRouter(t, labOptions{
+				Providers:           []labProvider{{ID: 1, Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeServiceAccount, BaseURL: up.URL, Model: model, ModelMapping: map[string]string{"gpt-5": model}}},
+				ModelAttributeRules: []routing.ModelAttributeRule{{Models: []string{model}, Attributes: modelcatalog.Attributes{Context: new(64000), InputModalities: new([]string{"text"}), OutputModalities: new([]string{"text"}), ToolCall: new(true)}}},
+			})
+			lab.groupMu.Lock()
+			lab.group.RequireOAuthOnly = only
+			lab.groupMu.Unlock()
+			call := func(method, path, body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+lab.APIKey)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("User-Agent", "codex_exec/0.178.0")
+				w := httptest.NewRecorder()
+				lab.ServeHTTP(w, req)
+				return w
+			}
+			res := call(http.MethodPost, "/v1/responses", `{"model":"gpt-5","stream":true,"input":"hello vertex"}`)
+			require.Equal(t, map[bool]int{true: 404, false: 200}[only], res.Code)
+			for _, tc := range []struct{ path, match string }{
+				{"/v1/models", `data.#(id=="gpt-5")`},
+				{"/v1/models?format=codex", `models.#(slug=="gpt-5")`},
+			} {
+				list := call(http.MethodGet, tc.path, "")
+				require.Equal(t, http.StatusOK, list.Code)
+				require.Equal(t, res.Code == http.StatusOK, gjson.Get(list.Body.String(), tc.match).Exists(), tc.path)
+			}
+		})
+	}
+}
+
+// TestProtocolLabCatalogUnreachableEffort checks that a high-only branch
+// cannot shrink or hide a default model after the group caps effort.
+func TestProtocolLabCatalogUnreachableEffort(t *testing.T) {
+	base := modelcatalog.Attributes{Context: new(64000), InputModalities: new([]string{"text", "image"}), OutputModalities: new([]string{"text"}), ToolCall: new(true), Reasoning: new(true), DefaultReasoningEffort: new("medium"), ReasoningOptions: new([]modelcatalog.ReasoningOption{{Type: "effort", Values: []*string{new("medium"), new("high")}}})}
+	for _, tools := range []bool{false, true} {
+		high := base.Clone()
+		high.ToolCall = &tools
+		high.Context = new(8000)
+		high.InputModalities = new([]string{"text"})
+		lab := newProtocolLabRouter(t, labOptions{
+			AllowedProtocols:    []protocol.ProtocolID{protocol.ProtocolOpenAIResponses},
+			Providers:           []labProvider{{Platform: "openai", Models: []string{"base", "variant"}, ModelMapping: map[string]string{"coding": "base"}, Credentials: map[string]any{provider.EffortModelMappingCredentialKey: map[string]any{"coding": map[string]any{"high": "variant"}}}}},
+			ModelAttributeRules: []routing.ModelAttributeRule{{Models: []string{"base"}, Attributes: base}, {Models: []string{"variant"}, Attributes: high}},
+		})
+		for _, action := range []string{"deny", "downgrade", "remap"} {
+			lab.groupMu.Lock()
+			lab.group.RoutingPolicy = accessview.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{"customer": "coding"}}
+			lab.group.ModelsListConfig = accessview.GroupModelsListConfig{Enabled: true, Models: []string{"customer"}}
+			lab.group.MaxReasoningEffort = "medium"
+			lab.group.MaxReasoningEffortOverLimit = action
+			if action == "remap" {
+				lab.group.MaxReasoningEffort = ""
+				lab.group.MaxReasoningEffortOverLimit = ""
+				lab.group.ReasoningEffortMappings = []accessview.ReasoningEffortMapping{{From: "high", To: "medium", Model: "coding"}}
+			}
+			lab.groupMu.Unlock()
+			req := httptest.NewRequest(http.MethodGet, "/v1/models?format=codex", nil)
+			req.Header.Set("Authorization", "Bearer "+lab.APIKey)
+			w := httptest.NewRecorder()
+			lab.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+			entry := gjson.Get(w.Body.String(), "models.0")
+			require.Equal(t, "customer", entry.Get("slug").String(), action)
+			require.Equal(t, int64(64000), entry.Get("context_window").Int())
+			require.JSONEq(t, `["text","image"]`, entry.Get("input_modalities").Raw)
+			require.JSONEq(t, `["medium"]`, entry.Get("supported_reasoning_levels.#.effort").Raw)
+		}
+	}
+}
+
+// TestGeminiCatalogAuthorizedResource follows the production Google Key
+// middleware, including prefix selection and its one-hop model rewrite.
+func TestGeminiCatalogAuthorizedResource(t *testing.T) {
+	for _, composite := range []bool{false, true} {
+		group := &routing.Group{ID: 42, Status: "active", Hydrated: true, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}}
+		user := &identity.User{ID: 1, Status: "active", Balance: 100, GroupRestrictionsLoaded: true}
+		key := &apikey.APIKey{
+			ID: 2, Key: "client-secret", User: user, UserID: user.ID, Status: "active", BillingMode: "balance", Group: group, GroupID: &group.ID,
+			ModelMapping: map[string]string{"a": "b", "b": "absent", "wild-*": "b", "work?low": "b"},
+		}
+		prefix := ""
+		if composite {
+			prefix = "team/"
+			key.Group, key.GroupID, key.IsComposite = nil, nil, true
+			key.CompositeGroups = []apikey.APIKeyCompositeGroup{{GroupID: group.ID, Group: group, Prefix: "team", NormalizedPrefix: "team"}}
+		}
+		cfg := &config.Config{}
+		keys := keytestkit.NewService(&openCodeHTTPKeys{key: key}, nil, nil, nil, nil, nil, cfg)
+		t.Cleanup(keys.Stop)
+		handler := newGatewayModelsHandlerForTest(&gatewayModelsProviderRepoStub{byGroup: map[int64][]provider.Record{group.ID: {{ID: 1, Platform: "gemini", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"b", "wild-one", "direct"}}}}}})
+		router := gin.New()
+		router.Use(newGatewayAuthorization(keys, nil, cfg, true))
+		router.GET("/v1beta/models", handler.GeminiV1BetaListModels)
+		router.GET("/v1beta/models/*model", handler.GeminiV1BetaGetModel)
+		get := func(suffix string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/v1beta/models"+suffix, nil)
+			req.Header.Set("x-goog-api-key", key.Key)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			return w
+		}
+		list := get("")
+		require.Equal(t, http.StatusOK, list.Code, list.Body.String())
+		entries := gjson.Get(list.Body.String(), "models").Array()
+		require.Len(t, entries, 3, list.Body.String())
+		for _, entry := range entries {
+			name := strings.TrimPrefix(entry.Get("name").String(), "models/")
+			require.Contains(t, []string{prefix + "a", prefix + "wild-one", prefix + "direct"}, name)
+			one := get("/" + name)
+			require.Equal(t, http.StatusOK, one.Code, one.Body.String())
+			require.JSONEq(t, entry.Raw, one.Body.String())
+		}
+		require.Equal(t, http.StatusNotFound, get("/"+prefix+"wild-unlisted").Code)
+		require.Equal(t, http.StatusNotFound, get("/"+prefix+"b").Code)
+		if composite {
+			require.Equal(t, http.StatusOK, get("/TEAM/a").Code)
+			require.Equal(t, http.StatusBadRequest, get("/other/a").Code)
+		}
+	}
 }

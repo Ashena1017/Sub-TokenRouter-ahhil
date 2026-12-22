@@ -18,7 +18,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 
-	"github.com/TokenFlux/TokenRouter/internal/audit"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billinghttp "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
@@ -38,7 +37,7 @@ import (
 	runtimesettings "github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/settings/composite"
 	settingsdto "github.com/TokenFlux/TokenRouter/internal/settings/httpapi/dto"
-	sitedto "github.com/TokenFlux/TokenRouter/internal/site/httpapi/dto"
+	"github.com/TokenFlux/TokenRouter/internal/site/content"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -80,9 +79,6 @@ var (
 	settingKeyByJSONName = buildSettingKeyByJSONName()
 )
 
-// UpdateSettingsRequest aliases the flat combined payload decoded for administrator settings updates.
-type UpdateSettingsRequest = settingsdto.UpdateSettingsRequest
-
 // generateMenuItemID returns sixteen hexadecimal characters from eight random
 // bytes for a missing navigation ID. The caller checks list uniqueness separately
 // and keeps supplied IDs. crypto/rand.Read in the configured Go toolchain fills
@@ -116,15 +112,9 @@ func firstNonEmpty(values ...string) string {
 
 // ensureActorTotpForStepUp checks the current actor before enabling step-up
 // for sensitive operations. The mounting route supplies administrator authorization; this
-// helper rejects management API keys, absent identity, unavailable user reads,
+// helper rejects absent identity, unavailable user reads,
 // and an actor without TOTP, writing the failure response and returning false.
 func (h *Handler) ensureActorTotpForStepUp(c *gin.Context) bool {
-	if c.GetString("auth_method") == audit.AuditAuthMethodAdminAPIKey {
-		httpx.ErrorWithDetails(c, http.StatusForbidden,
-			"Admin API key cannot enable step-up verification; use an admin session with TOTP enabled",
-			"STEP_UP_ADMIN_API_KEY_FORBIDDEN", nil)
-		return false
-	}
 	subject, ok := authctx.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		httpx.ErrorWithDetails(c, http.StatusForbidden,
@@ -155,7 +145,7 @@ func (h *Handler) ensureActorTotpForStepUp(c *gin.Context) bool {
 // handles those fields through separate prior-value merging, and ignores fields
 // with no usable JSON name.
 func buildSettingKeyByJSONName() map[string]struct{} {
-	t := reflect.TypeFor[UpdateSettingsRequest]()
+	t := reflect.TypeFor[settingsdto.UpdateSettingsRequest]()
 	out := make(map[string]struct{}, t.NumField())
 	for field := range t.Fields() {
 		if field.Type.Kind() == reflect.Pointer {
@@ -174,7 +164,7 @@ func buildSettingKeyByJSONName() map[string]struct{} {
 // text and Aliyun access-key secret trimmed for audit presence checks. Other
 // fields retain their supplied values, including shared pointer and collection
 // references; the handler captures this copy before credential fallback merging.
-func SettingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
+func SettingsAuditRequest(req settingsdto.UpdateSettingsRequest) settingsdto.UpdateSettingsRequest {
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
 	req.TencentCaptchaCloudSecretKey = strings.TrimSpace(req.TencentCaptchaCloudSecretKey)
@@ -219,7 +209,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	if rejectRemovedUngroupedKeySchedulingField(c, sentFields) || rejectRemovedPlatformQuotaFields(c, sentFields) || rejectDeprecatedAdvancedSchedulerRequestFields(c, sentFields) {
 		return
 	}
-	var req UpdateSettingsRequest
+	var req settingsdto.UpdateSettingsRequest
 	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
 		httpx.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -298,16 +288,15 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 
 	// Enabling step-up requires the actor's own TOTP to prevent locking the administrator out
 	// of sensitive operations. Check the precondition on the false-to-true transition;
-	// routine saves with step-up already enabled do not require this check.
+	// updates while step-up is already enabled are gated by the route's step-up middleware.
 	if stepUpEnabled && !previousSettings.StepUpEnabled {
 		if !h.ensureActorTotpForStepUp(c) {
 			return
 		}
 	}
-	// Disabling step-up requires verification before a session can remove that
-	// protection from later sensitive operations.
-	// The previous snapshot establishes that the switch is enabled. Use the unconditional check
-	// so a second settings read cannot fail open; the frontend handles STEP_UP_REQUIRED and retries.
+	// Disabling step-up also re-checks unconditionally against the serialized
+	// previous snapshot under the update session so a concurrent toggle cannot
+	// slip past the route middleware's settings read and fail open.
 	if !stepUpEnabled && previousSettings.StepUpEnabled {
 		if !identityhttp.EnforceStepUp(c, h.totpService, h.userService, nil) {
 			return
@@ -574,7 +563,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	}
 	// Select editor source content before legal validation, then retain prior
 	// documents when conversion yields an empty list, including an explicitly supplied empty list.
-	loginAgreementDocuments := loginAgreementDocumentsToService(req.LoginAgreementDocuments)
+	loginAgreementDocuments := normalizeLoginAgreementDocuments(req.LoginAgreementDocuments)
 	if len(loginAgreementDocuments) == 0 {
 		loginAgreementDocuments = previousSettings.LoginAgreementDocuments
 	}
@@ -845,9 +834,9 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 		// account enablement selects mp defaults; otherwise the resolved mode supplies that choice.
 		if req.WeChatConnectScopes == "" {
 			if req.WeChatConnectMPEnabled {
-				req.WeChatConnectScopes = identity.SettingsDefaultWeChatConnectScopesForMode("mp")
+				req.WeChatConnectScopes = authconfig.DefaultWeChatConnectScopesForMode("mp")
 			} else {
-				req.WeChatConnectScopes = identity.SettingsDefaultWeChatConnectScopesForMode(req.WeChatConnectMode)
+				req.WeChatConnectScopes = authconfig.DefaultWeChatConnectScopesForMode(req.WeChatConnectMode)
 			}
 		}
 		if req.WeChatConnectOpenEnabled || req.WeChatConnectMPEnabled {
@@ -1516,11 +1505,8 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 		USDExchangeRate:                      float64ValueOrDefault(req.USDExchangeRate, previousSettings.USDExchangeRate),
 		MarketplaceAvailabilityWindowDays:    intValueOrDefault(req.MarketplaceAvailabilityWindowDays, previousSettings.MarketplaceAvailabilityWindowDays),
 		MarketplaceAvailabilityBucketMinutes: intValueOrDefault(req.MarketplaceAvailabilityBucketMinutes, previousSettings.MarketplaceAvailabilityBucketMinutes),
-		EnableModelFallback:                  req.EnableModelFallback,
-		FallbackModelAnthropic:               req.FallbackModelAnthropic,
-		FallbackModelOpenAI:                  req.FallbackModelOpenAI,
-		FallbackModelGemini:                  req.FallbackModelGemini,
-		FallbackModelAntigravity:             req.FallbackModelAntigravity,
+		MarketplaceMetricsMinSamples:         intValueOrDefault(req.MarketplaceMetricsMinSamples, previousSettings.MarketplaceMetricsMinSamples),
+		MarketplaceMetricsMinInputTokens:     intValueOrDefault(req.MarketplaceMetricsMinInputTokens, previousSettings.MarketplaceMetricsMinInputTokens),
 		GrokDefaultTextModel: func() string {
 			if req.GrokDefaultTextModel != nil {
 				return strings.TrimSpace(*req.GrokDefaultTextModel)
@@ -1603,18 +1589,6 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 				return *req.ClaudeOAuthSystemPromptBlocks
 			}
 			return previousSettings.ClaudeOAuthSystemPromptBlocks
-		}(),
-		EnableAnthropicCacheTTL1hInjection: func() bool {
-			if req.EnableAnthropicCacheTTL1hInjection != nil {
-				return *req.EnableAnthropicCacheTTL1hInjection
-			}
-			return previousSettings.EnableAnthropicCacheTTL1hInjection
-		}(),
-		RewriteMessageCacheControl: func() bool {
-			if req.RewriteMessageCacheControl != nil {
-				return *req.RewriteMessageCacheControl
-			}
-			return previousSettings.RewriteMessageCacheControl
 		}(),
 		RequestCaptureEnabled: boolValueOrDefault(req.RequestCaptureEnabled, previousSettings.RequestCaptureEnabled),
 		EnableClientDatelineNormalization: func() bool {
@@ -1741,6 +1715,30 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionExpiryNotifyEnabled
 		}(),
+		ChatCostGuardEnabled: func() bool {
+			if req.ChatCostGuardEnabled != nil {
+				return *req.ChatCostGuardEnabled
+			}
+			return previousSettings.ChatCostGuardEnabled
+		}(),
+		ChatCostGuardMaxRequestCost: func() float64 {
+			if req.ChatCostGuardMaxRequestCost != nil {
+				return *req.ChatCostGuardMaxRequestCost
+			}
+			return previousSettings.ChatCostGuardMaxRequestCost
+		}(),
+		ChatCostGuardOverdraftTolerance: func() float64 {
+			if req.ChatCostGuardOverdraftTolerance != nil {
+				return *req.ChatCostGuardOverdraftTolerance
+			}
+			return previousSettings.ChatCostGuardOverdraftTolerance
+		}(),
+		ChatCostGuardEstimateMultiplier: func() float64 {
+			if req.ChatCostGuardEstimateMultiplier != nil {
+				return *req.ChatCostGuardEstimateMultiplier
+			}
+			return previousSettings.ChatCostGuardEstimateMultiplier
+		}(),
 		ProviderQuotaNotifyEnabled: func() bool {
 			if req.ProviderQuotaNotifyEnabled != nil {
 				return *req.ProviderQuotaNotifyEnabled
@@ -1753,6 +1751,22 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ProviderQuotaNotifyEmails
 		}(),
+	}
+	if req.ChatCostGuardMaxRequestCost != nil || req.ChatCostGuardOverdraftTolerance != nil || req.ChatCostGuardEstimateMultiplier != nil {
+		toValidate := billing.DefaultChatCostGuardSettings()
+		if req.ChatCostGuardMaxRequestCost != nil {
+			toValidate.MaxRequestCost = *req.ChatCostGuardMaxRequestCost
+		}
+		if req.ChatCostGuardOverdraftTolerance != nil {
+			toValidate.OverdraftTolerance = *req.ChatCostGuardOverdraftTolerance
+		}
+		if req.ChatCostGuardEstimateMultiplier != nil {
+			toValidate.EstimateMultiplier = *req.ChatCostGuardEstimateMultiplier
+		}
+		if err := billing.ValidateChatCostGuardSettings(toValidate); err != nil {
+			httpx.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	authSourceDefaults := &identity.AuthSourceDefaultSettings{
@@ -2011,7 +2025,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 // completed before a later error remain visible to the caller, including a
 // trimmed URL on an entry whose visibility or ID is subsequently rejected.
 // False means the function has written the first HTTP error response.
-func prepareCustomMenuItems(c *gin.Context, input *[]sitedto.CustomMenuItem, previous string) (string, bool) {
+func prepareCustomMenuItems(c *gin.Context, input *[]content.CustomMenuItem, previous string) (string, bool) {
 	// Bound menu count, text, icons, and IDs before producing stored navigation JSON.
 	const (
 		maxCustomMenuItems    = 20
@@ -2115,7 +2129,7 @@ func prepareCustomMenuItems(c *gin.Context, input *[]sitedto.CustomMenuItem, pre
 // JSON, retaining previous JSON for nil input. URL checks trim whitespace while
 // serialization retains the supplied strings, and false reports an HTTP error
 // already written for the first invalid field.
-func prepareCustomEndpoints(c *gin.Context, input *[]sitedto.CustomEndpoint, previous string) (string, bool) {
+func prepareCustomEndpoints(c *gin.Context, input *[]content.CustomEndpoint, previous string) (string, bool) {
 	// Bound endpoint counts and untrimmed text before producing their saved JSON records.
 	const (
 		maxCustomEndpoints        = 10
@@ -2171,7 +2185,7 @@ func prepareCustomEndpoints(c *gin.Context, input *[]sitedto.CustomEndpoint, pre
 // retaining previous JSON for nil input. Slash-prefixed destinations are accepted
 // after trimming for validation, while serialization retains supplied whitespace.
 // False reports an HTTP error already written for the first invalid field.
-func prepareFooterLinks(c *gin.Context, input *[]sitedto.FooterLinkGroup, previous string) (string, bool) {
+func prepareFooterLinks(c *gin.Context, input *[]content.FooterLinkGroup, previous string) (string, bool) {
 	// Bound footer columns, nested links, and display text before preparing their stored JSON.
 	const (
 		maxFooterGroups      = 6

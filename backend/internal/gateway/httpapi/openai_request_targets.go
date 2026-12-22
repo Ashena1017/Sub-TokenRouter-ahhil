@@ -8,13 +8,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
@@ -27,8 +27,9 @@ import (
 // Protocol targets follow the selected provider's configured base and
 // credentials. Raw Chat has a Grok-specific route, native Anthropic uses its
 // protocol base, and images choose generation or edit endpoints; each request
-// path applies the matching body attributes and outgoing transport policy.
-// Chat uses the selected provider's body policy for each outgoing attempt.
+// path applies the matching body attributes, DeepSeek per-user isolation
+// digests, and outgoing transport policy. Chat uses the selected provider's
+// body policy for each outgoing attempt.
 
 // ChatURL builds a validated Chat Completions URL for a non-Grok provider. An
 // empty protocol base uses https://api.openai.com. The endpoint helper handles
@@ -73,10 +74,11 @@ func (s *OpenAIRequests) ChatFallbackTarget(ctx context.Context, provider *gatew
 }
 
 // SendChat prepares and sends Chat input using the selected provider's
-// transport. It applies model attributes and then the provider's Chat body
-// policy. Preparation errors return before sending. The upstream sender
-// detaches its request context through DetachUpstreamContext, and callers read
-// and close any returned response body.
+// transport. It applies model attributes, the provider's Chat body policy,
+// effort stripping, and enabled DeepSeek user_id injection. Preparation errors
+// return before sending. The upstream sender detaches its request context
+// through DetachUpstreamContext, and callers read and close any returned
+// response body.
 //
 // Transport preparation resolves TLS routing when a match was not supplied,
 // applies platform user-agent and Grok cache headers, then finalizes provider
@@ -104,6 +106,8 @@ func (s *OpenAIRequests) SendChat(
 		return nil, err
 	}
 	body = stripOpenAIWireEffortIfMatched(ctx, c, provider, body, protocol.ProtocolOpenAIChatCompletions)
+	body = applyDeepSeekOutboundUserID(ctx, c, provider, body, protocol.ProtocolOpenAIChatCompletions)
+	wireModel, _ := readOpenAIRoutingBodyFields(body)
 	return openai.SendChatRequest(ctx, body, openai.CCRequestOptions{
 		URL: targetURL, Token: bearerToken, Stream: stream, Headers: c.Request.Header,
 		RequestContext:  gatewayprovider.DetachUpstreamContext,
@@ -133,7 +137,7 @@ func (s *OpenAIRequests) SendChat(
 			}
 		},
 		FinalizeHeaders: func(headers http.Header) {
-			provideradapter.ApplyProviderHeaderOverrides(gatewayprovider.ExecutionProtocolRecord(provider), headers)
+			gatewayprovider.ApplyExecutionHeadersWithModel(ctx, provider, wireModel, headers)
 			gatewayprovider.FinalizeRequestHeaders(provider, targetURL, clientHeaderReader(c), headers)
 		},
 		Do: func(req *http.Request) (*http.Response, error) {
@@ -152,12 +156,13 @@ func (s *OpenAIRequests) SendChat(
 // NativeAnthropicTargetURL; configuration errors reach the caller before
 // request construction.
 func (s *OpenAIRequests) AnthropicURL(provider *gatewayprovider.ExecutionProvider) (string, error) {
-	return forward.NativeAnthropicTargetURL(provider.Record.ID, (providercore.ProtocolTarget{Record: provider.View(), Protocol: capability.ProtocolAnthropicMessages}).BaseURL(), s.ValidateBaseURL)
+	return anthropic.NativeAnthropicTargetURL(provider.Record.ID, (providercore.ProtocolTarget{Record: provider.View(), Protocol: protocol.ProtocolAnthropicMessages}).BaseURL(), s.ValidateBaseURL)
 }
 
 // BuildAnthropic constructs native Messages input with provider authentication
-// and header policy. It applies model attributes before forwarding the inbound
-// headers, if present. The returned body reflects beta sanitization used by the
+// and header policy. It applies model attributes, effort stripping, and enabled
+// DeepSeek metadata.user_id injection before forwarding the inbound headers, if
+// present. The returned body reflects beta sanitization used by the
 // constructed request; callers retain both for the exchange and response
 // processing.
 func (s *OpenAIRequests) BuildAnthropic(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, apiKey, targetURL string) (*http.Request, []byte, error) {
@@ -167,17 +172,30 @@ func (s *OpenAIRequests) BuildAnthropic(ctx context.Context, c *gin.Context, pro
 		return nil, nil, err
 	}
 	body = stripOpenAIWireEffortIfMatched(ctx, c, provider, body, protocol.ProtocolAnthropicMessages)
+	body = applyDeepSeekOutboundUserID(ctx, c, provider, body, protocol.ProtocolAnthropicMessages)
+	wireModel, _ := readOpenAIRoutingBodyFields(body)
 	var headers http.Header
 	if c != nil && c.Request != nil {
 		headers = c.Request.Header
 	}
-	req, prepared, err := forward.BuildNativeAnthropicRequest(ctx, body, apiKey, targetURL, forward.NativeAnthropicRequestOptions{
-		Headers: headers, GetHeader: anthropic.GetHeaderRaw, OverrideValue: gatewayprovider.BindExecutionHeaderValue(provider),
+	policyCtx := anthropicPolicyContext(ctx, c)
+	req, prepared, err := anthropic.BuildNativeAnthropicRequest(ctx, body, apiKey, targetURL, anthropic.NativeAnthropicRequestOptions{
+		Headers: headers, GetHeader: anthropic.GetHeaderRaw, OverrideValue: gatewayprovider.BindExecutionHeaderValueWithModel(ctx, provider, wireModel),
 		Sanitize: anthropic.SanitizeAnthropicBodyForBetaTokens, AllowedHeader: func(key string) bool { return anthropic.AllowedHeaders[key] },
 		WireCasing: anthropic.ResolveWireCasing, AddHeader: anthropic.AddHeaderRaw, SetHeader: anthropic.SetHeaderRaw,
 		AuthHeader: func(h http.Header, key string) {
 			anthropic.SetAPIKeyAuthHeader(h, gatewayprovider.ExecutionProtocolRecord(provider).GetAnthropicAPIKeyAuthScheme() == providercore.AnthropicAPIKeyAuthSchemeAuthorizationBearer, key)
-		}, ApplyOverrides: gatewayprovider.BindExecutionHeaders(provider),
+		}, ApplyOverrides: gatewayprovider.BindExecutionHeadersWithModel(ctx, provider, wireModel),
+		ApplyPolicy: func(_ context.Context, payload []byte, inbound http.Header) ([]byte, http.Header, map[string]struct{}, error) {
+			result, policyErr := gatewayprovider.ApplyAnthropicOutboundPolicy(policyCtx, nil, provider, wireModel, payload, inbound)
+			if policyErr != nil {
+				return nil, nil, nil, policyErr
+			}
+			return result.Body, result.Headers, result.FilterSet, nil
+		},
+		CheckFinalBeta: func(_ context.Context, beta string) error {
+			return gatewayprovider.CheckAnthropicBetaHeaderBlock(policyCtx, beta)
+		},
 	})
 	if err != nil {
 		return nil, nil, err
@@ -221,4 +239,24 @@ func (s *OpenAIRequests) ImagesURL(provider *gatewayprovider.ExecutionProvider, 
 	}
 
 	return targetURL, nil
+}
+
+// anthropicPolicyContext returns ctx enriched with group and access snapshots
+// from c.Request.Context() when either is absent on ctx.
+func anthropicPolicyContext(ctx context.Context, c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return ctx
+	}
+	reqCtx := c.Request.Context()
+	if _, ok := requeststate.GroupFromContext(ctx); !ok {
+		if group, hasGroup := requeststate.GroupFromContext(reqCtx); hasGroup {
+			ctx = requeststate.WithGroup(ctx, group)
+		}
+	}
+	if _, ok := apikey.AccessSnapshotFromContext(ctx); !ok {
+		if access, hasAccess := apikey.AccessSnapshotFromContext(reqCtx); hasAccess {
+			ctx = apikey.WithAccessSnapshot(ctx, access)
+		}
+	}
+	return ctx
 }

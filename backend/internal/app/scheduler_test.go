@@ -11,6 +11,7 @@ import (
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Scheduling consumers share runtime containment and feedback within one
@@ -27,7 +28,7 @@ func TestProviderRuntimeBlockBindingSharesRecoveryFence(t *testing.T) {
 	state := provider.NewRuntimeBlockState(time.Now)
 	gateway := provideOpenAIResponseHealth(nil, state, nil, nil).Runtime
 	tokens := provideOpenAITokens(nil, nil, nil, nil, state)
-	value := &gatewayprovider.ExecutionProvider{Record: provider.Record{LoadLocation: time.LoadLocation, ID: 71, Platform: provider.PlatformOpenAI}}
+	value := &gatewayprovider.ExecutionProvider{Record: provider.Record{LoadLocation: time.LoadLocation, ID: 71, Platform: capability.PlatformOpenAI}}
 	tokens.Block(gatewayprovider.ExecutionRecord(value), time.Now().Add(time.Minute), "装配合同")
 	fence := state.ManagedRecoveryFence(value.Record.ID)
 	require.NotZero(t, fence)
@@ -38,17 +39,11 @@ func TestProviderRuntimeBlockBindingSharesRecoveryFence(t *testing.T) {
 	require.Greater(t, state.ManagedRecoveryFence(value.Record.ID), fence)
 }
 
-// TestSchedulerSharedStateBindsLegacyConsumers constructs two isolated
-// application states and reports through one selection binding. It checks
-// settings/sticky objects differ, only the bound feedback changes, and the
-// initial compatibility read count is zero.
-func TestSchedulerSharedStateBindsLegacyConsumers(t *testing.T) {
+// Feedback is isolated between application instances.
+func TestSchedulerSharedStateIsolatesFeedback(t *testing.T) {
 	state := provideSchedulerSharedState(nil, nil)
-	snapshot := gatewayCompatibilitySnapshot(state)
-	require.Equal(t, int64(0), snapshot.ReadTotal)
 	other := provideSchedulerSharedState(nil, nil)
 	require.NotSame(t, state.Settings, other.Settings)
-	require.NotSame(t, state.Sticky, other.Sticky)
 	// Reports through the bound execution entry affect only that application instance.
 	selection.NewGeneric(selection.GenericDependencies{Shared: provideSelectionShared(nil, nil, nil, nil, state)}, selection.DefaultOptions()).ReportAdvancedProviderScheduleResult(&gatewayprovider.SelectionResult{AdvancedScheduler: true}, 51, false, nil)
 	observed, _, _ := state.Feedback.Snapshot(51)

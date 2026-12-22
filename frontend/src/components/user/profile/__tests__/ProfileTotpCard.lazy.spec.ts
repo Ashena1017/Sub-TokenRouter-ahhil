@@ -20,7 +20,7 @@ const { getStatus, moduleLoaded, mounted, unmounted } = vi.hoisted(() => ({
   unmounted: vi.fn(), // Enrollment instance cleanup.
 }))
 
-vi.mock('@/api', () => ({ totpAPI: { getStatus } }))
+vi.mock('@/api/totp', () => ({ totpAPI: { getStatus } }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string) => key }), // Translation key passthrough.

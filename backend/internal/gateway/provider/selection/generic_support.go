@@ -2,7 +2,6 @@ package selection
 
 import (
 	"context"
-	"time"
 
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -11,22 +10,10 @@ import (
 
 // generic_support.go reads and updates generic session bindings and checks
 // whether retained affinity should be cleared.
-// Sticky billing and provider selection can reuse a prefetched group binding
+// Provider selection can reuse a prefetched group binding
 // when it belongs to the current request. Provider unschedulability and an
 // active model cooldown decide whether a binding should be cleared, while cache
 // operations use the shared generic session lifetime.
-
-// stickySessionTTL controls the generic session binding lifetime supplied to
-// the shared sticky cache.
-const stickySessionTTL = time.Hour
-
-// providerWithLoad pairs a provider with its load snapshot for selection.
-type providerWithLoad struct {
-	// provider and loadInfo are observations for the same candidate during one
-	// selection pass; a missing loadInfo lets scheduler rules supply their missing-load behavior.
-	provider *gatewayprovider.ExecutionProvider // candidate execution target
-	loadInfo *schedulercore.ProviderLoadInfo    // observed candidate load
-}
 
 // shortSessionHash returns at most eight bytes for bounded session diagnostics.
 // Empty input remains empty and short inputs pass through; callers supply the
@@ -95,7 +82,7 @@ func (s *Generic) BindStickySession(ctx context.Context, groupID *int64, session
 	if sessionHash == "" || providerID <= 0 || s.cache == nil {
 		return nil
 	}
-	return s.cache.SetSessionProviderID(ctx, derefGroupID(groupID), sessionHash, providerID, stickySessionTTL)
+	return s.cache.SetSessionProviderID(ctx, derefGroupID(groupID), sessionHash, providerID, schedulercore.StickySessionTTL)
 }
 
 // GetCachedSessionProviderID reads the generic group's provider binding for

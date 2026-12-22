@@ -1062,10 +1062,14 @@ describe('BulkEditProviderModal', () => {
   // OpenAI and Anthropic token accounts share a TLS fingerprint update.
   // Submission includes the enabled profile configuration without writing an
   // OpenAI-only router field across the mixed selection.
-  it('OpenAI OAuth 和 Anthropic OAuth 混选时可批量启用 TLS 指纹伪装', async () => {
+  it('OpenAI OAuth 和 Anthropic setup-token 混选时可批量启用 TLS 指纹伪装', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai', 'anthropic'],
       selectedTypes: ['oauth', 'setup-token'],
+      selectedProviders: [
+        { id: 1, platform: 'openai', type: 'oauth' },
+        { id: 2, platform: 'anthropic', type: 'setup-token' },
+      ],
     })
     await flushPromises()
 
@@ -1083,6 +1087,40 @@ describe('BulkEditProviderModal', () => {
         tls_fingerprint_profile_id: -1,
       },
     })
+  })
+
+  // Concrete provider pairs prevent Cartesian-product false positives and false negatives:
+  // OpenAI setup-token mixed with Anthropic OAuth is rejected, while Qoder COSY mixed with
+  // OpenAI OAuth is accepted. Without concrete rows, ambiguous summaries stay conservative.
+  it('evaluates TLS fingerprint capability per selected provider instead of set product', async () => {
+    const unsupportedMix = mountModal({
+      selectedPlatforms: ['openai', 'anthropic'],
+      selectedTypes: ['setup-token', 'oauth'],
+      selectedProviders: [
+        { id: 1, platform: 'openai', type: 'setup-token' },
+        { id: 2, platform: 'anthropic', type: 'oauth' },
+      ],
+    })
+    await flushPromises()
+    expect(unsupportedMix.find('#bulk-edit-tls-fingerprint-enabled').exists()).toBe(false)
+
+    const supportedQoderMix = mountModal({
+      selectedPlatforms: ['qoder', 'openai'],
+      selectedTypes: ['cosy', 'oauth'],
+      selectedProviders: [
+        { id: 1, platform: 'qoder', type: 'cosy' },
+        { id: 2, platform: 'openai', type: 'oauth' },
+      ],
+    })
+    await flushPromises()
+    expect(supportedQoderMix.find('#bulk-edit-tls-fingerprint-enabled').exists()).toBe(true)
+
+    const summaryOnlyAmbiguous = mountModal({
+      selectedPlatforms: ['openai', 'anthropic'],
+      selectedTypes: ['oauth', 'setup-token'],
+    })
+    await flushPromises()
+    expect(summaryOnlyAmbiguous.find('#bulk-edit-tls-fingerprint-enabled').exists()).toBe(false)
   })
 
   // Qoder COSY targets enable TLS fingerprinting with the random profile
@@ -1584,6 +1622,130 @@ describe('BulkEditProviderModal', () => {
       },
     })
     wrapper.unmount()
+  })
+
+  // Bulk editing Anthropic or Anthropic-Messages-capable API Key targets exposes
+  // the five-surface Claude Code client restriction control, submitting selected
+  // surfaces when enabled and an explicit false flag when disabled for JSONB merge.
+  it('submits provider Claude Code client restrictions and explicit false clears in bulk edit', async () => {
+    const enableWrapper = mountModal({
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['oauth'],
+    })
+    await flushPromises()
+    await enableWrapper.get('#bulk-edit-claude-code-restriction-enabled').setValue(true)
+    await enableWrapper.get('#bulk-edit-claude-code-restriction-toggle').trigger('click')
+    await enableWrapper.get('[data-testid="bulk-edit-provider-cc-client-desktop"]').trigger('click')
+    await enableWrapper.get('[data-testid="bulk-edit-provider-cc-client-vscode"]').trigger('click')
+    await enableWrapper.get('[data-testid="bulk-edit-provider-cc-client-sdk"]').trigger('click')
+    await enableWrapper.get('[data-testid="bulk-edit-provider-cc-client-other"]').trigger('click')
+    await enableWrapper.get('#bulk-edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.providers.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        claude_code_only: true,
+        claude_code_allowed_clients: ['cli'],
+      },
+    })
+    enableWrapper.unmount()
+
+    vi.mocked(adminAPI.providers.bulkUpdate).mockClear()
+    const disableWrapper = mountModal({
+      selectedPlatforms: ['deepseek'],
+      selectedTypes: ['apikey'],
+    })
+    await flushPromises()
+    await disableWrapper.get('#bulk-edit-claude-code-restriction-enabled').setValue(true)
+    await disableWrapper.get('#bulk-edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.providers.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        claude_code_only: false,
+      },
+    })
+    disableWrapper.unmount()
+
+    const openAIWrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['apikey'],
+    })
+    await flushPromises()
+    expect(openAIWrapper.find('#bulk-edit-claude-code-restriction-enabled').exists()).toBe(false)
+    openAIWrapper.unmount()
+  })
+
+  // All Gemini credential types share the control. The apply checkbox keeps
+  // unrelated bulk edits from turning search back on for a restricted relay.
+  it('only applies Gemini mixed tools to explicitly selected Gemini targets', async () => {
+    const apply = '[data-testid="bulk-edit-gemini-mixed-tools-apply"]'
+    const mixed = mountModal({ selectedPlatforms: ['gemini', 'openai'], selectedTypes: ['apikey'] })
+    await flushPromises()
+    expect(mixed.find(apply).exists()).toBe(false)
+    mixed.unmount()
+
+    const wrapper = mountModal({
+      selectedPlatforms: ['gemini'],
+      selectedTypes: ['apikey', 'oauth'],
+    })
+    await flushPromises()
+    await wrapper.get('[data-settings-tab-button="request"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>(apply).element.checked).toBe(false)
+    await wrapper.get(apply).setValue(true)
+    await wrapper.get('[data-testid="bulk-edit-gemini-mixed-tools-toggle"]').trigger('click')
+    await wrapper.get('#bulk-edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.providers.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { gemini_mixed_tools_enabled: false },
+    })
+    wrapper.unmount()
+  })
+
+  // Bulk editing DeepSeek API Key providers exposes the default-on user_id isolation control
+  // while mixed or non-DeepSeek selections omit it. Enabling the apply checkbox must submit
+  // deepseek_user_id_enabled as true by default or false after toggling the switch off.
+  it('shows and submits DeepSeek user_id isolation only for DeepSeek API Key selections', async () => {
+    const mixedWrapper = mountModal({
+      selectedPlatforms: ['deepseek', 'kimi'],
+      selectedTypes: ['apikey'],
+    })
+    await flushPromises()
+    expect(mixedWrapper.find('[data-testid="bulk-edit-deepseek-user-id-apply"]').exists()).toBe(
+      false,
+    )
+    mixedWrapper.unmount()
+
+    vi.mocked(adminAPI.providers.bulkUpdate).mockClear()
+    const dsWrapper = mountModal({
+      selectedPlatforms: ['deepseek'],
+      selectedTypes: ['apikey'],
+    })
+    await flushPromises()
+    await dsWrapper.get('[data-testid="bulk-edit-deepseek-user-id-apply"]').setValue(true)
+    await dsWrapper.get('#bulk-edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.providers.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        deepseek_user_id_enabled: true,
+      },
+    })
+    dsWrapper.unmount()
+
+    vi.mocked(adminAPI.providers.bulkUpdate).mockClear()
+    const disableWrapper = mountModal({
+      selectedPlatforms: ['deepseek'],
+      selectedTypes: ['apikey'],
+    })
+    await flushPromises()
+    await disableWrapper.get('[data-testid="bulk-edit-deepseek-user-id-apply"]').setValue(true)
+    await disableWrapper.get('[data-testid="bulk-edit-deepseek-user-id-toggle"]').trigger('click')
+    await disableWrapper.get('#bulk-edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.providers.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        deepseek_user_id_enabled: false,
+      },
+    })
+    disableWrapper.unmount()
   })
 })
 

@@ -10,8 +10,8 @@
         :class="[
           'h-9 rounded-control border px-3 text-center text-sm font-medium tabular-nums transition-colors',
           modelValue === amt
-            ? 'border-primary-500 bg-primary-500/8 text-primary-600 ring-1 ring-primary-500 dark:text-primary-400'
-            : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-950 dark:text-dark-100 dark:hover:border-dark-500',
+            ? 'border-gray-300 bg-surface-subtle font-semibold text-gray-900 dark:border-dark-500 dark:text-white'
+            : 'control-surface font-medium text-gray-700 dark:text-dark-100',
         ]"
         @click="selectAmount(amt)"
       >

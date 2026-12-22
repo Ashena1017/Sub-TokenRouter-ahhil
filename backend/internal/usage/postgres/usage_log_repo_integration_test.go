@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -711,27 +711,6 @@ func (s *UsageLogRepoSuite) TestListByProvider() {
 	s.Require().Equal(int64(1), page.Total)
 }
 
-// TestGetUserStats records two actor requests inside a fixed bounded interval.
-// It checks request count and separate input/output token sums from the raw
-// summary.
-func (s *UsageLogRepoSuite) TestGetUserStats() {
-	user := mustCreateUser(s.T(), s.client, &identity.User{Email: "userstats@test.com"})
-	apiKey := mustCreateApiKey(s.T(), s.client, &apikey.APIKey{UserID: user.ID, Key: "sk-userstats", Name: "k"})
-	provider := mustCreateProvider(s.T(), s.client, &providercore.Record{Name: "acc-userstats"})
-
-	base := time.Date(2025, 1, 15, 12, 0, 0, 0, time.UTC)
-	s.createUsageLog(user, apiKey, provider, 10, 20, 0.5, base)
-	s.createUsageLog(user, apiKey, provider, 15, 25, 0.6, base.Add(1*time.Hour))
-
-	startTime := base.Add(-1 * time.Hour)
-	endTime := base.Add(2 * time.Hour)
-	stats, err := s.repo.GetUserStats(s.ctx, user.ID, startTime, endTime)
-	s.Require().NoError(err, "GetUserStats")
-	s.Require().Equal(int64(2), stats.TotalRequests)
-	s.Require().Equal(int64(25), stats.InputTokens)
-	s.Require().Equal(int64(45), stats.OutputTokens)
-}
-
 // TestListWithFilters selects one fixture actor after recording its usage. It
 // checks the filtered listing contains one row and the counted page reports one
 // match.
@@ -771,7 +750,7 @@ func (s *UsageLogRepoSuite) TestDashboardStats_TodayTotalsAndPerformance() {
 
 	group := mustCreateGroup(s.T(), s.client, &routing.Group{Name: "g-ul"})
 	apiKey1 := mustCreateApiKey(s.T(), s.client, &apikey.APIKey{UserID: userToday.ID, Key: "sk-ul-1", Name: "ul1"})
-	mustCreateApiKey(s.T(), s.client, &apikey.APIKey{UserID: userOld.ID, Key: "sk-ul-2", Name: "ul2", Status: billing.StatusDisabled})
+	mustCreateApiKey(s.T(), s.client, &apikey.APIKey{UserID: userOld.ID, Key: "sk-ul-2", Name: "ul2", Status: apikey.StatusAPIKeyDisabled})
 
 	resetAt := now.Add(10 * time.Minute)
 	accNormal := mustCreateProvider(s.T(), s.client, &providercore.Record{Name: "a-normal", Schedulable: true})
@@ -1194,7 +1173,7 @@ func (s *UsageLogRepoSuite) TestDashboardAggregationConsistency() {
 	}
 	fetchHourly := func(bucketStart time.Time) hourlyRow {
 		var row hourlyRow
-		err := scanSingleRow(s.ctx, s.tx, `
+		err := infrapostgres.ScanSingleRow(s.ctx, s.tx, `
 			SELECT total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
 			       total_cost, actual_cost, total_duration_ms, active_users
 			FROM usage_dashboard_hourly
@@ -1240,7 +1219,7 @@ func (s *UsageLogRepoSuite) TestDashboardAggregationConsistency() {
 		totalDurationMs     int64   // milliseconds
 		activeUsers         int64   // distinct bucket actor count
 	}
-	err = scanSingleRow(s.ctx, s.tx, `
+	err = infrapostgres.ScanSingleRow(s.ctx, s.tx, `
 		SELECT total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
 		       total_cost, actual_cost, total_duration_ms, active_users
 		FROM usage_dashboard_daily
@@ -1264,7 +1243,7 @@ func (s *UsageLogRepoSuite) TestDashboardAggregationConsistency() {
 	// request, token, duration, and cost sums to the corresponding fixture inputs.
 	var analyticsRequests, analyticsInput, analyticsOutput, analyticsDuration int64
 	var analyticsTotalCost, analyticsActualCost float64
-	err = scanSingleRow(s.ctx, s.tx, `
+	err = infrapostgres.ScanSingleRow(s.ctx, s.tx, `
 		SELECT COALESCE(SUM(total_requests), 0), COALESCE(SUM(input_tokens), 0),
 		       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_duration_ms), 0),
 		       COALESCE(SUM(total_cost), 0), COALESCE(SUM(actual_cost), 0)
@@ -1293,7 +1272,7 @@ func (s *UsageLogRepoSuite) TestDashboardAggregationConsistency() {
 	s.Require().NoError(err)
 	s.Require().NoError(aggRepo.AggregateUsageAnalyticsRange(s.ctx, hour1, hour1.Add(time.Hour)))
 
-	err = scanSingleRow(s.ctx, s.tx, `
+	err = infrapostgres.ScanSingleRow(s.ctx, s.tx, `
 		SELECT COALESCE(SUM(total_requests), 0), COALESCE(SUM(input_tokens), 0),
 		       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_duration_ms), 0),
 		       COALESCE(SUM(total_cost), 0), COALESCE(SUM(actual_cost), 0)
@@ -1354,12 +1333,12 @@ func (s *UsageLogRepoSuite) TestUsageAnalyticsQueriesExecuteOnPostgreSQL() {
 		Usage: preaggregation.UsageOptions{Enabled: true, IntervalSeconds: 60},
 	})
 
-	trend, ok, err := s.repo.getUsageTrendFromAnalytics(s.ctx, todayStart, now, "hour", UsageLogFilters{})
+	trend, ok, err := s.repo.getUsageTrendFromAnalytics(s.ctx, todayStart, now, "hour", usage.UsageLogFilters{})
 	s.Require().NoError(err)
 	s.Require().True(ok)
 	s.Require().NotEmpty(trend)
 
-	stats, ok, err := s.repo.getUsageStatsFromAnalytics(s.ctx, UsageLogFilters{StartTime: &todayStart, EndTime: &now})
+	stats, ok, err := s.repo.getUsageStatsFromAnalytics(s.ctx, usage.UsageLogFilters{StartTime: &todayStart, EndTime: &now})
 	s.Require().NoError(err)
 	s.Require().True(ok)
 	s.Require().Equal(int64(1), stats.TotalRequests)

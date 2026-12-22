@@ -82,9 +82,8 @@
       <!-- QR Code and Secret -->
       <template v-if="setupData">
         <div class="flex justify-center">
-          <div
-            class="rounded-surface border border-gray-200 p-4 bg-white dark:border-dark-600 dark:bg-white"
-          >
+          <!-- QR codes require an invariant white quiet zone so mobile authenticators scan reliably in dark mode. -->
+          <div class="rounded-surface border border-gray-200 bg-white p-4 dark:border-dark-600">
             <img :src="qrCodeDataUrl" alt="QR Code" class="h-48 w-48" />
           </div>
         </div>
@@ -94,12 +93,12 @@
             {{ t('profile.totp.manualEntry') }}
           </p>
           <div class="flex items-center justify-center gap-2">
-            <code class="rounded-compact bg-gray-100 px-3 py-2 font-mono text-sm dark:bg-dark-700">
+            <code class="rounded-compact bg-surface-subtle px-3 py-2 font-mono text-sm">
               {{ setupData.secret }}
             </code>
             <button
               type="button"
-              class="rounded-compact p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-700"
+              class="rounded-compact p-1.5 text-gray-500 hover:bg-surface-hover"
               @click="copySecret"
             >
               <Icon name="clipboard" size="sm" />
@@ -137,7 +136,7 @@
               :pattern="index === 0 ? '[0-9]{1,6}' : '[0-9]'"
               :autocomplete="index === 0 ? 'one-time-code' : 'off'"
               :name="index === 0 ? 'totp_setup_code' : undefined"
-              class="h-12 w-10 rounded-control border border-gray-300 text-center text-lg font-semibold focus:border-primary-500 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-700"
+              class="input-frame h-12 w-10 rounded-control bg-surface text-center text-lg font-semibold outline-none"
               @input="handleCodeInput($event, index)"
               @change="handleCodeInput($event, index)"
               @keydown="handleKeydown($event, index)"
@@ -172,7 +171,7 @@ import AuthCardDialog from '@/components/common/AuthCardDialog.vue'
 import { ref, onMounted, onUnmounted, nextTick, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { totpAPI } from '@/api'
+import { totpAPI } from '@/api/totp'
 import type { TotpSetupResponse } from '@/api/totp.types'
 import QRCode from 'qrcode'
 

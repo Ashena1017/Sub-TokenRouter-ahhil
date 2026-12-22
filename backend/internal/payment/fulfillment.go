@@ -17,7 +17,7 @@ import (
 // repeatable balance or subscription delivery.
 // Verified provider progress can arrive repeatedly or after a local pending
 // order was closed. Notification handling first resolves merchant identity and
-// checks saved provider metadata and EasyPay/EPUSDT EPay transaction identity, then
+// checks saved provider metadata and EasyPay or EPUSDT transaction identity, then
 // conditionally records payment state and resumes entitlement work. Only Stripe failure
 // notifications select the terminal payment-failure transition; other failure
 // callbacks are ignored before lookup.
@@ -34,22 +34,11 @@ import (
 // sending, while audit-read errors are not exposed separately by the store
 // boolean.
 
-// Redeem actions choose missing-code creation, unused-code redemption or
-// used-code continuation in balance fulfillment. FulfillmentLeaseDuration
-// supplies the stale recharging takeover age for timestamp-conditioned
-// finalization. Adapter confirmation metadata carries narrowly scoped permission
-// to bind a verified EasyPay transaction after an initial merchant-number echo.
+// FulfillmentLeaseDuration supplies the stale recharging takeover age for
+// timestamp-conditioned finalization. Adapter confirmation metadata carries
+// narrowly scoped permission to bind a verified EasyPay transaction after an
+// initial merchant-number echo.
 const (
-	// RedeemActionCreate selects code creation before redemption when lookup
-	// returned nil or any error.
-	RedeemActionCreate RedeemAction = iota
-	// RedeemActionRedeem selects redemption of the returned code without checking
-	// its expiry or buyer ownership here.
-	RedeemActionRedeem
-	// RedeemActionSkipCompleted skips another redemption when the returned code
-	// reports used, then continues rebate/completion work.
-	RedeemActionSkipCompleted
-
 	// FulfillmentLeaseDuration is the five-minute stale recharging age used by
 	// conditional claim, independently of notification timing or provider state.
 	FulfillmentLeaseDuration = 5 * time.Minute
@@ -64,10 +53,6 @@ const (
 // lookups report absence. HTTP webhook handling acknowledges this classified
 // result after verification to stop its ordinary missing-order retry path.
 var ErrOrderNotFound = errors.New("payment order not found")
-
-// RedeemAction is the code-lookup decision used before balance entitlement
-// continuation.
-type RedeemAction int
 
 // HandlePaymentNotification handles accepted success, paid, processing or
 // Stripe failure observations after order/provider checks. Nil notifications,
@@ -187,7 +172,7 @@ func ParseLegacyPaymentOrderID(orderID string, notFound bool) (int64, bool) {
 // ordinary audit before returning. Snapshot metadata validation separately has
 // its own absent/unrecognized-key rules and is not implied by a successful key
 // comparison. The caller retains signature verification ownership before this
-// order association stage. EasyPay and EPUSDT EPay observations must retain a saved
+// order association stage. EasyPay and EPUSDT observations must retain a saved
 // transaction number so another external payment cannot replace that binding.
 // The initial EasyPay merchant-number echo can be corrected before payment only
 // when adapter-owned confirmation metadata explicitly permits that order.
@@ -222,9 +207,9 @@ func (s *Fulfillment) ValidatePaymentNotificationOrder(ctx context.Context, o *O
 }
 
 // validatePaymentTradeNumber preserves a previously bound EasyPay or EPUSDT
-// transaction. Other adapters own their reference transitions. Empty references
-// and exact matches use ordinary confirmation, whose caller still verifies money
-// and merchant identity before changing persistent state.
+// transaction. Other adapters own their reference transitions. Empty
+// references and exact matches use ordinary confirmation, whose caller still
+// verifies money and merchant identity before changing persistent state.
 //
 // An opted-in EasyPay adapter can attest that its paid query explicitly matched
 // this merchant order. That permits a saved merchant-number echo to be replaced
@@ -518,18 +503,12 @@ func (s *Fulfillment) ExecuteFulfillment(ctx context.Context, oid int64) error {
 // returned unchanged. This executor does not itself require PaidAt, unlike
 // administrator RetryFulfillment.
 func (s *Fulfillment) ExecuteBalanceFulfillment(ctx context.Context, oid int64) error {
-	o, err := s.store.Order(ctx, oid)
+	o, err := s.loadFulfillableOrder(ctx, oid)
 	if err != nil {
-		return infraerrors.NotFound("NOT_FOUND", "order not found")
+		return err
 	}
-	if o.Status == OrderStatusCompleted {
+	if o == nil {
 		return nil
-	}
-	if IsRefundStatus(o.Status) {
-		return infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
-	}
-	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
-		return infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
 	}
 	lease, err := s.AcquirePaymentFulfillmentLease(ctx, o)
 	if err != nil {
@@ -567,14 +546,14 @@ func (s *Fulfillment) AcquirePaymentFulfillmentLease(ctx context.Context, o *Ord
 	// conditioning later completion/failure updates.
 	now := s.runtime.Now().UTC().Truncate(time.Microsecond)
 	staleBefore := now.Add(-FulfillmentLeaseDuration)
-	updated, err := s.store.ClaimFulfillment(ctx, o.ID, now, staleBefore)
+	updatedAt, claimed, err := s.store.ClaimFulfillment(ctx, o.ID, now, staleBefore)
 	if err != nil {
 		return nil, fmt.Errorf("acquire fulfillment lease: %w", err)
 	}
 	// A claim affected no row, so do not start entitlement work from the stale
 	// observation. Reread completion or active processing to choose the nil
 	// result or conflict.
-	if updated == 0 {
+	if !claimed {
 		current, getErr := s.store.Order(ctx, o.ID)
 		if getErr != nil {
 			return nil, fmt.Errorf("reload fulfillment lease: %w", getErr)
@@ -588,72 +567,29 @@ func (s *Fulfillment) AcquirePaymentFulfillmentLease(ctx context.Context, o *Ord
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed while acquiring fulfillment lease")
 	}
 
-	// Use the reread persisted timestamp for final-write equality and require
-	// recharging state. This checks the returned state but does not compare its
-	// time to the originally requested claim timestamp.
-	claimed, err := s.store.Order(ctx, o.ID)
-	if err != nil {
-		return nil, fmt.Errorf("reload acquired fulfillment lease: %w", err)
+	if updatedAt.IsZero() || !updatedAt.UTC().Truncate(time.Microsecond).Equal(now) {
+		return nil, infraerrors.Conflict("CONFLICT", "fulfillment lease version mismatch")
 	}
-	if claimed.Status != OrderStatusRecharging {
-		return nil, infraerrors.Conflict("CONFLICT", "fulfillment lease was lost")
-	}
-	return &FulfillmentLease{Version: claimed.UpdatedAt}, nil
+	return &FulfillmentLease{Version: updatedAt}, nil
 }
 
-// ResolveRedeemAction selects code creation for nil result or any lookup
-// error, including an error accompanying an existing code. A used code selects
-// completed-grant continuation, while other returned codes select redemption;
-// expiry and buyer ownership are not checked by this helper.
-func ResolveRedeemAction(existing *billing.RedeemCode, lookupErr error) RedeemAction {
-	if existing == nil || lookupErr != nil {
-		return RedeemActionCreate
-	}
-	if existing.IsUsed() {
-		return RedeemActionSkipCompleted
-	}
-	return RedeemActionRedeem
-}
-
-// DoBalance resumes order-owned balance delivery from code lookup, then
-// applies order rebate and lease-conditioned completion. Supply a nonnil
-// order/lease and usable redeemer; lookup errors select creation and later
-// creation failures remain visible.
-//
-// A code reporting used skips another redemption but still runs remaining
-// rebate/completion, without checking its recorded buyer here. Missing code is
-// created with stored Amount; an existing unused code is redeemed under
-// ContextSkipRedeemAffiliate so the separate order rebate owns that promotion
-// step. These operations do not share one enclosing transaction, so a later
-// error can leave the grant available for the next attempt to recognize.
+// DoBalance delivers order-owned balance via IssueAndRedeem, then applies
+// order rebate and lease-conditioned completion. Supply a nonnil order/lease
+// and usable redeemer; IssueAndRedeem bypasses billing's own affiliate step via
+// SkipAffiliate so the separate order rebate owns that promotion step. These
+// operations do not share one enclosing transaction, so a later error can leave
+// the grant available for the next attempt to recognize idempotently.
 func (s *Fulfillment) DoBalance(ctx context.Context, o *Order, lease *FulfillmentLease) error {
-	// A prior grant step can survive a later rebate/completion failure. Read its
-	// code status before choosing create, redeem or used-code continuation,
-	// retaining creation errors when the lookup itself failed.
-	existing, lookupErr := s.redeemService.GetByCode(ctx, o.RechargeCode)
-	action := ResolveRedeemAction(existing, lookupErr)
-
-	switch action {
-	case RedeemActionSkipCompleted:
-		if err := s.ApplyAffiliateRebateForOrder(ctx, o); err != nil {
-			return err
-		}
-		// The lookup code reports used, so skip another redemption and finish
-		// remaining completion after rebate. This decision does not independently
-		// verify which buyer consumed that code.
-		return s.MarkCompleted(ctx, o, lease, "RECHARGE_SUCCESS")
-	case RedeemActionCreate:
-		rc := &billing.RedeemCode{Code: o.RechargeCode, Type: billing.RedeemTypeBalance, Value: o.Amount, Status: billing.StatusUnused}
-		if err := s.redeemService.CreateCode(ctx, rc); err != nil {
-			return fmt.Errorf("create redeem code: %w", err)
-		}
-	case RedeemActionRedeem:
-	}
-	// Redemption uses checkout bonus terms, including an absent historical
-	// snapshot. The separate order rebate runs after this persisted credit so a
-	// retry can recognize completed redemption before finishing promotion work.
-	rechargeCtx := billing.ContextPaymentRecharge(billing.ContextSkipRedeemAffiliate(ctx), o.RechargeSnapshot)
-	if _, err := s.redeemService.Redeem(rechargeCtx, o.UserID, o.RechargeCode); err != nil {
+	// Issue and redeem atomically in a single billing transaction with
+	// self-service rate limits and billing's own affiliate step bypassed so
+	// payment's audited order rebate remains the sole affiliate accrual path.
+	if _, err := s.redeemService.IssueAndRedeem(billing.ContextPaymentRecharge(ctx, o.RechargeSnapshot), billing.IssueAndRedeemInput{
+		UserID:        o.UserID,
+		Code:          o.RechargeCode,
+		Type:          billing.RedeemTypeBalance,
+		Value:         o.Amount,
+		SkipAffiliate: true,
+	}); err != nil {
 		return fmt.Errorf("redeem balance: %w", err)
 	}
 	if err := s.ApplyAffiliateRebateForOrder(ctx, o); err != nil {
@@ -669,10 +605,10 @@ func (s *Fulfillment) DoBalance(ctx context.Context, o *Order, lease *Fulfillmen
 // A zero update rereads and returns nil if already completed, otherwise
 // conflict even when that read failed. Successful update checks audit
 // presence; an absent signal records the supplied success action and schedules
-// notification. The boolean has no separate read-error result, and
-// notification failure occurs after completion remains stored. This method
-// does not combine earlier grant/rebate operations with its final state update
-// or guarantee one delivery attempt across every audit failure.
+// notification. An audit-read failure is logged after completion remains stored
+// and skips duplicate notification rather than rolling back completion. This
+// method does not combine earlier grant/rebate operations with its final state
+// update or guarantee one delivery attempt across every audit failure.
 func (s *Fulfillment) MarkCompleted(ctx context.Context, o *Order, lease *FulfillmentLease, auditAction string) error {
 	if lease == nil {
 		return errors.New("missing payment fulfillment lease")
@@ -698,7 +634,12 @@ func (s *Fulfillment) MarkCompleted(ctx context.Context, o *Order, lease *Fulfil
 		}
 		return infraerrors.Conflict("CONFLICT", "fulfillment lease was lost before completion")
 	}
-	if !s.HasAuditLog(ctx, o.ID, auditAction) {
+	hasAudit, err := s.HasAuditLog(ctx, o.ID, auditAction)
+	if err != nil {
+		s.runtime.Log("warn", "check payment completion audit failed", "orderID", o.ID, "action", auditAction, "error", err)
+		return nil
+	}
+	if !hasAudit {
 		creditedAmount, bonusAmount := o.Amount, 0.0
 		if o.RechargeSnapshot != nil {
 			creditedAmount = o.RechargeSnapshot.CreditedAmount
@@ -706,9 +647,8 @@ func (s *Fulfillment) MarkCompleted(ctx context.Context, o *Order, lease *Fulfil
 		}
 		s.runtime.Audit(ctx, o.ID, auditAction, "system", map[string]any{
 			"rechargeCode":   o.RechargeCode,
-			"baseAmount":     o.Amount,
-			"bonusAmount":    bonusAmount,
 			"creditedAmount": creditedAmount,
+			"bonusAmount":    bonusAmount,
 			"payAmount":      o.PayAmount,
 		})
 		s.DispatchPaymentFulfillmentNotification(o, auditAction)
@@ -760,15 +700,10 @@ func (s *Fulfillment) DispatchPaymentFulfillmentNotification(o *Order, auditActi
 
 // SendBalanceRechargeSuccessNotification builds a balance success notice from
 // a nonnil order and calls Notify using the supplied context. A
-// missing/failed/nil user read leaves current_balance empty. The credited amount
-// comes from the checkout snapshot when present and keeps its decimal digits;
-// current balance uses two decimal places, and saved display_locale supplies
-// the notification language.
+// missing/failed/nil user read leaves current_balance empty; credited amount
+// and a successful balance observation are displayed to two decimals, and
+// saved display_locale supplies language.
 func (s *Fulfillment) SendBalanceRechargeSuccessNotification(ctx context.Context, o *Order) error {
-	creditedAmount := o.Amount
-	if o.RechargeSnapshot != nil {
-		creditedAmount = o.RechargeSnapshot.CreditedAmount
-	}
 	currentBalance := ""
 	if s.runtime.User != nil {
 		// A failed or nil current-user observation leaves this enrichment empty
@@ -789,7 +724,8 @@ func (s *Fulfillment) SendBalanceRechargeSuccessNotification(ctx context.Context
 		SourceType:     "payment_order",
 		SourceID:       strconv.FormatInt(o.ID, 10),
 		Variables: map[string]string{
-			"recharge_amount": strconv.FormatFloat(creditedAmount, 'f', -1, 64),
+			// Display credited recharge quantity with two fractional digits.
+			"recharge_amount": fmt.Sprintf("%.2f", o.Amount),
 			"current_balance": currentBalance,
 			"order_id":        strconv.FormatInt(o.ID, 10),
 		},
@@ -848,18 +784,12 @@ func (s *Fulfillment) SendSubscriptionPurchaseSuccessNotification(ctx context.Co
 // retains the original error. This executor does not independently require
 // PaidAt, while administrator retry has that additional eligibility predicate.
 func (s *Fulfillment) ExecuteSubscriptionFulfillment(ctx context.Context, oid int64) error {
-	o, err := s.store.Order(ctx, oid)
+	o, err := s.loadFulfillableOrder(ctx, oid)
 	if err != nil {
-		return infraerrors.NotFound("NOT_FOUND", "order not found")
+		return err
 	}
-	if o.Status == OrderStatusCompleted {
+	if o == nil {
 		return nil
-	}
-	if IsRefundStatus(o.Status) {
-		return infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
-	}
-	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
-		return infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
 	}
 	if o.PlanID == nil || *o.PlanID <= 0 {
 		return infraerrors.BadRequest("INVALID_STATUS", "missing subscription info")
@@ -876,6 +806,31 @@ func (s *Fulfillment) ExecuteSubscriptionFulfillment(ctx context.Context, oid in
 		return err
 	}
 	return nil
+}
+
+// loadFulfillableOrder reads the order and admits paid, failed, or recharging
+// state for either fulfillment entry. A nil order with no error means completed
+// work; callers return without claiming a lease. Any read error becomes NOT_FOUND,
+// and refund or other unaccepted states return INVALID_STATUS. Subscription
+// fulfillment validates its plan after this shared status check.
+func (s *Fulfillment) loadFulfillableOrder(ctx context.Context, oid int64) (*Order, error) {
+	o, err := s.store.Order(ctx, oid)
+	if err != nil {
+		// Preserve the fulfillment entries' missing-order response for every read
+		// failure, including storage outages; callers do not expose the underlying
+		// lookup error.
+		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	if o.Status == OrderStatusCompleted {
+		return nil, nil
+	}
+	if IsRefundStatus(o.Status) {
+		return nil, infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
+	}
+	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
+		return nil, infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
+	}
+	return o, nil
 }
 
 // DoSub resumes the nonnil order's positive-plan subscription, then order
@@ -897,10 +852,18 @@ func (s *Fulfillment) DoSub(ctx context.Context, o *Order, lease *FulfillmentLea
 	if s.subscriptionSvc == nil {
 		return errors.New("subscription service is unavailable")
 	}
-	// Audit presence can recognize an earlier assignment, but its read errors are
-	// not exposed. Billing also receives SourceOrderID when assignment runs so
-	// replay does not depend solely on this observation.
-	assigned := s.HasAuditLog(ctx, o.ID, "SUBSCRIPTION_ASSIGNED") || s.HasAuditLog(ctx, o.ID, "SUBSCRIPTION_SUCCESS")
+	// Stop before assigning if audit presence cannot be verified; a transient read
+	// failure must not be misread as an unassigned order.
+	assigned, err := s.HasAuditLog(ctx, o.ID, "SUBSCRIPTION_ASSIGNED")
+	if err != nil {
+		return fmt.Errorf("check subscription assignment audit: %w", err)
+	}
+	if !assigned {
+		assigned, err = s.HasAuditLog(ctx, o.ID, "SUBSCRIPTION_SUCCESS")
+		if err != nil {
+			return fmt.Errorf("check subscription completion audit: %w", err)
+		}
+	}
 	if !assigned {
 		orderNote := fmt.Sprintf("payment order %d", o.ID)
 		input := &billing.AssignSubscriptionInput{
@@ -936,11 +899,9 @@ func (s *Fulfillment) DoSub(ctx context.Context, o *Order, lease *FulfillmentLea
 	return s.MarkCompleted(ctx, o, lease, "SUBSCRIPTION_SUCCESS")
 }
 
-// HasAuditLog delegates order-action presence to the store's boolean
-// observation. PostgreSQL discards count errors and tests the returned count;
-// callers get no separate error to distinguish absence from an unsuccessful
-// history read.
-func (s *Fulfillment) HasAuditLog(ctx context.Context, id int64, action string) bool {
+// HasAuditLog delegates order-action presence to the store and propagates any
+// history-read error so callers can distinguish absence from storage failure.
+func (s *Fulfillment) HasAuditLog(ctx context.Context, id int64, action string) (bool, error) {
 	return s.store.HasAudit(ctx, id, action)
 }
 

@@ -1,6 +1,8 @@
 import { mount } from '@vue/test-utils'
+import { defineComponent } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useDesktopTableViewport } from '@/composables/useDesktopTableViewport'
 import DataTable from '../DataTable.vue'
 
 // DataTable.spec.ts checks responsive rendering, sorting, selection, and virtual
@@ -68,6 +70,37 @@ describe('DataTable', () => {
 
     expect(window.matchMedia).toHaveBeenCalledWith('(min-width: 1024px)')
     wrapper.unmount()
+  })
+
+  // The provider page changes the usage source at the same breakpoint as the
+  // table. Independent listeners can mount a cell with the previous layout's data.
+  it('switches the table and its usage source with one viewport listener', async () => {
+    const media = Object.assign(new EventTarget(), { matches: true })
+    const listen = vi.spyOn(media, 'addEventListener')
+    const release = vi.spyOn(media, 'removeEventListener')
+    vi.mocked(window.matchMedia).mockReturnValue(media as MediaQueryList)
+    const wrapper = mount(
+      defineComponent({
+        components: { DataTable },
+        setup: () => ({ desktop: useDesktopTableViewport() }),
+        template: `
+          <DataTable :columns="[{ key: 'usage', label: 'Usage' }]" :data="[{ id: 1 }]">
+            <template #cell-usage>{{ desktop ? 'batch' : 'local' }}</template>
+          </DataTable>
+        `,
+      }),
+    )
+    expect(listen).toHaveBeenCalledTimes(1)
+    media.matches = false
+    media.dispatchEvent(Object.assign(new Event('change'), { matches: media.matches }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[data-field="usage"]').text()).toContain('local')
+    media.matches = true
+    media.dispatchEvent(Object.assign(new Event('change'), { matches: media.matches }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('tbody td').text()).toBe('batch')
+    wrapper.unmount()
+    expect(release).toHaveBeenCalledWith('change', listen.mock.calls[0][1])
   })
 
   // A pending mobile table shares field headings with its loaded cards. Values
@@ -499,6 +532,27 @@ describe('DataTable', () => {
     viewport.remove()
   })
 
+  // Narrow screens render rows as cards. Only clickable cards should respond
+  // to hover, and selection must keep its own background under the pointer.
+  it('limits mobile card hover feedback to unselected clickable rows', async () => {
+    stubMobileMatchMedia()
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [{ key: 'name', label: 'Name' }],
+        data: [{ id: 1, name: 'Example' }],
+        rowKey: 'id',
+        selectable: true,
+        selectedKeys: [],
+      },
+    })
+    expect(wrapper.find('.control-surface').exists()).toBe(false)
+    await wrapper.setProps({ clickableRows: true })
+    expect(wrapper.get('.control-surface').text()).toContain('Example')
+    await wrapper.setProps({ selectedKeys: [1] })
+    expect(wrapper.get('.bg-surface-selected').classes()).not.toContain('control-surface')
+    wrapper.unmount()
+  })
+
   // Mobile selection starts with a key outside the current page. The select-all
   // card control must append visible record keys while retaining that existing
   // selection.
@@ -520,5 +574,40 @@ describe('DataTable', () => {
     await wrapper.get('[data-test="select-all-mobile"]').setValue(true)
 
     expect(wrapper.emitted('update:selectedKeys')?.at(-1)?.[0]).toEqual([99, 1, 2])
+  })
+
+  // A desktop table renders with one selected row and one unselected row. Header and body
+  // sections must share the primary surface class, while the selected row marks itself for
+  // sticky-column selected-surface styling.
+  it('applies unified primary and selected surface classes to desktop table rows', () => {
+    stubDesktopMatchMedia()
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [
+          { key: 'name', label: 'Name', sortable: true },
+          { key: 'actions', label: 'Actions' },
+        ],
+        data: [
+          { id: 1, name: 'Selected Row' },
+          { id: 2, name: 'Default Row' },
+        ],
+        rowKey: 'id',
+        selectable: true,
+        selectedKeys: [1],
+      },
+    })
+
+    expect(wrapper.get('thead').classes()).toContain('bg-surface')
+    expect(wrapper.get('tbody').classes()).toContain('bg-surface')
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows[0].classes()).toEqual(
+      expect.arrayContaining([
+        'hover:bg-surface-hover',
+        'table-row-selected',
+        'bg-surface-selected',
+      ]),
+    )
+    expect(rows[1].classes()).not.toContain('table-row-selected')
+    expect(rows[1].classes()).not.toContain('bg-surface-selected')
   })
 })

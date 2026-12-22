@@ -31,7 +31,6 @@ vi.mock('@/api/creative', () => ({
   getCreativeActiveRuns: vi.fn(),
   createCreativeRun: vi.fn(),
   getCreativeRuns: vi.fn(),
-  getCreativeRun: vi.fn(),
   getCreativeRunOutputContent: vi.fn(),
   ackCreativeRunOutput: vi.fn(),
 }))
@@ -46,7 +45,6 @@ vi.mock('@/utils/creativeLocalStore', async (importOriginal) => {
   return {
     ...actual,
     saveAsset: vi.fn(),
-    deleteAsset: vi.fn(),
     listAssets: vi.fn(),
     loadAsset: vi.fn(),
     loadSetting: vi.fn(),
@@ -172,13 +170,11 @@ describe('useCreativeStudio', () => {
     })
     mockedApi.createCreativeRun.mockResolvedValue(makeRun({ id: 'run-1', status: 'queued' }))
     mockedApi.getCreativeRuns.mockResolvedValue({ items: [], total: 0 })
-    mockedApi.getCreativeRun.mockResolvedValue(makeRun({ id: 'run-1', status: 'succeeded' }))
     mockedApi.getCreativeRunOutputContent.mockResolvedValue(
       new Blob(['img'], { type: 'image/png' }),
     )
     mockedApi.ackCreativeRunOutput.mockResolvedValue(undefined)
     mockedStore.saveAsset.mockResolvedValue({} as localStore.LocalAsset)
-    mockedStore.deleteAsset.mockResolvedValue(undefined)
     mockedStore.loadAsset.mockResolvedValue(null)
     mockedStore.loadSetting.mockResolvedValue(null)
     mockedStore.saveSetting.mockResolvedValue(undefined)
@@ -218,8 +214,57 @@ describe('useCreativeStudio', () => {
 
     expect(studio.aspectRatio.value).toBe('auto')
     expect(studio.quality.value).toBe('medium')
+    expect(studio.complexity.value).toBe('')
     expect(studio.background.value).toBe('auto')
     expect(studio.thinkingLevel.value).toBe('minimal')
+    wrapper.unmount()
+  })
+
+  /**
+   * Switching to a GPT Image 2.6 model that advertises complexity choices and
+   * then back to a legacy model changes supported controls. The studio must
+   * default complexity to high, submit and persist the chosen tier, and omit
+   * complexity after switching to a model without complexities.
+   */
+  it('模型声明 complexities 时默认选中 high 并随 FormData 提交，切换到不支持模型时清空', async () => {
+    const model26 = {
+      ...MODEL,
+      model: 'gpt-image-2.6',
+      complexities: ['low', 'medium', 'high'],
+    }
+    mockedApi.getCreativeModels.mockResolvedValueOnce([model26, { ...MODEL }])
+    const { studio, wrapper } = mountStudio()
+    await studio.loadModels()
+
+    studio.selectOption(creativeOptionKey(model26))
+    expect(studio.complexityOptions.value).toEqual(['low', 'medium', 'high'])
+    expect(studio.complexity.value).toBe('high')
+
+    studio.complexity.value = 'low'
+    studio.prompt.value = '机械钟表剖面图'
+    mockedApi.createCreativeRun.mockResolvedValueOnce(
+      makeRun({ id: 'run-complexity', model: 'gpt-image-2.6', status: 'queued' }),
+    )
+    expect(await studio.createRun({ sourceBlobs: [], maskBlob: null })).toBe(true)
+
+    const firstForm = mockedApi.createCreativeRun.mock.calls[0]![0] as FormData
+    expect(firstForm.get('complexity')).toBe('low')
+    expect(studio.runParamsMap.value.get('run-complexity')?.complexity).toBe('low')
+
+    studio.selectOption(creativeOptionKey(MODEL))
+    expect(studio.complexityOptions.value).toEqual([])
+    expect(studio.complexity.value).toBe('')
+
+    mockedApi.createCreativeRun.mockResolvedValueOnce(
+      makeRun({ id: 'run-legacy', status: 'queued' }),
+    )
+    expect(await studio.createRun({ sourceBlobs: [], maskBlob: null })).toBe(true)
+    const secondForm = mockedApi.createCreativeRun.mock.calls[1]![0] as FormData
+    expect(secondForm.get('complexity')).toBeNull()
+
+    expect(studio.applyRunParams('run-complexity')).toBe(true)
+    expect(studio.selectedOptionKey.value).toBe(creativeOptionKey(model26))
+    expect(studio.complexity.value).toBe('low')
     wrapper.unmount()
   })
 
@@ -533,7 +578,6 @@ describe('useCreativeStudio', () => {
       expect(studio.polling.value).toBe(true)
       await vi.advanceTimersByTimeAsync(3000)
       expect(mockedApi.getCreativeRuns).toHaveBeenCalledTimes(1)
-      expect(mockedApi.getCreativeRun).not.toHaveBeenCalled()
     })
 
     /**
@@ -685,6 +729,20 @@ describe('useCreativeStudio', () => {
     })
 
     /**
+     * An administrator can change a price card after the page loads. The
+     * pricing rejection should explain the configuration issue in the UI locale.
+     */
+    it('displays the localized pricing rejection for a stale catalog', async () => {
+      const { studio } = await setupStudio()
+      mockedApi.createCreativeRun.mockRejectedValueOnce({
+        reason: 'CREATIVE_TOKEN_PRICING_UNSUPPORTED',
+        message: 'Grok Imagine requires image or per-request pricing in Creative Studio',
+      })
+      expect(await studio.createRun({ sourceBlobs: [], maskBlob: null })).toBe(false)
+      expect(studio.error.value).toBe('creative.error.unsupportedTokenPricing')
+    })
+
+    /**
      * Creation fails twice before succeeding and then receives another new
      * submission. Retries through acceptance must share the same key, while the
      * subsequent submission receives a different one.
@@ -760,7 +818,6 @@ describe('useCreativeStudio', () => {
       await vi.advanceTimersByTimeAsync(3000)
 
       expect(mockedApi.getCreativeRuns).toHaveBeenCalledTimes(1)
-      expect(mockedApi.getCreativeRun).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(3000)
 
       expect(mockedApi.getCreativeRuns).toHaveBeenCalledTimes(2)
@@ -848,7 +905,6 @@ describe('useCreativeStudio', () => {
       const countAfterTerminal = mockedApi.getCreativeRuns.mock.calls.length
       await vi.advanceTimersByTimeAsync(10000)
       expect(mockedApi.getCreativeRuns).toHaveBeenCalledTimes(countAfterTerminal)
-      expect(mockedApi.getCreativeRun).not.toHaveBeenCalled()
     })
 
     /**
@@ -927,12 +983,14 @@ describe('useCreativeStudio', () => {
         'run-1',
         0,
         currentWorkspaceId(),
+        expect.any(Function),
       )
       expect(mockedApi.getCreativeRunOutputContent).toHaveBeenNthCalledWith(
         2,
         'run-1',
         1,
         currentWorkspaceId(),
+        expect.any(Function),
       )
 
       expect(mockedStore.saveAsset).toHaveBeenCalledTimes(2)
@@ -1001,6 +1059,70 @@ describe('useCreativeStudio', () => {
       expect(mockedStore.saveAsset).toHaveBeenCalledTimes(1)
       expect(mockedStore.saveAsset.mock.calls[0][0].outputIndex).toBe(1)
       expect(mockedApi.ackCreativeRunOutput).toHaveBeenCalledWith('run-1', 1, currentWorkspaceId())
+    })
+
+    /**
+     * A response without a length uses the recorded image size. After a short
+     * read, only the retry's progress may update the active output.
+     */
+    it('uses the output size for progress and isolates retries from late events', async () => {
+      const { studio, wrapper } = await setupStudio()
+      const run = makeRun({
+        id: 'run-progress',
+        status: 'succeeded',
+        outputs: [{ output_index: 0, status: 'succeeded', byte_size: 4 }],
+      })
+      const first = Promise.withResolvers<Blob>()
+      const retry = Promise.withResolvers<Blob>()
+      mockedApi.getCreativeRuns.mockResolvedValueOnce({ items: [run], total: 1 })
+      mockedApi.getCreativeRunOutputContent
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(retry.promise)
+
+      const refresh = studio.refreshHistory()
+      await flushPromises()
+      const initialProgress = mockedApi.getCreativeRunOutputContent.mock.calls[0][3]!
+      initialProgress({ loaded: 2 })
+      expect(studio.outputDownload.value).toEqual({ key: 'output:run-progress:0', percent: 50 })
+      first.resolve(new Blob(['ab']))
+      await flushPromises()
+      expect(studio.outputDownload.value).toBeNull()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(studio.outputDownload.value?.percent).toBeNull()
+      mockedApi.getCreativeRunOutputContent.mock.calls[1][3]!({ loaded: 1 })
+      initialProgress({ loaded: 4 })
+      expect(studio.outputDownload.value?.percent).toBe(25)
+      retry.resolve(new Blob(['abcd']))
+      await refresh
+      expect(studio.outputDownload.value).toBeNull()
+      wrapper.unmount()
+    })
+
+    /** A short HTTP 200 body must not replace or acknowledge a complete remote image. */
+    it('输出字节数不符时只重试下载，完整落盘后才确认', async () => {
+      const { studio } = await setupStudio()
+      mockedApi.getCreativeRuns.mockResolvedValue({
+        items: [
+          makeRun({
+            id: 'run-1',
+            status: 'succeeded',
+            outputs: [{ output_index: 0, status: 'succeeded', byte_size: 4 }],
+          }),
+        ],
+        total: 1,
+      })
+      mockedApi.getCreativeRunOutputContent
+        .mockResolvedValueOnce(new Blob(['ab']))
+        .mockResolvedValueOnce(new Blob(['abcd']))
+      await studio.createRun({ sourceBlobs: [], maskBlob: null })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(mockedStore.saveAsset).not.toHaveBeenCalled()
+      expect(mockedApi.ackCreativeRunOutput).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mockedApi.getCreativeRunOutputContent).toHaveBeenCalledTimes(2)
+      expect(mockedStore.saveAsset.mock.calls[0][0].blob.size).toBe(4)
+      expect(mockedApi.ackCreativeRunOutput).toHaveBeenCalledTimes(1)
+      expect(mockedApi.createCreativeRun).toHaveBeenCalledTimes(1)
     })
 
     /**
@@ -1570,6 +1692,7 @@ describe('useCreativeStudio', () => {
         'run-7',
         1,
         currentWorkspaceId(),
+        expect.any(Function),
       )
       expect(mockedApi.ackCreativeRunOutput).toHaveBeenCalledWith('run-7', 1, currentWorkspaceId())
     })
@@ -1596,6 +1719,7 @@ describe('useCreativeStudio', () => {
         'run-history-recover',
         0,
         currentWorkspaceId(),
+        expect.any(Function),
       )
       expect(mockedStore.saveAsset).toHaveBeenCalledWith(
         expect.objectContaining({

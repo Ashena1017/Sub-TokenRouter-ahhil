@@ -26,10 +26,11 @@ import (
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
+	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
-	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // user_service.go manages account profiles, provider identity summaries,
@@ -78,7 +79,6 @@ const (
 	SettingKeyDingTalkConnectEnabled     = "dingtalk_connect_enabled"
 	SettingKeyLinuxDoConnectEnabled      = "linuxdo_connect_enabled"
 	SettingKeyOIDCConnectEnabled         = "oidc_connect_enabled"
-	SettingKeySiteName                   = "site_name"
 	SettingKeyWeChatConnectEnabled       = "wechat_connect_enabled"
 	SettingKeyWeChatConnectMPEnabled     = "wechat_connect_mp_enabled"
 	SettingKeyWeChatConnectMobileEnabled = "wechat_connect_mobile_enabled"
@@ -96,7 +96,6 @@ var (
 
 	// These errors report profile authorization, recipient limits, avatar input
 	// failures and identity controls to callers before or after their selected persistence work.
-	ErrBalanceNegative                  = billing.ErrBalanceNegative
 	ErrInsufficientPerms                = infraerrors.Forbidden("INSUFFICIENT_PERMISSIONS", "insufficient permissions")
 	ErrNotifyCodeUserRateLimit          = infraerrors.TooManyRequests("NOTIFY_CODE_USER_RATE_LIMIT", "too many verification codes requested, please try again later")
 	ErrAvatarInvalid                    = infraerrors.BadRequest("AVATAR_INVALID", "avatar must be a valid image data URL or http(s) URL")
@@ -127,18 +126,12 @@ type ProfileUserProfileIdentityTxRunner interface {
 // become durable; invalidation follows this service's successful calls unless
 // the deletion path deliberately publishes before its write.
 type UserService struct {
-	operationClock // selected per-operation time source
-	// runBackground schedules post-write balance-cache cleanup. The constructor
-	// substitutes synchronous execution when nil; callback acceptance remains runner-owned.
-	runBackground func(string, func()) bool
-	userRepo      UserRepository  // account and profile persistence
-	settingRepo   ProfileSettings // runtime profile policy reader
+	operationClock                 // selected per-operation time source
+	userRepo       UserRepository  // account and profile persistence
+	settingRepo    ProfileSettings // runtime profile policy reader
 	// authCacheInvalidator receives account changes affecting authentication.
 	// Nil skips publication, and callers retain the shared implementation while updates run.
 	authCacheInvalidator UserAuthInvalidator
-	// billingCache is invalidated after successful balance persistence under the
-	// background runner. Nil disables that cleanup; its errors remain diagnostic outcomes.
-	billingCache UserBalanceCache
 	// lastActiveTouchL1 stores next-allowed timestamps by user ID, and
 	// lastActiveTouchSF shares one in-progress callback for that user's string key.
 	// The callback rechecks L1 before its write, then publishes normal or failure delay.
@@ -214,28 +207,12 @@ func IsValidUserAPIKeyLimit(limit int) bool {
 	return limit >= 0 && limit <= MaxUserAPIKeyLimit
 }
 
-// NewUserService retains profile stores, invalidators and the selected
-// operation clock. A nil background runner executes callbacks synchronously;
-// otherwise its scheduling and completion behavior belong to the supplied
-// runner, which account updates may use after persistence. The first clock
-// entry is used; an absent or nil first entry selects time.Now.
-func NewUserService(users UserRepository, settings ProfileSettings, auth UserAuthInvalidator, balance UserBalanceCache, background func(string, func()) bool, clocks ...func() time.Time) *UserService {
-	if background == nil {
-		background = func(_ string, fn func()) bool { fn(); return true }
-	}
-	return &UserService{operationClock: clockFromOptional(clocks), userRepo: users, settingRepo: settings, authCacheInvalidator: auth, billingCache: balance, runBackground: background}
-}
-
-// GetFirstAdmin reads the repository's first current administrator for
-// management-key authentication. Repository errors are wrapped for the caller;
-// this read does not itself validate a submitted management credential or apply
-// step-up checks.
-func (s *UserService) GetFirstAdmin(ctx context.Context) (*User, error) {
-	admin, err := s.userRepo.GetFirstAdmin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get first admin: %w", err)
-	}
-	return admin, nil
+// NewUserService retains profile stores, the authentication invalidator, and the
+// selected operation clock. The balance cache and background runner parameters
+// are retained for constructor signature compatibility without modifying callers.
+// The first clock entry is used; an absent or nil first entry selects time.Now.
+func NewUserService(users UserRepository, settings ProfileSettings, auth UserAuthInvalidator, _ UserBalanceCache, _ func(string, func()) bool, clocks ...func() time.Time) *UserService {
+	return &UserService{operationClock: clockFromOptional(clocks), userRepo: users, settingRepo: settings, authCacheInvalidator: auth}
 }
 
 // GetProfile loads account data, resolves its credential version and hydrates
@@ -365,15 +342,6 @@ func (s *UserService) PrepareIdentityBindingStart(_ context.Context, req StartUs
 		Method:             "GET",
 		UseBrowserRedirect: true,
 	}, nil
-}
-
-// UnbindUserAuthProvider forwards an unbind request and returns the refreshed
-// account. It discards the changed boolean from
-// UnbindUserAuthProviderWithResult; callers that need to distinguish an absent
-// binding invoke that result-bearing method directly.
-func (s *UserService) UnbindUserAuthProvider(ctx context.Context, userID int64, provider string) (*User, error) {
-	user, _, err := s.UnbindUserAuthProviderWithResult(ctx, userID, provider)
-	return user, err
 }
 
 // UnbindUserAuthProviderWithResult removes a supported third-party binding
@@ -1245,25 +1213,6 @@ func ProfileNormalizeLoadedUserTokenVersion(user *User) {
 	user.TokenVersionResolved = true
 }
 
-// TouchLastActive loads an account and requests a throttled activity update.
-// Invalid IDs or unavailable dependencies are skipped, and load/write failures
-// are diagnosed rather than returned so authentication can finish independently
-// of this optional activity observation.
-func (s *UserService) TouchLastActive(ctx context.Context, userID int64) {
-	if s == nil || s.userRepo == nil || userID <= 0 {
-		return
-	}
-
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		// A failed optional activity read supplies no writable account observation;
-		// diagnose it and allow authentication to finish without propagating that failure.
-		slog.Debug("skip touch user last active after load failure", "user_id", userID, "error", err)
-		return
-	}
-	s.TouchLastActiveForUser(ctx, user)
-}
-
 // TouchLastActiveForUser throttles activity writes for an already loaded
 // account using its timestamp, a process-local next-allowed time and user-keyed
 // singleflight. Invalid inputs and fresh observations skip work before joining
@@ -1346,100 +1295,6 @@ func (s *UserService) ProfileHydrateUserAvatar(ctx context.Context, user *User) 
 		return err
 	}
 	ProfileApplyUserAvatar(user, avatar)
-	return nil
-}
-
-// List returns the repository's requested administrative account page and
-// pagination metadata. Read failures are wrapped for the caller; this method
-// retains the repository's loading and ordering choices and adds no avatar
-// hydration pass.
-func (s *UserService) List(ctx context.Context, params pagination.PaginationParams) ([]User, *pagination.PaginationResult, error) {
-	users, pagination, err := s.userRepo.List(ctx, params)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list users: %w", err)
-	}
-	return users, pagination, nil
-}
-
-// UpdateBalance applies a balance increment before publishing authentication and
-// optional balance-cache invalidation. The PostgreSQL writer also adds positive
-// increments to cumulative recharges. Persistence failure stops later effects;
-// the background runner owns acceptance and completion of its cleanup callback.
-//
-// That callback uses a fresh background context with a five-second timeout, so
-// request cancellation does not cancel cleanup. A nil configured runner executes
-// it synchronously through constructor fallback. Rejected scheduling, cache
-// failure or a recovered callback panic does not undo the stored balance increment
-// or change this method's successful result.
-func (s *UserService) UpdateBalance(ctx context.Context, userID int64, amount float64) error {
-	if err := s.userRepo.UpdateBalance(ctx, userID, amount); err != nil {
-		return fmt.Errorf("update balance: %w", err)
-	}
-	// Publish authentication invalidation after the stored increment succeeds, so
-	// later snapshots can reload funding even if separate balance-cache cleanup fails.
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-	}
-	if s.billingCache != nil {
-		// Dispatch balance cleanup after the account write. Runner rejection leaves
-		// persistence successful and provides no cleanup result to this calling operation.
-		s.runBackground("service/user_service.go:UpdateBalance", func() {
-			// Recover callback failure after persistence so a cache-cleanup panic can
-			// be diagnosed within the submitted work rather than undo the account update.
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("panic in balance cache invalidation", "user_id", userID, "recover", r)
-				}
-			}()
-			// Give cleanup its own five-second context and release it when the
-			// callback returns; cancellation of the account request does not cancel this work.
-			cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.billingCache.InvalidateUserBalance(cacheCtx, userID); err != nil {
-				slog.Error("invalidate user balance cache failed", "user_id", userID, "error", err)
-			}
-		})
-	}
-	return nil
-}
-
-// UpdateConcurrency applies the supplied concurrency increment and then
-// invalidates authentication snapshots. The PostgreSQL writer adds this value to
-// the current limit; write errors stop invalidation, and this method performs no
-// range validation or absolute-value replacement.
-func (s *UserService) UpdateConcurrency(ctx context.Context, userID int64, concurrency int) error {
-	if err := s.userRepo.UpdateConcurrency(ctx, userID, concurrency); err != nil {
-		return fmt.Errorf("update concurrency: %w", err)
-	}
-	// Publish only after the increment succeeds, so cached admission limits can
-	// reload the changed stored concurrency without reporting a failed write as complete.
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-	}
-	return nil
-}
-
-// UpdateStatus loads the account, selects only its status column for
-// persistence and then invalidates authentication snapshots. A read or write
-// error stops later effects; the status string reaches the repository as
-// supplied by the operation caller.
-func (s *UserService) UpdateStatus(ctx context.Context, userID int64, status string) error {
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("get user: %w", err)
-	}
-
-	user.Status = status
-
-	if err := s.userRepo.Update(ctx, user, UserUpdateFields{Status: true}); err != nil {
-		return fmt.Errorf("update user: %w", err)
-	}
-	// Publish after the selected status write succeeds, so later authentication
-	// snapshots can reload account admission state without invalidating on persistence failure.
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-	}
-
 	return nil
 }
 
@@ -1635,7 +1490,7 @@ func (s *UserService) ProfileAddOrVerifyNotifyEmail(ctx context.Context, userID 
 	if len(user.BalanceNotifyExtraEmails) >= ProfileMaxNotifyEmails {
 		return infraerrors.BadRequest("TOO_MANY_NOTIFY_EMAILS", fmt.Sprintf("maximum %d notification emails allowed", ProfileMaxNotifyEmails))
 	}
-	user.BalanceNotifyExtraEmails = append(user.BalanceNotifyExtraEmails, NotifyEmailEntry{
+	user.BalanceNotifyExtraEmails = append(user.BalanceNotifyExtraEmails, contact.Entry{
 		Email:    email,
 		Disabled: false,
 		Verified: true,
@@ -1653,7 +1508,7 @@ func (s *UserService) RemoveNotifyEmail(ctx context.Context, userID int64, email
 		return err
 	}
 
-	filtered := make([]NotifyEmailEntry, 0, len(user.BalanceNotifyExtraEmails))
+	filtered := make([]contact.Entry, 0, len(user.BalanceNotifyExtraEmails))
 	found := false
 	for _, e := range user.BalanceNotifyExtraEmails {
 		if strings.EqualFold(e.Email, email) {
@@ -1699,30 +1554,15 @@ func (s *UserService) ToggleNotifyEmail(ctx context.Context, userID int64, email
 // uses TokenRouter; email, code and locale are passed to the configured sender
 // as supplied.
 func (s *UserService) SendNotifyVerifyEmail(ctx context.Context, sender NotifyVerificationSender, userID int64, email, code, locale string) error {
-	siteName := "TokenRouter"
+	siteName := settingscore.DefaultSiteName
 	// Branding falls back to the built-in site name when the optional reader
 	// has no nonempty value, keeping the prepared verification notice renderable.
 	if s.settingRepo != nil {
-		if name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName); err == nil && name != "" {
+		if name, err := s.settingRepo.GetValue(ctx, settingscore.SettingKeySiteName); err == nil && name != "" {
 			siteName = name
 		}
 	}
 	return sender.SendNotifyVerification(ctx, NotifyVerificationNotice{UserID: userID, Email: email, Code: code, Locale: locale, SiteName: siteName})
-}
-
-// NormalizeWeChatConnectModeSetting returns mp or mobile after case and
-// whitespace normalization. Every other value selects open, giving capability
-// and scope callers the common default mode for absent or unrecognized
-// settings.
-func NormalizeWeChatConnectModeSetting(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "mp":
-		return "mp"
-	case "mobile":
-		return "mobile"
-	default:
-		return "open"
-	}
 }
 
 // ParseWeChatConnectCapabilitySettings returns the open, official-account and
@@ -1736,7 +1576,7 @@ func NormalizeWeChatConnectModeSetting(raw string) string {
 // explicitly selected multi-capability combinations. The returned flags alone
 // do not establish credential presence or full login-configuration readiness.
 func ParseWeChatConnectCapabilitySettings(settings map[string]string, enabled bool, mode string) (bool, bool, bool) {
-	mode = NormalizeWeChatConnectModeSetting(mode)
+	mode = authconfig.NormalizeWeChatConnectMode(mode)
 	rawOpen, hasOpen := settings[SettingKeyWeChatConnectOpenEnabled]
 	rawMP, hasMP := settings[SettingKeyWeChatConnectMPEnabled]
 	rawMobile, hasMobile := settings[SettingKeyWeChatConnectMobileEnabled]

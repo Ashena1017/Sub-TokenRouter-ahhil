@@ -1,5 +1,5 @@
 import type { SettingsForm } from './settingsState'
-import type { UpdateSettingsRequest } from '@/api/admin/settings'
+import type { UpdateSettingsRequest } from '@/api/admin/settings.types'
 
 /**
  * paymentSettingsPayload.ts builds the payment fields in the bulk settings

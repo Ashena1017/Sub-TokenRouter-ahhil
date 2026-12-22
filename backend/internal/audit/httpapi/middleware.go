@@ -13,6 +13,7 @@ import (
 	identityhttp "github.com/TokenFlux/TokenRouter/internal/identity/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
 // middleware.go captures management request outcomes and restores inspected
@@ -35,8 +36,6 @@ const (
 	auditCtxKeyActorID    = "audit_actor_id"    // handler-identified actor user
 	auditCtxKeyActorEmail = "audit_actor_email" // handler-identified actor email
 	auditCtxKeySkip       = "audit_skip"        // suppress middleware recording
-	// ContextKeyAuthEmail holds the email supplied by authentication middleware.
-	ContextKeyAuthEmail = "auth_email"
 )
 
 var (
@@ -51,12 +50,10 @@ var (
 		"GET /api/v1/admin/redeem-codes/export":       "admin.redeem_codes.export",
 		"GET /api/v1/admin/backups/:id/download-url":  "admin.backups.download",
 		"GET /api/v1/admin/backups/:id/download":      "admin.backups.download",
-		"GET /api/v1/admin/settings/admin-api-key":    "admin.admin_api_key.read",
 		"GET /api/v1/admin/users/:id/api-keys":        "admin.users.api_keys.read",
 		"GET /api/v1/admin/groups/:id/api-keys":       "admin.groups.api_keys.read",
 		"GET /api/v1/admin/backups/s3-config":         "admin.backups.s3_config.read",
 		"GET /api/v1/admin/backups/storage-config":    "admin.backups.storage_config.read",
-		"GET /api/v1/admin/data-management/s3/config": "admin.data_management.s3_config.read",
 	}
 
 	// auditActionOverrides supplies stable mutation actions when generic method and
@@ -75,8 +72,6 @@ var (
 		"POST /api/v1/admin/backups/:id/restore":                  "admin.backups.restore",
 		"DELETE /api/v1/admin/backups/:id":                        "admin.backups.delete",
 		"PUT /api/v1/admin/backups/s3-config":                     "admin.backups.s3_config.update",
-		"POST /api/v1/admin/settings/admin-api-key/regenerate":    "admin.admin_api_key.regenerate",
-		"DELETE /api/v1/admin/settings/admin-api-key":             "admin.admin_api_key.delete",
 		"POST /api/v1/subscriptions/:id/revoke":                   audit.AuditActionUserSubscriptionRevoke,
 	}
 
@@ -244,7 +239,7 @@ func NewAuditLogMiddleware(auditService *audit.AuditLogService, redactor *audit.
 		if role, ok := authctx.GetUserRoleFromContext(c); ok {
 			entry.ActorRole = role
 		}
-		entry.ActorEmail = c.GetString(ContextKeyAuthEmail)
+		entry.ActorEmail = c.GetString(authctx.ContextKeyAuthEmail)
 		entry.AuthMethod = c.GetString("auth_method")
 		if entry.AuthMethod == "" && entry.ActorUserID != nil {
 			// An authenticated user without an explicit method is recorded as a JWT
@@ -304,22 +299,18 @@ func NewAuditLogMiddleware(auditService *audit.AuditLogService, redactor *audit.
 // wait for downstream body reads.
 func (b *restoredBody) Close() error { return b.closer.Close() }
 
-// MaskedRequestCredential returns a masked display credential from request headers.
-// A nonempty x-api-key takes precedence over Authorization; authorization schemes
-// are retained when separated by a space, and missing headers yield an empty string.
+// MaskedRequestCredential masks the panel Authorization credential. Gateway
+// headers are unrelated to the authenticated panel actor.
 func MaskedRequestCredential(c *gin.Context) string {
-	if apiKey := strings.TrimSpace(c.GetHeader("x-api-key")); apiKey != "" {
-		return "x-api-key " + audit.MaskAuditCredential(apiKey)
-	}
 	authHeader := strings.TrimSpace(c.GetHeader("Authorization"))
 	if authHeader == "" {
 		return ""
 	}
 	parts := strings.SplitN(authHeader, " ", 2)
 	if len(parts) == 2 {
-		return parts[0] + " " + audit.MaskAuditCredential(strings.TrimSpace(parts[1]))
+		return parts[0] + " " + logredact.MaskCredential(strings.TrimSpace(parts[1]))
 	}
-	return audit.MaskAuditCredential(authHeader)
+	return logredact.MaskCredential(authHeader)
 }
 
 // deriveAuditAction converts an HTTP method and route template into an audit

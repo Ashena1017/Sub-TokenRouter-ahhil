@@ -11,8 +11,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // Finite request catalogues combine saved model mappings with group
@@ -46,7 +48,7 @@ func TestCatalogueIncludesGroupMappingTargets(t *testing.T) {
 	for _, source := range []string{"client-alias", "client-*"} {
 		t.Run(source, func(t *testing.T) {
 			groupID := int64(1)
-			group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}, RoutingPolicy: routing.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{source: "gpt-5.6-sol"}}}
+			group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}, RoutingPolicy: accessview.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{source: "gpt-5.6-sol"}}}
 			policies := &countedCataloguePolicies{PricingConfigService: routing.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{ReadGroup: func(context.Context, int64) (*routing.Group, error) {
 				return group, nil
 			}})}
@@ -89,7 +91,7 @@ func TestCatalogueReadsGroupOnce(t *testing.T) {
 			reads := 0
 			policies := &countedCataloguePolicies{PricingConfigService: routing.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{ReadGroup: func(context.Context, int64) (*routing.Group, error) {
 				reads++
-				return &routing.Group{ID: 1, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}, RoutingPolicy: routing.GroupRoutingPolicy{Enabled: true, RestrictModels: true, RestrictionModelSource: stage, AllowedModels: []string{"allowed"}}}, nil
+				return &routing.Group{ID: 1, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}, RoutingPolicy: accessview.GroupRoutingPolicy{Enabled: true, RestrictModels: true, RestrictionModelSource: stage, AllowedModels: []string{"allowed"}}}, nil
 			}})}
 			resolver := routing.RequestableResolver{GroupPolicies: policies}
 			records := []provider.Record{{Platform: "openai", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"allowed"}}}}
@@ -103,12 +105,11 @@ func TestCatalogueReadsGroupOnce(t *testing.T) {
 	}
 }
 
-// GetPricingConfigForGroup counts a pricing read and returns upstream billing
-// identity for the fixture. The group ID is ignored so each test can isolate
-// read reuse from repository behavior.
-func (p *countedCataloguePolicies) GetPricingConfigForGroup(context.Context, int64) (*routing.PricingConfig, error) {
+// GetBillingModelSourceForGroup counts a pricing read and returns upstream
+// billing identity for the fixture.
+func (p *countedCataloguePolicies) GetBillingModelSourceForGroup(context.Context, int64) (string, error) {
 	p.pricingReads++
-	return &routing.PricingConfig{BillingModelSource: routing.BillingModelSourceUpstream}, nil
+	return routing.BillingModelSourceUpstream, nil
 }
 
 // Supports increments the fixture counter before delegating prepared model
@@ -143,7 +144,7 @@ func TestSelectedCatalogueChecksOnlyTargets(t *testing.T) {
 	reads := 0
 	policies := &countedCataloguePolicies{PricingConfigService: routing.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{ReadGroup: func(context.Context, int64) (*routing.Group, error) {
 		reads++
-		return &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}, ModelsListConfig: routing.GroupModelsListConfig{Enabled: true, Models: []string{"manual"}}}, nil
+		return &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}, ModelsListConfig: accessview.GroupModelsListConfig{Enabled: true, Models: []string{"manual"}}}, nil
 	}})}
 	resolver := routing.RequestableResolver{GroupPolicies: policies}
 	records := []provider.Record{{Platform: "openai", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{}, "model_mapping": map[string]any{"alias": "target"}}}}
@@ -202,10 +203,10 @@ func TestRequestableCompactAttributesUseFinalModel(t *testing.T) {
 	resolver := routing.RequestableResolver{GroupPolicies: &countedCataloguePolicies{PricingConfigService: policies}}
 	result := resolver.ResolveSelectedWithProviders(ctx, &id, "", []string{"gpt-5.4"}, gatewayprovider.CatalogueProviders([]provider.Record{record}))
 	require.Len(t, result.Models, 1)
-	require.Len(t, result.Models[0].AttributeTargets, 1)
+	require.Len(t, result.Models[0].Routes, 1)
 	_, runtimeModel := (gatewayprovider.ModelPolicy{Record: &record}).ForwardMappedModels("gpt-5.4", true)
 	require.Equal(t, "gpt-5.6-sol", runtimeModel)
-	require.Equal(t, runtimeModel, result.Models[0].AttributeTargets[0].Model)
+	require.Equal(t, runtimeModel, result.Models[0].Routes[0].Target.Model)
 }
 
 // TestCatalogueUsesFinalRouteOutput combines an unknown provider route with a
@@ -243,7 +244,8 @@ func TestCatalogueUsesFinalRouteOutput(t *testing.T) {
 	require.NotContains(t, byID["image-named-text"].Protocols, protocol.ProtocolImagesGenerations)
 	require.Contains(t, byID["mixed"].Protocols, protocol.ProtocolOpenAIChatCompletions)
 	require.Contains(t, byID["mixed"].Protocols, protocol.ProtocolImagesGenerations)
-	for _, target := range byID["alias"].AttributeTargets {
+	for _, route := range byID["alias"].Routes {
+		target := route.Target
 		if target.ClientProtocol == string(protocol.ProtocolImagesGenerations) {
 			require.Equal(t, "canvas", target.Model)
 		}
@@ -251,18 +253,19 @@ func TestCatalogueUsesFinalRouteOutput(t *testing.T) {
 }
 
 // TestCatalogueRecognizesGeminiLiteImage resolves the shipped Gemini Lite
-// image record for batch execution. Its image protocol must come from catalog
-// output metadata even though the former family-prefix classifier omitted it.
+// image record for native Gemini execution. Its protocol admission must come
+// from catalog output metadata even though the former family-prefix classifier
+// omitted it.
 func TestCatalogueRecognizesGeminiLiteImage(t *testing.T) {
 	groupID := int64(1)
-	group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolImageBatches}}
+	group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent}}
 	policies := &countedCataloguePolicies{PricingConfigService: routing.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{ReadGroup: func(context.Context, int64) (*routing.Group, error) { return group, nil }})}
 	record := provider.Record{Platform: "gemini", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"gemini-3.1-flash-lite-image"}}}
 	resolver := routing.RequestableResolver{GroupPolicies: policies, Attributes: &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}}
 	result := resolver.ResolveWithProviders(context.Background(), &groupID, "", nil, gatewayprovider.CatalogueProviders([]provider.Record{record}))
 	require.NoError(t, result.Err)
 	require.Len(t, result.Models, 1)
-	require.Contains(t, result.Models[0].Protocols, protocol.ProtocolImageBatches)
+	require.Contains(t, result.Models[0].Protocols, protocol.ProtocolGeminiGenerateContent)
 }
 
 // TestCatalogueExposesEffortMappedAliasWithSuffixedTargets configures an
@@ -306,4 +309,59 @@ func TestCatalogueExposesEffortMappedAliasWithSuffixedTargets(t *testing.T) {
 	require.Equal(t, []string{"claude-opus-5-5-high", "claude-opus-5-5-low"}, alias.UpstreamModels)
 	require.True(t, alias.PricingAmbiguous)
 	require.Contains(t, alias.Protocols, protocol.ProtocolAnthropicMessages)
+}
+
+// TestCatalogueConditionalImageRoutes advertises image-only models to Gemini
+// without offering text requests on providers that only enable Images.
+func TestCatalogueConditionalImageRoutes(t *testing.T) {
+	groupID := int64(81)
+	source := protocol.ProtocolGeminiGenerateContent
+	group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{source}}
+	policies := &countedCataloguePolicies{PricingConfigService: routing.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{ReadGroup: func(context.Context, int64) (*routing.Group, error) { return group, nil }})}
+	resolver := routing.RequestableResolver{GroupPolicies: policies, Attributes: &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}}
+	record := provider.Record{Platform: "openai", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"gpt-image-2", "gpt-5.4"}, provider.UpstreamProtocolsKey: []string{string(protocol.ProtocolImagesGenerations)}}}
+	providers := gatewayprovider.CatalogueProviders([]provider.Record{record})
+	result := resolver.ResolveWithProviders(t.Context(), &groupID, "", nil, providers)
+	require.NoError(t, result.Err)
+	require.Equal(t, []string{"gpt-image-2"}, routing.RequestableModelIDs(result.Models))
+	require.Equal(t, []protocol.ProtocolID{source}, result.Models[0].Protocols)
+	require.Empty(t, result.Models[0].NativeProtocols)
+	require.Equal(t, string(protocol.ProtocolImagesGenerations), result.Models[0].Routes[0].Target.UpstreamProtocol)
+	group.ProtocolFallbacks = map[protocol.ProtocolID][]protocol.ProtocolID{source: {}}
+	result = resolver.ResolveWithProviders(t.Context(), &groupID, "", nil, providers)
+	require.NoError(t, result.Err)
+	require.Empty(t, result.Models)
+}
+
+// TestCatalogueAccountRestrictions checks the group and provider intersection
+// before a provider can contribute pricing, protocol or attribute evidence.
+func TestCatalogueAccountRestrictions(t *testing.T) {
+	group := &routing.Group{ID: 1, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolAnthropicMessages}}
+	resolver := routing.RequestableResolver{}
+	resolve := func(record provider.Record) []routing.RequestableModel {
+		result := resolver.ResolveWithGroupPolicy(t.Context(), &group.ID, routing.BuildGroupPolicyView(group), "", nil, gatewayprovider.CatalogueProviders([]provider.Record{record}))
+		require.NoError(t, result.Err)
+		return result.Models
+	}
+	record := provider.Record{Platform: "openai", Type: "apikey", Credentials: map[string]any{"model_whitelist": []string{"gpt-5.5"}}}
+	group.RequirePrivacySet = true
+	require.Empty(t, resolve(record))
+	record.Extra = map[string]any{"privacy_mode": openai.PrivacyModeTrainingOff}
+	require.NotEmpty(t, resolve(record))
+	group.RequirePrivacySet = false
+	group.RequireOAuthOnly = true
+	require.Empty(t, resolve(record))
+	record = provider.Record{Platform: "anthropic", Type: "setup-token", Credentials: map[string]any{"model_whitelist": []string{"claude-sonnet-4-6"}}, Extra: map[string]any{
+		provider.ClaudeCodeOnlyExtraKey: true, provider.ClaudeCodeAllowedClientsExtraKey: []string{"cli"},
+	}}
+	models := resolve(record)
+	require.NotEmpty(t, models)
+	for _, model := range models {
+		require.Equal(t, []protocol.ProtocolID{protocol.ProtocolAnthropicMessages}, model.Protocols)
+	}
+	group.ClaudeCodeOnly = true
+	group.ClaudeCodeAllowedClients = []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientDesktop}
+	require.Empty(t, resolve(record))
+	group.ClaudeCodeAllowedClients = []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientCLI}
+	require.NotEmpty(t, resolve(record))
 }

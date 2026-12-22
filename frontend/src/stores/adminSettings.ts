@@ -3,31 +3,39 @@ import { onScopeDispose, ref } from 'vue'
 import { getLocale } from '@/i18n'
 import type { CustomMenuItem } from '@/api/settings.types'
 
-/**
- * adminSettings.ts shares administrator navigation settings and payment availability.
- * Browser-cached switches initialize the navigation while requests load. Settings
- * and payment responses publish together, and successful reads record the credential
- * and language that own the result. Failed reads remain retryable and retain the
- * last published switches for the current display.
- *
- * Concurrent callers in the same scope await one request. Force refresh creates
- * new ownership, and a changed account or language starts a distinct request;
- * older completions cannot publish into either replacement. Local setters update
- * navigation immediately and attempt storage persistence. The store also owns an
- * operations-disabled listener, removed with pending publication ownership when
- * the Pinia scope is disposed. Settings and payment clients load when fetch is
- * admitted, keeping them outside the initial navigation store dependency graph.
- */
-/**
- * useAdminSettingsStore exposes navigation switches and custom menus through Pinia.
- * Callers await fetch before interpreting readiness. Local setters update individual
- * switches, while complete successful fetches establish the current account and language.
- */
+// adminSettings.ts caches administrator navigation switches and custom menu entries.
+// Browser storage supplies initial switch values before the settings and payment
+// requests complete, reducing changes to visible navigation during startup.
+//
+// Requests use Promise.allSettled with a generation counter so partial failures keep
+// successful data without marking the store loaded, forced refreshes supersede active
+// reads, and reset() drops in-flight responses and clears cached browser flags on
+// logout or account switch. Local setters update individual switches without marking
+// custom menus loaded.
+
+// useAdminSettingsStore exposes administrator navigation switches and custom menus
+// through Pinia. Browser-cached switches initialize synchronously, and an application-lifetime listener applies operations-disabled signals when window is available.
 export const useAdminSettingsStore = defineStore('adminSettings', () => {
-  // loaded records successful publication for loadedScope. loading follows the active
-  // pending owner, which ordinary callers share and a forced request may replace.
+  const OPS_MONITORING_CACHE_KEY = 'ops_monitoring_enabled_cached'
+  const OPS_REALTIME_CACHE_KEY = 'ops_realtime_monitoring_enabled_cached'
+  const PAYMENT_ENABLED_CACHE_KEY = 'payment_enabled_cached'
+
+  // loaded tracks whether both settings and payment config have completed cleanly;
+  // generation and activePromise coordinate deduplication, force refresh, and reset.
   const loaded = ref(false)
-  const loading = ref(false)
+  let generation = 0
+  let activeScope = requestScope()
+  function requestScope(): string {
+    let token = ''
+    try {
+      token = localStorage.getItem('auth_token') ?? ''
+    } catch {
+      // Storage restrictions leave an empty credential scope; locale still distinguishes
+      // translated navigation, and each forced request receives separate publication ownership.
+    }
+    return `${getLocale()}:${token}`
+  }
+  let activePromise: Promise<void> | null = null
 
   // readCachedBool reads literal true or false from a browser storage key. Missing,
   // invalid, or inaccessible values return the supplied default so navigation
@@ -56,115 +64,105 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     }
   }
 
+  // removeCachedBool deletes a cached switch key when resetting the store on logout.
+  const removeCachedBool = (key: string) => {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      // Ignore unavailable storage during session cleanup.
+    }
+  }
+
   // Navigation switches initialize from browser storage before network loading;
   // customMenuItems is populated from administrator settings after the combined request
   // succeeds.
-  const opsMonitoringEnabled = ref(readCachedBool('ops_monitoring_enabled_cached', true))
-  const opsRealtimeMonitoringEnabled = ref(
-    readCachedBool('ops_realtime_monitoring_enabled_cached', true),
-  )
-  const paymentEnabled = ref(readCachedBool('payment_enabled_cached', false))
+  const opsMonitoringEnabled = ref(readCachedBool(OPS_MONITORING_CACHE_KEY, true))
+  const opsRealtimeMonitoringEnabled = ref(readCachedBool(OPS_REALTIME_CACHE_KEY, true))
+  const paymentEnabled = ref(readCachedBool(PAYMENT_ENABLED_CACHE_KEY, false))
   const customMenuItems = ref<CustomMenuItem[]>([])
-  // loadedScope identifies successful settings, while pending owns a combined lookup.
-  // Replacing pending invalidates earlier publication even when those requests still finish.
-  let loadedScope = ''
-  let pending: {
-    scope: string // Credential and language identity.
-    promise: Promise<void> // Combined settings lookup completion.
-  } | null = null
 
-  /**
-   * requestScope combines the active locale and browser credential for store ownership.
-   */
-  function requestScope(): string {
-    let token = ''
-    try {
-      token = localStorage.getItem('auth_token') ?? ''
-    } catch {
-      // Storage restrictions leave an empty credential scope; locale still distinguishes
-      // translated navigation, and each forced request receives separate publication ownership.
-    }
-    return `${getLocale()}:${token}`
-  }
-
-  /**
-   * fetch loads settings and payment availability for the current credential and language.
-   * Ordinary callers await pending work or reuse a complete result for the same scope.
-   * Force refresh bypasses both the store's freshness and the settings API cache.
-   *
-   * The request object owns publication across both endpoint responses. A newer
-   * request, disposal, or changed scope prevents older responses from publishing;
-   * only the owner can clear loading. Failures retain the prior displayed switches,
-   * leave readiness false, and permit a later fetch to retry.
-   */
+  // fetch loads administrator settings and payment availability via Promise.allSettled.
+  // Ordinary concurrent calls share the active promise; force starts a new generation
+  // that supersedes any in-flight request. Each fulfilled response publishes on its own,
+  // while loaded becomes true only when both requests succeed.
   async function fetch(force = false): Promise<void> {
     const scope = requestScope()
-    if (!force && pending?.scope === scope) return pending.promise
-    if (!force && loaded.value && loadedScope === scope) return
+    if (scope !== activeScope) reset()
+    if (loaded.value && !force) return
+    if (activePromise && !force) return activePromise
 
-    loaded.value = false
-    loading.value = true
-    const request = {
-      scope,
-      promise: Promise.all([import('@/api/admin/settings'), import('@/api/admin/payment')])
-        .then(async ([{ getSettings }, { adminPaymentAPI }]) => {
-          if (pending !== request || requestScope() !== scope) return
-          const [settings, paymentConfigResp] = await Promise.all([
-            getSettings(force),
-            adminPaymentAPI.getConfig(),
-          ])
-          if (pending !== request || requestScope() !== scope) return
+    const currentGeneration = ++generation
+    const requestPromise = Promise.allSettled([
+      import('@/api/admin/settings').then(({ getSettings }) => getSettings(force)),
+      import('@/api/admin/payment').then(({ adminPaymentAPI }) => adminPaymentAPI.getConfig()),
+    ])
+      .then(([settingsResult, paymentResult]) => {
+        if (currentGeneration !== generation || scope !== requestScope()) return
+
+        if (settingsResult.status === 'fulfilled') {
+          const settings = settingsResult.value
           opsMonitoringEnabled.value = settings.ops_monitoring_enabled ?? true
-          writeCachedBool('ops_monitoring_enabled_cached', opsMonitoringEnabled.value)
+          writeCachedBool(OPS_MONITORING_CACHE_KEY, opsMonitoringEnabled.value)
+
           opsRealtimeMonitoringEnabled.value = settings.ops_realtime_monitoring_enabled ?? true
-          writeCachedBool(
-            'ops_realtime_monitoring_enabled_cached',
-            opsRealtimeMonitoringEnabled.value,
-          )
+          writeCachedBool(OPS_REALTIME_CACHE_KEY, opsRealtimeMonitoringEnabled.value)
+
           customMenuItems.value = Array.isArray(settings.custom_menu_items)
             ? settings.custom_menu_items
             : []
-          paymentEnabled.value = paymentConfigResp.data?.enabled ?? false
-          writeCachedBool('payment_enabled_cached', paymentEnabled.value)
+        } else {
+          console.error('[adminSettings] Failed to fetch settings:', settingsResult.reason)
+        }
+
+        if (paymentResult.status === 'fulfilled') {
+          paymentEnabled.value = paymentResult.value.data?.enabled ?? false
+          writeCachedBool(PAYMENT_ENABLED_CACHE_KEY, paymentEnabled.value)
+        } else {
+          console.error('[adminSettings] Failed to fetch payment config:', paymentResult.reason)
+        }
+
+        if (settingsResult.status === 'fulfilled' && paymentResult.status === 'fulfilled') {
           loaded.value = true
-          loadedScope = scope
-        })
-        .catch((err) => {
-          console.error('[adminSettings] Failed to fetch settings:', err)
-        })
-        .finally(() => {
-          if (pending === request) {
-            pending = null
-            loading.value = false
-          }
-        }),
-    }
-    pending = request
-    return request.promise
+        }
+      })
+      .finally(() => {
+        if (currentGeneration === generation) {
+          activePromise = null
+        }
+      })
+
+    activePromise = requestPromise
+    return requestPromise
   }
 
   // setOpsMonitoringEnabledLocal publishes operations monitoring and attempts to persist
-  // the switch. A subsequent settings response can replace this local navigation value
-  // when the combined fetch completes successfully.
+  // the switch without marking customMenuItems loaded.
   function setOpsMonitoringEnabledLocal(value: boolean) {
     opsMonitoringEnabled.value = value
-    writeCachedBool('ops_monitoring_enabled_cached', value)
+    writeCachedBool(OPS_MONITORING_CACHE_KEY, value)
   }
 
   // setOpsRealtimeMonitoringEnabledLocal publishes realtime monitoring and attempts to
-  // persist the switch. A subsequent settings response can replace this local navigation
-  // value when the combined fetch completes successfully.
+  // persist the switch without marking customMenuItems loaded.
   function setOpsRealtimeMonitoringEnabledLocal(value: boolean) {
     opsRealtimeMonitoringEnabled.value = value
-    writeCachedBool('ops_realtime_monitoring_enabled_cached', value)
+    writeCachedBool(OPS_REALTIME_CACHE_KEY, value)
   }
 
-  // setPaymentEnabledLocal publishes payment availability and attempts to persist the
-  // switch. A subsequent payment configuration response can replace this local navigation
-  // value when the combined fetch completes successfully.
-  function setPaymentEnabledLocal(value: boolean) {
-    paymentEnabled.value = value
-    writeCachedBool('payment_enabled_cached', value)
+  // reset invalidates in-flight fetches, clears administrator menus and flags, and
+  // removes the three cached switch keys so a subsequent user starts cleanly.
+  function reset() {
+    generation++
+    activeScope = requestScope()
+    activePromise = null
+    loaded.value = false
+    opsMonitoringEnabled.value = true
+    opsRealtimeMonitoringEnabled.value = true
+    paymentEnabled.value = false
+    customMenuItems.value = []
+    removeCachedBool(OPS_MONITORING_CACHE_KEY)
+    removeCachedBool(OPS_REALTIME_CACHE_KEY)
+    removeCachedBool(PAYMENT_ENABLED_CACHE_KEY)
   }
 
   // eventHandlerCleanup retains the installed handler closure for this store lifetime
@@ -196,23 +194,19 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     initializeEventListeners()
   }
 
-  // Release publication ownership before removing the listener so late requests cannot
-  // update a disposed store after another application scope takes over navigation state.
   onScopeDispose(() => {
-    pending = null
     eventHandlerCleanup?.()
+    eventHandlerCleanup = null
   })
 
   return {
     loaded,
-    loading,
     opsMonitoringEnabled,
     opsRealtimeMonitoringEnabled,
     paymentEnabled,
     customMenuItems,
     fetch,
-    setOpsMonitoringEnabledLocal,
+    reset,
     setOpsRealtimeMonitoringEnabledLocal,
-    setPaymentEnabledLocal,
   }
 })

@@ -9,6 +9,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // CRS fixtures retain the exact Record pointers supplied to storage, so callers
@@ -17,10 +18,10 @@ import (
 // tests distinguish a returned timeout from a completed exchange and suppressed
 // credential writes.
 
-// crsShadowStore retains shared record addresses for CRS shadow test fixtures.
-type crsShadowStore struct {
+// crsMemoryStore retains shared record addresses for CRS test fixtures.
+type crsMemoryStore struct {
 	// rows retains original record pointers supplied by Create and Update. GetByID
-	// and shadow queries expose those same addresses to tests.
+	// exposes those same addresses to tests.
 	rows map[int64]*Record
 }
 
@@ -61,7 +62,7 @@ type lifecycleRefreshRepository struct {
 // matching the provider's current usage identity. It retains the supplied
 // limits slice, copies the observation time value, and panics when fixture
 // query configuration is invalid.
-func attachUsageMonitorLimits(provider *Record, observedAt time.Time, limits []UpstreamUsageLimit) {
+func attachUsageMonitorLimits(provider *Record, observedAt time.Time, limits []usageview.UpstreamUsageLimit) {
 	if provider.Extra == nil {
 		provider.Extra = make(map[string]any)
 	}
@@ -98,16 +99,16 @@ func codingPlanTestProvider(platform string) *Record {
 	}
 }
 
-// newCRSShadowStore creates an empty shared-record store for CRS shadow
+// newCRSMemoryStore creates an empty shared-record store for CRS
 // fixtures.
-func newCRSShadowStore() *crsShadowStore {
-	return &crsShadowStore{rows: make(map[int64]*Record)}
+func newCRSMemoryStore() *crsMemoryStore {
+	return &crsMemoryStore{rows: make(map[int64]*Record)}
 }
 
 // Create assigns a fixture ID and retains the supplied record pointer in rows.
 // Later caller mutations affect the same stored address, so this fixture models
 // shared in-memory records rather than persistence isolation.
-func (s *crsShadowStore) Create(_ context.Context, record *Record) error {
+func (s *crsMemoryStore) Create(_ context.Context, record *Record) error {
 	record.ID = int64(len(s.rows) + 1)
 	s.rows[record.ID] = record
 	return nil
@@ -116,27 +117,14 @@ func (s *crsShadowStore) Create(_ context.Context, record *Record) error {
 // GetByID returns the stored record address or nil when the fixture has no
 // matching ID. Returned records remain shared with rows and can be changed by
 // the test.
-func (s *crsShadowStore) GetByID(_ context.Context, id int64) (*Record, error) {
+func (s *crsMemoryStore) GetByID(_ context.Context, id int64) (*Record, error) {
 	return s.rows[id], nil
-}
-
-// ListShadowsByParent selects stored children matching the parent identifier.
-// Returned pointers remain shared with rows, and an unmatched parent returns
-// nil records without treating that absence as an error.
-func (s *crsShadowStore) ListShadowsByParent(_ context.Context, id int64) ([]*Record, error) {
-	var rows []*Record
-	for _, row := range s.rows {
-		if row.ParentProviderID != nil && *row.ParentProviderID == id {
-			rows = append(rows, row)
-		}
-	}
-	return rows, nil
 }
 
 // Update stores the supplied record address under its provider ID. It performs
 // no clone, so fixture readers and the caller observe subsequent mutations
 // through that shared pointer.
-func (s *crsShadowStore) Update(_ context.Context, record *Record) error {
+func (s *crsMemoryStore) Update(_ context.Context, record *Record) error {
 	s.rows[record.ID] = record
 	return nil
 }
@@ -144,7 +132,7 @@ func (s *crsShadowStore) Update(_ context.Context, record *Record) error {
 // UpdateConfiguration delegates to the fixture's record replacement and ignores
 // the field selection. This test store keeps shared addresses and supplies no
 // latest-row merge or transaction behavior.
-func (s *crsShadowStore) UpdateConfiguration(ctx context.Context, record *Record, _ ConfigurationChange) error {
+func (s *crsMemoryStore) UpdateConfiguration(ctx context.Context, record *Record, _ ConfigurationChange) error {
 	return s.Update(ctx, record)
 }
 
@@ -225,7 +213,7 @@ func (e *lifecycleRefreshExecutor) Refresh(ctx context.Context, _ *Record) (map[
 // GetByID returns a fresh active OpenAI OAuth fixture for refresh shutdown
 // tests.
 func (*lifecycleRefreshRepository) GetByID(context.Context, int64) (*Record, error) {
-	return &Record{ID: 1, Platform: PlatformOpenAI, Type: ProviderTypeOAuth, Status: StatusActive}, nil
+	return &Record{ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Status: StatusActive}, nil
 }
 
 // UpdateOAuthCredentialsIfUnchanged counts the attempted conditional credential

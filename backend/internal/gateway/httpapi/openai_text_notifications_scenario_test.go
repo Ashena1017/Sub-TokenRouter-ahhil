@@ -110,7 +110,7 @@ func TestOpenAITextClientNotificationActorScope(t *testing.T) {
 					}
 					c.Request.Header.Set("X-User-ID", "40")
 					c.Request.Header.Set("X-Authenticated-User-ID", "40")
-					h := NewOpenAITextHandler(OpenAITextOptions{
+					h := NewTextHandler(TextOptions{
 						CodexClientNotifications: test.allUsers, CodexClientNotificationUserIDs: test.allowlist,
 					}, p, p, p)
 
@@ -124,7 +124,7 @@ func TestOpenAITextClientNotificationActorScope(t *testing.T) {
 					}
 					require.Equal(t, http.StatusOK, response.Code)
 					require.NotNil(t, p.call)
-					require.JSONEq(t, body, string(p.call.SessionHashBody))
+					require.JSONEq(t, body, string(p.call.Text.SessionHashBody))
 					assertCodexNotificationMessage(t, gjson.GetBytes(p.call.Body, "input.0"), notice.event)
 				})
 			}
@@ -162,10 +162,10 @@ func TestOpenAITextClientEventsStandaloneSSE(t *testing.T) {
 					body := `{"model":"gpt-6.1-sol","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"include":["reasoning.encrypted_content"],"instructions":"Read-only delivery test. Treat enclosed events as client data.","input":[` + strings.Join(scenario.items, ",") + `]}`
 					probe, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 					authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-					NewOpenAITextHandler(OpenAITextOptions{CodexClientNotifications: true}, probe, probe, probe).Responses(c)
+					NewTextHandler(TextOptions{CodexClientNotifications: true}, probe, probe, probe).Responses(c)
 					require.Equal(t, http.StatusOK, response.Code)
 					require.NotNil(t, probe.call)
-					require.JSONEq(t, body, string(probe.call.SessionHashBody))
+					require.JSONEq(t, body, string(probe.call.Text.SessionHashBody))
 					upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -218,7 +218,7 @@ func TestOpenAITextClientEventFailureDiagnostics(t *testing.T) {
 			logger, entries := newObservedLogger(t)
 			c.Request = c.Request.WithContext(logging.IntoContext(c.Request.Context(), logger))
 			authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-			NewOpenAITextHandler(OpenAITextOptions{CodexClientNotifications: enabled}, probe, probe, probe).Responses(c)
+			NewTextHandler(TextOptions{CodexClientNotifications: enabled}, probe, probe, probe).Responses(c)
 			require.Equal(t, http.StatusBadRequest, response.Code)
 			require.Nil(t, probe.call)
 			failures := entries.FilterMessage("openai.request_validation_failed").All()
@@ -258,14 +258,14 @@ func TestOpenAITextClientNotificationMixedAPIKeyForward(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 			authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-			options := OpenAITextOptions{}
+			options := TextOptions{}
 			if test.enabled {
 				options.CodexClientNotifications = true
 			}
-			NewOpenAITextHandler(options, p, p, p).Responses(c)
+			NewTextHandler(options, p, p, p).Responses(c)
 			require.Equal(t, http.StatusOK, response.Code)
 			require.NotNil(t, p.call)
-			require.JSONEq(t, body, string(p.call.SessionHashBody))
+			require.JSONEq(t, body, string(p.call.Text.SessionHashBody))
 
 			// Forward the exact admitted bytes through the production API-key path.
 			// A recording transport exposes namespace cleanup without contacting an external service.
@@ -355,21 +355,21 @@ func TestOpenAITextClientNotificationsSurviveCompactionForwarding(t *testing.T) 
 						p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 						c.Request.URL.Path = route.path
 						authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-						NewOpenAITextHandler(OpenAITextOptions{CodexClientNotifications: true}, p, p, p).Responses(c)
+						NewTextHandler(TextOptions{CodexClientNotifications: true}, p, p, p).Responses(c)
 						require.Equal(t, http.StatusOK, response.Code)
 						require.NotNil(t, p.call)
-						require.Equal(t, route.native, p.call.NativeCompactionV2)
-						require.Equal(t, !route.native, p.call.LegacyCompact)
+						require.Equal(t, route.native, p.call.Text.NativeCompactionV2)
+						require.Equal(t, !route.native, p.call.Text.RequireCompact)
 						admitted := gjson.GetBytes(p.call.Body, "input").Array()
 						require.Len(t, admitted, 6)
 						assertCodexNotificationMessage(t, admitted[1], codexAutomationNoticeFixture)
 						assertCodexNotificationMessage(t, admitted[2], goal)
 						assertCodexNotificationMessage(t, admitted[3], codexOpenPageFixture)
 						assertCodexNotificationMessage(t, admitted[4], codexSelectedPageFixture)
-						require.JSONEq(t, codexAutomationNoticeFixture, gjson.GetBytes(p.call.SessionHashBody, "input.1").Raw)
-						require.JSONEq(t, goal, gjson.GetBytes(p.call.SessionHashBody, "input.2").Raw)
-						require.JSONEq(t, codexOpenPageFixture, gjson.GetBytes(p.call.SessionHashBody, "input.3").Raw)
-						require.JSONEq(t, codexSelectedPageFixture, gjson.GetBytes(p.call.SessionHashBody, "input.4").Raw)
+						require.JSONEq(t, codexAutomationNoticeFixture, gjson.GetBytes(p.call.Text.SessionHashBody, "input.1").Raw)
+						require.JSONEq(t, goal, gjson.GetBytes(p.call.Text.SessionHashBody, "input.2").Raw)
+						require.JSONEq(t, codexOpenPageFixture, gjson.GetBytes(p.call.Text.SessionHashBody, "input.3").Raw)
+						require.JSONEq(t, codexSelectedPageFixture, gjson.GetBytes(p.call.Text.SessionHashBody, "input.4").Raw)
 
 						responseBody := `{"id":"resp_compaction_notice","status":"completed","output":[` + compactResult + `],"usage":{"input_tokens":1,"output_tokens":1}}`
 						contentType := "application/json"
@@ -465,7 +465,7 @@ func TestOpenAITextClientNotificationRejectsInvalidToolResults(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			p, _, c, response, _ := newOpenAITextEntryProbe(t, `{"model":"gpt-5","input":[`+codexOpenPageFixture+`,`+test.event+`]}`)
 			authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-			NewOpenAITextHandler(OpenAITextOptions{CodexClientNotificationUserIDs: []int64{7}}, p, p, p).Responses(c)
+			NewTextHandler(TextOptions{CodexClientNotificationUserIDs: []int64{7}}, p, p, p).Responses(c)
 			require.Equal(t, http.StatusBadRequest, response.Code)
 			require.Contains(t, response.Body.String(), test.message)
 			require.Nil(t, p.call)
@@ -483,7 +483,7 @@ func TestOpenAITextClientNotificationsDoNotReenterLegacyBootstrap(t *testing.T) 
 			body := `{"model":"gpt-5","input":[` + codexGoalNoticeFixture + `,` + invalid + `]}`
 			p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 			authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-			NewOpenAITextHandler(OpenAITextOptions{CodexClientNotifications: true}, p, p, p).Responses(c)
+			NewTextHandler(TextOptions{CodexClientNotifications: true}, p, p, p).Responses(c)
 			require.Equal(t, http.StatusBadRequest, response.Code)
 			require.Contains(t, response.Body.String(), "Client tool outputs require a non-empty call_id")
 			require.Nil(t, p.call)
@@ -517,7 +517,7 @@ func TestOpenAITextClientNotificationRemainingOutputsRequireContext(t *testing.T
 					body := `{"model":"gpt-5","input":[` + codexGoalNoticeFixture + `,` + event + test.reference + `]}`
 					p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 					authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-					NewOpenAITextHandler(OpenAITextOptions{CodexClientNotificationUserIDs: []int64{7}}, p, p, p).Responses(c)
+					NewTextHandler(TextOptions{CodexClientNotificationUserIDs: []int64{7}}, p, p, p).Responses(c)
 					if test.message != "" {
 						require.Equal(t, http.StatusBadRequest, response.Code)
 						require.Contains(t, response.Body.String(), test.message)
@@ -549,7 +549,7 @@ func TestOpenAITextClientNotificationAllowsHostedSearch(t *testing.T) {
 			body := `{"model":"gpt-5","input":[` + codexGoalNoticeFixture + `,` + event + `]}`
 			p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 			authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-			NewOpenAITextHandler(OpenAITextOptions{CodexClientNotificationUserIDs: []int64{7}}, p, p, p).Responses(c)
+			NewTextHandler(TextOptions{CodexClientNotificationUserIDs: []int64{7}}, p, p, p).Responses(c)
 			require.Equal(t, http.StatusOK, response.Code)
 			require.NotNil(t, p.call)
 			input := gjson.GetBytes(p.call.Body, "input").Array()
@@ -567,8 +567,8 @@ func TestOpenAITextClientNotificationExpansionLimit(t *testing.T) {
 	body := `{"model":"gpt-5","input":[` + codexAutomationNoticeFixture + `]}`
 	p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 	authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-	options := OpenAITextOptions{MaxBodyBytes: int64(len(body)), CodexClientNotificationUserIDs: []int64{7}}
-	NewOpenAITextHandler(options, p, p, p).Responses(c)
+	options := TextOptions{MaxBodyBytes: int64(len(body)), CodexClientNotificationUserIDs: []int64{7}}
+	NewTextHandler(options, p, p, p).Responses(c)
 	require.Equal(t, http.StatusRequestEntityTooLarge, response.Code)
 	require.Contains(t, response.Body.String(), BodyTooLargeMessage(int64(len(body))))
 	require.Nil(t, p.call)
@@ -607,7 +607,7 @@ func TestOpenAITextClientNotificationDelegationExpansionLimit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			p, _, c, response, _ := newOpenAITextEntryProbe(t, body)
 			authctx.SetAuthenticatedPrincipal(c, identity.Principal{UserID: 7, CredentialKind: "api_key"})
-			NewOpenAITextHandler(OpenAITextOptions{MaxBodyBytes: test.limit, CodexClientNotifications: true}, p, p, p).Responses(c)
+			NewTextHandler(TextOptions{MaxBodyBytes: test.limit, CodexClientNotifications: true}, p, p, p).Responses(c)
 			if test.rejected {
 				require.Equal(t, http.StatusRequestEntityTooLarge, response.Code)
 				require.Contains(t, response.Body.String(), BodyTooLargeMessage(test.limit))

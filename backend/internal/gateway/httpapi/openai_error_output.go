@@ -51,15 +51,32 @@ type OpenAIErrorOutput struct {
 // keepalives stop immediately after delivery. Writers without http.Flusher
 // skip emission after observation.
 func (h OpenAIErrorOutput) WriteAnthropicStreamingError(c *gin.Context, status int, kind, message string, started bool) {
+	h.writeAnthropicStreamingErrorWithCode(c, status, kind, "", message, started)
+}
+
+// writeAnthropicStreamingErrorWithCode preserves a supplied client reason in
+// the nested error object before and after stream commitment.
+func (h OpenAIErrorOutput) writeAnthropicStreamingErrorWithCode(c *gin.Context, status int, kind, code, message string, started bool) {
 	status, message = modelAttributeError(c, status, message)
 	if !started && !CommittedSSE(c) {
-		WriteAnthropicError(c, status, kind, "", message)
+		WriteAnthropicError(c, status, kind, code, message)
 		return
 	}
 	if h.markStream != nil {
 		h.markStream(c, kind, message, status)
 	}
-	payload, err := json.Marshal(gin.H{"type": "error", "error": gin.H{"type": kind, "message": message}})
+	type anthropicSSEErrorDetail struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+		Code    string `json:"code,omitempty"`
+	}
+	payload, err := json.Marshal(struct {
+		Type  string                  `json:"type"`
+		Error anthropicSSEErrorDetail `json:"error"`
+	}{
+		Type:  "error",
+		Error: anthropicSSEErrorDetail{Type: kind, Message: message, Code: code},
+	})
 	// Retain a valid Anthropic error payload if marshaling fails so the active
 	// event stream still terminates with a parseable protocol error frame.
 	if err != nil {
@@ -144,12 +161,18 @@ func writeOpenAIGenericErrorSSE(c *gin.Context, errType, code, message string) b
 
 // writeCommittedClientSSEError emits a terminal SSE error for the inbound
 // client protocol after an event stream is already committed. Anthropic
-// Messages clients receive an Anthropic error event, while OpenAI clients use
-// WriteStreamingErrorWithCode to select Responses or generic SSE framing.
+// Messages clients receive an Anthropic error event, Gemini GenerateContent
+// clients receive a Google data-only terminal error frame, and OpenAI clients
+// use WriteStreamingErrorWithCode to select Responses or generic SSE framing.
 func writeCommittedClientSSEError(c *gin.Context, status int, errType, code, message string) {
 	if c != nil && c.Request != nil {
-		if source, _ := requeststate.ClientProtocolFromContext(c.Request.Context()); source == protocol.ProtocolAnthropicMessages {
+		source, _ := requeststate.ClientProtocolFromContext(c.Request.Context())
+		switch source {
+		case protocol.ProtocolAnthropicMessages:
 			DefaultOpenAIErrorOutput().WriteAnthropicStreamingError(c, status, errType, message, true)
+			return
+		case protocol.ProtocolGeminiGenerateContent:
+			WriteGoogleError(c, status, message)
 			return
 		}
 	}

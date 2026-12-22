@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 )
 
 // image_upload.go represents multipart image uploads and converts their
@@ -23,11 +25,6 @@ type ImageUpload struct {
 	// Data is shared by shallow request conversion and consumed by moderation
 	// or forwarding. Keep its bytes stable while those consumers encode them.
 	Data []byte // shared upload payload bytes
-	// Width and Height describe pixel dimensions when supplied by a consumer.
-	// The native multipart parser currently assigns both zero because its dimension
-	// helper does not inspect headers or decode the image.
-	Width  int // pixels
-	Height int // pixels
 }
 
 // ModerationDataURL returns a base64 data URL for nonempty upload bytes
@@ -50,18 +47,11 @@ func (u ImageUpload) ModerationDataURL() string {
 	return fmt.Sprintf("data:%s;base64,%s", contentType, base64.StdEncoding.EncodeToString(u.Data))
 }
 
-// ImageUploadToDataURL returns a base64 data URL using the supplied or
-// detected MIME type. Empty data returns an error identifying the trimmed
-// filename; nonempty data is encoded even when its MIME type is not an image.
-func ImageUploadToDataURL(upload ImageUpload) (string, error) {
-	if len(upload.Data) == 0 {
-		return "", fmt.Errorf("upload %q is empty", strings.TrimSpace(upload.FileName))
+// uploadedImage borrows a multipart part until target encoding.
+func uploadedImage(filename, contentType string, data []byte) *ir.Media {
+	mime := strings.TrimSpace(contentType)
+	if mime == "" || mime == "application/octet-stream" {
+		mime = http.DetectContentType(data)
 	}
-	contentType := strings.TrimSpace(upload.ContentType)
-	if contentType == "" {
-		// Forwarding accepts uploads whose part header omits a content type.
-		// Detect a label from the retained bytes before constructing the data URL.
-		contentType = http.DetectContentType(upload.Data)
-	}
-	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(upload.Data), nil
+	return &ir.Media{Type: ir.MediaImage, Source: ir.MediaSourceBytes, Bytes: data, MIME: mime, Name: filename}
 }

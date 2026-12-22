@@ -1,14 +1,19 @@
 package creative
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // model_policy.go resolves creative model candidates through group
@@ -42,19 +47,28 @@ type creativeModelQuery struct {
 	group  *GroupView       // supplied group view pointer
 	policy groupModelPolicy // cloned group model restriction policy
 	// queried eligible providers by platform
-	providers map[string][]CatalogProvider
+	providers map[string][]image.CatalogProvider
 }
 
 // newGroupModelPolicy clones an enabled group routing policy for creative
 // admission. A disabled policy yields a nil view, whose routing methods
 // preserve the requested model and allow unrestricted admission.
-func newGroupModelPolicy(policy routing.GroupRoutingPolicy) groupModelPolicy {
+func newGroupModelPolicy(policy accessview.GroupRoutingPolicy) groupModelPolicy {
 	if !policy.Enabled {
 		return groupModelPolicy{}
 	}
 	return groupModelPolicy{view: &routing.GroupPolicyView{
 		GroupRoutingPolicy: policy.Clone(),
 	}}
+}
+
+// ResolveCreativeGroupModelPolicy evaluates requested and group-mapped model
+// restrictions against a snapshot of policy and returns the single group-mapped
+// model alongside an upstream-stage allowlist predicate.
+func ResolveCreativeGroupModelPolicy(policy accessview.GroupRoutingPolicy, requested string) (string, bool, func(string) bool) {
+	p := newGroupModelPolicy(policy)
+	mapped, allowed := p.resolve(requested)
+	return mapped, allowed, p.allowsUpstream
 }
 
 // resolve returns the single group-mapped model when the configured
@@ -87,7 +101,7 @@ func (p groupModelPolicy) allowsUpstream(model string) bool {
 // Candidate inclusion alone grants no route permission: resolve later checks
 // group restrictions, provider support, protocols, and image capability before
 // a name reaches the catalogue.
-func (p groupModelPolicy) candidates(configured []string, providers []CatalogProvider) []string {
+func (p groupModelPolicy) candidates(configured []string, providers []image.CatalogProvider) []string {
 	models := make(map[string]struct{})
 	add := func(values ...string) {
 		for _, model := range values {
@@ -133,9 +147,9 @@ func (s *Public) prepareCreativeModels(ctx context.Context, group *GroupView) (*
 	if s.ProviderRepo == nil || group == nil || group.ClaudeCodeOnly {
 		return nil, nil
 	}
-	query := &creativeModelQuery{group: group, policy: newGroupModelPolicy(group.RoutingPolicy), providers: map[string][]CatalogProvider{}}
+	query := &creativeModelQuery{group: group, policy: newGroupModelPolicy(group.RoutingPolicy), providers: map[string][]image.CatalogProvider{}}
 	query.attributes = s.Attributes.NewSession()
-	for _, platform := range []string{PlatformOpenAI, PlatformGemini, PlatformGrok} {
+	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformGemini, capability.PlatformGrok} {
 		if len(group.Operations[platform]) == 0 {
 			continue
 		}
@@ -167,8 +181,8 @@ func (q *creativeModelQuery) candidates(configured []string) []string {
 	if q == nil {
 		return nil
 	}
-	var providers []CatalogProvider
-	for _, platform := range []string{PlatformOpenAI, PlatformGemini, PlatformGrok} {
+	var providers []image.CatalogProvider
+	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformGemini, capability.PlatformGrok} {
 		providers = append(providers, q.providers[platform]...)
 	}
 	models := append([]string(nil), configured...)
@@ -198,18 +212,17 @@ func (q *creativeModelQuery) resolveModels(ctx context.Context, models []string)
 	return out, nil
 }
 
-// resolve selects the first platform with an eligible image route for a
+// resolve combines eligible image routes across active group platforms for a
 // concrete request name. Nil queries, cancelled contexts, blank names, and
 // wildcard names report unavailable with no error.
 //
 // Group mapping precedes provider mapping and staged restrictions. Each
-// provider operation must pass its protocol route before attribute resolution,
-// and final output modalities must explicitly include image. Attribute loading
-// failures stop both discovery and submission. Display mode omits routes whose
-// loaded attributes lack image output; submission reports their capability
-// rejection. Shared capabilities are computed across matching
-// providers and per operation, with OpenAI, Gemini, then Grok defining
-// platform precedence.
+// candidate entry resolves attributes using the exact protocol pair. The first
+// entry supporting image output and the operation contributes its capabilities.
+// Single-platform groups retain their
+// platform identifier, while mixed-platform groups leave Platform empty so
+// execution can fail over across all group-allowed platforms and filter
+// operation-specific adapters (such as inpaint or GIF) per attempt.
 func (q *creativeModelQuery) resolve(ctx context.Context, model string, display bool) (creativeModelRoute, bool, error) {
 	if q == nil || ctx.Err() != nil || strings.TrimSpace(model) == "" || strings.ContainsAny(model, "*?") {
 		return creativeModelRoute{}, false, nil
@@ -219,67 +232,89 @@ func (q *creativeModelQuery) resolve(ctx context.Context, model string, display 
 		return creativeModelRoute{}, false, nil
 	}
 	var capabilityErr error
-	for _, platform := range []string{PlatformOpenAI, PlatformGemini, PlatformGrok} {
-		route := creativeModelRoute{Platform: platform, OperationAttributes: map[string]modelcatalog.Attributes{}}
-		var values []modelcatalog.Attributes
-		perOperation := map[string][]modelcatalog.Attributes{}
+	route := creativeModelRoute{
+		OperationAttributes: map[string]modelcatalog.Attributes{},
+		OperationPlatforms:  map[string][]string{},
+	}
+	var matchedPlatforms []string
+	var values []modelcatalog.Attributes
+	perOperation := map[string][]modelcatalog.Attributes{}
+
+	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformGemini, capability.PlatformGrok} {
+		platformMatched := false
 		for _, provider := range q.providers[platform] {
 			if provider == nil || provider.PlatformID() != platform || !provider.IsSchedulable() || !provider.IsModelSupported(mapped) {
 				continue
 			}
-			finalModel := mappedCatalogModel(provider, mapped)
+			alias, _ := provider.ResolveMappedModel(mapped)
+			finalModel := protocol.MappedImageModel(alias, mapped)
 			if !q.policy.allowsUpstream(finalModel) {
 				continue
 			}
+			target := modelrules.Target{Platform: platform, Model: finalModel}
+			if aware, ok := provider.(interface {
+				AttributeTarget(string) modelrules.Target
+			}); ok {
+				target = aware.AttributeTarget(finalModel)
+			}
 			for _, operation := range q.group.Operations[platform] {
-				if !provider.AllowsProtocol(OperationProtocol(platform, operation), q.group.ProtocolFallbacks) {
-					continue
-				}
-				target := modelrules.Target{Platform: platform, Model: finalModel}
-				if aware, ok := provider.(interface {
-					// AttributeTarget supplies
-					// provider-specific identity for
-					// selected model attributes.
-					AttributeTarget(string) modelrules.Target
-				}); ok {
-					target = aware.AttributeTarget(finalModel)
-				}
-				target.ClientProtocol = string(OperationProtocol(platform, operation))
-				target.UpstreamProtocol = target.ClientProtocol
-				resolved, err := q.attributes.Resolve(ctx, q.group.ID, target)
-				if err != nil {
-					return creativeModelRoute{}, false, err
-				}
-				if err := routing.RequireImageOutput(resolved.Attributes); err != nil {
-					capabilityErr = err
-					continue
-				}
-				// Restrict animation formats to this provider and operation before combining
-				// routes, so a generation-only GIF provider cannot enable animation editing.
-				if resolved.Attributes.Media != nil {
-					formats := []string{}
-					if operation != CreativeOperationInpaint && provider.SupportsImageGIF(OperationProtocol(platform, operation)) && slices.Contains(resolved.Attributes.Media.OutputFormats, "gif") {
-						formats = []string{"png", "gif"}
+				intent := image.ImageOperationIntent(operation)
+				for _, candidate := range image.OperationRoutes([]string{platform}, operation, q.group.AllowsProtocol) {
+					source := candidate.Source
+					upstream, ok := provider.ResolveProtocol(source, q.group.ProtocolFallbacks, intent)
+					if !ok {
+						continue
 					}
-					resolved.Attributes = modelcatalog.Merge(resolved.Attributes, modelcatalog.Attributes{Media: &modelcatalog.MediaCapabilities{OutputFormats: formats}})
+					target.ClientProtocol = string(source)
+					target.UpstreamProtocol = string(upstream)
+					resolved, err := q.attributes.Resolve(ctx, q.group.ID, target)
+					if err != nil {
+						return creativeModelRoute{}, false, err
+					}
+					if err := routing.RequireImageOperation(resolved.Attributes, source, intent); err != nil {
+						capabilityErr = err
+						continue
+					}
+					if resolved.Attributes.Media != nil {
+						formats := normalizeRouteOutputFormats(
+							resolved.Attributes.Media.OutputFormats,
+							operation != image.OperationInpaint && source != protocol.ProtocolGeminiGenerateContent && provider.SupportsImageGIF(source),
+						)
+						resolved.Attributes = modelcatalog.Merge(resolved.Attributes, modelcatalog.Attributes{
+							Media: &modelcatalog.MediaCapabilities{OutputFormats: formats},
+						})
+					}
+					platformMatched = true
+					route.Model = cmp.Or(route.Model, finalModel)
+					route.ReferenceModel = cmp.Or(route.ReferenceModel, resolved.ReferenceModel, resolved.Target.AttributeModel)
+					perOperation[operation] = append(perOperation[operation], resolved.Attributes)
+					if !slices.Contains(route.OperationPlatforms[operation], platform) {
+						route.OperationPlatforms[operation] = append(route.OperationPlatforms[operation], platform)
+					}
+					values = append(values, resolved.Attributes)
+					// Prefer a validated native entry. One provider contributes once
+					// per operation, even if both client protocols can reach it.
+					break
 				}
-				if route.Model == "" {
-					route.Model = finalModel
-				}
-				if !slices.Contains(route.Operations, operation) {
-					route.Operations = append(route.Operations, operation)
-				}
-				perOperation[operation] = append(perOperation[operation], resolved.Attributes)
-				values = append(values, resolved.Attributes)
 			}
 		}
-		if len(route.Operations) > 0 {
-			route.Attributes = creativeCommonAttributes(values)
-			for operation, attributes := range perOperation {
+		if platformMatched {
+			matchedPlatforms = append(matchedPlatforms, platform)
+		}
+	}
+
+	if len(perOperation) > 0 {
+		if len(matchedPlatforms) == 1 {
+			route.Platform = matchedPlatforms[0]
+		}
+		route.Attributes = creativeCommonAttributes(values)
+		for _, operation := range CreativeOperationOrder {
+			if attributes := perOperation[operation]; len(attributes) > 0 {
+				route.Operations = append(route.Operations, operation)
 				route.OperationAttributes[operation] = creativeCommonAttributes(attributes)
 			}
-			return route, true, nil
 		}
+		return route, true, nil
 	}
 	if !display && capabilityErr != nil {
 		return creativeModelRoute{}, false, capabilityErr
@@ -287,19 +322,54 @@ func (q *creativeModelQuery) resolve(ctx context.Context, model string, display 
 	return creativeModelRoute{}, false, nil
 }
 
-// creativeCommonAttributes keeps common controls and unions selectable GIF output.
-// GIF selection adds a request eligibility requirement, so only providers with
-// that format execute it. Static controls retain the existing common-route rules.
+// normalizeRouteOutputFormats preserves catalog static output formats (such as
+// png, jpeg, webp) while retaining gif only when allowGIF is true.
+func normalizeRouteOutputFormats(raw []string, allowGIF bool) []string {
+	out := make([]string, 0, max(1, len(raw)))
+	for _, format := range raw {
+		normalized := strings.ToLower(strings.TrimSpace(format))
+		if normalized == "jpg" {
+			normalized = "jpeg"
+		}
+		switch normalized {
+		case "png", "jpeg", "webp":
+			if !slices.Contains(out, normalized) {
+				out = append(out, normalized)
+			}
+		case "gif":
+			if allowGIF && !slices.Contains(out, "gif") {
+				out = append(out, "gif")
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{"png"}
+	}
+	return out
+}
+
+// creativeCommonAttributes keeps common controls across candidate providers and
+// unions selectable output formats (including GIF when any route for the
+// operation supports animation).
 func creativeCommonAttributes(values []modelcatalog.Attributes) modelcatalog.Attributes {
 	attrs, _ := modelcatalog.Common(values)
+	var unionFormats []string
 	for _, value := range values {
-		if value.Media != nil && slices.Contains(value.Media.OutputFormats, "gif") {
-			if attrs.Media == nil {
-				attrs.Media = &modelcatalog.MediaCapabilities{}
-			}
-			attrs.Media.OutputFormats = []string{"png", "gif"}
-			break
+		if value.Media == nil {
+			continue
 		}
+		for _, format := range value.Media.OutputFormats {
+			normalized := strings.ToLower(strings.TrimSpace(format))
+			if normalized != "" && !slices.Contains(unionFormats, normalized) {
+				unionFormats = append(unionFormats, normalized)
+			}
+		}
+	}
+	if len(unionFormats) > 0 {
+		if attrs.Media == nil {
+			attrs.Media = &modelcatalog.MediaCapabilities{}
+		}
+		attrs.Media.OutputFormats = unionFormats
 	}
 	return attrs
 }

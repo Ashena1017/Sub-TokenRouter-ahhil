@@ -2,19 +2,16 @@ package config
 
 import (
 	"fmt"
-	"math"
-	"net/netip"
-	"os"
 	"path/filepath"
 	"strings"
 )
 
-// runtime_domains.go defines PostgreSQL, Redis, billing, payment, batch-image,
-// Creative Studio, Ops, usage, idempotency, model-catalog, and team
-// configuration types, connection-string builders, and read-only validators.
-// Keeping storage pools, background queues, and retention bounds together lets
-// startup validation verify cross-field invariants such as idle-versus-open
-// pool caps and deduplication-versus-usage-log retention windows.
+// runtime_domains.go defines PostgreSQL, Redis, billing, payment, Creative
+// Studio, Ops, usage, idempotency, model-catalog, and team configuration types,
+// connection-string builders, and read-only validators. Keeping storage pools,
+// background queues, and retention bounds together lets startup validation
+// verify cross-field invariants such as idle-versus-open pool caps and
+// deduplication-versus-usage-log retention windows.
 
 // DatabaseConfig configures database connections and their pool.
 // Pool limits control connection reuse and resource consumption.
@@ -93,65 +90,6 @@ type PaymentConfig struct {
 	ResumeSigningKey string `yaml:"resume_signing_key"` // Explicit payment resume signing key.
 }
 
-// BatchImageConfig holds deployment inputs for batch image limits, storage,
-// queueing, and cleanup.
-type BatchImageConfig struct {
-	// cleanup job batch size
-	CleanupBatchSize int `yaml:"cleanup_batch_size"`
-	// batch cleanup polling minutes
-	CleanupIntervalMinutes int `yaml:"cleanup_interval_minutes"`
-	// default requested image size text
-	DefaultImageSize string `yaml:"default_image_size"`
-	// default output image MIME type
-	DefaultResponseMimeType string `yaml:"default_response_mime_type"`
-	// terminal job input retention hours
-	InputRetentionAfterTerminalHours int `yaml:"input_retention_after_terminal_hours"`
-	// download request byte count limit
-	MaxDownloadBytesPerRequest int64 `yaml:"max_download_bytes_per_request"`
-	// per-user download admission limit
-	MaxDownloadConcurrencyPerUser int `yaml:"max_download_concurrency_per_user"`
-	// download request budget seconds
-	MaxDownloadDurationSeconds int `yaml:"max_download_duration_seconds"`
-	// maximum bundled ZIP item count
-	MaxDownloadItemsZip int `yaml:"max_download_items_zip"`
-	// ordinary job item count limit
-	MaxItemsPerJob int `yaml:"max_items_per_job"`
-	// per-item output image count limit
-	MaxOutputImagesPerItem int `yaml:"max_output_images_per_item"`
-	// total output image count limit
-	MaxOutputImagesPerJob int `yaml:"max_output_images_per_job"`
-	// MaxPromptBytesPerItem limits the UTF-8 bytes of each trimmed batch prompt.
-	MaxPromptBytesPerItem int `yaml:"max_prompt_bytes_per_item"`
-	// expanded reference image count limit
-	MaxReferenceImagesPerJob int `yaml:"max_reference_images_per_job"`
-	// expanded inline reference byte limit
-	MaxReferenceInlineBytesPerJob int `yaml:"max_reference_inline_bytes_per_job"`
-	// terminal job output retention hours
-	OutputRetentionAfterTerminalHours int                    `yaml:"output_retention_after_terminal_hours"`
-	Queue                             TaskQueueConfig        `yaml:"queue"`  // batch image queue settings
-	Vertex                            BatchImageVertexConfig `yaml:"vertex"` // batch image vertex settings
-}
-
-// BatchImageVertexConfig selects managed Vertex batch storage, object prefixes, and endpoint overrides.
-type BatchImageVertexConfig struct {
-	// Vertex batch endpoint override URL
-	BatchPredictionBaseURL string `yaml:"batch_prediction_base_url"`
-	// Cloud Storage endpoint override URL
-	GCSBaseURL string `yaml:"gcs_base_url"`
-	// Vertex batch region identifier
-	Location string `yaml:"location"`
-	// ManagedGCSBucket is a server-owned bucket for batch JSONL input/output.
-	// Disable Cloud Storage soft delete on this bucket to avoid retaining deleted
-	// batch objects.
-	ManagedGCSBucket string `yaml:"managed_gcs_bucket"`
-	// ManagedGCSPrefix identifies managed object paths and must contain
-	// {batch_id} while Vertex is enabled. That placeholder separates objects
-	// belonging to different batch jobs in the managed bucket.
-	ManagedGCSPrefix string `yaml:"managed_gcs_prefix"`
-	// Vertex batch project identifier
-	ProjectID string `yaml:"project_id"`
-}
-
 // CreativeConfig supplies studio input limits and process defaults for its
 // worker queue.
 type CreativeConfig struct {
@@ -168,8 +106,7 @@ type CreativeConfig struct {
 	// and enabled startup validation requires a positive value.
 	MaxExecuteAttempts int `yaml:"max_execute_attempts"`
 	// MaxPromptChars limits prompt text by Unicode rune count in creative.Public
-	// validation. It differs from the batch image prompt field, whose consumer
-	// counts trimmed bytes.
+	// validation, requiring a positive limit when Creative Studio is enabled.
 	MaxPromptChars int `yaml:"max_prompt_chars"`
 	// MaxTotalInputBytes limits the total input size of one task in bytes.
 	MaxTotalInputBytes int64           `yaml:"max_total_input_bytes"`
@@ -223,8 +160,7 @@ type OpsConfig struct {
 	//
 	// The database setting ops_monitoring_enabled controls runtime availability
 	// when this deployment-level switch is enabled.
-	Enabled   bool               `yaml:"enabled"`
-	WebSocket OpsWebSocketConfig `yaml:"websocket"` // ops websocket settings
+	Enabled bool `yaml:"enabled"`
 }
 
 // OpsCleanupConfig supplies the schedule, batch pacing, and retention of Ops
@@ -256,15 +192,6 @@ type OpsAggregationConfig struct {
 	Enabled bool `yaml:"enabled"` // Ops aggregation job availability switch
 }
 
-// OpsWebSocketConfig bounds administrator WebSocket admission and defines handshake proxy trust.
-type OpsWebSocketConfig struct {
-	MaxConns       int      `yaml:"max_conns"`        // Global websocket connection admission limit.
-	MaxConnsPerIP  int      `yaml:"max_conns_per_ip"` // Per-address admission limit; zero disables it.
-	OriginPolicy   string   `yaml:"origin_policy"`    // strict or permissive missing-Origin policy.
-	TrustProxy     bool     `yaml:"trust_proxy"`      // Trust forwarded addresses from configured peers.
-	TrustedProxies []string `yaml:"trusted_proxies"`  // Trusted peer addresses and CIDR ranges.
-}
-
 // UsageConfig groups request-record queues, dashboard caches, aggregation, retention, cleanup, and export tasks.
 type UsageConfig struct {
 	Aggregation    UsageAggregationConfig   `yaml:"aggregation"`     // usage aggregation settings
@@ -290,8 +217,6 @@ type UsageAggregationConfig struct {
 	// aggregate refresh interval seconds
 	IntervalSeconds int `yaml:"interval_seconds"`
 	LookbackSeconds int `yaml:"lookback_seconds"` // recent data lookback seconds
-	// RecomputeDays is the number of recent days recomputed at startup.
-	RecomputeDays int `yaml:"recompute_days"`
 }
 
 // UsageCleanupConfig supplies background cleanup range, batching, polling, and
@@ -420,45 +345,46 @@ type RequestLogConfig struct {
 	RetentionDays int `yaml:"retention_days"` // request summary retention days
 }
 
-// DSN formats nonnil PostgreSQL settings as an interpolated libpq keyword
-// string. Empty password omits that parameter, and remaining fields are
-// inserted without quoting, so callers supply values valid in this DSN
-// representation.
-func (d *DatabaseConfig) DSN() string {
-	// Empty keyword password text would run into the next interpolated DSN field.
-	// Omit the parameter so libpq can parse the remaining unquoted connection
-	// values as intended.
-	if d.Password == "" {
-		return fmt.Sprintf(
-			"host=%s port=%d user=%s dbname=%s sslmode=%s",
-			d.Host, d.Port, d.User, d.DBName, d.SSLMode,
-		)
+// EscapeLibpqValue formats value for a libpq keyword/value connection string.
+// Plain non-empty tokens without whitespace, single quotes, or backslashes are
+// returned unchanged; all other values are single-quoted with backslashes and
+// single quotes escaped per libpq rules.
+func EscapeLibpqValue(value string) string {
+	if value != "" && !strings.ContainsAny(value, " \t\n\r\f\v'\\") {
+		return value
 	}
-	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		d.Host, d.Port, d.User, d.Password, d.DBName, d.SSLMode,
-	)
+	escaped := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value)
+	return "'" + escaped + "'"
 }
 
-// DSNWithTimezone formats the interpolated libpq settings with the supplied
+// DSNWithTimezone formats the libpq keyword settings with the supplied
 // timezone, using Asia/Shanghai for empty tz. Empty password is omitted, and
-// caller-supplied field text must be valid for unquoted keyword DSN input.
+// each field value is escaped via EscapeLibpqValue.
 func (d *DatabaseConfig) DSNWithTimezone(tz string) string {
 	if tz == "" {
 		tz = "Asia/Shanghai"
 	}
-	// Empty keyword password text would run into the next interpolated DSN field.
-	// Omit the parameter so libpq can parse the remaining unquoted connection
-	// values as intended.
+	// Omit empty password so libpq relies on its default authentication settings.
 	if d.Password == "" {
 		return fmt.Sprintf(
 			"host=%s port=%d user=%s dbname=%s sslmode=%s TimeZone=%s",
-			d.Host, d.Port, d.User, d.DBName, d.SSLMode, tz,
+			EscapeLibpqValue(d.Host),
+			d.Port,
+			EscapeLibpqValue(d.User),
+			EscapeLibpqValue(d.DBName),
+			EscapeLibpqValue(d.SSLMode),
+			EscapeLibpqValue(tz),
 		)
 	}
 	return fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s TimeZone=%s",
-		d.Host, d.Port, d.User, d.Password, d.DBName, d.SSLMode, tz,
+		EscapeLibpqValue(d.Host),
+		d.Port,
+		EscapeLibpqValue(d.User),
+		EscapeLibpqValue(d.Password),
+		EscapeLibpqValue(d.DBName),
+		EscapeLibpqValue(d.SSLMode),
+		EscapeLibpqValue(tz),
 	)
 }
 
@@ -475,14 +401,7 @@ func (r *RedisConfig) Address() string {
 func (e *UsageExportConfig) normalize(dataDir string) {
 	e.Dir = strings.TrimSpace(e.Dir)
 	if e.Dir == "" {
-		base := strings.TrimSpace(os.Getenv("DATA_DIR"))
-		if base == "" {
-			base = strings.TrimSpace(dataDir)
-		}
-		if base == "" {
-			base = "./data"
-		}
-		e.Dir = filepath.Join(base, "exports", "usage")
+		e.Dir = filepath.Join(ResolveDataDir(dataDir), "exports", "usage")
 	}
 }
 
@@ -538,29 +457,6 @@ func (e UsageExportConfig) validate() error {
 	return nil
 }
 
-// validateOpsWebSocket checks Ops WebSocket origin policy, connection caps, and
-// trusted proxy address or CIDR entries.
-func (c *Config) validateOpsWebSocket() error {
-	if c.Ops.WebSocket.OriginPolicy != "strict" && c.Ops.WebSocket.OriginPolicy != "permissive" {
-		return fmt.Errorf("ops.websocket.origin_policy must be strict or permissive")
-	}
-	if c.Ops.WebSocket.MaxConns <= 0 || c.Ops.WebSocket.MaxConns > math.MaxInt32 {
-		return fmt.Errorf("ops.websocket.max_conns must be between 1 and 2147483647")
-	}
-	if c.Ops.WebSocket.MaxConnsPerIP < 0 || c.Ops.WebSocket.MaxConnsPerIP > math.MaxInt32 {
-		return fmt.Errorf("ops.websocket.max_conns_per_ip must be between 0 and 2147483647")
-	}
-	for _, raw := range c.Ops.WebSocket.TrustedProxies {
-		if _, err := netip.ParseAddr(raw); err == nil {
-			continue
-		}
-		if _, err := netip.ParsePrefix(raw); err != nil {
-			return fmt.Errorf("ops.websocket.trusted_proxies must contain IP addresses or CIDRs")
-		}
-	}
-	return nil
-}
-
 // validateRequestLog checks non-negative request summary retention days.
 func (c *Config) validateRequestLog() error {
 	if c.RequestLog.RetentionDays < 0 {
@@ -569,9 +465,9 @@ func (c *Config) validateRequestLog() error {
 	return nil
 }
 
-// validateRuntimeDomains checks billing, database, Redis, batch-image, Creative
-// Studio, usage cache/aggregation/cleanup/export, and idempotency settings in
-// startup order.
+// validateRuntimeDomains checks billing, database, Redis, Creative Studio,
+// usage cache/aggregation/cleanup/export, and idempotency settings in startup
+// order.
 func (c *Config) validateRuntimeDomains() error {
 	if c.Billing.BalanceCheckCircuitBreaker.Enabled {
 		if c.Billing.BalanceCheckCircuitBreaker.FailureThreshold <= 0 {
@@ -625,56 +521,6 @@ func (c *Config) validateRuntimeDomains() error {
 	// connections.
 	if c.Redis.MinIdleConns > c.Redis.PoolSize {
 		return fmt.Errorf("redis.min_idle_conns cannot exceed redis.pool_size")
-	}
-	// Batch workers start with the application, so queue settings must support
-	// processing and recovery even when every group currently closes new submissions.
-	if strings.TrimSpace(c.BatchImage.Queue.ReadyKey) == "" {
-		return fmt.Errorf("batch_image.queue.ready_key must not be empty")
-	}
-	if strings.TrimSpace(c.BatchImage.Queue.DelayedKey) == "" {
-		return fmt.Errorf("batch_image.queue.delayed_key must not be empty")
-	}
-	if strings.TrimSpace(c.BatchImage.Queue.ActiveKey) == "" {
-		return fmt.Errorf("batch_image.queue.active_key must not be empty")
-	}
-	if strings.TrimSpace(c.BatchImage.Queue.InflightKeyPrefix) == "" {
-		return fmt.Errorf("batch_image.queue.inflight_key_prefix must not be empty")
-	}
-	if strings.TrimSpace(c.BatchImage.Queue.LockKeyPrefix) == "" {
-		return fmt.Errorf("batch_image.queue.lock_key_prefix must not be empty")
-	}
-	if c.BatchImage.Queue.InflightTTLSeconds <= 0 {
-		return fmt.Errorf("batch_image.queue.inflight_ttl_seconds must be positive")
-	}
-	if c.BatchImage.Queue.JobLockTTLSeconds <= 0 {
-		return fmt.Errorf("batch_image.queue.job_lock_ttl_seconds must be positive")
-	}
-	if c.BatchImage.Queue.StaleActiveAfterSeconds <= 0 {
-		return fmt.Errorf("batch_image.queue.stale_active_after_seconds must be positive")
-	}
-	if c.BatchImage.Queue.DelayedMoveLimit <= 0 {
-		return fmt.Errorf("batch_image.queue.delayed_move_limit must be positive")
-	}
-	if c.BatchImage.Queue.RecoverLimit <= 0 {
-		return fmt.Errorf("batch_image.queue.recover_limit must be positive")
-	}
-
-	// Managed Vertex objects require a bucket name and a batch-specific prefix.
-	// Validate the per-batch identity placeholder before these settings are passed
-	// to the managed batch adapter.
-	if strings.TrimSpace(c.BatchImage.Vertex.ManagedGCSBucket) != "" {
-		if strings.Contains(c.BatchImage.Vertex.ManagedGCSBucket, "://") {
-			return fmt.Errorf("batch_image.vertex.managed_gcs_bucket must be a bucket name, not a URI")
-		}
-		if strings.TrimSpace(c.BatchImage.Vertex.Location) == "" {
-			return fmt.Errorf("batch_image.vertex.location must not be empty when a Vertex bucket is configured")
-		}
-		if strings.TrimSpace(c.BatchImage.Vertex.ManagedGCSPrefix) == "" {
-			return fmt.Errorf("batch_image.vertex.managed_gcs_prefix must not be empty when a Vertex bucket is configured")
-		}
-		if !strings.Contains(c.BatchImage.Vertex.ManagedGCSPrefix, "{batch_id}") {
-			return fmt.Errorf("batch_image.vertex.managed_gcs_prefix must contain {batch_id}")
-		}
 	}
 	// Creative input limits are checked when its API is enabled, while queue
 	// requirements are checked by their separate flag. Keep total input capacity
@@ -794,9 +640,6 @@ func (c *Config) validateRuntimeDomains() error {
 		if c.Usage.Aggregation.DailyRetentionDays <= 0 {
 			return fmt.Errorf("usage.aggregation.daily_retention_days must be positive")
 		}
-		if c.Usage.Aggregation.RecomputeDays < 0 {
-			return fmt.Errorf("usage.aggregation.recompute_days must be non-negative")
-		}
 	} else {
 		if c.Usage.Aggregation.IntervalSeconds < 0 {
 			return fmt.Errorf("usage.aggregation.interval_seconds must be non-negative")
@@ -823,9 +666,6 @@ func (c *Config) validateRuntimeDomains() error {
 		}
 		if c.Usage.Aggregation.DailyRetentionDays < 0 {
 			return fmt.Errorf("usage.aggregation.daily_retention_days must be non-negative")
-		}
-		if c.Usage.Aggregation.RecomputeDays < 0 {
-			return fmt.Errorf("usage.aggregation.recompute_days must be non-negative")
 		}
 	}
 	if c.Usage.CleanupTasks.Enabled {

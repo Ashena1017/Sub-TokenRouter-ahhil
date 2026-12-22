@@ -14,6 +14,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/usagecontract"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // usage_http.go constructs provider usage requests with validated roots,
@@ -87,7 +88,7 @@ func usageHTTPRequest(value *provider.Record, query provider.UpstreamUsageQueryC
 	}
 	validated, err := options.Policy.Validate(base)
 	if err != nil {
-		return nil, provider.ErrUpstreamUsageConfigInvalid.WithCause(err)
+		return nil, usageview.ErrUpstreamUsageConfigInvalid.WithCause(err)
 	}
 	proxyURL := ""
 	// A selected proxy must be loaded and match the record's ProxyID. Reject stale
@@ -95,7 +96,7 @@ func usageHTTPRequest(value *provider.Record, query provider.UpstreamUsageQueryC
 	// directly or through another proxy.
 	if value.ProxyID != nil {
 		if value.Proxy == nil {
-			return nil, provider.ErrUpstreamUsageRequestFailed
+			return nil, usageview.ErrUpstreamUsageRequestFailed
 		}
 		if value.Proxy.ID != *value.ProxyID {
 			return nil, provider.ErrUpstreamUsageIdentityChanged
@@ -106,10 +107,8 @@ func usageHTTPRequest(value *provider.Record, query provider.UpstreamUsageQueryC
 	if options.ResolveTLS != nil {
 		profile = options.ResolveTLS(egress.TLSSelection{Enabled: value.IsTLSFingerprintEnabled(), DirectProfileID: value.GetTLSFingerprintProfileID()})
 	}
-	return &usagecontract.Request{
+	input := &usagecontract.Request{
 		BaseURL: validated, APIKey: apiKey,
-		WalletToken:       value.GetCredential(provider.NewAPIUserAccessTokenCredentialKey),
-		WalletUserID:      value.GetCredential(provider.NewAPIUserIDCredentialKey),
 		ZhipuOrganization: value.GetCredential("zhipu_organization"), ZhipuProject: value.GetCredential("zhipu_project"),
 		ApplyHeaders: func(headers http.Header) {
 			ApplyProviderHeaderOverrides(value, headers)
@@ -124,7 +123,17 @@ func usageHTTPRequest(value *provider.Record, query provider.UpstreamUsageQueryC
 		Do: func(request *http.Request) (*http.Response, error) {
 			return options.Do(request, proxyURL, value.ID, value.Concurrency, profile)
 		},
-	}, nil
+	}
+	// A provider may retain credentials for several adapters across edits.
+	// Only bind the selected wallet identity to this query.
+	switch query.Adapter {
+	case usageview.UpstreamUsageAdapterGeToken:
+		input.WalletToken, _ = value.Credentials[provider.GeTokenBalanceQueryCredentialKey].(string)
+	case usageview.UpstreamUsageAdapterNewAPI:
+		input.WalletToken = value.GetCredential(provider.NewAPIUserAccessTokenCredentialKey)
+		input.WalletUserID = value.GetCredential(provider.NewAPIUserIDCredentialKey)
+	}
+	return input, nil
 }
 
 // UpstreamUsageBaseURL returns the platform forwarding root used when a query

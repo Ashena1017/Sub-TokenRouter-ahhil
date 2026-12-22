@@ -1,4 +1,5 @@
 import type { LocalizedUpdate } from '@/i18n/content'
+import { PAYMENT_CURRENCY_OPTIONS } from '@/utils/payment/currency'
 
 // providerConfig.ts defines the administrator's provider fields, method choices, callback
 // paths, and EasyPay configuration conversions. Field metadata tells the dialog which
@@ -84,21 +85,12 @@ export const PROVIDER_SUPPORTED_TYPES: Record<string, string[]> = {
   epusdt: ['epusdt'],
 }
 
-// PAYMENT_CURRENCY_OPTIONS lists the currency codes exposed by provider currency
-// selectors, using each code as its display label.
-export const PAYMENT_CURRENCY_OPTIONS: TypeOption[] = [
-  { value: 'CNY', label: 'CNY' },
-  { value: 'HKD', label: 'HKD' },
-  { value: 'USD', label: 'USD' },
-  { value: 'EUR', label: 'EUR' },
-  { value: 'GBP', label: 'GBP' },
-  { value: 'AUD', label: 'AUD' },
-  { value: 'CAD', label: 'CAD' },
-  { value: 'SGD', label: 'SGD' },
-  { value: 'JPY', label: 'JPY' },
-  { value: 'KRW', label: 'KRW' },
-  { value: 'NZD', label: 'NZD' },
-]
+// PROVIDER_CURRENCY_OPTIONS derives select options from the canonical payment currency
+// list so provider forms and checkout settings share one currency catalog.
+export const PROVIDER_CURRENCY_OPTIONS: TypeOption[] = PAYMENT_CURRENCY_OPTIONS.map((code) => ({
+  value: code,
+  label: code,
+}))
 
 // STRIPE_SDK_API_VERSION supplies the webhook guidance version shown beside Stripe
 // configuration, matching the integrated backend SDK API version.
@@ -145,7 +137,7 @@ export const PROVIDER_CONFIG_FIELDS: Record<string, ConfigFieldDef[]> = {
       label: '',
       sensitive: false,
       defaultValue: 'CNY',
-      options: PAYMENT_CURRENCY_OPTIONS.filter(
+      options: PROVIDER_CURRENCY_OPTIONS.filter(
         (option) => option.value === 'CNY' || option.value === 'USD',
       ),
     },
@@ -181,7 +173,7 @@ export const PROVIDER_CONFIG_FIELDS: Record<string, ConfigFieldDef[]> = {
       sensitive: false,
       defaultValue: 'CNY',
       hintKey: 'admin.settings.payment.field_paymentCurrencyHint',
-      options: PAYMENT_CURRENCY_OPTIONS,
+      options: PROVIDER_CURRENCY_OPTIONS,
     },
   ],
   airwallex: [
@@ -202,7 +194,7 @@ export const PROVIDER_CONFIG_FIELDS: Record<string, ConfigFieldDef[]> = {
       sensitive: false,
       defaultValue: 'CNY',
       hintKey: 'admin.settings.payment.field_paymentCurrencyHint',
-      options: PAYMENT_CURRENCY_OPTIONS,
+      options: PROVIDER_CURRENCY_OPTIONS,
     },
     {
       key: 'accountId',

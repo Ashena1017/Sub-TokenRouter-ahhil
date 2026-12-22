@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -289,7 +290,7 @@ func TestGroupAdminCopyProvidersValidationOrder(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			repo, svc, _ := newGroupCopyCharacterization(t)
 			repo.sourceProviderIDs = []int64{71}
-			probe := GroupAvailabilityProbeConfig{Enabled: true}
+			probe := accessview.GroupAvailabilityProbeConfig{Enabled: true}
 			oauthOnly := true
 			var err error
 			var wantEvents []string
@@ -494,7 +495,7 @@ func (s *groupRepoStubForAdmin) Delete(_ context.Context, _ int64) error {
 // DeleteCascade panics when create or update fixtures receive a cascade
 // deletion. The fixture has no implementation for this repository path, so
 // invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForAdmin) DeleteCascade(_ context.Context, _ int64) ([]int64, error) {
+func (s *groupRepoStubForAdmin) DeleteCascade(_ context.Context, _ int64) error {
 	panic("unexpected DeleteCascade call")
 }
 
@@ -603,4 +604,39 @@ func (s *groupRepoStubForAdmin) UpdateSortOrders(_ context.Context, _ []GroupSor
 func (s *groupRepoStubForAdmin) LockGroupSortOrder(_ context.Context) error {
 	s.groupSortOrderLockCalls++
 	return nil
+}
+
+// TestPersistentGroupDefaults verifies independent access under a low fixed
+// ceiling. A later edit without the new field must retain an explicit denial.
+func TestPersistentGroupDefaults(t *testing.T) {
+	_, svc, _ := newGroupCopyCharacterization(t)
+	group, err := svc.CreateGroup(t.Context(), &CreateGroupInput{Name: "persistent", RateMultiplier: 1, MaxReasoningEffort: "low", SortOrder: new(0)})
+	require.NoError(t, err)
+	require.False(t, group.OpenAIPersistentDisabled)
+	group, err = svc.UpdateGroup(t.Context(), 1701, &UpdateGroupInput{OpenAIPersistentEnabled: new(false)})
+	require.NoError(t, err)
+	require.True(t, group.OpenAIPersistentDisabled)
+	group, err = svc.UpdateGroup(t.Context(), 1701, &UpdateGroupInput{})
+	require.NoError(t, err)
+	require.True(t, group.OpenAIPersistentDisabled)
+}
+
+// TestDefaultImageModelInheritance distinguishes omission, an explicit
+// selection and clearing, without persisting the release default in a group.
+func TestDefaultImageModelInheritance(t *testing.T) {
+	_, svc, _ := newGroupCopyCharacterization(t)
+	group, err := svc.CreateGroup(t.Context(), &CreateGroupInput{Name: "images", RateMultiplier: 1, SortOrder: new(0)})
+	require.NoError(t, err)
+	require.Empty(t, group.DefaultImageModel)
+	require.Equal(t, DefaultImageModel, group.EffectiveImageModel())
+	for _, tc := range []struct {
+		model *string
+		want  string
+	}{{new("  via/image  "), "via/image"}, {nil, "via/image"}, {new(""), DefaultImageModel}} {
+		group, err = svc.UpdateGroup(t.Context(), 1701, &UpdateGroupInput{DefaultImageModel: tc.model})
+		require.NoError(t, err)
+		require.Equal(t, tc.want, group.EffectiveImageModel())
+	}
+	_, err = svc.UpdateGroup(t.Context(), 1701, &UpdateGroupInput{DefaultImageModel: new("image-*")})
+	require.Error(t, err)
 }

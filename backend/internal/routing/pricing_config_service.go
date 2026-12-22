@@ -170,7 +170,7 @@ type PricingConfigRepository interface {
 	// intervals. PostgreSQL turns malformed model-name JSON into an empty match
 	// list, but invalid time-pricing JSON or interval-loading errors discard the
 	// assembled read result.
-	ListModelPricing(ctx context.Context, pricingConfigID int64) ([]ModelPricingEntry, error)
+	ListModelPricing(ctx context.Context, pricingConfigID int64) ([]pricing.ModelPricingEntry, error)
 	// CreateModelPricing inserts one card and then its intervals, assigning
 	// generated identity and timestamps to the supplied working value. The
 	// PostgreSQL implementation executes those statements through the connection
@@ -180,12 +180,12 @@ type PricingConfigRepository interface {
 	// callers reload the known persistent identity before deciding how to retry.
 	// Aggregate configuration creation and whole-list replacement provide
 	// transactional paths when the full price tree needs one commit scope.
-	CreateModelPricing(ctx context.Context, pricing *ModelPricingEntry) error
+	CreateModelPricing(ctx context.Context, pricing *pricing.ModelPricingEntry) error
 	// UpdateModelPricing replaces one card's names and price columns using its
 	// persistent ID. PostgreSQL leaves existing intervals unchanged, defaults an
 	// empty billing mode to token, and reports a missing card when no row is
 	// updated.
-	UpdateModelPricing(ctx context.Context, pricing *ModelPricingEntry) error
+	UpdateModelPricing(ctx context.Context, pricing *pricing.ModelPricingEntry) error
 	// DeleteModelPricing removes one card and its foreign-key-owned intervals.
 	// PostgreSQL treats an absent ID as success because it ignores the
 	// affected-row count, while statement failures are returned.
@@ -199,7 +199,7 @@ type PricingConfigRepository interface {
 	// insertion, while generated identities already assigned to the input slice
 	// remain in memory. Callers discard or reload that working slice after a
 	// failed transaction.
-	ReplaceModelPricing(ctx context.Context, pricingConfigID int64, pricingList []ModelPricingEntry) error
+	ReplaceModelPricing(ctx context.Context, pricingConfigID int64, pricingList []pricing.ModelPricingEntry) error
 }
 
 // pricingModelKey identifies a normalized model card within one saved group.
@@ -218,7 +218,7 @@ type wildcardPricingEntry struct {
 	// pricing points into the cloned configuration graph indexed by the snapshot.
 	// Readers keep the card immutable and clone it before exposing editable
 	// values.
-	pricing *ModelPricingEntry // borrowed cached model card
+	pricing *pricing.ModelPricingEntry // borrowed cached model card
 }
 
 // pricingConfigCache indexes one cloned configuration graph for immutable
@@ -228,7 +228,7 @@ type pricingConfigCache struct {
 	// into the same cloned configuration graph. Builders finish all indexes before
 	// publication, and readers keep both current and replaced graphs immutable
 	// because another lookup may still retain either one.
-	pricingByGroupModel map[pricingModelKey]*ModelPricingEntry // exact group-model card index
+	pricingByGroupModel map[pricingModelKey]*pricing.ModelPricingEntry // exact group-model card index
 	// wildcardByGroup preserves configuration order for prefix matching.
 	// lookupPricing uses the first eligible match, allowing legacy overlapping
 	// cards to retain that order.
@@ -277,10 +277,6 @@ type PricingConfigService struct {
 	options    PricingConfigOptions    // group reader and cache callbacks
 	validation PricingConfigValidation // shared model-card validation dependencies
 	repo       PricingConfigRepository // shared configuration persistence reader
-	// authCacheInvalidator is invoked after successful management writes for
-	// affected groups. Nil skips old-membership reads needed solely for that
-	// invalidation phase.
-	authCacheInvalidator GroupAuthInvalidator // optional group authentication invalidator
 
 	// cache, cacheMu, cacheGen, and cacheSF coordinate shared rebuilds and
 	// invalidations. cacheMu protects cacheGen advances and snapshot publication
@@ -316,7 +312,7 @@ type CreatePricingConfigInput struct {
 	// ModelPricing is attached to the working configuration and validated in
 	// place. Empty time objects can be cleared, and repository creation can assign
 	// card identities into this slice.
-	ModelPricing []ModelPricingEntry // initial shared model-price cards
+	ModelPricing []pricing.ModelPricingEntry // initial shared model-price cards
 
 	// BillingModelSource defaults to group_mapped when empty during creation.
 	// Supplied nonempty values are carried into storage and interpreted by runtime
@@ -326,7 +322,7 @@ type CreatePricingConfigInput struct {
 	// ProviderStatsPricingRules is attached to the working value and each rule's
 	// cards are validated. Callers keep the collection stable while repository
 	// writes can assign child identities.
-	ProviderStatsPricingRules []ProviderStatsPricingRule // initial provider-cost pricing rules
+	ProviderStatsPricingRules []pricing.ProviderStatsPricingRule // initial provider-cost pricing rules
 }
 
 // UpdatePricingConfigInput contains optional shared-configuration settings and
@@ -351,7 +347,7 @@ type UpdatePricingConfigInput struct {
 	// ModelPricing retains saved cards when nil. Supplied empty or nonempty slices
 	// replace the collection, and validation may normalize their time-pricing
 	// objects.
-	ModelPricing *[]ModelPricingEntry // optional shared-card collection replacement
+	ModelPricing *[]pricing.ModelPricingEntry // optional shared-card collection replacement
 
 	// BillingModelSource retains the saved stage when empty. A nonempty value is
 	// assigned to the working configuration before runtime consumers select the
@@ -361,13 +357,7 @@ type UpdatePricingConfigInput struct {
 	// ProviderStatsPricingRules retains stored rules when nil. Supplied empty or
 	// nonempty collections replace them, and each rule's cards are validated
 	// before persistence.
-	ProviderStatsPricingRules *[]ProviderStatsPricingRule // optional provider-cost rule replacement
-}
-
-// normalizePriceModelName trims outer whitespace and lowercases the complete
-// price identity.
-func normalizePriceModelName(model string) string {
-	return pricing.NormalizePriceModelName(model)
+	ProviderStatsPricingRules *[]pricing.ProviderStatsPricingRule // optional provider-cost rule replacement
 }
 
 // BuildModelMappingChain builds an audit display from client, redirected
@@ -420,7 +410,7 @@ func (r GroupMappingResult) ToUsageFields(reqModel, upstreamModel string) Pricin
 // optional options value. Later options are ignored, a nil clock becomes
 // time.Now, and configured time-pricing periods require an explicitly supplied
 // LoadLocation callback for validation.
-func NewPricingConfigService(repo PricingConfigRepository, authCacheInvalidator GroupAuthInvalidator, options ...PricingConfigOptions) *PricingConfigService {
+func NewPricingConfigService(repo PricingConfigRepository, _ GroupAuthInvalidator, options ...PricingConfigOptions) *PricingConfigService {
 	optionsValue := PricingConfigOptions{Now: time.Now}
 	if len(options) > 0 {
 		optionsValue = options[0]
@@ -430,8 +420,7 @@ func NewPricingConfigService(repo PricingConfigRepository, authCacheInvalidator 
 	}
 	s := &PricingConfigService{
 		options: optionsValue, validation: PricingConfigValidation{LoadLocation: optionsValue.LoadLocation},
-		repo:                 repo,
-		authCacheInvalidator: authCacheInvalidator,
+		repo: repo,
 	}
 	return s
 }
@@ -477,7 +466,7 @@ func (s *PricingConfigService) loadCache(ctx context.Context) (*pricingConfigCac
 // before publication.
 func newEmptyPricingConfigCache() *pricingConfigCache {
 	return &pricingConfigCache{
-		pricingByGroupModel: make(map[pricingModelKey]*ModelPricingEntry),
+		pricingByGroupModel: make(map[pricingModelKey]*pricing.ModelPricingEntry),
 		wildcardByGroup:     make(map[int64][]*wildcardPricingEntry),
 
 		pricingConfigByGroupID: make(map[int64]*PricingConfig),
@@ -503,9 +492,9 @@ func expandPricingToCache(cache *pricingConfigCache, config *PricingConfig, grou
 			// construction agree when whitespace after an asterisk makes the name an
 			// exact identity.
 			if before, ok := strings.CutSuffix(model, "*"); ok {
-				cache.wildcardByGroup[groupID] = append(cache.wildcardByGroup[groupID], &wildcardPricingEntry{prefix: normalizePriceModelName(before), pricing: entry})
+				cache.wildcardByGroup[groupID] = append(cache.wildcardByGroup[groupID], &wildcardPricingEntry{prefix: pricing.NormalizePriceModelName(before), pricing: entry})
 			} else {
-				cache.pricingByGroupModel[pricingModelKey{groupID: groupID, model: normalizePriceModelName(model)}] = entry
+				cache.pricingByGroupModel[pricingModelKey{groupID: groupID, model: pricing.NormalizePriceModelName(model)}] = entry
 			}
 		}
 	}
@@ -644,16 +633,15 @@ func (s *PricingConfigService) invalidateCache() {
 // identity. The returned pointer belongs to the snapshot and stays read-only;
 // exposing it for editing requires ModelPricingEntry.Clone.
 //
-// An eligible exact match precedes the ordered wildcard list. With
-// effective=false, even a configured blank card can match; with effective=true,
-// references remain selectable for target lookup. Other cards use
-// HasEffectivePricing to decide eligibility, including supported token
-// modifiers and interval fields. Skipped exact or wildcard entries let a later
-// eligible wildcard provide the result.
-func lookupPricing(cache *pricingConfigCache, groupID int64, model string, effective bool) *ModelPricingEntry {
-	model = normalizePriceModelName(model)
-	matches := func(entry *ModelPricingEntry) bool {
-		return entry != nil && (!effective || entry.ReferenceModel != "" || entry.HasEffectivePricing())
+// An eligible exact match precedes the ordered wildcard list. References remain
+// selectable for target lookup, while other cards use HasEffectivePricing to
+// decide eligibility, including supported token modifiers and interval fields.
+// Skipped exact or wildcard entries let a later eligible wildcard provide the
+// result.
+func lookupPricing(cache *pricingConfigCache, groupID int64, model string) *pricing.ModelPricingEntry {
+	model = pricing.NormalizePriceModelName(model)
+	matches := func(entry *pricing.ModelPricingEntry) bool {
+		return entry != nil && (entry.ReferenceModel != "" || entry.HasEffectivePricing())
 	}
 	// Apply eligibility before returning exact or ordered prefix entries, so an
 	// ineffective configured card cannot mask a later usable wildcard during
@@ -721,28 +709,11 @@ func (s *PricingConfigService) lookupGroupPricingConfig(ctx context.Context, gro
 	}, nil
 }
 
-// GetConfigModelPricing returns a cloned configured card after exact and
-// ordered-wildcard lookup. Missing or inactive configuration, a lookup miss, or
-// a load failure yields nil; load failures are observed through the optional
-// warning callback.
-func (s *PricingConfigService) GetConfigModelPricing(ctx context.Context, groupID int64, model string) *ModelPricingEntry {
-	return s.getConfigModelPricing(ctx, groupID, model, false)
-}
-
 // GetEffectiveConfigModelPricing returns a cloned reference or effective price
 // card for the group and model. Blank custom cards are skipped so a later
 // wildcard may apply. References retain their target for ResolveModelPricing;
 // absent configuration and observed load failures yield nil.
-func (s *PricingConfigService) GetEffectiveConfigModelPricing(ctx context.Context, groupID int64, model string) *ModelPricingEntry {
-	return s.getConfigModelPricing(ctx, groupID, model, true)
-}
-
-// getConfigModelPricing reads the group's active configuration once and returns
-// a cloned card selected by lookupPricing. A true effective value filters cards
-// through HasEffectivePricing while keeping references eligible for target lookup.
-// Missing configurations and cards yield nil; load errors are reported through
-// the warning callback before yielding nil.
-func (s *PricingConfigService) getConfigModelPricing(ctx context.Context, groupID int64, model string, effective bool) *ModelPricingEntry {
+func (s *PricingConfigService) GetEffectiveConfigModelPricing(ctx context.Context, groupID int64, model string) *pricing.ModelPricingEntry {
 	lk, err := s.lookupGroupPricingConfig(ctx, groupID)
 	if err != nil {
 		// Treat a failed configuration read as an absent price override so billing
@@ -755,7 +726,7 @@ func (s *PricingConfigService) getConfigModelPricing(ctx context.Context, groupI
 	}
 
 	modelLower := strings.ToLower(model)
-	pricing := lookupPricing(lk.cache, groupID, modelLower, effective)
+	pricing := lookupPricing(lk.cache, groupID, modelLower)
 	if pricing == nil {
 		return nil
 	}
@@ -874,9 +845,8 @@ func (s *PricingConfigService) Create(ctx context.Context, input *CreatePricingC
 
 	// Refresh readers after repository persistence succeeds; a rebuild failure
 	// remains diagnostic and does not reverse the already saved configuration or
-	// its associations.
+	// its associations. APIKeyAuthSnapshot does not store pricing configurations.
 	s.invalidateCache()
-	s.invalidateAuthCacheForGroups(ctx, pricingConfig.GroupIDs)
 	return s.repo.GetByID(ctx, pricingConfig.ID)
 }
 
@@ -915,17 +885,13 @@ func (s *PricingConfigService) Update(ctx context.Context, id int64, input *Upda
 		}
 	}
 
-	oldGroupIDs := s.getOldGroupIDs(ctx, id)
-
 	if err := s.repo.Update(ctx, pricingConfig); err != nil {
 		return nil, fmt.Errorf("update price configuration: %w", err)
 	}
 
-	// Refresh after the update commits, then include both departed and current
-	// memberships so authentication snapshots can shed old prices and load newly
-	// associated settings.
+	// Refresh the in-process pricing cache after the update commits.
+	// APIKeyAuthSnapshot does not contain model pricing or billing settings.
 	s.invalidateCache()
-	s.invalidateAuthCacheForGroups(ctx, oldGroupIDs, pricingConfig.GroupIDs)
 
 	return s.repo.GetByID(ctx, id)
 }
@@ -992,74 +958,17 @@ func (s *PricingConfigService) checkGroupConflicts(ctx context.Context, pricingC
 	return nil
 }
 
-// getOldGroupIDs reads previous memberships when an authentication invalidator
-// is installed. Missing invalidation disables the read; a repository error is
-// observed, and any IDs returned alongside that error remain available for
-// subsequent invalidation.
-func (s *PricingConfigService) getOldGroupIDs(ctx context.Context, pricingConfigID int64) []int64 {
-	if s.authCacheInvalidator == nil {
-		return nil
-	}
-	oldGroupIDs, err := s.repo.GetGroupIDs(ctx, pricingConfigID)
-	if err != nil {
-		// Old membership diagnostics do not prevent the update; any returned IDs
-		// still participate, but missing old IDs can leave authentication
-		// invalidation incomplete.
-		s.warn("failed to get old group IDs for cache invalidation", "pricing_config_id", pricingConfigID, "error", err)
-	}
-	return oldGroupIDs
-}
-
-// invalidateAuthCacheForGroups requests one authentication invalidation per
-// distinct supplied group ID. A nil invalidator is ignored; IDs are
-// deduplicated across old and new sets without adding an independent positivity
-// filter.
-func (s *PricingConfigService) invalidateAuthCacheForGroups(ctx context.Context, groupIDSets ...[]int64) {
-	if s.authCacheInvalidator == nil {
-		return
-	}
-	seen := make(map[int64]struct{})
-	for _, ids := range groupIDSets {
-		for _, gid := range ids {
-			if _, ok := seen[gid]; ok {
-				continue
-			}
-			// Old and replacement sets may overlap. Record each group before invoking
-			// invalidation so a membership transition produces one request per distinct
-			// ID.
-			seen[gid] = struct{}{}
-			s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, gid)
-		}
-	}
-}
-
-// Delete removes a saved shared configuration and refreshes prices plus the
-// groups' authentication snapshots. A failed membership read is observed but
-// does not block deletion.
-//
-// Memberships are captured before repository removal because their saved links
-// may disappear with the configuration. A deletion error returns before
-// refresh; successful removal triggers a synchronous rebuild and invalidation
-// for captured IDs. Rebuild failure stays diagnostic, so persisted deletion
-// remains the result even when price-cache recovery is deferred.
+// Delete removes a saved shared configuration and refreshes the pricing cache.
+// APIKeyAuthSnapshot does not store pricing configurations, so deletion does
+// not broadcast group-wide authentication cache invalidations.
 func (s *PricingConfigService) Delete(ctx context.Context, id int64) error {
-	groupIDs, err := s.repo.GetGroupIDs(ctx, id)
-	if err != nil {
-		// Continue removal despite a membership-read failure; only captured group IDs
-		// remain available for authentication invalidation after their association
-		// rows disappear.
-		s.warn("failed to get group IDs before delete", "pricing_config_id", id, "error", err)
-	}
-
 	if err := s.repo.Delete(ctx, id); err != nil {
 		return fmt.Errorf("delete price configuration: %w", err)
 	}
 
-	// Rebuild prices and invalidate captured groups only after repository removal
-	// succeeds, keeping cache refresh from publishing a deletion that failed to
-	// persist.
+	// Rebuild prices only after repository removal succeeds, keeping cache
+	// refresh from publishing a deletion that failed to persist.
 	s.invalidateCache()
-	s.invalidateAuthCacheForGroups(ctx, groupIDs)
 
 	return nil
 }
@@ -1162,9 +1071,9 @@ func (s *PricingConfigService) GroupBillingSettingsSnapshot(ctx context.Context,
 // consumers can continue with the default policy value.
 func (s *PricingConfigService) GetEffectiveBillingSettings(ctx context.Context, groupID int64) pricing.BillingSettings {
 	lk, err := s.lookupGroupPricingConfig(ctx, groupID)
-	// DefaultBillingSettings keeps long-context pricing enabled and batch image
-	// discount and hold defaults usable when a cache error hides the group's
-	// configured settings.
+	// DefaultBillingSettings keeps long-context pricing enabled and peak pricing
+	// disabled so callers have safe policy defaults when a cache error hides the
+	// group's configured settings.
 	if err != nil || lk == nil {
 		return pricing.DefaultBillingSettings()
 	}

@@ -12,12 +12,11 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/counting"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
-	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/server/clientip"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -37,8 +36,6 @@ type CountTokensBackend interface {
 	// A successful result supplies a usable key for logging and group preparation;
 	// failed lookup ends the request before any body or funding work.
 	Access(*gin.Context) (*apikey.APIKey, bool)
-	// CompatibilityMetrics samples session-compatibility observations after count request handling finishes.
-	CompatibilityMetrics(*zap.Logger)
 	// ObserveRequest records the current model and stream fields for request diagnostics.
 	ObserveRequest(*gin.Context, string, bool)
 	// ObserveEndpoint records the parsed count request's streaming type for HTTP diagnostics.
@@ -56,7 +53,7 @@ type CountTokensBackend interface {
 	// Execution builds request-specific count attempts from parsed input and session identity.
 	// Callers establish the selected group and funding first, then pass the
 	// returned operations to RunCountTokens for selection, forwarding, and failure cleanup.
-	Execution(*gin.Context, *apikey.APIKey, *requeststate.ParsedRequest, string, *zap.Logger) textflow.CountPorts
+	Execution(*gin.Context, *apikey.APIKey, *requeststate.ParsedRequest, string, *zap.Logger) (counting.CountPorts, error)
 	// FailoverObservation records the count loop's event and supplied diagnostic values.
 	FailoverObservation(context.Context, string, map[string]any)
 }
@@ -128,8 +125,8 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
 	)
-	defer h.backend.CompatibilityMetrics(reqLog)
 
+	ensureRequestValidationMemo(c)
 	body, err := ReadLenientJSONRequestBodyWithPrealloc(c.Request, h.maxBodyBytes)
 	if err != nil {
 		if abortRequestCapacity(c, err) {
@@ -152,7 +149,7 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 	}
 
 	h.backend.ObserveRequest(c, "", false)
-	if err := wirejson.ValidateRequestObject(body); err != nil {
+	if err := requeststate.ValidateRequestObject(c.Request.Context(), body); err != nil {
 		LogRequestBodyParseFailure(reqLog, body, err)
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyParseErrorMessage(err))
 		return
@@ -162,7 +159,7 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 	// hashing receive the same prepared bytes, rather than mixing client and replaced input.
 	body = h.prompt.ApplyUserPromptReplacementToBody(c.Request.Context(), body, "anthropic_messages")
 
-	bodyRef := requeststate.NewRequestBodyRef(body)
+	bodyRef := requeststate.NewRequestBodyRefWithContext(c.Request.Context(), body)
 	parsedReq, err := requeststate.ParseGatewayRequest(bodyRef, capability.PlatformAnthropic)
 	if err != nil {
 		LogRequestBodyParseFailure(reqLog, body, err)
@@ -209,5 +206,10 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 	}
 	sessionHash := session.GenerateSessionHash(parsedReq, slog.Info)
 
-	textflow.RunCountTokens(h.backend.Execution(c, apiKey, parsedReq, sessionHash, reqLog), h.maxSwitches, h.backend.FailoverObservation)
+	attempt, err := h.backend.Execution(c, apiKey, parsedReq, sessionHash, reqLog)
+	if err != nil {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", err.Error())
+		return
+	}
+	counting.RunCountTokens(attempt, h.maxSwitches, h.backend.FailoverObservation)
 }

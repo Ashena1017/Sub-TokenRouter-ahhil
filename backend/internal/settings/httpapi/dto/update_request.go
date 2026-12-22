@@ -10,7 +10,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
-	sitedto "github.com/TokenFlux/TokenRouter/internal/site/httpapi/dto"
+	"github.com/TokenFlux/TokenRouter/internal/site/content"
 )
 
 // update_request.go defines the submitted JSON fields for combined
@@ -36,12 +36,11 @@ type UpdateSettingsRequest struct {
 	// ResponsesWS retains submitted JSON bytes, including null, while omission
 	// leaves a nil value. The registered WebSocket participant validates supplied
 	// objects and combines them with its deployment defaults.
-	ResponsesWS json.RawMessage `json:"responses_ws,omitempty"` // raw Responses WebSocket override JSON
-	// RegistrationIPIntervalDays and RegistrationIPIntervalHours retain saved
-	// components when omitted or null. Explicit zero clears the corresponding
-	// component, and both zero disable the interval.
-	RegistrationIPIntervalDays       *int     `json:"registration_ip_interval_days"`       // whole days between email registrations
-	RegistrationIPIntervalHours      *int     `json:"registration_ip_interval_hours"`      // additional hours between email registrations
+
+	RegistrationIPIntervalDays  *int            `json:"registration_ip_interval_days"` // whole days between email registrations
+	RegistrationIPIntervalHours *int            `json:"registration_ip_interval_hours"`
+	ResponsesWS                 json.RawMessage `json:"responses_ws,omitempty" jsonschema:"Optional Responses WebSocket runtime parameter overrides JSON object (merged with deployment defaults; pass null to reset)."` // raw Responses WebSocket override JSON
+
 	RegistrationEnabled              bool     `json:"registration_enabled"`                // new account registration switch
 	EmailVerifyEnabled               bool     `json:"email_verify_enabled"`                // registration email verification switch
 	RegistrationEmailSuffixWhitelist []string `json:"registration_email_suffix_whitelist"` // allowed registration email domain suffixes
@@ -68,7 +67,7 @@ type UpdateSettingsRequest struct {
 	// LoginAgreementDocuments is converted to selected source records before
 	// validation. An empty converted list retains prior documents, including a
 	// supplied [] or records with no selected title/body.
-	LoginAgreementDocuments []sitedto.LoginAgreementDocument `json:"login_agreement_documents"` // editable login agreement document records
+	LoginAgreementDocuments []content.LoginAgreementDocument `json:"login_agreement_documents"` // editable login agreement document records
 
 	SMTPHost     string `json:"smtp_host"`       // outgoing mail server hostname
 	SMTPPort     int    `json:"smtp_port"`       // SMTP connection port number
@@ -183,11 +182,11 @@ type UpdateSettingsRequest struct {
 	GoogleOAuthRedirectURL         string `json:"google_oauth_redirect_url"`          // Google registered backend callback URL
 	GoogleOAuthFrontendRedirectURL string `json:"google_oauth_frontend_redirect_url"` // Google frontend authorization completion destination
 
-	LocalizedSettings locale.TextUpdates     `json:"localized_settings"` // localized operational text editor updates
-	SiteTexts         sitedto.LocalizedTexts `json:"site_texts"`         // localized site text editor updates
-	DefaultLocale     string                 `json:"default_locale"`     // default user-facing language code
-	SiteName          string                 `json:"site_name"`          // source site display name
-	SiteLogo          string                 `json:"site_logo"`          // site logo reference text
+	LocalizedSettings locale.TextUpdates `json:"localized_settings"` // localized operational text editor updates
+	SiteTexts         locale.TextUpdates `json:"site_texts"`         // localized site text editor updates
+	DefaultLocale     string             `json:"default_locale"`     // default user-facing language code
+	SiteName          string             `json:"site_name"`          // source site display name
+	SiteLogo          string             `json:"site_logo"`          // site logo reference text
 	// SiteShareImage carries a cover data URL. Omission preserves the stored
 	// image; an explicitly empty value removes it through the site participant.
 	SiteShareImage      string `json:"site_share_image"`       // Saved cover image data URL.
@@ -213,9 +212,9 @@ type UpdateSettingsRequest struct {
 	UsageRankingShowTotalTokens *bool                      `json:"usage_ranking_show_total_tokens"` // ranking token metric visibility
 	UsageRankingShowRequests    *bool                      `json:"usage_ranking_show_requests"`     // ranking request metric visibility
 	UsageRankingShowActualCost  *bool                      `json:"usage_ranking_show_actual_cost"`  // ranking cost metric visibility
-	CustomMenuItems             *[]sitedto.CustomMenuItem  `json:"custom_menu_items"`               // custom administrator menu entries
-	CustomEndpoints             *[]sitedto.CustomEndpoint  `json:"custom_endpoints"`                // custom endpoint description entries
-	FooterLinks                 *[]sitedto.FooterLinkGroup `json:"footer_links"`                    // footer groups and link entries
+	CustomMenuItems             *[]content.CustomMenuItem  `json:"custom_menu_items"`               // custom administrator menu entries
+	CustomEndpoints             *[]content.CustomEndpoint  `json:"custom_endpoints"`                // custom endpoint description entries
+	FooterLinks                 *[]content.FooterLinkGroup `json:"footer_links"`                    // footer groups and link entries
 	FooterText                  *string                    `json:"footer_text"`                     // source footer display text
 	HomeFeaturedModels          *[]string                  `json:"home_featured_models"`            // ordered featured model identifier list
 	// CreativeModelSettings uses nil to retain prior selections, while an empty
@@ -251,6 +250,8 @@ type UpdateSettingsRequest struct {
 	USDExchangeRate                      *float64                                 `json:"usd_exchange_rate"`                       // RMB amount per USD conversion
 	MarketplaceAvailabilityWindowDays    *int                                     `json:"marketplace_availability_window_days"`    // days
 	MarketplaceAvailabilityBucketMinutes *int                                     `json:"marketplace_availability_bucket_minutes"` // minutes
+	MarketplaceMetricsMinSamples         *int                                     `json:"marketplace_metrics_min_samples"`         // minimum eligible samples
+	MarketplaceMetricsMinInputTokens     *int                                     `json:"marketplace_metrics_min_input_tokens"`    // minimum cache denominator
 	// The AuthSourceDefault fields for Email, LinuxDo, OIDC, WeChat, GitHub,
 	// Google, and DingTalk share the same merge rule across their Balance,
 	// Concurrency, Subscriptions, GrantOnSignup, and GrantOnFirstBind values.
@@ -293,12 +294,6 @@ type UpdateSettingsRequest struct {
 	AuthSourceDefaultDingTalkGrantOnFirstBind *bool                                     `json:"auth_source_default_dingtalk_grant_on_first_bind"` // DingTalk first-identity-bind grant application switch
 	ForceEmailOnThirdPartySignup              *bool                                     `json:"force_email_on_third_party_signup"`                // third-party signup email completion switch
 
-	EnableModelFallback      bool   `json:"enable_model_fallback"`      // global fallback model selection switch
-	FallbackModelAnthropic   string `json:"fallback_model_anthropic"`   // Anthropic fallback model identifier
-	FallbackModelOpenAI      string `json:"fallback_model_openai"`      // OpenAI fallback model identifier
-	FallbackModelGemini      string `json:"fallback_model_gemini"`      // Gemini fallback model identifier
-	FallbackModelAntigravity string `json:"fallback_model_antigravity"` // Antigravity fallback model identifier
-
 	// GrokDefaultTextModel and GrokDefaultBaseURLMode keep prior values when nil.
 	// A supplied string is trimmed before gateway preparation validates its model
 	// and endpoint selection rules for later requests.
@@ -326,8 +321,6 @@ type UpdateSettingsRequest struct {
 	EnableClaudeOAuthSystemPromptInjection *bool   `json:"enable_claude_oauth_system_prompt_injection"` // Claude OAuth system-block injection switch
 	ClaudeOAuthSystemPrompt                *string `json:"claude_oauth_system_prompt"`                  // source Claude OAuth extension prompt
 	ClaudeOAuthSystemPromptBlocks          *string `json:"claude_oauth_system_prompt_blocks"`           // configured Claude OAuth system-block JSON
-	EnableAnthropicCacheTTL1hInjection     *bool   `json:"enable_anthropic_cache_ttl_1h_injection"`     // Anthropic one-hour cache TTL switch
-	RewriteMessageCacheControl             *bool   `json:"rewrite_message_cache_control"`               // message cache-control rewriting switch
 	RequestCaptureEnabled                  *bool   `json:"request_capture_enabled"`
 	EnableClientDatelineNormalization      *bool   `json:"enable_client_dateline_normalization"`  // Anthropic dateline normalization switch
 	AntigravityUserAgentVersion            *string `json:"antigravity_user_agent_version"`        // configured Antigravity user-agent version
@@ -366,12 +359,16 @@ type UpdateSettingsRequest struct {
 	// flag used for the wider Ops JSON merge.
 	OpenAIQuotaAutoPauseSettings *provider.QuotaAutoPauseSettings `json:"openai_provider_quota_auto_pause"` // global OpenAI quota pause thresholds
 
-	BalanceLowNotifyEnabled         *bool                           `json:"balance_low_notify_enabled"`         // low-balance mail notification switch
-	BalanceLowNotifyThreshold       *float64                        `json:"balance_low_notify_threshold"`       // low-balance mail trigger amount
-	BalanceLowNotifyRechargeURL     *string                         `json:"balance_low_notify_recharge_url"`    // source low-balance recharge destination
-	SubscriptionExpiryNotifyEnabled *bool                           `json:"subscription_expiry_notify_enabled"` // subscription expiry mail notification switch
-	ProviderQuotaNotifyEnabled      *bool                           `json:"provider_quota_notify_enabled"`      // provider quota mail notification switch
-	ProviderQuotaNotifyEmails       *[]identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`       // provider quota mail recipient records
+	BalanceLowNotifyEnabled         *bool                           `json:"balance_low_notify_enabled"`          // low-balance mail notification switch
+	BalanceLowNotifyThreshold       *float64                        `json:"balance_low_notify_threshold"`        // low-balance mail trigger amount
+	BalanceLowNotifyRechargeURL     *string                         `json:"balance_low_notify_recharge_url"`     // source low-balance recharge destination
+	SubscriptionExpiryNotifyEnabled *bool                           `json:"subscription_expiry_notify_enabled"`  // subscription expiry mail notification switch
+	ChatCostGuardEnabled            *bool                           `json:"chat_cost_guard_enabled"`             // enables chat cost precheck and holds
+	ChatCostGuardMaxRequestCost     *float64                        `json:"chat_cost_guard_max_request_cost"`    // global single-request cap, 0 disables
+	ChatCostGuardOverdraftTolerance *float64                        `json:"chat_cost_guard_overdraft_tolerance"` // allowed overdraft buffer for positive accounts
+	ChatCostGuardEstimateMultiplier *float64                        `json:"chat_cost_guard_estimate_multiplier"` // safety multiplier applied to base estimate
+	ProviderQuotaNotifyEnabled      *bool                           `json:"provider_quota_notify_enabled"`       // provider quota mail notification switch
+	ProviderQuotaNotifyEmails       *[]identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`        // provider quota mail recipient records
 
 	// Payment pointer fields use nil for omitted or null input. The payment
 	// participant skips literal null before preparing its partial configuration;

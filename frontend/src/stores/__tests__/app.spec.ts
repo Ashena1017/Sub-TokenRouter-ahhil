@@ -6,8 +6,8 @@ import type { PublicSettings } from '@/api/settings.types'
 import { i18n } from '@/i18n'
 import { checkUpdates } from '@/api/admin/system'
 
-// app.spec.ts verifies shared notifications, sidebar state, loading ownership, and
-// locale-aware public settings caching. Fake timers drive toast dismissal and deferred
+// app.spec.ts verifies shared notifications, sidebar state, and locale-aware
+// public settings caching. Fake timers drive toast dismissal and deferred
 // promises expose overlapping settings requests. Fixtures vary language and browser
 // injection independently to protect the settings cache decisions made before mounting.
 // Release fixtures cover failed checks and recovery so cached version labels cannot
@@ -236,36 +236,6 @@ describe('useAppStore', () => {
       expect(store.toasts[0].type).toBe('error')
     })
 
-    // The store contains several notifications with different presentation types.
-    // Clearing all notifications empties the shared list regardless of each record's
-    // type or dismissal timer.
-    it('clearAllToasts 清除所有 toast', () => {
-      const store = useAppStore()
-      store.showSuccess('消息1')
-      store.showError('消息2')
-      store.showWarning('消息3')
-
-      expect(store.toasts).toHaveLength(3)
-
-      store.clearAllToasts()
-
-      expect(store.toasts).toHaveLength(0)
-    })
-
-    // The toast list starts empty, receives a notification, and is cleared. The active-
-    // toast selector follows those transitions so consumers observe current notification
-    // presence.
-    it('hasActiveToasts 正确反映 toast 状态', () => {
-      const store = useAppStore()
-      expect(store.hasActiveToasts).toBe(false)
-
-      store.showSuccess('消息')
-      expect(store.hasActiveToasts).toBe(true)
-
-      store.clearAllToasts()
-      expect(store.hasActiveToasts).toBe(false)
-    })
-
     // Several notifications are created consecutively in one store instance. Their
     // returned identifiers differ, allowing later dismissal callbacks to address the
     // intended notification record.
@@ -281,31 +251,6 @@ describe('useAppStore', () => {
   })
 
   describe('侧边栏管理', () => {
-    // The desktop sidebar starts expanded and is toggled twice. The shared collapsed
-    // state follows both transitions and returns to its initial expanded value.
-    it('toggleSidebar 切换折叠状态', () => {
-      const store = useAppStore()
-      expect(store.sidebarCollapsed).toBe(false)
-
-      store.toggleSidebar()
-      expect(store.sidebarCollapsed).toBe(true)
-
-      store.toggleSidebar()
-      expect(store.sidebarCollapsed).toBe(false)
-    })
-
-    // Callers assign the desktop sidebar collapse state directly. Both true and false
-    // values are reflected by the store so layout consumers receive the supplied choice.
-    it('setSidebarCollapsed 直接设置状态', () => {
-      const store = useAppStore()
-
-      store.setSidebarCollapsed(true)
-      expect(store.sidebarCollapsed).toBe(true)
-
-      store.setSidebarCollapsed(false)
-      expect(store.sidebarCollapsed).toBe(false)
-    })
-
     // The shared sidebar scroll position starts at zero. Consumers can write a
     // remembered offset and later reset it, preserving the writable restoration state.
     it('sidebarScrollTop 默认为 0 且可读写', () => {
@@ -333,139 +278,35 @@ describe('useAppStore', () => {
     })
   })
 
-  describe('Loading 状态管理', () => {
-    // Two overlapping operations acquire the global loading indicator. Releasing one
-    // contribution keeps loading visible until the second operation releases its
-    // remaining contribution.
-    it('setLoading 管理引用计数', () => {
-      const store = useAppStore()
-      expect(store.loading).toBe(false)
-
-      store.setLoading(true)
-      expect(store.loading).toBe(true)
-
-      store.setLoading(true)
-      expect(store.loading).toBe(true)
-
-      store.setLoading(false)
-      expect(store.loading).toBe(true)
-
-      store.setLoading(false)
-      expect(store.loading).toBe(false)
-    })
-
-    // Loading receives more releases than prior acquisitions. The counter stays
-    // nonnegative, and a subsequent balanced acquire and release still updates the
-    // indicator correctly.
-    it('setLoading(false) 不会使计数为负', () => {
-      const store = useAppStore()
-
-      store.setLoading(false)
-      store.setLoading(false)
-      expect(store.loading).toBe(false)
-
-      store.setLoading(true)
-      expect(store.loading).toBe(true)
-
-      store.setLoading(false)
-      expect(store.loading).toBe(false)
-    })
-
-    // An asynchronous operation runs through the loading wrapper and succeeds. Loading
-    // is visible inside the operation, its result reaches the caller, and completion
-    // clears loading.
-    it('withLoading 自动管理 loading 状态', async () => {
-      const store = useAppStore()
-
-      const result = await store.withLoading(async () => {
-        expect(store.loading).toBe(true)
-        return 'done'
-      })
-
-      expect(result).toBe('done')
-      expect(store.loading).toBe(false)
-    })
-
-    // An asynchronous operation rejects inside the loading wrapper. The wrapper
-    // propagates its error and still releases the loading contribution so the indicator
-    // does not remain active.
-    it('withLoading 错误时也恢复 loading 状态', async () => {
-      const store = useAppStore()
-
-      await expect(
-        store.withLoading(async () => {
-          throw new Error('操作失败')
-        }),
-      ).rejects.toThrow('操作失败')
-
-      expect(store.loading).toBe(false)
-    })
-
-    // An asynchronous operation rejects inside the toast-reporting loading wrapper. The
-    // caller receives null, loading clears, and an error notification is added to shared
-    // state.
-    it('withLoadingAndError 错误时显示 toast 并返回 null', async () => {
-      const store = useAppStore()
-
-      const result = await store.withLoadingAndError(async () => {
-        throw new Error('网络错误')
-      })
-
-      expect(result).toBeNull()
-      expect(store.loading).toBe(false)
-      expect(store.toasts).toHaveLength(1)
-      expect(store.toasts[0].type).toBe('error')
-    })
-  })
-
-  describe('reset', () => {
-    // The sidebar, loading indicator, and toast list contain changed presentation state.
-    // Reset restores the checked defaults and removes notifications from the shared
-    // application store.
-    it('重置所有 UI 状态', () => {
-      const store = useAppStore()
-
-      store.setSidebarCollapsed(true)
-      store.setLoading(true)
-      store.showSuccess('消息')
-
-      store.reset()
-
-      expect(store.sidebarCollapsed).toBe(false)
-      expect(store.loading).toBe(false)
-      expect(store.toasts).toHaveLength(0)
-    })
-  })
-
   describe('公开设置加载', () => {
-    // Ordinary and forced settings calls overlap one unresolved API request. All callers
-    // wait for one response, which publishes feature availability and marks settings
-    // loaded.
-    it('并发调用复用并等待同一个请求，包括 force 调用', async () => {
-      const deferred = createDeferred<PublicSettings>()
-      vi.mocked(getPublicSettings).mockReturnValue(deferred.promise)
-      const settings = createPublicSettings({ payment_enabled: true })
+    // Ordinary concurrent settings calls share one API request, while a forced call
+    // starts a new request whose generation supersedes the earlier stale response.
+    it('普通并发调用复用同一请求，force 启动新请求并覆盖旧响应', async () => {
+      const firstDeferred = createDeferred<PublicSettings>()
+      const forcedDeferred = createDeferred<PublicSettings>()
+      vi.mocked(getPublicSettings)
+        .mockReturnValueOnce(firstDeferred.promise)
+        .mockReturnValueOnce(forcedDeferred.promise)
+      const stale = createPublicSettings({ site_name: 'Stale Site', payment_enabled: false })
+      const fresh = createPublicSettings({ site_name: 'Fresh Site', payment_enabled: true })
       const store = useAppStore()
 
       const first = store.fetchPublicSettings()
       const second = store.fetchPublicSettings()
-      const forced = store.fetchPublicSettings(true)
-
       expect(getPublicSettings).toHaveBeenCalledTimes(1)
 
-      const settled = vi.fn()
-      void first.then(settled)
-      void second.then(settled)
-      void forced.then(settled)
-      await Promise.resolve()
-      expect(settled).not.toHaveBeenCalled()
+      const forced = store.fetchPublicSettings(true)
+      expect(getPublicSettings).toHaveBeenCalledTimes(2)
 
-      deferred.resolve(settings)
-      await expect(Promise.all([first, second, forced])).resolves.toEqual([
-        settings,
-        settings,
-        settings,
-      ])
+      forcedDeferred.resolve(fresh)
+      await expect(forced).resolves.toEqual(fresh)
+      expect(store.siteName).toBe('Fresh Site')
+      expect(store.cachedPublicSettings?.payment_enabled).toBe(true)
+
+      // Resolving the superseded earlier request later must not overwrite fresh settings.
+      firstDeferred.resolve(stale)
+      await Promise.all([first, second])
+      expect(store.siteName).toBe('Fresh Site')
       expect(store.publicSettingsLoaded).toBe(true)
       expect(store.cachedPublicSettings?.payment_enabled).toBe(true)
     })
@@ -594,21 +435,23 @@ describe('useAppStore', () => {
       expect(store.publicSettingsLoaded).toBe(false)
     })
 
-    // Public settings have been initialized from browser injection. Clearing the cache
-    // removes the reactive record and loaded marker, exposing an unloaded state to
-    // consumers.
-    it('clearPublicSettingsCache 清除缓存', () => {
-      const windowAny = window as any
-      windowAny.__APP_CONFIG__ = { site_name: 'Test' }
+    // resetVersionState clears cached release details and drops any in-flight check.
+    it('resetVersionState clears cached release fields and invalidates versionLoaded', async () => {
       const store = useAppStore()
-      store.initFromInjectedConfig()
+      store.versionLoaded = true
+      store.hasUpdate = true
+      store.currentVersion = '1.0.0'
+      store.latestVersion = '1.1.0'
+      store.releaseInfo = { version: '1.1.0' } as any
 
-      expect(store.publicSettingsLoaded).toBe(true)
+      store.resetVersionState()
 
-      store.clearPublicSettingsCache()
-
-      expect(store.publicSettingsLoaded).toBe(false)
-      expect(store.cachedPublicSettings).toBeNull()
+      expect(store.versionLoaded).toBe(false)
+      expect(store.hasUpdate).toBe(false)
+      expect(store.currentVersion).toBe('')
+      expect(store.latestVersion).toBe('')
+      expect(store.releaseInfo).toBeNull()
+      expect('clearPublicSettingsCache' in store).toBe(false)
     })
 
     // A forced settings read returns updated table defaults and choices. The browser

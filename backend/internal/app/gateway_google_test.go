@@ -17,15 +17,17 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/config"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
@@ -50,6 +52,7 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 		wantWireLevel     bool   // whether upstream receives thinkingLevel in JSON
 		wantRequested     string // expected persisted requested_reasoning_effort
 		wantReasoning     string // expected persisted reasoning_effort
+		ceiling           string // optional group effort cap
 		wantUpstreamModel string // expected persisted upstream model
 	}{
 		{
@@ -60,6 +63,13 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 			wantWireLevel:     true,
 			wantRequested:     "high",
 			wantReasoning:     "high",
+			wantUpstreamModel: "gemini-4-hydrogen",
+		},
+		{
+			name:             "group ceiling retains requested effort",
+			path:             "/v1beta/models/gemini-4-hydrogen:generateContent",
+			wantUpstreamPath: "/v1beta/models/gemini-4-hydrogen:generateContent",
+			wantWireLevel:    true, wantRequested: "high", wantReasoning: "low", ceiling: "low",
 			wantUpstreamModel: "gemini-4-hydrogen",
 		},
 		{
@@ -108,7 +118,7 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 
 			groupID := int64(82)
 			group := &routing.Group{
-				ID: groupID, Hydrated: true, Status: "active", RateMultiplier: 1,
+				MaxReasoningEffort: tc.ceiling, ID: groupID, Hydrated: true, Status: "active", RateMultiplier: 1,
 				AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolGeminiGenerateContent},
 			}
 			cfg := &config.Config{}
@@ -129,8 +139,8 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 				creds[provider.EffortModelMappingStripEffortCredentialKey] = true
 			}
 			record := &provider.Record{
-				ID: 81, Name: "Gemini native effort", Platform: provider.PlatformGemini,
-				Type: provider.ProviderTypeAPIKey, Status: "active", Schedulable: true,
+				ID: 81, Name: "Gemini native effort", Platform: capability.PlatformGemini,
+				Type: capability.ProviderTypeAPIKey, Status: "active", Schedulable: true,
 				Concurrency: 1, GroupIDs: []int64{groupID}, Credentials: creds,
 			}
 			providers := &mixedHTTPProviders{values: []gatewayprovider.ExecutionProvider{*gatewayprovider.NewExecutionProvider(record)}}
@@ -160,7 +170,7 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 			recording.Options.DefaultMultiplier = 1
 			recording.Dependencies.Calculator = calculator
 			recording.Dependencies.Prices = prices
-			recorders := GatewayCompletionRecorders{Forward: recording.Core(nil, false), OpenAI: recording.Core(nil, true)}
+			recorders := GatewayCompletionRecorders{Forward: recording.Core(nil), OpenAI: recording.Core(nil)}
 
 			auth := provideAPIKeyAuth(keys, nil, cfg)
 			middleware := provideGatewayRouteMiddleware(auth, keys, nil, nil, cfg, nil, nil, nil, nil, nil)
@@ -169,11 +179,14 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 				Reads:  selection.Reads{Providers: providers},
 				Shared: selection.Shared{Concurrency: concurrency},
 			}, selection.DefaultOptions())
-			shared := provideMessageHTTPBindings(planner, nil, nil, funding, nil, nil, nil, nil, concurrency, cfg, choices, keys, nil)
-			digest := session.NewDigestSessionStore()
+			textResources := provideOpenAIHTTPResources(concurrency, cfg)
 			gemini := provideGeminiExecutor(provideGeminiForward(providers, nil, nil, nil, transport, nil, cfg, activity, nil, provideGeminiToolCalls()))
-			runtime := provideMessageAttemptRuntime(nil, digest, nil, nil, gemini, funding, keys, recorders, shared, nil, nil, nil, cfg, nil, choices, nil, nil, prices)
-			handler := provideGeminiNativeHTTP(shared, digest, runtime, activity, choices)
+			unified := &gatewayhttp.UnifiedTextExecutor{Gemini: gemini, Pricing: &admission.ModelPricing{Resolver: prices}}
+			compat := selection.NewCompatible(selection.CompatibleDependencies{Generic: choices, Reads: selection.Reads{Providers: providers}, Shared: selection.Shared{Concurrency: concurrency}}, selection.DefaultOptions())
+			services := provideTransportBindings(nil, keys, textResources, nil, nil, nil, recorders, nil, nil, compat, unified)
+			b := provideTextAttemptBindings(services, compat, choices, unified, nil)
+			runtime := provideTextAttemptRuntime(b, nil, unified, nil)
+			handler := provideTextHTTP(nil, funding, keys, textResources, nil, nil, nil, (*promptpolicy.Service)(nil), cfg, runtime, activity, planner, nil, nil, nil, provideGeminiServices(choices, textResources))
 
 			router := gin.New()
 			router.POST("/v1beta/models/*modelAction",
@@ -193,7 +206,7 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 			require.Equal(t, tc.wantUpstreamPath, exchange.path)
 			require.Equal(t, tc.wantWireLevel, gjson.GetBytes(exchange.body, "generationConfig.thinkingConfig.thinkingLevel").Exists())
 			if tc.wantWireLevel {
-				require.Equal(t, "HIGH", gjson.GetBytes(exchange.body, "generationConfig.thinkingConfig.thinkingLevel").String())
+				require.Equal(t, strings.ToUpper(tc.wantReasoning), gjson.GetBytes(exchange.body, "generationConfig.thinkingConfig.thinkingLevel").String())
 			}
 
 			require.Equal(t, 1, logs.Calls)

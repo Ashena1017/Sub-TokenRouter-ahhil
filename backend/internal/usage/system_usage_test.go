@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -28,14 +29,24 @@ type systemStatsPrices struct {
 // systemMappedPrices supplies a card only for the intermediate group alias.
 type systemMappedPrices struct{}
 
+// systemTimeStatsPrices supplies one provider token card with a daily
+// multiplier schedule to verify SystemRecorder passes row.CreatedAt.
+type systemTimeStatsPrices struct{}
+
+// systemDeepSeekCatalog supplies catalog _billing_defaults for all five
+// standalone DeepSeek tool endpoints without exposing any token model cards.
+type systemDeepSeekCatalog struct {
+	systemPriceCatalog
+}
+
 // GetModelPricing returns nil only for missing and an explicit zero-price card
 // for free. Every other fixture name receives the same nonzero input and output
 // rates so tests can distinguish model policy from arithmetic.
-func (systemPriceCatalog) GetModelPricing(model string) *billing.CatalogModelPricing {
+func (systemPriceCatalog) GetModelPricing(model string) *pricing.CatalogModelPricing {
 	if model == "missing" {
 		return nil
 	}
-	price := &billing.CatalogModelPricing{Source: "fixture", InputPricePresent: true}
+	price := &pricing.CatalogModelPricing{Source: "fixture", InputPricePresent: true}
 	if model != "free" {
 		price.InputCostPerToken = 0.01
 		price.OutputCostPerToken = 0.02
@@ -161,12 +172,33 @@ func TestSystemRecorderOperationCostWithoutTokens(t *testing.T) {
 // GetEffectiveConfigModelPricing returns an independent token card for mapped.
 // Other model identities remain unpriced, allowing the recorder test to verify
 // fallback from the actual and requested names without borrowing catalog amounts.
-func (systemMappedPrices) GetEffectiveConfigModelPricing(_ context.Context, _ int64, model string) *billing.ModelPricingEntry {
+func (systemMappedPrices) GetEffectiveConfigModelPricing(_ context.Context, _ int64, model string) *pricing.ModelPricingEntry {
 	if model != "mapped" {
 		return nil
 	}
 	input, output := 0.01, 0.02
-	return &billing.ModelPricingEntry{Models: []string{"mapped"}, InputPrice: &input, OutputPrice: &output}
+	return &pricing.ModelPricingEntry{Models: []string{"mapped"}, InputPrice: &input, OutputPrice: &output}
+}
+
+// TestSystemImageDimensions verifies that probe costs cannot persist pixels as
+// the billing tier or charge the operator's wallet.
+func TestSystemImageDimensions(t *testing.T) {
+	for _, tc := range []struct{ size, fixed, want string }{
+		{"1024x1024", "", "1K"},
+		{"", "", "2K"},
+		{"1536x1536", "1.5k", "1.5K"},
+	} {
+		row := &UsageLog{RequestID: "image", RequestSource: SourceProviderTest, ProviderID: 1, ImageCount: 1, ImageSize: &tc.size, SystemUsage: &SystemUsage{Outcome: "success"}}
+		if tc.fixed != "" {
+			row.RecordImageSelection("generate", tc.fixed, "auto", 0)
+		}
+		recorder := SystemRecorder{Save: func(_ context.Context, log *UsageLog, _ string) error {
+			require.Equal(t, tc.want, *log.ImageSize)
+			require.Zero(t, log.ActualCost)
+			return nil
+		}}
+		require.NoError(t, recorder.Record(t.Context(), row, "apikey"))
+	}
 }
 
 // TestSystemRecorderUsesMappedModelPrice keeps actual and requested identities
@@ -183,4 +215,141 @@ func TestSystemRecorderUsesMappedModelPrice(t *testing.T) {
 	require.NotNil(t, row.ProviderStatsCost)
 	require.InDelta(t, 0.14, *row.ProviderStatsCost, 1e-9)
 	require.Equal(t, "unpriced-upstream", *row.UpstreamModel)
+}
+
+// ProviderStatsGroup returns a provider-one token card with a 0.5x night
+// schedule in Asia/Shanghai.
+func (systemTimeStatsPrices) ProviderStatsGroup(context.Context, int64) (*billing.ProviderStatsPricingConfig, error) {
+	price := 0.01
+	return &billing.ProviderStatsPricingConfig{
+		Rules: []pricing.ProviderStatsPricingRule{{
+			ProviderIDs: []int64{1},
+			Pricing: []pricing.ModelPricingEntry{{
+				Models:      []string{"paid"},
+				BillingMode: pricing.BillingModeToken,
+				InputPrice:  &price,
+				TimePricing: &pricing.TimePricingConfig{
+					Timezone: "Asia/Shanghai",
+					Periods:  []pricing.TimePricingPeriod{{StartTime: "00:00", EndTime: "08:00", Multiplier: 0.5}},
+				},
+			}},
+		}},
+	}, nil
+}
+
+// TestSystemRecorderProviderStatsTimePricing runs a system usage recording
+// inside and outside a provider-cost rule's daily time window. It verifies that
+// SystemRecorder forwards row.CreatedAt as PricingAt so provider stats reflect
+// the active time multiplier.
+func TestSystemRecorderProviderStatsTimePricing(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	calculator := billing.NewCalculator(systemPriceCatalog{}, billing.CalculatorOptions{})
+	resolver := billing.NewPriceResolver(nil, calculator, nil, nil, systemTimeStatsPrices{})
+	recorder := &SystemRecorder{
+		Calculator: calculator,
+		Resolver:   resolver,
+		Save:       func(context.Context, *UsageLog, string) error { return nil },
+	}
+
+	inWindowRow := &UsageLog{
+		RequestID:     "time-in",
+		RequestSource: SourceProviderTest,
+		ProviderID:    1,
+		Model:         "paid",
+		InputTokens:   10,
+		CreatedAt:     time.Date(2026, 8, 17, 2, 0, 0, 0, shanghai),
+		SystemUsage:   &SystemUsage{Outcome: "success", UsageState: "complete"},
+	}
+	require.NoError(t, recorder.Record(t.Context(), inWindowRow, "apikey"))
+	require.NotNil(t, inWindowRow.ProviderStatsCost)
+	require.InDelta(t, 0.05, *inWindowRow.ProviderStatsCost, 1e-9)
+
+	outWindowRow := &UsageLog{
+		RequestID:     "time-out",
+		RequestSource: SourceProviderTest,
+		ProviderID:    1,
+		Model:         "paid",
+		InputTokens:   10,
+		CreatedAt:     time.Date(2026, 8, 17, 12, 0, 0, 0, shanghai),
+		SystemUsage:   &SystemUsage{Outcome: "success", UsageState: "complete"},
+	}
+	require.NoError(t, recorder.Record(t.Context(), outWindowRow, "apikey"))
+	require.NotNil(t, outWindowRow.ProviderStatsCost)
+	require.InDelta(t, 0.10, *outWindowRow.ProviderStatsCost, 1e-9)
+}
+
+// BillingDefaults returns fixed USD list rates for DeepSeek Search, Fetch,
+// OCR, TTS, and ASR so system-recorder tests verify operation cost scaling.
+func (systemDeepSeekCatalog) BillingDefaults() pricing.OperationPrices {
+	search, fetch, ocr, tts, asr := 0.75, 0.75, 0.225, 0.45, 0.116
+	return pricing.OperationPrices{
+		DeepSeekSearchPricePer1k:    &search,
+		DeepSeekFetchPricePer1k:     &fetch,
+		DeepSeekOCRPricePer1kPages:  &ocr,
+		DeepSeekTTSPricePer10kChars: &tts,
+		DeepSeekASRPricePerHour:     &asr,
+	}
+}
+
+// TestSystemRecorderPricesDeepSeekTools supplies successful and failed system
+// observations for all five standalone DeepSeek tools. Successful probes settle
+// per_request provider costs from catalog operation defaults, while failed HTTP
+// attempts leave CostState unknown and ProviderStatsCost nil.
+func TestSystemRecorderPricesDeepSeekTools(t *testing.T) {
+	calculator := billing.NewCalculator(systemDeepSeekCatalog{}, billing.CalculatorOptions{})
+	recorder := &SystemRecorder{
+		Calculator: calculator,
+		Save:       func(context.Context, *UsageLog, string) error { return nil },
+	}
+	for _, tc := range []struct {
+		tool     string  // standalone DeepSeek tool identifier
+		units    float64 // observed billable operation units
+		outcome  string  // observed upstream outcome state
+		wantCost float64 // expected USD base and provider cost
+		wantCalc bool    // whether CostState must reach calculated
+	}{
+		{"search", 1, "success", 0.00075, true},
+		{"search", 0, "success", 0, true},
+		{"fetch", 1, "success", 0.00075, true},
+		{"ocr", 2, "success", 0.00045, true},
+		{"tts", 100, "success", 0.0045, true},
+		{"asr", 0.5, "success", 0.058, true},
+		{"asr", math.NaN(), "success", 0, false},
+		{"asr", math.Inf(1), "success", 0, false},
+		{"ocr", 2, "failed", 0, false},
+	} {
+		t.Run(tc.tool+"/"+tc.outcome, func(t *testing.T) {
+			model := "deepseek-" + tc.tool
+			row := &UsageLog{
+				RequestID:      "ds-" + tc.tool,
+				RequestSource:  SourceProviderTest,
+				ProviderID:     9,
+				Platform:       "deepseek",
+				Model:          model,
+				RequestedModel: model,
+				UpstreamModel:  &model,
+				CreatedAt:      time.Now(),
+				SystemUsage: &SystemUsage{
+					Outcome:       tc.outcome,
+					UsageState:    "complete",
+					DeepSeekTool:  tc.tool,
+					DeepSeekUnits: tc.units,
+				},
+			}
+			require.NoError(t, recorder.Record(t.Context(), row, "apikey"))
+			if !tc.wantCalc {
+				require.Equal(t, "unknown", row.SystemUsage.CostState)
+				require.Nil(t, row.ProviderStatsCost)
+				require.Zero(t, row.TotalCost)
+				return
+			}
+			require.Equal(t, "calculated", row.SystemUsage.CostState)
+			require.NotNil(t, row.BillingMode)
+			require.Equal(t, "per_request", *row.BillingMode)
+			require.InDelta(t, tc.wantCost, row.TotalCost, 1e-12)
+			require.NotNil(t, row.ProviderStatsCost)
+			require.InDelta(t, tc.wantCost, *row.ProviderStatsCost, 1e-12)
+		})
+	}
 }

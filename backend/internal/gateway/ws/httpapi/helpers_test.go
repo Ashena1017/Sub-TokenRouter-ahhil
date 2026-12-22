@@ -21,7 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressprovider "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
@@ -32,7 +32,9 @@ import (
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logevent"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -104,7 +106,7 @@ type auxiliaryFixtureInputs struct {
 // wsFixtureOptions supplies separate WS, pool, request and output settings to
 // fixtures.
 type wsFixtureOptions struct {
-	WS      OpenAIWSOptions                   // WebSocket turn execution settings
+	WS      gatewayws.Parameters              // WebSocket turn execution settings
 	Pool    openaiws.WSPoolOptions            // connection pool sizing settings
 	Request gatewayhttp.OpenAIRequestOptions  // HTTP request preparation settings
 	Output  gatewayhttp.OpenAIResponseOptions // HTTP response handling settings
@@ -120,7 +122,7 @@ type wsFixtureInputs struct {
 	transport httpclient.UpstreamTransport          // scripted upstream HTTP transport
 	dialer    openai.WSClientDialer                 // optional upstream WS dialer
 	pool      *openaiws.WSConnPool                  // optional retained WS pool
-	state     session.OpenAIWSStateStore            // optional retained response affinity store
+	state     *session.OpenAIWSStateStore           // optional retained response affinity store
 	prompts   *promptpolicy.Service                 // optional user prompt policy
 	readers   *gatewayadapter.RuntimeReaders        // optional runtime settings readers
 	corrector *openai.CodexToolCorrector            // optional Codex tool call corrector
@@ -195,8 +197,8 @@ type handlerInMemoryLogSink struct {
 	// mu protects events while the active process-wide sink is written and
 	// queried. WriteLogEvent copies each event and its Fields map, but nested
 	// field values remain shared with the supplied event.
-	mu     sync.Mutex          // fixture state access mutex
-	events []*logging.LogEvent // retained structured log event copies
+	mu     sync.Mutex           // fixture state access mutex
+	events []*logevent.LogEvent // retained structured log event copies
 }
 
 // grokFixtureProviders returns configured execution providers and counts
@@ -333,15 +335,9 @@ func newAuxiliaryFixture(v auxiliaryFixtureInputs) *gatewayhttp.OpenAIAuxiliary 
 	if credentials == nil {
 		credentials = &provider.OpenAIExecutionCredentials{}
 	}
-	if v.store != nil {
-		credentials.Parent = func(ctx context.Context, id int64) (*provider.Record, error) {
-			a, err := v.store.GetByID(ctx, id)
-			return gatewayadapter.ExecutionRecord(a), err
-		}
-	}
 	identity := gatewayadapter.NewExecutionAgentIdentity(&provider.OpenAITaskCoordinator{}, v.store, nil, nil)
 	turns := &gatewayhttp.CodexTurnStateHeaders{Origins: session.NewCodexTurnOrigins(time.Now), TTL: func() time.Duration { return time.Hour }}
-	requests := &gatewayhttp.OpenAIRequests{Options: gatewayhttp.OpenAIRequestOptions{URLPolicy: egress.OperatorURLPolicy{AllowInsecureHTTP: v.allowHTTP}}, Providers: v.store, Identity: identity, Credentials: credentials, Transport: v.transport, Profiles: v.profiles, Turns: turns, ClientPolicy: &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: gateway.DefaultOpenAICodexUserAgent, Profiles: v.profiles}, Failure: &gatewayhttp.UpstreamTransportFailure{Health: &provideradapter.TransportHealth{Runtime: blocks}}}
+	requests := &gatewayhttp.OpenAIRequests{Options: gatewayhttp.OpenAIRequestOptions{URLPolicy: egress.OperatorURLPolicy{AllowInsecureHTTP: v.allowHTTP}}, Providers: v.store, Identity: identity, Credentials: credentials, Transport: v.transport, Profiles: v.profiles, Turns: turns, ClientPolicy: &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: clientmeta.CodexBrowserUserAgent, Profiles: v.profiles}, Failure: &gatewayhttp.UpstreamTransportFailure{Health: &provideradapter.TransportHealth{Runtime: blocks}}}
 	grok := &provideradapter.GrokHealth{Store: v.store, Health: v.observer, Runtime: blocks, ModelTransient: models, NormalizeModel: func(value *provider.Record, model string) string {
 		return (gatewayadapter.ModelPolicy{Record: value}).NormalizeOpenAI(model)
 	}}
@@ -430,7 +426,7 @@ func newWSFixture(v wsFixtureInputs) *wsExecutionFixture {
 	text := &gatewayhttp.OpenAITextExecutor{Requests: requests, Output: output, Grok: grokExecutor, Credentials: credentials, FastPolicy: fast, Continuation: &session.CompatResponses{TTL: choices.OpenAIHTTPResponseStickyTTL}, PromptCache: session.NewAnthropicPromptCache(time.Now), CodexUsage: aux.CodexUsage, ResponseTTL: choices.OpenAIHTTPResponseStickyTTL, Compact: &gatewayhttp.CompactExecutor{}}
 	lineage := &gatewayhttp.OpenAIEncryptedLineage{Store: state, TTL: choices.SessionStickyTTL}
 	imagePolicy := &gatewayadapter.ResponseImagePolicy{}
-	var wsOptions *OpenAIWSOptions
+	var wsOptions *gatewayws.Parameters
 	if v.options != nil {
 		wsOptions = &v.options.WS
 	}
@@ -454,8 +450,8 @@ func newExecutionReadersFixture(repo settings.Repository, _ *wsFixtureOptions) *
 // supplied store, cache, health options and readers. The transport fixture
 // options parameter is unused; health defaults and injected observations come
 // from the HealthInput passed to the testkit.
-func newUpstreamHealthForTest(store gatewayadapter.ExecutionProviderStore, _ *wsFixtureOptions, cache provider.TempUnschedCache, options provider.HealthOptions, readers *gatewayadapter.RuntimeReaders) *provideradapter.UpstreamHealth {
-	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Cache: cache, Options: options, Readers: readers})
+func newUpstreamHealthForTest(store gatewayadapter.ExecutionProviderStore, _ *wsFixtureOptions, _ any, options provider.HealthOptions, readers *gatewayadapter.RuntimeReaders) *provideradapter.UpstreamHealth {
+	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Options: options, Readers: readers})
 }
 
 // setWSFixtureHealth replaces the OpenAI, Grok and general response observer
@@ -509,7 +505,7 @@ func (s *wsExecutionFixture) ProxyResponsesWebSocketFromClient(ctx context.Conte
 		c.Set("api_key", key)
 	}
 	if key.Group == nil {
-		key.Group = &routing.Group{AllowedProtocols: []capability.ProtocolID{capability.ProtocolResponsesWebSocket}}
+		key.Group = &routing.Group{AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolResponsesWebSocket}}
 	}
 	copy := *value
 	record := copy.Record
@@ -517,7 +513,7 @@ func (s *wsExecutionFixture) ProxyResponsesWebSocketFromClient(ctx context.Conte
 		return err
 	}
 	copy.Record = record
-	ctx = requeststate.WithClientProtocol(ctx, capability.ProtocolResponsesWebSocket)
+	ctx = requeststate.WithClientProtocol(ctx, protocol.ProtocolResponsesWebSocket)
 	if key := gatewayhttp.GetExecutionAPIKey(c); key != nil && key.Group != nil {
 		ctx = requeststate.WithGroup(ctx, key.Group)
 	}
@@ -800,7 +796,7 @@ func (s *wsExecutionFixture) releaseOpenAIWSSessionPreemptOwner(ctx context.Cont
 // ignored and Fields map storage is copied before publication; nested values
 // stay shared, so callers keep them stable while fixture assertions inspect the
 // stored event.
-func (s *handlerInMemoryLogSink) WriteLogEvent(event *logging.LogEvent) {
+func (s *handlerInMemoryLogSink) WriteLogEvent(event *logevent.LogEvent) {
 	if event == nil {
 		return
 	}

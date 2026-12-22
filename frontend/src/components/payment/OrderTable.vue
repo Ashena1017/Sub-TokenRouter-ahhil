@@ -51,9 +51,7 @@
       </div>
     </template>
     <template #cell-payment_type="{ value }">
-      <span class="text-sm text-gray-700 dark:text-gray-300">{{
-        t('payment.methods.' + value, value)
-      }}</span>
+      <PaymentMethodBadge :method="value" />
     </template>
     <template #cell-status="{ value }">
       <OrderStatusBadge :status="value" />
@@ -75,6 +73,7 @@ import type { PaymentOrder } from '@/api/payment.types'
 import type { Column } from '@/components/common/table/types'
 import DataTable from '@/components/common/table/DataTable.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
+import PaymentMethodBadge from '@/components/payment/PaymentMethodBadge.vue'
 import RechargeBreakdown from '@/components/payment/RechargeBreakdown.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { formatPaymentAmount } from '@/utils/payment/currency'

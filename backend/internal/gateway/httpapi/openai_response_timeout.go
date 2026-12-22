@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -24,7 +24,7 @@ import (
 
 // FirstOutputTimeout selects the first-output budget from configured seconds.
 // Nil output, unconfigured options or a nonpositive base disables it; trimmed
-// high, xhigh and max efforts use a positive high-effort override when
+// high, xhigh, max and persistent selections use a positive high-effort override when
 // configured.
 func (p *OpenAIResponseOutput) FirstOutputTimeout(reasoningEffort string) time.Duration {
 	if p == nil || !p.Options.Configured || p.Options.OpenAIFirstOutputTimeoutSeconds <= 0 {
@@ -32,7 +32,7 @@ func (p *OpenAIResponseOutput) FirstOutputTimeout(reasoningEffort string) time.D
 	}
 	seconds := p.Options.OpenAIFirstOutputTimeoutSeconds
 	switch strings.ToLower(strings.TrimSpace(reasoningEffort)) {
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", "persistent":
 		if override := p.Options.OpenAIHighEffortFirstOutputTimeoutSeconds; override > 0 {
 			seconds = override
 		}
@@ -56,7 +56,7 @@ func (p *OpenAIResponseOutput) FirstOutputFailure(
 	timeout time.Duration,
 	phase string,
 	responseHeaders http.Header,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	elapsed := time.Since(startTime)
 	logging.LegacyPrintf(
 		"service.openai_gateway",
@@ -74,7 +74,7 @@ func (p *OpenAIResponseOutput) FirstOutputFailure(
 	if p.Observer != nil {
 		p.Observer.Core.HandleStreamTimeout(ctx, gatewayprovider.ExecutionRecord(provider), originalModel)
 	}
-	return &forwardcore.UpstreamFailoverError{
+	return &failover.UpstreamFailoverError{
 		StatusCode:      http.StatusGatewayTimeout,
 		ResponseBody:    []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
 		ResponseHeaders: responseHeaders.Clone(), SafeToFailoverAfterWrite: true,

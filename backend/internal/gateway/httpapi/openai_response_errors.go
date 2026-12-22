@@ -12,7 +12,8 @@ import (
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -87,7 +88,7 @@ func LogOpenAIInstructionsRequiredDebug(
 		zap.Int("upstream_status_code", upstreamStatusCode),
 		zap.String("upstream_error_message", msg),
 		zap.String("request_user_agent", userAgent),
-		zap.Bool("codex_official_client_match", openai.IsCodexOfficialClientByHeaders(userAgent, originator)),
+		zap.Bool("codex_official_client_match", clientmeta.IsCodexOfficialClientByHeaders(userAgent, originator)),
 	}
 	fields = AppendCodexRejectedRequestFields(fields, c, requestBody)
 
@@ -188,7 +189,7 @@ func (p *OpenAIResponseOutput) ResponseError(
 	provider *gatewayprovider.ExecutionProvider,
 	requestBody []byte,
 	requestedModel ...string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	body := p.ReadErrorBody(resp)
 	body = p.redact(ctx, provider, body)
 
@@ -327,12 +328,7 @@ func (p *OpenAIResponseOutput) ResponseError(
 		reqModel, _, _ = requeststate.OpenAIRequestMetaFromBody(requestBody)
 		reqModel = gatewayprovider.ExecutionModelPolicy(provider).WithContext(ctx).CanonicalSchedulingModel(reqModel)
 	}
-	var decision providercore.UpstreamErrorDecision
-	if provider != nil && provider.Record.Platform == capability.PlatformGrok {
-		decision = gatewayprovider.ApplyGrokExecutionHealth(ctx, p.GrokHealth, provider, resp.StatusCode, resp.Header, body, "", reqModel)
-	} else {
-		decision = gatewayprovider.ApplyOpenAIResponseHealth(ctx, p.Health, provider, resp.StatusCode, resp.Header, body, false, reqModel)
-	}
+	decision := p.ApplyHTTPFailure(ctx, resp, provider, body, reqModel)
 	if decision.ShouldReturnGenericError() {
 		AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
 			Platform:           provider.Record.Platform,
@@ -371,11 +367,7 @@ func (p *OpenAIResponseOutput) ResponseError(
 		Detail:             upstreamDetail,
 	}, telemetry.RequestAttemptFromResponse(resp))
 	if kind == "failover" {
-		return nil, &forwardcore.UpstreamFailoverError{
-			StatusCode:              resp.StatusCode,
-			ResponseBody:            body,
-			RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-		}
+		return nil, gatewayprovider.HTTPFailure(provider, resp, body, decision)
 	}
 
 	// Health and recovery are already decided here. Presentation rules may
@@ -473,7 +465,7 @@ func (p *OpenAIResponseOutput) CompatError(
 	writeError func(*gin.Context, int, string, string),
 	writeErrorBody func(*gin.Context, int, []byte),
 	requestedModel ...string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	body := p.ReadErrorBody(resp)
 	body = p.redact(context.Background(), provider, body)
 
@@ -555,12 +547,7 @@ func (p *OpenAIResponseOutput) CompatError(
 	if len(requestedModel) > 0 {
 		modelForCooldown = requestedModel[0]
 	}
-	var decision providercore.UpstreamErrorDecision
-	if provider.Record.Platform == capability.PlatformGrok {
-		decision = gatewayprovider.ApplyGrokExecutionHealth(c.Request.Context(), p.GrokHealth, provider, resp.StatusCode, resp.Header, body, "", modelForCooldown)
-	} else {
-		decision = gatewayprovider.ApplyOpenAIResponseHealth(c.Request.Context(), p.Health, provider, resp.StatusCode, resp.Header, body, false, modelForCooldown)
-	}
+	decision := p.ApplyHTTPFailure(c.Request.Context(), resp, provider, body, modelForCooldown)
 	if decision.ShouldReturnGenericError() {
 		AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
 			Platform:           provider.Record.Platform,
@@ -599,11 +586,7 @@ func (p *OpenAIResponseOutput) CompatError(
 		Detail:             upstreamDetail,
 	}, telemetry.RequestAttemptFromResponse(resp))
 	if kind == "failover" {
-		return nil, &forwardcore.UpstreamFailoverError{
-			StatusCode:              resp.StatusCode,
-			ResponseBody:            body,
-			RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-		}
+		return nil, gatewayprovider.HTTPFailure(provider, resp, body, decision)
 	}
 
 	// Provider effects and retry eligibility precede presentation rules. Use a
@@ -655,15 +638,18 @@ func (p *OpenAIResponseOutput) errorBodyReadLimit() int64 {
 	return limit
 }
 
-// ApplyHTTPFailure delegates OpenAI response-health handling using status,
+// ApplyHTTPFailure observes the selected provider once using status,
 // headers and captured body. The first supplied model scopes the observation
 // when present; callers supply existing response bytes, and this helper does
 // not reread or close the response body.
 func (p *OpenAIResponseOutput) ApplyHTTPFailure(ctx context.Context, resp *http.Response, target *gatewayprovider.ExecutionProvider, body []byte, models ...string) providercore.UpstreamErrorDecision {
-	if len(models) > 0 {
-		return gatewayprovider.ApplyOpenAIResponseHealth(ctx, p.Health, target, resp.StatusCode, resp.Header, body, false, models[0])
+	if len(models) > 1 {
+		models = models[:1]
 	}
-	return gatewayprovider.ApplyOpenAIResponseHealth(ctx, p.Health, target, resp.StatusCode, resp.Header, body, false)
+	if target != nil && target.View().IsGrok() {
+		return gatewayprovider.ApplyGrokExecutionHealth(ctx, p.GrokHealth, target, resp.StatusCode, resp.Header, body, "", models...)
+	}
+	return gatewayprovider.ApplyOpenAIResponseHealth(ctx, p.Health, target, resp.StatusCode, resp.Header, body, false, models...)
 }
 
 // ReadReplayableError captures bounded error bytes, closes the upstream body

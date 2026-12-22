@@ -1,7 +1,7 @@
 <template>
   <!-- Keep the status card in place while checking whether the administrator enabled two-factor authentication. -->
   <div v-if="(!status && loading) || status?.feature_enabled" class="card">
-    <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+    <div class="card-header">
       <h2 class="text-lg font-medium text-gray-900 dark:text-white">
         {{ t('profile.totp.title') }}
       </h2>
@@ -57,7 +57,7 @@
       <!-- 2FA Not Enabled -->
       <div v-else-if="status" class="flex items-center justify-between">
         <div class="flex items-center gap-4">
-          <div class="flex-shrink-0 rounded-full bg-gray-100 p-3 dark:bg-dark-700">
+          <div class="flex-shrink-0 rounded-full bg-surface-subtle p-3">
             <Icon name="shield" size="lg" class="h-6 w-6 text-gray-400" />
           </div>
           <div>
@@ -106,7 +106,7 @@ import { useLeavingPresence } from '@/composables/useLeavingPresence'
 import Icon from '@/components/icons/Icon.vue'
 import { defineAsyncComponent, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { totpAPI } from '@/api'
+import { totpAPI } from '@/api/totp'
 import type { TotpStatus } from '@/api/totp.types'
 import TotpDisableDialog from './TotpDisableDialog.vue'
 

@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -138,6 +139,9 @@ func ApplyPricingModifiers(resolved *ResolvedPricing, config *ModelPricingEntry)
 	}
 	if config.TimePricing != nil && len(config.TimePricing.Periods) > 0 {
 		merged.TimePricing = config.Clone().TimePricing
+		// Replace any built-in catalog schedule on the shallow base copy so only
+		// one time-pricing layer applies during settlement and display.
+		pricing.TimePricing = nil
 	}
 	resolved.ConfigPricing = &merged
 	ApplyResolvedFastModeMultiplier(resolved, &merged)
@@ -237,14 +241,6 @@ func (r *ResolvedPricing) tokenPricingForInterval(interval *PricingInterval) *Mo
 	return pricing
 }
 
-// HasEffectivePricing reports usable configuration-source resolution with an
-// effective card. It excludes unpriced results and catalog-source modifier
-// cards, even when those cards are present. Nil resolution returns false for
-// this narrower configuration check.
-func (r *ResolvedPricing) HasEffectivePricing() bool {
-	return r != nil && !r.IsUnpriced() && r.Source == PricingSourceConfig && r.ConfigPricing != nil && r.ConfigPricing.HasEffectivePricing()
-}
-
 // HasConfiguredPricing reports whether resolution retained a configuration
 // card. Modifier-only cards can keep catalog as Source, so media callers use
 // this separate presence check. Nil resolution returns false.
@@ -302,18 +298,41 @@ func ApplyTokenOverrides(chPricing *ModelPricingEntry, resolved *ResolvedPricing
 
 // applyConfigImagePriceOverrides writes card image defaults into a non-nil
 // token record. Omitted output becomes an explicit zero, disabling catalog
-// text-output inheritance. Omitted or zero image input uses the selected text
-// rate during calculation; callers validate supplied amounts.
+// text-output inheritance. An omitted input clears both the catalog amount
+// and its presence so the final text rate can apply after tier selection.
+// A supplied zero keeps that subset free. Callers validate supplied amounts.
+//
+// An absolute image price attached only to a catalog service tier could
+// replace either choice during tier selection. Omit that amount on a private
+// copy of the affected rules so other requests retain their catalog prices.
 func applyConfigImagePriceOverrides(pricing *ModelPricing, chPricing *ModelPricingEntry) {
 	pricing.ImageOutputPricePerToken = 0
 	if chPricing.ImageOutputPrice != nil {
 		pricing.ImageOutputPricePerToken = *chPricing.ImageOutputPrice
 	}
 	pricing.ImageOutputPriceExplicit = true
+	pricing.ImageInputPricePerToken = 0
+	pricing.ImageInputPriceExplicit = chPricing.ImageInputPrice != nil
 	if chPricing.ImageInputPrice != nil {
 		pricing.ImageInputPricePerToken = *chPricing.ImageInputPrice
-	} else {
-		pricing.ImageInputPricePerToken = 0
+	}
+	if pricing.ImageInputPricePerToken != 0 {
+		return
+	}
+
+	// A factor leaves zero intact. Only a standalone tier amount can turn
+	// inherited or free input into a separate positive image charge.
+	var rules []CatalogServicePrice
+	for i, rule := range pricing.ServiceTierPrices {
+		if _, ok := rule.Amounts["image_input"]; !ok {
+			continue
+		}
+		if rules == nil {
+			rules = slices.Clone(pricing.ServiceTierPrices)
+			pricing.ServiceTierPrices = rules
+		}
+		rules[i].Amounts = maps.Clone(rule.Amounts)
+		delete(rules[i].Amounts, "image_input")
 	}
 }
 
@@ -413,6 +432,20 @@ func MultiplyModelPricing(pricing *ModelPricing, multiplier float64) *ModelPrici
 	scaled.CacheCreation30mPrice = MultiplyPricePointer(scaled.CacheCreation30mPrice, multiplier)
 	scaled.CacheCreation12hPrice = MultiplyPricePointer(scaled.CacheCreation12hPrice, multiplier)
 	scaled.ImageOutputPricePerToken *= multiplier
+	if len(pricing.ServiceTierPrices) > 0 {
+		rules := slices.Clone(pricing.ServiceTierPrices)
+		for i, rule := range rules {
+			if len(rule.Amounts) == 0 {
+				continue
+			}
+			amounts := make(map[string]float64, len(rule.Amounts))
+			for key, amount := range rule.Amounts {
+				amounts[key] = amount * multiplier
+			}
+			rules[i].Amounts = amounts
+		}
+		scaled.ServiceTierPrices = rules
+	}
 	return &scaled
 }
 
@@ -586,7 +619,7 @@ func IntervalToModelPricingWithBase(iv *PricingInterval, supportsCacheBreakdown 
 		pricing.CacheReadPricePerTokenPriority *= *iv.CacheReadMultiplier
 	}
 	// Intervals carry no independent image fields; apply the card image rules
-	// after selecting text buckets so zero image input can inherit that tier's
+	// after selecting text buckets so omitted image input can inherit that tier's
 	// text price.
 	if chPricing != nil {
 		applyConfigImagePriceOverrides(pricing, chPricing)
@@ -601,24 +634,55 @@ func IntervalToModelPricingWithBase(iv *PricingInterval, supportsCacheBreakdown 
 	return pricing
 }
 
-// GetRequestTierPrice returns the first matching label amount, or zero on a
-// miss. The value-only result combines missing and explicit free prices;
-// callers needing availability use GetRequestTierPriceValue.
-func GetRequestTierPrice(resolved *ResolvedPricing, tierLabel string) float64 {
-	price, ok := GetRequestTierPriceValue(resolved, tierLabel)
-	if !ok {
-		return 0
-	}
-	return price
-}
-
 // GetRequestTierPriceValue returns the first trimmed, case-insensitive label
 // price and its presence. Nil resolution, blank labels, and unmatched tiers
-// return false. Video labels also share canonical resolution aliases. A supplied
-// zero amount returns true and remains a free price.
+// return false. Video labels share canonical resolution aliases, while image
+// labels check exact spellings first before normalizing pixel dimensions, auto,
+// and 512-to-1K fallback onto canonical image tiers. A supplied zero amount
+// returns true and remains a free price.
 func GetRequestTierPriceValue(resolved *ResolvedPricing, tierLabel string) (float64, bool) {
 	tierLabel = strings.TrimSpace(tierLabel)
 	if resolved == nil || tierLabel == "" {
+		return 0, false
+	}
+	if resolved.Mode == BillingModeImage {
+		for _, tier := range resolved.RequestTiers {
+			label := strings.TrimSpace(tier.TierLabel)
+			if label != "" && strings.EqualFold(label, tierLabel) && tier.PerRequestPrice != nil {
+				return *tier.PerRequestPrice, true
+			}
+		}
+		// Normalize recognized WxH dimensions and auto onto 512/1K/2K/4K after exact
+		// matching while leaving unknown labels such as 8K unmatched.
+		var targetTier string
+		if strings.EqualFold(tierLabel, "auto") {
+			targetTier = ImageBillingSize2K
+		} else if classified, ok := ClassifyImageBillingTier(tierLabel); ok {
+			targetTier = classified
+		}
+		if targetTier == "" {
+			return 0, false
+		}
+		for _, tier := range resolved.RequestTiers {
+			if tier.PerRequestPrice == nil {
+				continue
+			}
+			if cardTier, ok := ClassifyImageBillingTier(tier.TierLabel); ok && strings.EqualFold(cardTier, targetTier) {
+				return *tier.PerRequestPrice, true
+			}
+		}
+		// Cards that configure 1K/2K/4K without an explicit 512 row price 512 at
+		// 1K before falling back to any card-wide default unit amount.
+		if targetTier == ImageBillingSize512 {
+			for _, tier := range resolved.RequestTiers {
+				if tier.PerRequestPrice == nil {
+					continue
+				}
+				if cardTier, ok := ClassifyImageBillingTier(tier.TierLabel); ok && strings.EqualFold(cardTier, ImageBillingSize1K) {
+					return *tier.PerRequestPrice, true
+				}
+			}
+		}
 		return 0, false
 	}
 	for _, tier := range resolved.RequestTiers {
@@ -634,18 +698,6 @@ func GetRequestTierPriceValue(resolved *ResolvedPricing, tierLabel string) (floa
 		}
 	}
 	return 0, false
-}
-
-// GetRequestTierPriceByContext returns the first unlabeled context amount, or
-// zero on a miss. The value-only result merges absence with explicit free
-// prices; callers needing that distinction use
-// GetRequestTierPriceByContextValue.
-func GetRequestTierPriceByContext(resolved *ResolvedPricing, totalContextTokens int) float64 {
-	price, ok := GetRequestTierPriceByContextValue(resolved, totalContextTokens)
-	if !ok {
-		return 0
-	}
-	return price
 }
 
 // GetRequestTierPriceByContextValue returns the first priced unlabeled range

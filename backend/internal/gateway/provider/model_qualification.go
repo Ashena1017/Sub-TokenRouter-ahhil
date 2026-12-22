@@ -55,7 +55,7 @@ func (p ModelPolicy) ProtocolRoute(group *routing.Group, source protocol.Protoco
 	if p.Record == nil {
 		return "", false
 	}
-	var fallbacks map[capability.ProtocolID][]capability.ProtocolID
+	var fallbacks map[protocol.ProtocolID][]protocol.ProtocolID
 	if group != nil {
 		fallbacks = group.ProtocolFallbacks
 	}
@@ -75,11 +75,34 @@ func (p ModelPolicy) ProtocolRoute(group *routing.Group, source protocol.Protoco
 // because their execution adapters validate the selected entry later.
 func (p ModelPolicy) AllowsProtocol(ctx context.Context, model string) bool {
 	group, _ := requeststate.GroupFromContext(ctx)
-	if p.Record == nil || group != nil && (group.RequireOAuthOnly && !p.Record.IsOAuth() || group.RequirePrivacySet && !p.Record.IsPrivacySet()) {
+	if p.Record == nil || group.ProviderRequirements().Rejection(p.Record.IsOAuth(), p.Record.IsPrivacySet()) != "" {
 		return false
 	}
 	source, _ := requeststate.ClientProtocolFromContext(ctx)
+	if !requeststate.IsClaudeCodeRestrictionBypassed(ctx) &&
+		!p.Record.AllowsClaudeCodeClient(source, requeststate.GetClaudeCodeClientType(ctx)) {
+		return false
+	}
 	snapshot := p.CandidateSnapshot()
+	intent := requeststate.ImageIntentFromContext(ctx)
+	if source == protocol.ProtocolGeminiGenerateContent && (intent.Explicit || intent.Infer) {
+		var fallbacks map[protocol.ProtocolID][]protocol.ProtocolID
+		if group != nil {
+			fallbacks = group.ProtocolFallbacks
+		}
+		// The pool can contain text and image-only providers. The candidate
+		// check performs final model inference before scoring and hydration.
+		if intent.Infer && !intent.Explicit {
+			if _, ok := capability.ResolveRoute(snapshot.Protocols(), source, fallbacks); ok {
+				return true
+			}
+		}
+		// Preserve structurally valid candidates until the model check so an
+		// unsupported mask, reference origin or count reports an input error
+		// instead of presenting an artificial lack of provider capacity.
+		_, ok := capability.ResolveRouteForIntent(snapshot.Protocols(), source, fallbacks, protocol.ImageIntent{Explicit: true, Edit: intent.Edit})
+		return ok
+	}
 	if model == "" || snapshot.ModelProtocols == nil {
 		if source == "" {
 			return true
@@ -120,13 +143,6 @@ func (p ModelPolicy) Schedulable(ctx context.Context, model string) bool {
 		return false
 	}
 	return p.AllowsModel(ctx, model)
-}
-
-// Limited reports whether any model or shared-scope limit selected by
-// LimitKeys is active. An empty key set yields false, keeping a missing model
-// window distinct from an active one.
-func (p ModelPolicy) Limited(ctx context.Context, model string) bool {
-	return slices.ContainsFunc(p.LimitKeys(ctx, model), p.Record.ModelRateLimitActive)
 }
 
 // LimitRemaining returns the longest observed remaining duration across the

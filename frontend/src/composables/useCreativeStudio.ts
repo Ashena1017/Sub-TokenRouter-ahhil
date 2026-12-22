@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -16,19 +16,31 @@ import {
   type CreativeRun,
 } from '@/api/creative'
 import {
+  estimateCreativeCostUSD,
+  normalizeCustomSizeSpec,
+  parsePixelDimensions,
+  resolveEffectivePricingMode,
+  resolveEffectiveSizeMode,
+  resolvePixelPresetChoices,
+  snapDimensionToStep,
+  validateCustomDimensions,
+} from '@/utils/creativePricingAndGeometry'
+import {
   LocalStoreError,
   LocalStoreQuotaError,
-  CREATIVE_WORKSPACE_STORAGE_KEY,
   clearAll,
   getCreativeWorkspaceId,
+  getCreativeWorkspaceStorageKey,
   listAssets,
   loadRunParamsMap,
   loadSetting,
   outputAssetKey,
+  resetCreativeStoreConnection,
   rotateCreativeWorkspaceId,
   saveAsset,
   saveRunParams,
   saveSetting,
+  setCreativeStoreUserId,
   type LocalAsset,
   type LocalRunParams,
 } from '@/utils/creativeLocalStore'
@@ -64,13 +76,19 @@ export interface CreativeExportInput {
 
 /**
  * CreativeSelectionSettings stores the form values restored after catalog
- * loading. quality, background, and thinkingLevel use empty strings when
- * unsupported, allowing submission to omit those optional parameters.
+ * loading. quality, complexity, background, and thinkingLevel use empty strings
+ * when unsupported, allowing submission to omit those optional parameters.
  */
 interface CreativeSelectionSettings {
   outputFormat?: string // Submitted output format name.
+  outputCompression?: number | null // Submitted JPEG or WebP compression 0..100.
   frameCount?: number // Submitted animation frame count.
   frameDurationMS?: number // Submitted frame delay, milliseconds.
+  customWidth?: number // Selected custom pixel width.
+  customHeight?: number // Selected custom pixel height.
+  complexity?: string // Selected scene planning complexity option.
+  style?: string // Selected image style option.
+  inputFidelity?: string // Selected reference image fidelity level.
   optionKey: string // selected group-model key
   operation: string // selected image operation
   imageSize: string // selected image tier
@@ -122,6 +140,15 @@ function truncatePrompt(
 const POLL_INTERVAL = 3000
 
 /**
+ * OutputDownload identifies the single transfer in the ordered recovery queue.
+ * The percentage stays unknown until the browser reports measurable progress.
+ */
+interface OutputDownload {
+  key: string // Local output asset key.
+  percent: number | null // Whole percentage of the transfer received.
+}
+
+/**
  * CreativeCanvasBridge supplies view-owned image placement operations to
  * recovery and history import.
  */
@@ -159,6 +186,28 @@ export function creativeOptionKey(option: Pick<CreativeModelOption, 'group_id' |
 }
 
 /**
+ * outputFormatSupportsTransparentBackground reports whether a creative output
+ * format supports transparent backgrounds; JPEG and animated GIF require
+ * non-transparent backgrounds.
+ */
+export function outputFormatSupportsTransparentBackground(format: string): boolean {
+  const normalized = format.trim().toLowerCase()
+  return normalized !== 'jpeg' && normalized !== 'jpg' && normalized !== 'gif'
+}
+
+/**
+ * selectNonTransparentBackground chooses a format-compatible background from
+ * the model's advertised options when transparent output is unavailable. It
+ * prefers auto, falls back to the first non-transparent choice, and returns an
+ * empty string when no compatible option exists.
+ */
+function selectNonTransparentBackground(backgrounds: string[]): string {
+  return backgrounds.includes('auto')
+    ? 'auto'
+    : (backgrounds.find((b) => b !== 'transparent') ?? '')
+}
+
+/**
  * useCreativeStudio provides reactive generation controls, task history, and
  * browser-local output recovery for a mounted view. Call it during component
  * setup so watchers and registered cleanup follow the view lifecycle. The view
@@ -179,6 +228,9 @@ export function useCreativeStudio() {
    */
   const { t } = useI18n()
   const authStore = useAuthStore()
+  if ('user' in authStore) {
+    setCreativeStoreUserId(authStore.user?.id ?? null)
+  }
 
   /**
    * models, capabilities, and loadingModels hold the available catalog and limits
@@ -196,30 +248,53 @@ export function useCreativeStudio() {
   const prompt = ref('')
   const imageSize = ref('')
   const aspectRatio = ref('auto')
-  /** Animation controls preserve upstream defaults until a GIF route is selected. */
+  /** Animation and compression controls preserve defaults until compatible formats are active. */
   const outputFormat = ref('png')
+  const outputCompression = ref<number | null>(null)
   const frameCount = ref(9)
   const frameDurationMS = ref(200)
+  /** Custom pixel width and height drive custom_dimensions models when auto is not selected. */
+  const customWidth = ref(1024)
+  const customHeight = ref(1024)
   /**
    * outputFormatOptions follows the selected operation's routes, keeping inpaint
    * static. Only servers without an operation map use the legacy combined list;
    * a missing operation in a supplied map offers no formats.
    */
   const outputFormatOptions = computed(() => {
-    if (operation.value === 'inpaint') return ['png']
     const option = selectedOption.value
     if (option?.output_formats_by_operation) {
-      return option.output_formats_by_operation[operation.value] ?? []
+      const mapped = option.output_formats_by_operation[operation.value]
+      if (mapped && mapped.length > 0) return mapped
+      return operation.value === 'inpaint' ? ['png'] : (mapped ?? [])
+    }
+    if (operation.value === 'inpaint') {
+      const staticFormats = (option?.output_formats ?? []).filter((f) => f !== 'gif')
+      return staticFormats.length > 0 ? staticFormats : ['png']
     }
     return option?.output_formats?.length ? option.output_formats : ['png']
   })
   /**
-   * quality, background, and thinkingLevel are optional model parameters
-   * normalized to empty strings when the selected model lacks those capabilities.
+   * quality, complexity, background, style, inputFidelity, and thinkingLevel are
+   * optional model parameters normalized to empty strings when unsupported.
    */
-  const quality = ref('medium')
+  const quality = ref('')
+  const complexity = ref('')
   const background = ref('auto')
+  const style = ref('')
+  const inputFidelity = ref('')
   const thinkingLevel = ref('minimal')
+  /**
+   * referenceCountHint tracks currently selected canvas reference images so
+   * token-mode cost previews reflect reference inputs before submission.
+   */
+  const referenceCountHint = ref(0)
+  /**
+   * bannerFailedRun holds at most one active-session failure or unrecovered
+   * expiration shown above the composer input until dismissed or superseded by
+   * a new submission, keeping historical failures from reopening on page load.
+   */
+  const bannerFailedRun = ref<CreativeRun | null>(null)
   /**
    * currentRun and runHistory retain accepted and refreshed task records for
    * composer status and history rendering.
@@ -239,6 +314,8 @@ export function useCreativeStudio() {
    * unavailable locally after attempted recovery.
    */
   const missingOutputKeys = ref<Set<string>>(new Set())
+  // Each attempt owns its progress so delayed events cannot update a retry.
+  const outputDownload = ref<OutputDownload | null>(null)
   /**
    * outputAssetMap indexes recovered local output records by asset key and merges
    * entries as concurrent tasks complete.
@@ -323,6 +400,32 @@ export function useCreativeStudio() {
   )
 
   /**
+   * hasRecoveredLocalOutput reports whether browser storage already holds at
+   * least one saved output image for runId, avoiding false expiration banners
+   * after transient server copies age out.
+   */
+  function hasRecoveredLocalOutput(run: CreativeRun): boolean {
+    if (outputAssetMap.value.has(outputAssetKey(run.id, 0))) return true
+    return (run.outputs ?? []).some((output) =>
+      outputAssetMap.value.has(outputAssetKey(run.id, output.output_index)),
+    )
+  }
+
+  /**
+   * Surface active-session terminal failures when currentRun transitions into
+   * failed or unrecovered result_lost status without reopening an already
+   * observed terminal snapshot on subsequent manual refreshes.
+   */
+  watch(currentRun, (next, prev) => {
+    if (!next) return
+    const isUnrecoveredFailure =
+      next.status === 'failed' || (next.status === 'result_lost' && !hasRecoveredLocalOutput(next))
+    if (isUnrecoveredFailure && (prev?.id !== next.id || prev?.status !== next.status)) {
+      bannerFailedRun.value = next
+    }
+  })
+
+  /**
    * resetWorkspaceState stops polling and clears task, asset, and submission
    * identity state. Callers invalidate their own workspace or history generations
    * before using this reset to reject outstanding asynchronous responses.
@@ -331,11 +434,21 @@ export function useCreativeStudio() {
     stopPolling()
     clearPollingTimer()
     currentRun.value = null
+    bannerFailedRun.value = null
     runHistory.value = []
+    outputDownload.value = null
     outputAssetMap.value = new Map()
     runParamsMap.value = new Map()
     missingOutputKeys.value = new Set()
     activeIdempotencyKey.value = ''
+  }
+
+  /**
+   * dismissRunFailure clears the active composer failure banner in one action
+   * without scanning older failed records in runHistory.
+   */
+  function dismissRunFailure(_runId?: string): void {
+    bannerFailedRun.value = null
   }
 
   /**
@@ -347,18 +460,71 @@ export function useCreativeStudio() {
   )
 
   /**
-   * Operation, image-size, aspect-ratio, quality, background, and thinking-level
-   * choices derive from the selected model; absent lists hide optional controls.
+   * Operation, geometry, quality, complexity, style, fidelity, background, and
+   * thinking choices derive from the selected model; absent lists hide optional
+   * controls.
    */
   const operationOptions = computed(() => selectedOption.value?.operations ?? [])
 
+  const sizeMode = computed(() => resolveEffectiveSizeMode(selectedOption.value))
+
+  const pricingMode = computed(() => resolveEffectivePricingMode(selectedOption.value))
+
+  const pixelPresetOptions = computed(() => resolvePixelPresetChoices(selectedOption.value))
+
+  const customSizeSpec = computed(() =>
+    selectedOption.value ? normalizeCustomSizeSpec(selectedOption.value.custom_size) : null,
+  )
+
+  const customDimensionValidation = computed(() => {
+    const spec = normalizeCustomSizeSpec(selectedOption.value?.custom_size)
+    if (sizeMode.value !== 'custom_dimensions') {
+      return { valid: true, spec }
+    }
+    if (imageSize.value.toLowerCase() === 'auto') {
+      return spec.allow_auto
+        ? { valid: true, spec }
+        : { valid: false, reason: 'invalid_number' as const, spec }
+    }
+    return validateCustomDimensions(
+      customWidth.value,
+      customHeight.value,
+      selectedOption.value?.custom_size,
+    )
+  })
+
   const imageSizeOptions = computed(() => selectedOption.value?.image_sizes ?? [])
 
-  const aspectRatioOptions = computed(() => selectedOption.value?.aspect_ratios ?? [])
+  const aspectRatioOptions = computed(() =>
+    sizeMode.value === 'resolution_and_aspect' ? (selectedOption.value?.aspect_ratios ?? []) : [],
+  )
 
   const qualityOptions = computed(() => selectedOption.value?.qualities ?? [])
 
+  const complexityOptions = computed(() => selectedOption.value?.complexities ?? [])
+
   const backgroundOptions = computed(() => selectedOption.value?.background_options ?? [])
+
+  const styleOptions = computed(() => selectedOption.value?.styles ?? [])
+
+  const inputFidelityOptions = computed(() =>
+    operation.value === 'edit' || operation.value === 'inpaint'
+      ? (selectedOption.value?.input_fidelities ?? [])
+      : [],
+  )
+
+  const supportsCompression = computed(
+    () =>
+      Boolean(
+        selectedOption.value?.supports_output_compression ||
+        selectedOption.value?.output_compression,
+      ) &&
+      (outputFormat.value === 'jpeg' || outputFormat.value === 'webp'),
+  )
+
+  const supportsTransparentBackground = computed(() =>
+    outputFormatSupportsTransparentBackground(outputFormat.value),
+  )
 
   const thinkingLevelOptions = computed(() => selectedOption.value?.thinking_levels ?? [])
 
@@ -371,40 +537,54 @@ export function useCreativeStudio() {
   )
 
   /**
-   * estimatedCost selects the model price for the chosen size tier, with the
-   * one-kilopixel price used for default sizing. It returns null while the model
-   * selection has no matching catalog entry.
+   * buildCostEstimateInput packages the controls used by the live quote. The
+   * preview preserves automatic choices so that only the estimator substitutes
+   * defaults, leaving the provider request unchanged.
    */
-  const estimatedCost = computed(() => {
-    const option = selectedOption.value
-    if (!option) return null
-    let unitPrice: number
-    switch (imageSize.value) {
-      case '512':
-        // Use the one-kilopixel price when the catalog omits a 512-pixel price,
-        // matching the catalog's default image tier.
-        unitPrice = option.price_512 ?? option.price_1k
-        break
-      case '2K':
-        unitPrice = option.price_2k
-        break
-      case '4K':
-        unitPrice = option.price_4k
-        break
-      default:
-        unitPrice = option.price_1k
+  function buildCostEstimateInput() {
+    return {
+      option: selectedOption.value,
+      prompt: prompt.value,
+      operation: operation.value,
+      imageSize: imageSize.value,
+      customWidth: customWidth.value,
+      customHeight: customHeight.value,
+      quality: quality.value,
+      thinkingLevel: thinkingLevel.value,
+      outputFormat: outputFormat.value,
+      frameCount: frameCount.value,
+      referenceCount: referenceCountHint.value,
     }
-    return unitPrice * (outputFormat.value === 'gif' ? frameCount.value : 1)
-  })
+  }
 
   /**
-   * canGenerate checks model, operation, busy state, and prompt text; canvas
-   * source and mask requirements are checked at submission.
+   * estimatedCost tracks the submission estimate. Missing or unsupported token
+   * rules yield null so the composer can distinguish unavailable and free prices.
+   */
+  const estimatedCost = computed(() => estimateCreativeCostUSD(buildCostEstimateInput()))
+
+  /**
+   * canGenerate checks model, operation, geometry bounds, format compatibility,
+   * busy state, and prompt text; canvas source and mask requirements are checked
+   * at submission.
    */
   const canGenerate = computed(() => {
     if (!selectedOption.value || busy.value) return false
     if (!operationOptions.value.includes(operation.value)) return false
     if (!outputFormatOptions.value.includes(outputFormat.value)) return false
+    if (!supportsTransparentBackground.value && background.value === 'transparent') return false
+    if (sizeMode.value === 'custom_dimensions' && !customDimensionValidation.value.valid) {
+      return false
+    }
+    if (
+      supportsCompression.value &&
+      outputCompression.value !== null &&
+      (!Number.isInteger(outputCompression.value) ||
+        outputCompression.value < 0 ||
+        outputCompression.value > 100)
+    ) {
+      return false
+    }
     if (
       outputFormat.value === 'gif' &&
       (!Number.isInteger(frameCount.value) ||
@@ -474,11 +654,18 @@ export function useCreativeStudio() {
       if (saved.operation) operation.value = saved.operation
       if (saved.imageSize) imageSize.value = saved.imageSize
       if (saved.aspectRatio) aspectRatio.value = saved.aspectRatio
+      if (typeof saved.customWidth === 'number') customWidth.value = saved.customWidth
+      if (typeof saved.customHeight === 'number') customHeight.value = saved.customHeight
       outputFormat.value = saved.outputFormat ?? 'png'
+      outputCompression.value =
+        typeof saved.outputCompression === 'number' ? saved.outputCompression : null
       frameCount.value = saved.frameCount ?? 9
       frameDurationMS.value = saved.frameDurationMS ?? 200
       if (typeof saved.quality === 'string') quality.value = saved.quality
+      if (typeof saved.complexity === 'string') complexity.value = saved.complexity
       if (typeof saved.background === 'string') background.value = saved.background
+      if (typeof saved.style === 'string') style.value = saved.style
+      if (typeof saved.inputFidelity === 'string') inputFidelity.value = saved.inputFidelity
       if (typeof saved.thinkingLevel === 'string') thinkingLevel.value = saved.thinkingLevel
       if (typeof saved.prompt === 'string')
         prompt.value = truncatePrompt(saved.prompt, capabilities.value.max_prompt_chars)
@@ -497,44 +684,175 @@ export function useCreativeStudio() {
 
   /**
    * normalizeSelection repairs form values against the selected model's
-   * advertised choices. Unsupported required options use preferred or first
-   * choices, with generate and empty size available for empty lists; unsupported
-   * optional groups become empty strings omitted during submission.
+   * advertised choices and geometry mode. Unsupported required options use
+   * preferred or first choices, with complexity defaulting to high when
+   * supported; unsupported optional groups become empty strings or null values
+   * omitted during submission.
    */
   function normalizeSelection(): void {
     const option = selectedOption.value
     if (!option) return
-    if (!outputFormatOptions.value.includes(outputFormat.value)) outputFormat.value = 'png'
     if (!option.operations.includes(operation.value)) {
       operation.value = option.operations[0] ?? 'generate'
     }
-    if (!option.image_sizes.includes(imageSize.value)) {
-      imageSize.value = option.image_sizes.includes('1K') ? '1K' : (option.image_sizes[0] ?? '')
+    if (!outputFormatOptions.value.includes(outputFormat.value)) {
+      outputFormat.value = outputFormatOptions.value.includes('png')
+        ? 'png'
+        : (outputFormatOptions.value[0] ?? 'png')
     }
-    const aspectRatios = option.aspect_ratios ?? []
-    if (!aspectRatios.includes(aspectRatio.value)) {
-      aspectRatio.value = aspectRatios.includes('auto') ? 'auto' : (aspectRatios[0] ?? '')
+
+    const mode = sizeMode.value
+    if (mode === 'custom_dimensions') {
+      aspectRatio.value = ''
+      const spec = normalizeCustomSizeSpec(option.custom_size)
+      if (imageSize.value.toLowerCase() === 'auto' && spec.allow_auto) {
+        imageSize.value = 'auto'
+      } else {
+        const parsed = parsePixelDimensions(imageSize.value)
+        if (parsed && validateCustomDimensions(parsed.width, parsed.height, spec).valid) {
+          customWidth.value = parsed.width
+          customHeight.value = parsed.height
+          imageSize.value = `${parsed.width}x${parsed.height}`
+        } else if (
+          !spec.allow_auto &&
+          validateCustomDimensions(customWidth.value, customHeight.value, spec).valid
+        ) {
+          imageSize.value = `${customWidth.value}x${customHeight.value}`
+        } else {
+          const validPresetDims = pixelPresetOptions.value
+            .filter((choice) => choice.toLowerCase() !== 'auto')
+            .map((choice) => parsePixelDimensions(choice))
+            .find(
+              (dims) =>
+                dims !== null && validateCustomDimensions(dims.width, dims.height, spec).valid,
+            )
+          const fallbackWidth =
+            validPresetDims?.width ??
+            snapDimensionToStep(1024, spec.min_width, spec.max_width, spec.step)
+          const fallbackHeight =
+            validPresetDims?.height ??
+            snapDimensionToStep(1024, spec.min_height, spec.max_height, spec.step)
+          customWidth.value = fallbackWidth
+          customHeight.value = fallbackHeight
+          imageSize.value = spec.allow_auto ? 'auto' : `${fallbackWidth}x${fallbackHeight}`
+        }
+      }
+    } else if (mode === 'pixel_presets') {
+      aspectRatio.value = ''
+      const presets = pixelPresetOptions.value
+      if (!presets.includes(imageSize.value)) {
+        if (presets.includes('auto')) imageSize.value = 'auto'
+        else if (presets.includes('1024x1024')) imageSize.value = '1024x1024'
+        else imageSize.value = presets[0] ?? ''
+      }
+    } else {
+      if (!option.image_sizes.includes(imageSize.value)) {
+        imageSize.value = option.image_sizes.includes('1K') ? '1K' : (option.image_sizes[0] ?? '')
+      }
+      const aspectRatios = option.aspect_ratios ?? []
+      if (!aspectRatios.includes(aspectRatio.value)) {
+        aspectRatio.value = aspectRatios.includes('auto') ? 'auto' : (aspectRatios[0] ?? '')
+      }
     }
+
+    if (!supportsCompression.value) {
+      outputCompression.value = null
+    } else if (outputCompression.value !== null) {
+      outputCompression.value = Math.min(100, Math.max(0, Math.round(outputCompression.value)))
+    }
+
     const qualities = option.qualities ?? []
     if (qualities.length === 0) {
       quality.value = ''
     } else if (!qualities.includes(quality.value)) {
-      quality.value = qualities.includes('medium') ? 'medium' : (qualities[0] ?? '')
+      const preferred = option.size_mode === 'resolution_and_aspect' ? 'auto' : 'medium'
+      quality.value = qualities.includes(preferred) ? preferred : (qualities[0] ?? '')
     }
+
+    const complexities = option.complexities ?? []
+    if (complexities.length === 0) {
+      complexity.value = ''
+    } else if (!complexities.includes(complexity.value)) {
+      complexity.value = complexities.includes('high') ? 'high' : (complexities[0] ?? '')
+    }
+
     const backgrounds = backgroundOptions.value
     if (backgrounds.length === 0) {
       background.value = ''
     } else if (!backgrounds.includes(background.value)) {
       background.value = backgrounds.includes('auto') ? 'auto' : (backgrounds[0] ?? '')
     }
+    if (!supportsTransparentBackground.value && background.value === 'transparent') {
+      background.value = selectNonTransparentBackground(backgrounds)
+    }
+
+    const styles = option.styles ?? []
+    if (styles.length === 0) {
+      style.value = ''
+    } else if (!styles.includes(style.value)) {
+      style.value = styles.includes('vivid') ? 'vivid' : (styles[0] ?? '')
+    }
+
+    const fidelities = inputFidelityOptions.value
+    if (fidelities.length === 0) {
+      inputFidelity.value = ''
+    } else if (inputFidelity.value && !fidelities.includes(inputFidelity.value)) {
+      inputFidelity.value = ''
+    }
+
     const thinkingLevels = option.thinking_levels ?? []
     if (thinkingLevels.length === 0) {
       thinkingLevel.value = ''
     } else if (!thinkingLevels.includes(thinkingLevel.value)) {
-      thinkingLevel.value = thinkingLevels.includes('minimal')
-        ? 'minimal'
-        : (thinkingLevels[0] ?? '')
+      const preferred = option.default_thinking_level
+      if (preferred && thinkingLevels.includes(preferred)) {
+        thinkingLevel.value = preferred
+      } else {
+        thinkingLevel.value = thinkingLevels.includes('minimal')
+          ? 'minimal'
+          : (thinkingLevels[0] ?? '')
+      }
     }
+  }
+
+  /**
+   * selectSizePreset applies a tier, preset, or quick-pick dimension choice and
+   * updates customWidth and customHeight when the preset specifies pixel dimensions.
+   */
+  function selectSizePreset(preset: string): void {
+    imageSize.value = preset
+    const parsed = parsePixelDimensions(preset)
+    if (parsed) {
+      customWidth.value = parsed.width
+      customHeight.value = parsed.height
+    }
+  }
+
+  /**
+   * setCustomDimensions updates pixel width and height for custom_dimensions
+   * models, optionally snapping to the model's step multiple on blur.
+   */
+  function setCustomDimensions(width: number, height: number, snap = false): void {
+    const spec = normalizeCustomSizeSpec(selectedOption.value?.custom_size)
+    const nextWidth = snap
+      ? snapDimensionToStep(width, spec.min_width, spec.max_width, spec.step)
+      : Math.trunc(width)
+    const nextHeight = snap
+      ? snapDimensionToStep(height, spec.min_height, spec.max_height, spec.step)
+      : Math.trunc(height)
+    customWidth.value = nextWidth
+    customHeight.value = nextHeight
+    if (nextWidth > 0 && nextHeight > 0) {
+      imageSize.value = `${nextWidth}x${nextHeight}`
+    }
+  }
+
+  /**
+   * swapCustomDimensions exchanges customWidth and customHeight and activates
+   * the resulting WIDTHxHEIGHT selection.
+   */
+  function swapCustomDimensions(): void {
+    setCustomDimensions(customHeight.value, customWidth.value, false)
   }
 
   /**
@@ -557,11 +875,17 @@ export function useCreativeStudio() {
       operation: operation.value,
       imageSize: imageSize.value,
       aspectRatio: aspectRatio.value,
+      customWidth: customWidth.value,
+      customHeight: customHeight.value,
       outputFormat: outputFormat.value,
+      outputCompression: outputCompression.value,
       frameCount: frameCount.value,
       frameDurationMS: frameDurationMS.value,
       quality: quality.value,
+      complexity: complexity.value,
       background: background.value,
+      style: style.value,
+      inputFidelity: inputFidelity.value,
       thinkingLevel: thinkingLevel.value,
       prompt: truncatePrompt(prompt.value, capabilities.value.max_prompt_chars),
     }
@@ -630,10 +954,31 @@ export function useCreativeStudio() {
     return settingsWriteChain
   }
 
-  // Operation changes can remove GIF support before submission. Reset only the
-  // output format, retaining animation settings for the next compatible selection.
+  // Operation changes can remove GIF or input_fidelity support before submission.
   watch(outputFormatOptions, (formats) => {
-    if (!formats.includes(outputFormat.value)) outputFormat.value = 'png'
+    if (!formats.includes(outputFormat.value)) {
+      outputFormat.value = formats.includes('png') ? 'png' : (formats[0] ?? 'png')
+    }
+  })
+
+  // Clear stale compression values and replace transparent backgrounds when
+  // switching to JPEG or animated GIF formats that forbid transparency.
+  watch([outputFormat, supportsCompression, supportsTransparentBackground], () => {
+    if (!supportsCompression.value) {
+      outputCompression.value = null
+    }
+    if (!supportsTransparentBackground.value && background.value === 'transparent') {
+      background.value = selectNonTransparentBackground(backgroundOptions.value)
+    }
+  })
+
+  watch(inputFidelityOptions, (fidelities) => {
+    if (
+      fidelities.length === 0 ||
+      (inputFidelity.value && !fidelities.includes(inputFidelity.value))
+    ) {
+      inputFidelity.value = ''
+    }
   })
 
   watch(
@@ -642,11 +987,17 @@ export function useCreativeStudio() {
       operation,
       imageSize,
       aspectRatio,
+      customWidth,
+      customHeight,
       quality,
+      complexity,
       outputFormat,
+      outputCompression,
       frameCount,
       frameDurationMS,
       background,
+      style,
+      inputFidelity,
       thinkingLevel,
       prompt,
     ],
@@ -701,13 +1052,30 @@ export function useCreativeStudio() {
   }
 
   /**
-   * onWorkspaceStorage reacts to another tab replacing or clearing the browser
-   * workspace identity. Changed identities trigger history refresh, and
-   * unavailable local storage clears visible state before presenting the
-   * workspace error.
+   * resetAccountScope resets the IndexedDB namespace handle and invalidates
+   * visible workspace state when the authenticated user changes.
+   */
+  function resetAccountScope(userId: number | string | null | undefined): void {
+    setCreativeStoreUserId(userId)
+    resetCreativeStoreConnection()
+    workspaceGeneration++
+    historyRefreshGeneration++
+    workspaceId = null
+    resetWorkspaceState()
+  }
+
+  /**
+   * onWorkspaceStorage reacts to another tab replacing or clearing the active
+   * account or its browser workspace identity. Changed identities trigger
+   * history refresh, and unavailable local storage clears visible state before
+   * presenting the workspace error.
    */
   function onWorkspaceStorage(event: StorageEvent): void {
-    if (event.key !== CREATIVE_WORKSPACE_STORAGE_KEY && event.key !== null) return
+    if (event.key === 'auth_user') {
+      resetAccountScope(undefined)
+      return
+    }
+    if (event.key !== getCreativeWorkspaceStorageKey() && event.key !== null) return
     const previous = workspaceId
     try {
       const next = readWorkspaceId()
@@ -720,6 +1088,18 @@ export function useCreativeStudio() {
       }
       error.value = creativeErrorMessage(cause, 'creative.error.historyFailed')
     }
+  }
+
+  if ('user' in authStore) {
+    watch(
+      () => authStore.user?.id ?? null,
+      (nextUserId, previousUserId) => {
+        if (nextUserId !== previousUserId) {
+          resetAccountScope(nextUserId)
+        }
+      },
+      { flush: 'sync' },
+    )
   }
 
   if (typeof window !== 'undefined') {
@@ -810,11 +1190,18 @@ export function useCreativeStudio() {
     operation.value = params.operation
     imageSize.value = params.imageSize
     aspectRatio.value = params.aspectRatio
+    if (typeof params.customWidth === 'number') customWidth.value = params.customWidth
+    if (typeof params.customHeight === 'number') customHeight.value = params.customHeight
     outputFormat.value = params.outputFormat ?? 'png'
+    outputCompression.value =
+      typeof params.outputCompression === 'number' ? params.outputCompression : null
     frameCount.value = params.frameCount ?? 9
     frameDurationMS.value = params.frameDurationMS ?? 200
     quality.value = params.quality
+    complexity.value = params.complexity ?? ''
     background.value = params.background
+    style.value = params.style ?? ''
+    inputFidelity.value = params.inputFidelity ?? ''
     thinkingLevel.value = params.thinkingLevel
     prompt.value = truncatePrompt(params.prompt, capabilities.value.max_prompt_chars)
     normalizeSelection()
@@ -846,6 +1233,14 @@ export function useCreativeStudio() {
       !outputFormatOptions.value.includes(outputFormat.value)
     ) {
       error.value = t('creative.error.operationNotSupported')
+      return false
+    }
+    if (!supportsTransparentBackground.value && background.value === 'transparent') {
+      error.value = t(
+        outputFormat.value.trim().toLowerCase() === 'gif'
+          ? 'creative.panel.gifOpaqueOnly'
+          : 'creative.panel.jpegOpaqueOnly',
+      )
       return false
     }
     if (Array.from(prompt.value).length > capabilities.value.max_prompt_chars) {
@@ -895,6 +1290,7 @@ export function useCreativeStudio() {
 
     busy.value = true
     error.value = ''
+    bannerFailedRun.value = null
     try {
       const requestWorkspaceId = readWorkspaceId()
       const requestGeneration = workspaceGeneration
@@ -906,13 +1302,31 @@ export function useCreativeStudio() {
         activeIdempotencyKey.value = crypto.randomUUID()
       }
       const form = new FormData()
-      form.append('group_id', option.group_id)
+      form.append('group_id', String(option.group_id))
       form.append('model', option.model)
       form.append('operation', operation.value)
       form.append('prompt', prompt.value)
-      form.append('image_size', imageSize.value)
-      form.append('aspect_ratio', aspectRatio.value)
+      const activeSizeMode = sizeMode.value
+      let submittedImageSize = imageSize.value
+      let submittedWidth: number | null = null
+      let submittedHeight: number | null = null
+      if (activeSizeMode === 'custom_dimensions' && imageSize.value.toLowerCase() !== 'auto') {
+        submittedWidth = customWidth.value
+        submittedHeight = customHeight.value
+        submittedImageSize = `${customWidth.value}x${customHeight.value}`
+        form.append('image_size', submittedImageSize)
+        form.append('width', String(customWidth.value))
+        form.append('height', String(customHeight.value))
+      } else {
+        form.append('image_size', submittedImageSize)
+      }
+      if (activeSizeMode === 'resolution_and_aspect' && aspectRatio.value) {
+        form.append('aspect_ratio', aspectRatio.value)
+      }
       form.append('output_format', outputFormat.value)
+      if (supportsCompression.value && outputCompression.value !== null) {
+        form.append('output_compression', String(outputCompression.value))
+      }
       if (outputFormat.value === 'gif') {
         form.append('frame_count', String(frameCount.value))
         form.append('frame_duration_ms', String(frameDurationMS.value))
@@ -920,8 +1334,17 @@ export function useCreativeStudio() {
       if (quality.value) {
         form.append('quality', quality.value)
       }
+      if (complexity.value) {
+        form.append('complexity', complexity.value)
+      }
       if (background.value) {
         form.append('background', background.value)
+      }
+      if (style.value) {
+        form.append('style', style.value)
+      }
+      if (inputFidelity.value && (operation.value === 'edit' || operation.value === 'inpaint')) {
+        form.append('input_fidelity', inputFidelity.value)
       }
       if (thinkingLevel.value) {
         form.append('thinking_level', thinkingLevel.value)
@@ -942,13 +1365,20 @@ export function useCreativeStudio() {
         groupName: option.group_name,
         operation: operation.value,
         prompt: prompt.value,
-        imageSize: imageSize.value,
-        aspectRatio: aspectRatio.value,
+        imageSize: submittedImageSize,
+        aspectRatio: activeSizeMode === 'resolution_and_aspect' ? aspectRatio.value : '',
+        customWidth: submittedWidth,
+        customHeight: submittedHeight,
         outputFormat: outputFormat.value,
+        outputCompression: supportsCompression.value ? outputCompression.value : null,
         frameCount: frameCount.value,
         frameDurationMS: frameDurationMS.value,
         quality: quality.value,
+        complexity: complexity.value,
         background: background.value,
+        style: style.value,
+        inputFidelity:
+          operation.value === 'edit' || operation.value === 'inpaint' ? inputFidelity.value : '',
         thinkingLevel: thinkingLevel.value,
         referenceCount: exported.sourceBlobs.length,
       }
@@ -963,7 +1393,9 @@ export function useCreativeStudio() {
       void rememberRunParams({ ...submitted, runId: run.id, createdAt: Date.now() })
       currentRun.value = run
       upsertRunInHistory(run)
-      startPolling(run.id, { placeOnCanvas: true })
+      if (!CREATIVE_RUN_TERMINAL_STATUSES.includes(run.status)) {
+        startPolling(run.id, { placeOnCanvas: true })
+      }
       return true
     } catch (e) {
       error.value = creativeErrorMessage(e, 'creative.error.submitFailed')
@@ -1085,10 +1517,8 @@ export function useCreativeStudio() {
   }
 
   /**
-   * HarvestOptions supplies per-refresh recovery state and ownership checks.
-   * assets and missing are caller-owned working indexes, while workspaceId,
-   * workspaceGeneration, and isCurrent determine whether asynchronous results may
-   * still be published.
+   * HarvestOptions supplies the local snapshot and ownership checks for
+   * publishing each output as soon as its recovery finishes.
    */
   interface HarvestOptions {
     /**
@@ -1101,11 +1531,6 @@ export function useCreativeStudio() {
      * final reactive publication.
      */
     assets?: Map<string, LocalAsset>
-    /**
-     * The supplied set accumulates unavailable output keys for the history refresh
-     * that owns this working snapshot.
-     */
-    missing?: Set<string>
     /**
      * The caller uses this predicate to stop obsolete history work before
      * processing another output or publishing recovered bytes.
@@ -1144,12 +1569,36 @@ export function useCreativeStudio() {
     runId: string,
     outputIndex: number,
     workspaceId: string,
+    expectedBytes?: number,
   ): Promise<Blob> {
     const maxAttempts = 3
+    const generation = historyRefreshGeneration
+    const key = outputAssetKey(runId, outputIndex)
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const progress = reactive<OutputDownload>({ key, percent: null })
+      if (generation === historyRefreshGeneration) outputDownload.value = progress
       try {
-        return await getCreativeRunOutputContent(runId, outputIndex, workspaceId)
+        const blob = await getCreativeRunOutputContent(
+          runId,
+          outputIndex,
+          workspaceId,
+          ({ loaded, total }) => {
+            const size = total && total > 0 ? total : expectedBytes
+            if (size && size > 0) {
+              progress.percent = Math.min(100, Math.floor((loaded * 100) / size))
+            }
+          },
+        )
+        // A truncated transfer can still deliver a successful HTTP status.
+        if (
+          blob.size === 0 ||
+          (expectedBytes && expectedBytes > 0 && blob.size !== expectedBytes)
+        ) {
+          throw new Error('Incomplete creative image download')
+        }
+        return blob
       } catch (error) {
+        outputDownload.value = null
         const status = Number(
           (
             error as {
@@ -1192,8 +1641,6 @@ export function useCreativeStudio() {
     const outputs = Array.isArray(run.outputs) ? run.outputs : []
     const activeWorkspaceId = options.workspaceId ?? readWorkspaceId()
     const activeWorkspaceGeneration = options.workspaceGeneration ?? workspaceGeneration
-    const assets = options.assets ?? new Map(outputAssetMap.value)
-    const missing = options.missing ?? new Set(missingOutputKeys.value)
     for (const output of outputs) {
       /**
        * Check history ownership before each output, then verify workspace identity
@@ -1204,23 +1651,35 @@ export function useCreativeStudio() {
       if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
       if (output.status !== 'succeeded') continue
       const key = outputAssetKey(run.id, output.output_index)
-      /**
-       * An acknowledged server output may have lost its transient bytes, so absence
-       * from the local working index becomes an unavailable-image placeholder.
-       */
-      if (output.acked_at && !assets.has(key)) {
-        missing.add(key)
-        continue
-      }
       try {
         /**
          * A history working copy can predate completed recovery; reuse the published
          * asset index before downloading the same output again.
          */
-        let asset = assets.get(key) ?? outputAssetMap.value.get(key)
-        if (asset) assets.set(key, asset)
+        let asset = options.assets?.get(key) ?? outputAssetMap.value.get(key)
+        if (
+          asset &&
+          output.byte_size &&
+          output.byte_size > 0 &&
+          asset.blob.size !== output.byte_size
+        ) {
+          options.assets?.delete(key)
+          asset = undefined
+        }
+        // The server may already have discarded an acknowledged image.
+        if (!asset && output.acked_at) {
+          missingOutputKeys.value.add(key)
+          continue
+        }
+        // A new attempt supersedes the previous failure for this output only.
+        missingOutputKeys.value.delete(key)
         if (!asset) {
-          const blob = await fetchOutputWithRetry(run.id, output.output_index, activeWorkspaceId)
+          const blob = await fetchOutputWithRetry(
+            run.id,
+            output.output_index,
+            activeWorkspaceId,
+            output.byte_size,
+          )
           if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
           asset = {
             key,
@@ -1237,16 +1696,11 @@ export function useCreativeStudio() {
            */
           await saveAsset(asset)
           if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
-          assets.set(key, asset)
-          /**
-           * Publish a newly saved image immediately for the current refresh so the user
-           * can see it before the remaining history work completes.
-           */
-          if (!options.isCurrent || options.isCurrent()) {
-            const nextMap = new Map(outputAssetMap.value)
-            nextMap.set(key, asset)
-            outputAssetMap.value = nextMap
-          }
+        }
+        options.assets?.set(key, asset)
+        // Both cached and newly saved images are usable before acknowledgement.
+        if (!options.isCurrent || options.isCurrent()) {
+          outputAssetMap.value.set(key, asset)
         }
 
         if (!output.acked_at) {
@@ -1281,34 +1735,36 @@ export function useCreativeStudio() {
             console.error(`Failed to place creative output ${key} on canvas:`, e)
           }
         }
-        missing.delete(key)
       } catch (e) {
         /**
          * A download or save failure marks this output unavailable while preserving
          * other recovered assets and allowing the loop to continue.
          */
         console.error(`Failed to harvest creative output ${key}:`, e)
+        if (options.isCurrent && !options.isCurrent()) return
+        if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
+        missingOutputKeys.value.add(key)
         if (e instanceof LocalStoreQuotaError) {
           error.value = t('creative.error.quotaExceeded')
         }
-        missing.add(key)
+        const errStatus = Number((e as { status?: unknown })?.status)
+        if (errStatus === 410) {
+          const expiredRun: CreativeRun = {
+            ...run,
+            status: 'result_lost',
+            error_code: run.error_code || 'RESULT_EXPIRED',
+          }
+          upsertRunInHistory(expiredRun)
+          if (currentRun.value?.id === run.id) {
+            currentRun.value = expiredRun
+          }
+          if (options.placeOnCanvas && !hasRecoveredLocalOutput(expiredRun)) {
+            bannerFailedRun.value = expiredRun
+          }
+        }
+      } finally {
+        outputDownload.value = null
       }
-    }
-    if (!options.assets) {
-      /**
-       * Merge with published assets after recovery rather than replacing them with an
-       * older working map that could omit another completed run.
-       */
-      const mergedAssets = new Map(outputAssetMap.value)
-      for (const [key, asset] of assets) mergedAssets.set(key, asset)
-      outputAssetMap.value = mergedAssets
-      const mergedMissing = new Set(missingOutputKeys.value)
-      for (const key of missing) {
-        if (mergedAssets.has(key)) mergedMissing.delete(key)
-        else mergedMissing.add(key)
-      }
-      for (const key of mergedAssets.keys()) mergedMissing.delete(key)
-      missingOutputKeys.value = mergedMissing
     }
   }
 
@@ -1344,6 +1800,7 @@ export function useCreativeStudio() {
      */
     clearPollingTimer()
     const generation = ++historyRefreshGeneration
+    outputDownload.value = null
     loadingHistory.value = true
     try {
       const requestWorkspaceId = readWorkspaceId()
@@ -1391,7 +1848,8 @@ export function useCreativeStudio() {
         if (
           known &&
           CREATIVE_RUN_TERMINAL_STATUSES.includes(known.status) &&
-          known.status !== run.status
+          known.status !== run.status &&
+          !(known.status === 'succeeded' && run.status === 'result_lost')
         ) {
           return known
         }
@@ -1408,6 +1866,12 @@ export function useCreativeStudio() {
         const state = pollStates.get(run.id)
         if (state && CREATIVE_RUN_TERMINAL_STATUSES.includes(run.status)) {
           stopPolling(run.id)
+          if (
+            run.status === 'failed' ||
+            (run.status === 'result_lost' && !hasRecoveredLocalOutput(run))
+          ) {
+            bannerFailedRun.value = run
+          }
           if (run.status === 'succeeded') {
             terminalHarvestedRunIds.add(run.id)
             await harvestOutputs(run, {
@@ -1462,7 +1926,6 @@ export function useCreativeStudio() {
         if (!terminalHarvestedRunIds.has(run.id)) {
           await harvestOutputs(run, {
             assets: map,
-            missing,
             placeOnCanvas: false,
             isCurrent: () => generation === historyRefreshGeneration,
             workspaceId: requestWorkspaceId,
@@ -1502,6 +1965,19 @@ export function useCreativeStudio() {
       if (currentRun.value) {
         const fresh = mergedItems.find((r) => r.id === currentRun.value?.id)
         if (fresh) currentRun.value = fresh
+      }
+      if (bannerFailedRun.value) {
+        const freshBanner = mergedItems.find((r) => r.id === bannerFailedRun.value?.id)
+        if (freshBanner) {
+          if (
+            freshBanner.status === 'failed' ||
+            (freshBanner.status === 'result_lost' && !hasRecoveredLocalOutput(freshBanner))
+          ) {
+            bannerFailedRun.value = freshBanner
+          } else {
+            bannerFailedRun.value = null
+          }
+        }
       }
     } catch (e) {
       /**
@@ -1588,13 +2064,22 @@ export function useCreativeStudio() {
 
   /**
    * creativeErrorMessage chooses a workspace-specific message for unavailable
-   * local storage. Other failures use their string message when present,
+   * local storage and translates a rejected Grok price card for a user
+   * whose catalog went stale. Other failures use their message when present,
    * otherwise the supplied translation key supplies the operation-specific user
    * feedback.
    */
   function creativeErrorMessage(e: unknown, fallbackKey: string): string {
     if (e instanceof LocalStoreError && e.type === 'unavailable') {
       return t('creative.error.workspaceUnavailable')
+    }
+    if (
+      e &&
+      typeof e === 'object' &&
+      'reason' in e &&
+      e.reason === 'CREATIVE_TOKEN_PRICING_UNSUPPORTED'
+    ) {
+      return t('creative.error.unsupportedTokenPricing')
     }
     return extractErrorMessage(e) || t(fallbackKey)
   }
@@ -1614,6 +2099,7 @@ export function useCreativeStudio() {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
     flushSelectionSettingsSave()
+    setCreativeStoreUserId(undefined)
   })
 
   return {
@@ -1626,13 +2112,30 @@ export function useCreativeStudio() {
     prompt,
     imageSize,
     aspectRatio,
+    customWidth,
+    customHeight,
+    sizeMode,
+    pricingMode,
+    pixelPresetOptions,
+    customSizeSpec,
+    customDimensionValidation,
     quality,
+    complexity,
     outputFormat,
+    outputCompression,
+    supportsCompression,
+    supportsTransparentBackground,
     frameCount,
     frameDurationMS,
     outputFormatOptions,
     background,
+    style,
+    styleOptions,
+    inputFidelity,
+    inputFidelityOptions,
     thinkingLevel,
+    referenceCountHint,
+    bannerFailedRun,
     currentRun,
     runHistory,
     loadingHistory,
@@ -1640,12 +2143,14 @@ export function useCreativeStudio() {
     busy,
     error,
     missingOutputKeys,
+    outputDownload,
     outputAssetMap,
     runParamsMap,
     operationOptions,
     imageSizeOptions,
     aspectRatioOptions,
     qualityOptions,
+    complexityOptions,
     backgroundOptions,
     thinkingLevelOptions,
     maxReferenceImages,
@@ -1653,6 +2158,10 @@ export function useCreativeStudio() {
     canGenerate,
     loadModels,
     selectOption,
+    selectSizePreset,
+    setCustomDimensions,
+    swapCustomDimensions,
+    dismissRunFailure,
     createRun,
     refreshHistory,
     clearLocalData,

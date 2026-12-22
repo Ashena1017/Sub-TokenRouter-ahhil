@@ -115,17 +115,6 @@ func newOpenAIWSSessionPreemptKey(groupID, apiKeyID int64, sessionHash string) (
 	return openAIWSSessionPreemptKey{groupID: groupID, apiKeyID: apiKeyID, sessionHash: sessionHash}, true
 }
 
-// Begin registers the scoped cancellation callback through the gateway's
-// generation registry. A nil wrapper returns no-op cleanup and false;
-// otherwise cleanup and prior-owner replacement results retain the core's
-// generation-aware behavior.
-func (r *openAIWSSessionPreemptRegistry) Begin(key openAIWSSessionPreemptKey, cancel func()) (func(), bool) {
-	if r == nil {
-		return func() {}, false
-	}
-	return r.PreemptRegistry.Begin(gatewayws.PreemptKey{GroupID: key.groupID, APIKeyID: key.apiKeyID, SessionHash: key.sessionHash}, cancel)
-}
-
 // beginOpenAIWSSessionPreemptContext validates eligibility and delegates
 // ownership registration to the gateway core. Nil context uses Background;
 // missing executor or provider, a non-OpenAI-OAuth target, an HTTP one-shot,
@@ -167,11 +156,16 @@ func (s *OpenAIWebSocketExecutor) openAIWSSessionPreemptionCache() session.OpenA
 }
 
 // wsPreemption returns gateway ownership operations bound to this executor's
-// registry, optional remote cache and session state. The receiver is required;
-// RedisTimeout supplies context deadlines to shared-cache calls, whose socket
-// timeouts remain owned by the cache client.
+// registry, optional remote cache, and session state. The receiver is required;
+// nil s.State leaves Preemption.State untyped nil, and RedisTimeout supplies
+// context deadlines to shared-cache calls whose socket timeouts remain owned by
+// the cache client.
 func (s *OpenAIWebSocketExecutor) wsPreemption() *gatewayws.Preemption {
-	return &gatewayws.Preemption{Registry: &s.openaiWSSessionPreemptions.PreemptRegistry, Cache: s.openAIWSSessionPreemptionCache(), State: s.State, RedisTimeout: session.StateStoreRedisTimeout}
+	var state gatewayws.PreemptState
+	if s.State != nil {
+		state = s.State
+	}
+	return &gatewayws.Preemption{Registry: &s.openaiWSSessionPreemptions.PreemptRegistry, Cache: s.openAIWSSessionPreemptionCache(), State: state, RedisTimeout: session.StateStoreRedisTimeout}
 }
 
 // isOpenAIWSSessionPreempted reports whether the context's cancellation cause

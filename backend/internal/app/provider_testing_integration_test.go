@@ -29,7 +29,9 @@ import (
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/qoder"
+	"github.com/TokenFlux/TokenRouter/migrations"
 )
 
 // provider_testing_integration_test.go verifies persisted credentials and dispatch through
@@ -52,13 +54,13 @@ func TestNativeProviderTestAssembly(t *testing.T) {
 	for _, test := range []struct {
 		platform, model, path, body string // platform: tested provider platform; model: requested test model; path: expected upstream path; body: supplied protocol stream
 	}{
-		{provider.PlatformOpenAI, "gpt-5.4", "/v1/responses", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"},
-		{provider.PlatformGemini, "gemini-2.5-flash", "/v1beta/models/gemini-2.5-flash:streamGenerateContent", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\ndata: [DONE]\n\n"},
-		{provider.PlatformAnthropic, "claude-sonnet-4-5", "/v1/messages", "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"},
-		{provider.PlatformKimi, "kimi-k2", "/v1/chat/completions", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"},
+		{capability.PlatformOpenAI, "gpt-5.4", "/v1/responses", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"},
+		{capability.PlatformGemini, "gemini-2.5-flash", "/v1beta/models/gemini-2.5-flash:streamGenerateContent", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\ndata: [DONE]\n\n"},
+		{capability.PlatformAnthropic, "claude-sonnet-4-5", "/v1/messages", "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"},
+		{capability.PlatformKimi, "kimi-k2", "/v1/chat/completions", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"},
 	} {
 		t.Run(test.platform, func(t *testing.T) {
-			row, err := f.client.Provider.Create().SetName("test-native-test-" + test.platform).SetPlatform(test.platform).SetType(provider.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "fixture-key", "base_url": "https://upstream.example", "api_protocol": "chat_completions"}).Save(t.Context())
+			row, err := f.client.Provider.Create().SetName("test-native-test-" + test.platform).SetPlatform(test.platform).SetType(capability.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "fixture-key", "base_url": "https://upstream.example", "api_protocol": "chat_completions"}).Save(t.Context())
 			require.NoError(t, err)
 			transport.body = test.body
 			before := len(transport.requests)
@@ -97,14 +99,14 @@ func TestProviderTestAssemblyUsesGroupAttributes(t *testing.T) {
 		platform string // selected platform executor
 		kind     string // provider credential kind
 	}{
-		{provider.PlatformOpenAI, provider.ProviderTypeAPIKey},
-		{provider.PlatformGemini, provider.ProviderTypeAPIKey},
-		{provider.PlatformGrok, provider.ProviderTypeAPIKey},
-		{provider.PlatformGrok, provider.ProviderTypeOAuth},
+		{capability.PlatformOpenAI, capability.ProviderTypeAPIKey},
+		{capability.PlatformGemini, capability.ProviderTypeAPIKey},
+		{capability.PlatformGrok, capability.ProviderTypeAPIKey},
+		{capability.PlatformGrok, capability.ProviderTypeOAuth},
 	} {
 		platform := credential.platform
 		probeProtocol := "gemini_generate_content"
-		if platform == provider.PlatformOpenAI || platform == provider.PlatformGrok {
+		if platform == capability.PlatformOpenAI || platform == capability.PlatformGrok {
 			probeProtocol = "openai_images_generations"
 		}
 		repo.config.Rules[0].Match = &routing.ModelAttributeMatch{ClientProtocol: probeProtocol, UpstreamProtocol: probeProtocol}
@@ -119,7 +121,7 @@ func TestProviderTestAssemblyUsesGroupAttributes(t *testing.T) {
 			for _, groupID := range []int64{0, 59, 60, 61, 62} {
 				before := len(transport.requests)
 				repo.groups = nil
-				if platform == provider.PlatformOpenAI || platform == provider.PlatformGrok {
+				if platform == capability.PlatformOpenAI || platform == capability.PlatformGrok {
 					transport.body = `{"data":[{"b64_json":"QUJD"}]}`
 				} else {
 					transport.body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}}]}}]}\n\n"
@@ -147,7 +149,7 @@ func TestProviderTestAssemblyUsesGroupAttributes(t *testing.T) {
 					body, err := io.ReadAll(transport.requests[before].Body)
 					require.NoError(t, err)
 					require.Contains(t, string(body)+transport.requests[before].URL.Path, "custom-image-final")
-					if platform != provider.PlatformGemini {
+					if platform != capability.PlatformGemini {
 						require.Equal(t, "/v1/images/generations", transport.requests[before].URL.Path)
 						require.Equal(t, "custom-image-final", gjson.GetBytes(body, "model").String())
 					}
@@ -340,7 +342,7 @@ func TestQoderAttributeRoutesAcrossPreviewProbeAndGateway(t *testing.T) {
 	require.NoError(t, err)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
-	_, err = (&gatewayhttp.UnifiedTextExecutor{Qoder: runtime}).Responses(ctx, c, &gatewayprovider.ExecutionProvider{Record: *record}, body)
+	_, err = (&gatewayhttp.UnifiedTextExecutor{Qoder: runtime}).Exchange(ctx, c, &gatewayprovider.ExecutionProvider{Record: *record}, gatewayhttp.TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: body})
 	require.NoError(t, err)
 	require.Len(t, transport.requests, 2)
 	for _, request := range transport.requests {
@@ -351,5 +353,41 @@ func TestQoderAttributeRoutesAcrossPreviewProbeAndGateway(t *testing.T) {
 		require.Equal(t, preview[0].Target.Model, gjson.GetBytes(payload, "model_config.key").String())
 		require.EqualValues(t, *preview[0].Attributes.InputLimit, gjson.GetBytes(payload, "model_config.max_input_tokens").Int())
 		require.EqualValues(t, *preview[0].Attributes.InputLimit, gjson.GetBytes(payload, "parameters.context_length").Int())
+	}
+}
+
+// TestProbeSelectionMigration exercises an upgrade with existing schedules,
+// tool-only credentials and retained history. Replaying the SQL is safe.
+func TestProbeSelectionMigration(t *testing.T) {
+	f := newDatabaseFixture(t)
+	ctx := t.Context()
+	raw, err := migrations.FS.ReadFile("345_retire_model_defaults.sql")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, model string
+		wires       []string
+		enabled     bool
+	}{
+		{"empty", " \t", []string{"openai_chat_completions"}, false},
+		{"explicit", "saved", []string{"openai_responses"}, true},
+		{"mixed", "", []string{"deepseek_ocr", "anthropic_messages"}, false},
+		{"tool", "", []string{"deepseek_ocr"}, true},
+	} {
+		record, err := f.client.Provider.Create().SetName(tc.name).SetPlatform(capability.PlatformDeepseek).SetType(capability.ProviderTypeAPIKey).SetCredentials(map[string]any{"upstream_protocols": tc.wires}).Save(ctx)
+		require.NoError(t, err)
+		var planID int64
+		require.NoError(t, f.db.QueryRowContext(ctx, "INSERT INTO scheduled_test_plans(provider_id,model_id,next_run_at) VALUES ($1,$2,NOW()) RETURNING id", record.ID, tc.model).Scan(&planID))
+		_, err = f.db.ExecContext(ctx, "INSERT INTO scheduled_test_results(plan_id) VALUES ($1)", planID)
+		require.NoError(t, err)
+		for range 2 {
+			_, err = f.db.ExecContext(ctx, string(raw))
+			require.NoError(t, err)
+		}
+		var enabled, due bool
+		var saved string
+		require.NoError(t, f.db.QueryRowContext(ctx, "SELECT enabled,next_run_at IS NOT NULL,model_id FROM scheduled_test_plans p JOIN scheduled_test_results r ON r.plan_id=p.id WHERE p.id=$1", planID).Scan(&enabled, &due, &saved))
+		require.Equal(t, tc.enabled, enabled, tc.name)
+		require.Equal(t, tc.enabled, due, tc.name)
+		require.Equal(t, tc.model, saved)
 	}
 }

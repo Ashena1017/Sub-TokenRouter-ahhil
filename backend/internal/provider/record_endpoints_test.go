@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -325,27 +326,6 @@ func TestProvider_IsOpenAIPassthroughEnabled(t *testing.T) {
 	})
 }
 
-// TestProvider_IsOpenAIOAuthPassthroughEnabled supplies the same true
-// passthrough setting to OAuth and API Key records. The legacy OAuth-specific
-// accessor permits the OAuth record and rejects the API Key.
-func TestProvider_IsOpenAIOAuthPassthroughEnabled(t *testing.T) {
-	t.Run("仅OAuth类型允许返回开启", func(t *testing.T) {
-		oauthProvider := &Record{
-			Platform: capability.PlatformOpenAI,
-			Type:     capability.ProviderTypeOAuth,
-			Extra:    map[string]any{"openai_passthrough": true},
-		}
-		require.True(t, oauthProvider.IsOpenAIOAuthPassthroughEnabled())
-
-		apiKeyProvider := &Record{
-			Platform: capability.PlatformOpenAI,
-			Type:     capability.ProviderTypeAPIKey,
-			Extra:    map[string]any{"openai_passthrough": true},
-		}
-		require.False(t, apiKeyProvider.IsOpenAIOAuthPassthroughEnabled())
-	})
-}
-
 // TestProvider_IsCodexCLIOnlyEnabled varies legacy booleans, provider
 // eligibility, and recognized current policy values. Current any policy
 // overrides a true legacy flag, and TLS-router policy remains distinct from
@@ -426,7 +406,7 @@ func TestProvider_IsCodexCLIOnlyEnabled(t *testing.T) {
 			},
 		}
 		require.False(t, provider.IsCodexCLIOnlyEnabled())
-		require.True(t, provider.IsOpenAIOAuthTLSRouterMatchedOnly())
+		require.Equal(t, OpenAIOAuthClientPolicyTLSRouterMatchedOnly, provider.GetOpenAIOAuthClientPolicy())
 		require.Equal(t, int64(12), provider.GetTLSFingerprintRouterID())
 	})
 }
@@ -506,4 +486,88 @@ func TestProvider_IsTLSFingerprintEnabled(t *testing.T) {
 			require.Equal(t, tt.want, tt.provider.IsTLSFingerprintEnabled())
 		})
 	}
+}
+
+// TestProvider_ClaudeCodeClientRestrictionAndSchedulerSnapshot verifies
+// provider surface eligibility, Extra normalization, scheduler metadata
+// retention, and duplication retention across Anthropic and multi-protocol API
+// Key providers. Restricted providers must admit only matching Anthropic
+// Messages surfaces while ignoring stale flags when Messages is unsupported.
+func TestProvider_ClaudeCodeClientRestrictionAndSchedulerSnapshot(t *testing.T) {
+	anthropicOAuth := &Record{
+		Platform: capability.PlatformAnthropic,
+		Type:     capability.ProviderTypeOAuth,
+		Extra: map[string]any{
+			ClaudeCodeOnlyExtraKey:           true,
+			ClaudeCodeAllowedClientsExtraKey: []any{"cli", "desktop"},
+		},
+	}
+	require.True(t, anthropicOAuth.SupportsClaudeCodeClientRestriction())
+	require.True(t, anthropicOAuth.IsClaudeCodeOnlyEnabled())
+	require.True(t, anthropicOAuth.AllowsClaudeCodeClient(protocol.ProtocolAnthropicMessages, protocol.ClaudeCodeClientCLI))
+	require.True(t, anthropicOAuth.AllowsClaudeCodeClient(protocol.ProtocolAnthropicMessages, protocol.ClaudeCodeClientDesktop))
+	require.False(t, anthropicOAuth.AllowsClaudeCodeClient(protocol.ProtocolAnthropicMessages, protocol.ClaudeCodeClientVSCode))
+	require.False(t, anthropicOAuth.AllowsClaudeCodeClient(protocol.ProtocolAnthropicMessages, ""))
+	require.False(t, anthropicOAuth.AllowsClaudeCodeClient(protocol.ProtocolOpenAIChatCompletions, protocol.ClaudeCodeClientCLI))
+
+	filteredMeta := FilterSchedulerExtra(anthropicOAuth.Extra)
+	require.Equal(t, true, filteredMeta[ClaudeCodeOnlyExtraKey])
+	require.Equal(t, []any{"cli", "desktop"}, filteredMeta[ClaudeCodeAllowedClientsExtraKey])
+
+	onlyPolicy, ok := extraFieldPolicies[ClaudeCodeOnlyExtraKey]
+	require.True(t, ok)
+	require.True(t, onlyPolicy.IncludeInSchedulerMeta)
+	require.False(t, onlyPolicy.DiscardOnDuplicate)
+	clientsPolicy, ok := extraFieldPolicies[ClaudeCodeAllowedClientsExtraKey]
+	require.True(t, ok)
+	require.True(t, clientsPolicy.IncludeInSchedulerMeta)
+	require.False(t, clientsPolicy.DiscardOnDuplicate)
+
+	deepseekMessagesAPIKey := &Record{
+		Platform: capability.PlatformDeepseek,
+		Type:     capability.ProviderTypeAPIKey,
+		Credentials: map[string]any{
+			UpstreamProtocolsKey: []string{"openai_responses", "anthropic_messages"},
+		},
+		Extra: map[string]any{
+			ClaudeCodeOnlyExtraKey:           true,
+			ClaudeCodeAllowedClientsExtraKey: []string{"cli"},
+		},
+	}
+	require.True(t, deepseekMessagesAPIKey.SupportsClaudeCodeClientRestriction())
+	require.True(t, deepseekMessagesAPIKey.IsClaudeCodeOnlyEnabled())
+
+	deepseekResponsesOnly := &Record{
+		Platform: capability.PlatformDeepseek,
+		Type:     capability.ProviderTypeAPIKey,
+		Credentials: map[string]any{
+			UpstreamProtocolsKey: []string{"openai_responses"},
+		},
+		Extra: map[string]any{
+			ClaudeCodeOnlyExtraKey:           true,
+			ClaudeCodeAllowedClientsExtraKey: []string{"cli"},
+		},
+	}
+	require.False(t, deepseekResponsesOnly.SupportsClaudeCodeClientRestriction())
+	require.False(t, deepseekResponsesOnly.IsClaudeCodeOnlyEnabled())
+	require.True(t, deepseekResponsesOnly.AllowsClaudeCodeClient(protocol.ProtocolOpenAIResponses, ""))
+
+	defaultedExtra := map[string]any{ClaudeCodeOnlyExtraKey: true}
+	require.NoError(t, NormalizeClaudeCodeClientRestrictionExtra(defaultedExtra))
+	require.Equal(t, []string{"cli", "desktop", "vscode", "sdk", "other"}, defaultedExtra[ClaudeCodeAllowedClientsExtraKey])
+
+	emptyRestricted := map[string]any{
+		ClaudeCodeOnlyExtraKey:           true,
+		ClaudeCodeAllowedClientsExtraKey: []any{},
+	}
+	require.Error(t, NormalizeClaudeCodeClientRestrictionExtra(emptyRestricted))
+
+	emptyPartialPatch := map[string]any{
+		ClaudeCodeAllowedClientsExtraKey: []any{},
+	}
+	require.Error(t, NormalizeClaudeCodeClientRestrictionExtra(emptyPartialPatch))
+
+	bulkDisablePatch := map[string]any{ClaudeCodeOnlyExtraKey: false}
+	require.NoError(t, NormalizeClaudeCodeClientRestrictionExtra(bulkDisablePatch))
+	require.Equal(t, false, bulkDisablePatch[ClaudeCodeOnlyExtraKey])
 }

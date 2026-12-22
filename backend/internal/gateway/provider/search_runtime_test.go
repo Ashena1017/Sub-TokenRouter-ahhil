@@ -14,6 +14,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/routing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/search"
+	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 	searchprovider "github.com/TokenFlux/TokenRouter/internal/search/provider"
 )
 
@@ -86,7 +87,7 @@ func newSearchProviderPolicy(mode string) *searchtools.ProviderPolicy {
 		ID:       1,
 		Platform: capability.PlatformAnthropic,
 		Type:     capability.ProviderTypeAPIKey,
-		Extra:    map[string]any{searchtools.FeatureKey: mode},
+		Extra:    map[string]any{contract.FeatureKeyWebSearchEmulation: mode},
 	}
 }
 
@@ -102,14 +103,15 @@ func TestShouldEmulateWebSearch_NilManager(t *testing.T) {
 
 	svc := NewSearchTools(settingSvc, nil)
 	provider := newSearchProviderPolicy(searchtools.ModeEnabled)
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil})
+	require.False(t, ok)
 }
 
 // TestShouldEmulateWebSearch_NotOnlyWebSearchTool publishes an active search
 // manager but supplies a text-editor tool request. Policy evaluation returns
 // false despite enabled global settings and provider mode.
 func TestShouldEmulateWebSearch_NotOnlyWebSearchTool(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -118,14 +120,15 @@ func TestShouldEmulateWebSearch_NotOnlyWebSearchTool(t *testing.T) {
 
 	svc := NewSearchTools(settingSvc, nil)
 	provider := newSearchProviderPolicy(searchtools.ModeEnabled)
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: nonWebSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: nonWebSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil})
+	require.False(t, ok)
 }
 
 // TestShouldEmulateWebSearch_GlobalDisabled publishes a search manager and
 // provider-enabled mode with the global search setting disabled. The
 // web-search request remains denied by emulation's global gate.
 func TestShouldEmulateWebSearch_GlobalDisabled(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -135,14 +138,15 @@ func TestShouldEmulateWebSearch_GlobalDisabled(t *testing.T) {
 	settingSvc := newSearchSettingsFixture(false, registry)
 	svc := NewSearchTools(settingSvc, nil)
 	provider := newSearchProviderPolicy(searchtools.ModeEnabled)
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil})
+	require.False(t, ok)
 }
 
 // TestShouldEmulateWebSearch_AccountDisabled publishes a search manager with
 // enabled global settings but provider-disabled mode. That override makes
 // emulation false for the supplied web-search tool request.
 func TestShouldEmulateWebSearch_AccountDisabled(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -150,14 +154,15 @@ func TestShouldEmulateWebSearch_AccountDisabled(t *testing.T) {
 	settingSvc := newSearchSettingsFixture(true, registry)
 	svc := NewSearchTools(settingSvc, nil)
 	provider := newSearchProviderPolicy(searchtools.ModeDisabled)
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil})
+	require.False(t, ok)
 }
 
 // TestShouldEmulateWebSearch_ProviderEnabled publishes a manager with enabled
 // global and provider modes plus a web-search request. Emulation is permitted
 // with no group policy.
 func TestShouldEmulateWebSearch_ProviderEnabled(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -165,14 +170,15 @@ func TestShouldEmulateWebSearch_ProviderEnabled(t *testing.T) {
 	settingSvc := newSearchSettingsFixture(true, registry)
 	svc := NewSearchTools(settingSvc, nil)
 	provider := newSearchProviderPolicy(searchtools.ModeEnabled)
-	require.True(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil})
+	require.True(t, ok)
 }
 
 // TestShouldEmulateWebSearch_DefaultMode_GroupPolicyEnabled publishes search
 // and enables the Anthropic group feature for provider default mode. A request
 // in that group qualifies for emulation.
 func TestShouldEmulateWebSearch_DefaultMode_GroupPolicyEnabled(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -182,7 +188,7 @@ func TestShouldEmulateWebSearch_DefaultMode_GroupPolicyEnabled(t *testing.T) {
 		ID:     10,
 		Status: billing.StatusActive,
 		FeaturesConfig: map[string]any{
-			searchtools.FeatureKey: map[string]any{capability.PlatformAnthropic: true},
+			contract.FeatureKeyWebSearchEmulation: map[string]any{capability.PlatformAnthropic: true},
 		},
 	}
 	pricingConfigSvc := newPricingConfigServiceWithCache(42, ch)
@@ -190,14 +196,15 @@ func TestShouldEmulateWebSearch_DefaultMode_GroupPolicyEnabled(t *testing.T) {
 
 	provider := newSearchProviderPolicy(searchtools.ModeDefault)
 	groupID := int64(42)
-	require.True(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: &groupID}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: &groupID})
+	require.True(t, ok)
 }
 
 // TestShouldEmulateWebSearch_DefaultMode_GroupPolicyDisabled supplies provider
 // default mode and an explicitly disabled group feature. Emulation returns
 // false despite the manager and global enablement.
 func TestShouldEmulateWebSearch_DefaultMode_GroupPolicyDisabled(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -207,7 +214,7 @@ func TestShouldEmulateWebSearch_DefaultMode_GroupPolicyDisabled(t *testing.T) {
 		ID:     10,
 		Status: billing.StatusActive,
 		FeaturesConfig: map[string]any{
-			searchtools.FeatureKey: map[string]any{capability.PlatformAnthropic: false},
+			contract.FeatureKeyWebSearchEmulation: map[string]any{capability.PlatformAnthropic: false},
 		},
 	}
 	pricingConfigSvc := newPricingConfigServiceWithCache(42, ch)
@@ -215,14 +222,15 @@ func TestShouldEmulateWebSearch_DefaultMode_GroupPolicyDisabled(t *testing.T) {
 
 	provider := newSearchProviderPolicy(searchtools.ModeDefault)
 	groupID := int64(42)
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: &groupID}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: &groupID})
+	require.False(t, ok)
 }
 
 // TestShouldEmulateWebSearch_DefaultMode_NilGroupID supplies enabled global
 // search, an active manager, and default provider mode with no group ID.
 // Missing group policy keeps the web-search request ineligible for emulation.
 func TestShouldEmulateWebSearch_DefaultMode_NilGroupID(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -231,14 +239,15 @@ func TestShouldEmulateWebSearch_DefaultMode_NilGroupID(t *testing.T) {
 	svc := NewSearchTools(settingSvc, nil)
 	provider := newSearchProviderPolicy(searchtools.ModeDefault)
 	// Default mode disables emulation when no group is supplied.
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: nil})
+	require.False(t, ok)
 }
 
 // TestShouldEmulateWebSearch_DefaultMode_NilPricingConfigService supplies a
 // group ID but no group-policy service under default provider mode. Emulation
 // remains disabled when that policy cannot be read.
 func TestShouldEmulateWebSearch_DefaultMode_NilPricingConfigService(t *testing.T) {
-	mgr := search.NewManager([]search.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
+	mgr := search.NewManager([]contract.ProviderConfig{{Type: "brave", APIKey: "k"}}, nil, searchprovider.NewExecutor(), nil)
 	registry := search.NewRegistry()
 	registry.Set(mgr)
 	defer registry.Set(nil)
@@ -248,5 +257,6 @@ func TestShouldEmulateWebSearch_DefaultMode_NilPricingConfigService(t *testing.T
 	provider := newSearchProviderPolicy(searchtools.ModeDefault)
 	groupID := int64(42)
 	// Default mode disables emulation when pricing configuration is unavailable.
-	require.False(t, svc.ShouldEmulate(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: &groupID}))
+	_, ok := svc.ResolveSearcher(context.Background(), searchtools.PolicyInput{Body: webSearchToolBody, Mode: SearchProviderMode(provider), Platform: provider.Platform, GroupID: &groupID})
+	require.False(t, ok)
 }

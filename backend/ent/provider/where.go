@@ -190,9 +190,9 @@ func SessionWindowStatus(v string) predicate.Provider {
 	return predicate.Provider(sql.FieldEQ(FieldSessionWindowStatus, v))
 }
 
-// ParentProviderID applies equality check predicate on the "parent_provider_id" field. It's identical to ParentProviderIDEQ.
-func ParentProviderID(v int64) predicate.Provider {
-	return predicate.Provider(sql.FieldEQ(FieldParentProviderID, v))
+// Version applies equality check predicate on the "version" field. It's identical to VersionEQ.
+func Version(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldEQ(FieldVersion, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
@@ -1555,54 +1555,44 @@ func SessionWindowStatusContainsFold(v string) predicate.Provider {
 	return predicate.Provider(sql.FieldContainsFold(FieldSessionWindowStatus, v))
 }
 
-// ParentProviderIDEQ applies the EQ predicate on the "parent_provider_id" field.
-func ParentProviderIDEQ(v int64) predicate.Provider {
-	return predicate.Provider(sql.FieldEQ(FieldParentProviderID, v))
+// VersionEQ applies the EQ predicate on the "version" field.
+func VersionEQ(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldEQ(FieldVersion, v))
 }
 
-// ParentProviderIDNEQ applies the NEQ predicate on the "parent_provider_id" field.
-func ParentProviderIDNEQ(v int64) predicate.Provider {
-	return predicate.Provider(sql.FieldNEQ(FieldParentProviderID, v))
+// VersionNEQ applies the NEQ predicate on the "version" field.
+func VersionNEQ(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldNEQ(FieldVersion, v))
 }
 
-// ParentProviderIDIn applies the In predicate on the "parent_provider_id" field.
-func ParentProviderIDIn(vs ...int64) predicate.Provider {
-	return predicate.Provider(sql.FieldIn(FieldParentProviderID, vs...))
+// VersionIn applies the In predicate on the "version" field.
+func VersionIn(vs ...int64) predicate.Provider {
+	return predicate.Provider(sql.FieldIn(FieldVersion, vs...))
 }
 
-// ParentProviderIDNotIn applies the NotIn predicate on the "parent_provider_id" field.
-func ParentProviderIDNotIn(vs ...int64) predicate.Provider {
-	return predicate.Provider(sql.FieldNotIn(FieldParentProviderID, vs...))
+// VersionNotIn applies the NotIn predicate on the "version" field.
+func VersionNotIn(vs ...int64) predicate.Provider {
+	return predicate.Provider(sql.FieldNotIn(FieldVersion, vs...))
 }
 
-// ParentProviderIDIsNil applies the IsNil predicate on the "parent_provider_id" field.
-func ParentProviderIDIsNil() predicate.Provider {
-	return predicate.Provider(sql.FieldIsNull(FieldParentProviderID))
+// VersionGT applies the GT predicate on the "version" field.
+func VersionGT(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldGT(FieldVersion, v))
 }
 
-// ParentProviderIDNotNil applies the NotNil predicate on the "parent_provider_id" field.
-func ParentProviderIDNotNil() predicate.Provider {
-	return predicate.Provider(sql.FieldNotNull(FieldParentProviderID))
+// VersionGTE applies the GTE predicate on the "version" field.
+func VersionGTE(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldGTE(FieldVersion, v))
 }
 
-// QuotaDimensionEQ applies the EQ predicate on the "quota_dimension" field.
-func QuotaDimensionEQ(v QuotaDimension) predicate.Provider {
-	return predicate.Provider(sql.FieldEQ(FieldQuotaDimension, v))
+// VersionLT applies the LT predicate on the "version" field.
+func VersionLT(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldLT(FieldVersion, v))
 }
 
-// QuotaDimensionNEQ applies the NEQ predicate on the "quota_dimension" field.
-func QuotaDimensionNEQ(v QuotaDimension) predicate.Provider {
-	return predicate.Provider(sql.FieldNEQ(FieldQuotaDimension, v))
-}
-
-// QuotaDimensionIn applies the In predicate on the "quota_dimension" field.
-func QuotaDimensionIn(vs ...QuotaDimension) predicate.Provider {
-	return predicate.Provider(sql.FieldIn(FieldQuotaDimension, vs...))
-}
-
-// QuotaDimensionNotIn applies the NotIn predicate on the "quota_dimension" field.
-func QuotaDimensionNotIn(vs ...QuotaDimension) predicate.Provider {
-	return predicate.Provider(sql.FieldNotIn(FieldQuotaDimension, vs...))
+// VersionLTE applies the LTE predicate on the "version" field.
+func VersionLTE(v int64) predicate.Provider {
+	return predicate.Provider(sql.FieldLTE(FieldVersion, v))
 }
 
 // HasGroups applies the HasEdge predicate on the "groups" edge.
@@ -1643,52 +1633,6 @@ func HasProxy() predicate.Provider {
 func HasProxyWith(preds ...predicate.Proxy) predicate.Provider {
 	return predicate.Provider(func(s *sql.Selector) {
 		step := newProxyStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasParent applies the HasEdge predicate on the "parent" edge.
-func HasParent() predicate.Provider {
-	return predicate.Provider(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, ParentTable, ParentColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasParentWith applies the HasEdge predicate on the "parent" edge with a given conditions (other predicates).
-func HasParentWith(preds ...predicate.Provider) predicate.Provider {
-	return predicate.Provider(func(s *sql.Selector) {
-		step := newParentStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasChildren applies the HasEdge predicate on the "children" edge.
-func HasChildren() predicate.Provider {
-	return predicate.Provider(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, ChildrenTable, ChildrenColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasChildrenWith applies the HasEdge predicate on the "children" edge with a given conditions (other predicates).
-func HasChildrenWith(preds ...predicate.Provider) predicate.Provider {
-	return predicate.Provider(func(s *sql.Selector) {
-		step := newChildrenStep()
 		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
 			for _, p := range preds {
 				p(s)

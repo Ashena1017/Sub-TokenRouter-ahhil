@@ -6,6 +6,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
@@ -15,8 +16,9 @@ import (
 // Group OpenAI acceleration settings apply only to OpenAI targets and fall
 // back to unrestricted follow_request defaults when the context carries no
 // valid group or selects another platform. Group Anthropic settings read the
-// admitted group directly and fall back to filter for Fast Mode and pass for
-// 1M Context when no valid group context is available.
+// admitted group directly and fall back to safe defaults (filter Fast Mode,
+// pass 1M Context, passthrough cache breakpoints, explicit breakpoint mode,
+// and follow_request cache TTL) when no valid group context is available.
 
 // ExecutionFastPolicy supplies model-price capability checks to OpenAI tier
 // decisions.
@@ -41,21 +43,24 @@ func GroupFastSettings(ctx context.Context, provider *ExecutionProvider) routing
 }
 
 // GroupAnthropicSettings reads the admitted group's effective Anthropic Fast
-// Mode and 1M Context policies. Missing context or an invalid group context
-// returns the schema defaults (filter for Fast Mode and pass for 1M Context).
+// Mode, 1M Context, and prompt-cache policies. Missing context or an invalid
+// group context returns the schema defaults (filter for Fast Mode, pass for
+// 1M Context, passthrough for cache breakpoints, explicit for breakpoint mode,
+// and follow_request for cache TTL).
 func GroupAnthropicSettings(ctx context.Context) routing.GroupAnthropicPolicySettings {
+	defaults := routing.GroupAnthropicPolicySettings{
+		FastPolicy:            routing.GroupAnthropicFastPolicyFilter,
+		Context1MPolicy:       routing.GroupAnthropicContext1MPolicyPass,
+		CacheBreakpointPolicy: routing.GroupAnthropicCacheBreakpointPolicyPassthrough,
+		CacheBreakpointMode:   routing.GroupAnthropicCacheBreakpointModeExplicit,
+		CacheTTLPolicy:        routing.GroupAnthropicCacheTTLPolicyFollowRequest,
+	}
 	if ctx == nil {
-		return routing.GroupAnthropicPolicySettings{
-			FastPolicy:      routing.GroupAnthropicFastPolicyFilter,
-			Context1MPolicy: routing.GroupAnthropicContext1MPolicyPass,
-		}
+		return defaults
 	}
 	group, _ := requeststate.GroupFromContext(ctx)
 	if !routing.IsGroupContextValid(group) {
-		return routing.GroupAnthropicPolicySettings{
-			FastPolicy:      routing.GroupAnthropicFastPolicyFilter,
-			Context1MPolicy: routing.GroupAnthropicContext1MPolicyPass,
-		}
+		return defaults
 	}
 	return group.EffectiveAnthropicPolicySettings()
 }
@@ -64,10 +69,21 @@ func GroupAnthropicSettings(ctx context.Context) routing.GroupAnthropicPolicySet
 // tierpolicy.Resolve. The callbacks read their context and provider when
 // invoked, so callers keep those request inputs stable during a decision.
 func (s *ExecutionFastPolicy) Input(ctx context.Context, value *ExecutionProvider, model string) tierpolicy.DecisionInput {
+	var tiers *[]string
+	if value != nil && value.View().IsOpenAI() && ExecutionProtocolRecord(value).ModelAttributeTarget(model, string(value.Route.Protocol())).ServiceID() == "openai" {
+		var service *routing.ModelAttributeService
+		if s.Readers != nil {
+			service = s.Readers.Attributes
+		}
+		if resolution := ExecutionModelResolution(ctx, value, model, service); resolution != nil {
+			tiers = resolution.Attributes.ServiceTiers
+		}
+	}
 	return tierpolicy.DecisionInput{
-		Model:  model,
-		Group:  GroupFastSettings(ctx, value),
-		OpenAI: value != nil && value.View().IsOpenAI(),
+		ServiceTiers: tiers,
+		Model:        model,
+		Group:        GroupFastSettings(ctx, value),
+		OpenAI:       value != nil && value.View().IsOpenAI(),
 		KeyPolicy: func() string {
 			return APIKeyFastModePolicy(ctx)
 		},
@@ -86,9 +102,9 @@ func (s *ExecutionFastPolicy) canForceTier(ctx context.Context, provider *Execut
 		return false
 	}
 	switch tier {
-	case tierpolicy.OpenAIFastTierPriority:
+	case openai.ServiceTierPriority:
 		return SupportsFastMode(ctx, s.Prices, model)
-	case tierpolicy.OpenAIFastTierUltrafast:
+	case openai.ServiceTierUltrafast:
 		resolved := resolveFastModePricing(ctx, s.Prices, model)
 		return resolved.SupportsUltrafast()
 	default:

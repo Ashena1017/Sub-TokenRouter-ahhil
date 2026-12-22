@@ -12,10 +12,10 @@ import (
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	catalogprovider "github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
 )
 
@@ -26,7 +26,7 @@ import (
 
 // TestSiteSupplementAdmitsIndependentImageModel loads the deployment supplement
 // through the production catalog service. The image route keeps its complete
-// model identity, and unspecified pricing and input capabilities remain absent.
+// model identity and inherits the built-in token prices and input capabilities.
 func TestSiteSupplementAdmitsIndependentImageModel(t *testing.T) {
 	baseline := catalogprovider.NewService(catalogprovider.Options{DataDir: t.TempDir()}, nil)
 	require.NoError(t, baseline.Initialize())
@@ -40,7 +40,7 @@ func TestSiteSupplementAdmitsIndependentImageModel(t *testing.T) {
 	t.Cleanup(catalog.Stop)
 
 	groupID := *billingtestkit.GroupID()
-	group := &routing.Group{ID: groupID, AllowedProtocols: []capability.ProtocolID{capability.ProtocolImagesGenerations}}
+	group := &routing.Group{ID: groupID, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolImagesGenerations}}
 	policies := routingtestkit.NewPricingConfigService(routingtestkit.ConfigRows{}, nil, routing.PricingConfigOptions{
 		ReadGroup: func(context.Context, int64) (*routing.Group, error) { return group, nil },
 	})
@@ -55,7 +55,8 @@ func TestSiteSupplementAdmitsIndependentImageModel(t *testing.T) {
 	}
 	resolved := catalogue.ResolveRequestableModels(context.Background(), &groupID, "")
 	require.NoError(t, resolved.Err)
-	require.Empty(t, routing.RequestableModelIDs(resolved.Models))
+	require.Equal(t, []string{"gpt-image-2.5"}, routing.RequestableModelIDs(resolved.Models))
+	require.NoError(t, routing.RequireImageOutput(baseline.ModelAttributes("gpt-image-2.5")))
 
 	attributes.Catalog.View = func() modelrules.View { return modelrules.NewView(catalog.Publication()) }
 	resolved = catalogue.ResolveRequestableModels(context.Background(), &groupID, "")
@@ -63,16 +64,16 @@ func TestSiteSupplementAdmitsIndependentImageModel(t *testing.T) {
 	require.Equal(t, []string{"gpt-image-2.5"}, routing.RequestableModelIDs(resolved.Models))
 	attrs := catalog.ModelAttributes("gpt-image-2.5")
 	require.NoError(t, routing.RequireImageOutput(attrs))
-	require.Nil(t, attrs.InputModalities)
-	require.Nil(t, catalog.GetModelPricing("gpt-image-2.5"))
+	require.Equal(t, baseline.ModelAttributes("gpt-image-2.5").InputModalities, attrs.InputModalities)
+	require.NotNil(t, catalog.GetModelPricing("gpt-image-2.5"))
 	calculator := newCalculator(catalog)
 	input := billing.PricingInput{Model: "gpt-image-2.5", GroupID: &groupID}
 	withoutCards := billingtestkit.ResolverWithCards(t, calculator, nil)
 	_, err := withoutCards.ResolveImageQuote(context.Background(), input, "1K")
 	require.ErrorIs(t, err, pricing.ErrModelPricingUnavailable)
 
-	resolver := billingtestkit.ResolverWithCards(t, calculator, []routing.ModelPricingEntry{{
-		Models: []string{"gpt-image-2.5"}, BillingMode: routing.BillingModePerRequest,
+	resolver := billingtestkit.ResolverWithCards(t, calculator, []pricing.ModelPricingEntry{{
+		Models: []string{"gpt-image-2.5"}, BillingMode: pricing.BillingModePerRequest,
 		PerRequestPrice: testPtrFloat64(0.065), IndependentPricing: true,
 	}})
 	quote, err := resolver.ResolveImageQuote(context.Background(), input, "1K")

@@ -11,7 +11,6 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billingpricing "github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	"github.com/TokenFlux/TokenRouter/internal/billing/provider"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	catalogprovider "github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -55,11 +54,11 @@ func TestResolveCatalogAliasesPreserveConfigPricing(t *testing.T) {
 			for _, hasCatalog := range []bool{true, false} {
 				groupID := int64(998)
 				pricingConfigPrice := 9e-6
-				configPricing := routingtestkit.Configuration{ID: 998, Status: billing.StatusActive, GroupIDs: []int64{groupID}, ModelPricing: []routing.ModelPricingEntry{{
-					Models: []string{tc.base}, BillingMode: routing.BillingModeToken, InputPrice: &pricingConfigPrice,
+				configPricing := routingtestkit.Configuration{ID: 998, Status: billing.StatusActive, GroupIDs: []int64{groupID}, ModelPricing: []billingpricing.ModelPricingEntry{{
+					Models: []string{tc.base}, BillingMode: billingpricing.BillingModeToken, InputPrice: &pricingConfigPrice,
 				}}}
 				repository := &routingtestkit.ConfigRows{Values: []routingtestkit.Configuration{configPricing}, Platforms: map[int64]string{groupID: tc.platform}}
-				pricingConfigs := routingtestkit.NewPricingConfigService(repository, nil, routing.PricingConfigOptions{Now: time.Now, LoadLocation: provider.LoadPricingLocation})
+				pricingConfigs := routingtestkit.NewPricingConfigService(repository, nil, routing.PricingConfigOptions{Now: time.Now, LoadLocation: billingpricing.LoadPricingLocation})
 				var catalog *catalogprovider.Service
 				if hasCatalog {
 					catalog = newCatalogFixture(catalogFixture{pricingData: map[string]*billingpricing.CatalogModelPricing{
@@ -78,8 +77,8 @@ func TestResolveCatalogAliasesPreserveConfigPricing(t *testing.T) {
 				// An explicit zero price on the full request name takes precedence
 				// over the base name's price.
 				zero := 0.0
-				configPricing.ModelPricing = append(configPricing.ModelPricing, routing.ModelPricingEntry{
-					Models: []string{tc.alias}, BillingMode: routing.BillingModeToken, InputPrice: &zero,
+				configPricing.ModelPricing = append(configPricing.ModelPricing, billingpricing.ModelPricingEntry{
+					Models: []string{tc.alias}, BillingMode: billingpricing.BillingModeToken, InputPrice: &zero,
 				})
 				repository.Values = []routingtestkit.Configuration{configPricing}
 				// Invalidate after replacing the fixture cards so the next resolution
@@ -87,7 +86,7 @@ func TestResolveCatalogAliasesPreserveConfigPricing(t *testing.T) {
 				// for this group.
 				pricingConfigs.InvalidateCache()
 				resolved = resolver.Resolve(context.Background(), input)
-				require.True(t, resolved.HasEffectivePricing())
+				require.True(t, resolved.HasEffectiveOverridePricing())
 				require.Zero(t, resolved.BasePricing.InputPricePerToken)
 				base := resolver.Resolve(context.Background(), billing.PricingInput{Model: tc.base, GroupID: &groupID})
 				// Allow binary representation residue in these per-token rate comparisons.
@@ -106,9 +105,9 @@ func TestResolveCatalogAliasesUseUnifiedPricingConfig(t *testing.T) {
 	price := 9e-6
 
 	pricingConfigs := routingtestkit.ModelConfigFromData(routingtestkit.ModelConfigDataFromRows([]routingtestkit.Configuration{{
-		ID: 999, Status: billing.StatusActive, GroupIDs: []int64{groupID}, ModelPricing: []routing.ModelPricingEntry{
-			{Models: []string{"gemini-3.8-flash"}, BillingMode: routing.BillingModeToken, InputPrice: &price},
-			{Models: []string{"gemini-3.7-flash"}, BillingMode: routing.BillingModeToken, InputPrice: &price},
+		ID: 999, Status: billing.StatusActive, GroupIDs: []int64{groupID}, ModelPricing: []billingpricing.ModelPricingEntry{
+			{Models: []string{"gemini-3.8-flash"}, BillingMode: billingpricing.BillingModeToken, InputPrice: &price},
+			{Models: []string{"gemini-3.7-flash"}, BillingMode: billingpricing.BillingModeToken, InputPrice: &price},
 		},
 	}}, map[int64]string{groupID: capability.PlatformGemini}))
 	catalog := newCatalogFixture(catalogFixture{pricingData: map[string]*billingpricing.CatalogModelPricing{
@@ -138,14 +137,14 @@ func TestGroupAndPricingCatalogAliasPrecedence(t *testing.T) {
 	} {
 		t.Run(tc.alias, func(t *testing.T) {
 			price, zero := 9e-6, 0.0
-			card := routing.ModelPricingEntry{Models: []string{tc.base}, InputPrice: &price}
+			card := billingpricing.ModelPricingEntry{Models: []string{tc.base}, InputPrice: &price}
 			for range []string{billingpricing.PricingSourceConfig} {
 				group := &routing.Group{ID: 990}
 
 				repository := &routingtestkit.ConfigRows{Platforms: map[int64]string{group.ID: tc.platform}}
-				pricingConfigs := routingtestkit.NewPricingConfigService(repository, nil, routing.PricingConfigOptions{Now: time.Now, LoadLocation: provider.LoadPricingLocation})
+				pricingConfigs := routingtestkit.NewPricingConfigService(repository, nil, routing.PricingConfigOptions{Now: time.Now, LoadLocation: billingpricing.LoadPricingLocation})
 				resolver := billingtestkit.PriceResolver(pricingConfigs, newCalculator(nil))
-				resolve := func(cards []routing.ModelPricingEntry) *billingpricing.ResolvedPricing {
+				resolve := func(cards []billingpricing.ModelPricingEntry) *billingpricing.ResolvedPricing {
 					configPricing := routingtestkit.Configuration{ID: 990, Status: billing.StatusActive, GroupIDs: []int64{group.ID}}
 					configPricing.ModelPricing = cards
 					repository.Values = []routingtestkit.Configuration{configPricing}
@@ -155,17 +154,17 @@ func TestGroupAndPricingCatalogAliasPrecedence(t *testing.T) {
 					pricingConfigs.InvalidateCache()
 					return resolver.Resolve(context.Background(), billing.PricingInput{Model: tc.alias, GroupID: &group.ID})
 				}
-				base := resolve([]routing.ModelPricingEntry{card})
+				base := resolve([]billingpricing.ModelPricingEntry{card})
 				require.True(t, base.IsUnpriced())
 				if billingpricing.NormalizePriceModelName(tc.base) == billingpricing.NormalizePriceModelName(tc.alias) {
 					continue
 				}
-				exact := routing.ModelPricingEntry{Models: []string{tc.alias}}
-				require.True(t, resolve([]routing.ModelPricingEntry{exact, card}).IsUnpriced())
+				exact := billingpricing.ModelPricingEntry{Models: []string{tc.alias}}
+				require.True(t, resolve([]billingpricing.ModelPricingEntry{exact, card}).IsUnpriced())
 				exact.InputPrice = &zero
-				require.Zero(t, resolve([]routing.ModelPricingEntry{card, exact}).BasePricing.InputPricePerToken)
-				wildcard := routing.ModelPricingEntry{Models: []string{tc.alias + "*"}, InputPrice: &zero}
-				require.Zero(t, resolve([]routing.ModelPricingEntry{card, wildcard}).BasePricing.InputPricePerToken)
+				require.Zero(t, resolve([]billingpricing.ModelPricingEntry{card, exact}).BasePricing.InputPricePerToken)
+				wildcard := billingpricing.ModelPricingEntry{Models: []string{tc.alias + "*"}, InputPrice: &zero}
+				require.Zero(t, resolve([]billingpricing.ModelPricingEntry{card, wildcard}).BasePricing.InputPricePerToken)
 			}
 		})
 	}
@@ -180,7 +179,7 @@ func TestResolve_NoGroupID(t *testing.T) {
 		Warn: slog.
 			Warn,
 		Now: time.
-			Now, LoadLocation: provider.
+			Now, LoadLocation: billingpricing.
 			LoadPricingLocation,
 	}),
 
@@ -192,7 +191,7 @@ func TestResolve_NoGroupID(t *testing.T) {
 	})
 
 	require.NotNil(t, resolved)
-	require.Equal(t, routing.BillingModeToken, resolved.Mode)
+	require.Equal(t, billingpricing.BillingModeToken, resolved.Mode)
 	require.NotNil(t, resolved.BasePricing)
 	// Allow binary representation residue in these per-token rate comparisons.
 	require.InDelta(t, 3e-6, resolved.BasePricing.InputPricePerToken, 1e-12)
@@ -211,7 +210,7 @@ func TestResolve_UnknownModel(t *testing.T) {
 		Warn: slog.
 			Warn,
 		Now: time.
-			Now, LoadLocation: provider.
+			Now, LoadLocation: billingpricing.
 			LoadPricingLocation,
 	}),
 
@@ -234,7 +233,7 @@ func TestResolve_UnknownModel(t *testing.T) {
 func TestGetIntervalPricing_NoIntervals(t *testing.T) {
 	basePricing := &billingpricing.ModelPricing{InputPricePerToken: 5e-6}
 	resolved := &billingpricing.ResolvedPricing{
-		Mode:        routing.BillingModeToken,
+		Mode:        billingpricing.BillingModeToken,
 		BasePricing: basePricing,
 		Intervals:   nil,
 	}
@@ -249,10 +248,10 @@ func TestGetIntervalPricing_NoIntervals(t *testing.T) {
 // higher input amount.
 func TestGetIntervalPricing_MatchesInterval(t *testing.T) {
 	resolved := &billingpricing.ResolvedPricing{
-		Mode:                   routing.BillingModeToken,
+		Mode:                   billingpricing.BillingModeToken,
 		BasePricing:            &billingpricing.ModelPricing{InputPricePerToken: 5e-6},
 		SupportsCacheBreakdown: true,
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), InputPrice: testPtrFloat64(1e-6), OutputPrice: testPtrFloat64(2e-6)},
 			{MinTokens: 128000, MaxTokens: nil, InputPrice: testPtrFloat64(3e-6), OutputPrice: testPtrFloat64(6e-6)},
 		},
@@ -276,9 +275,9 @@ func TestGetIntervalPricing_MatchesInterval(t *testing.T) {
 func TestGetIntervalPricing_NoMatch_FallsBackToBase(t *testing.T) {
 	basePricing := &billingpricing.ModelPricing{InputPricePerToken: 99e-6}
 	resolved := &billingpricing.ResolvedPricing{
-		Mode:        routing.BillingModeToken,
+		Mode:        billingpricing.BillingModeToken,
 		BasePricing: basePricing,
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 10000, MaxTokens: testPtrInt(50000), InputPrice: testPtrFloat64(1e-6)},
 		},
 	}
@@ -298,13 +297,13 @@ func TestGPT56ExplicitZeroCacheWritePriceIsPreserved(t *testing.T) {
 
 	t.Run("flat channel price", func(t *testing.T) {
 		resolved := &billingpricing.ResolvedPricing{
-			Mode: routing.BillingModeToken,
+			Mode: billingpricing.BillingModeToken,
 			BasePricing: &billingpricing.ModelPricing{
 				InputPricePerToken:  5e-6,
 				OutputPricePerToken: 30e-6,
 			},
 		}
-		billingpricing.ApplyTokenOverrides(&routing.ModelPricingEntry{CacheWritePrice: &zero}, resolved)
+		billingpricing.ApplyTokenOverrides(&billingpricing.ModelPricingEntry{CacheWritePrice: &zero}, resolved)
 
 		require.True(t, resolved.BasePricing.CacheCreationPriceExplicit)
 		cost, err := bs.CalculateCostUnified(billing.CostInput{
@@ -319,7 +318,7 @@ func TestGPT56ExplicitZeroCacheWritePriceIsPreserved(t *testing.T) {
 	})
 
 	t.Run("interval price", func(t *testing.T) {
-		pricing := billingpricing.IntervalToModelPricingWithBase(&routing.PricingInterval{CacheWritePrice: &zero}, false, nil, nil)
+		pricing := billingpricing.IntervalToModelPricingWithBase(&billingpricing.PricingInterval{CacheWritePrice: &zero}, false, nil, nil)
 		require.True(t, pricing.CacheCreationPriceExplicit)
 
 		cost, err := bs.CalculateCostUnified(billing.CostInput{
@@ -328,7 +327,7 @@ func TestGPT56ExplicitZeroCacheWritePriceIsPreserved(t *testing.T) {
 			RateMultiplier: 1,
 			Resolver:       resolver,
 			Resolved: &billingpricing.ResolvedPricing{
-				Mode:        routing.BillingModeToken,
+				Mode:        billingpricing.BillingModeToken,
 				BasePricing: pricing,
 			},
 		})
@@ -342,18 +341,23 @@ func TestGPT56ExplicitZeroCacheWritePriceIsPreserved(t *testing.T) {
 // lookup must separately report false for that missing tier.
 func TestGetRequestTierPrice(t *testing.T) {
 	resolved := &billingpricing.ResolvedPricing{
-		Mode: routing.BillingModePerRequest,
-		RequestTiers: []routing.PricingInterval{
+		Mode: billingpricing.BillingModePerRequest,
+		RequestTiers: []billingpricing.PricingInterval{
 			{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)},
 			{TierLabel: "2K", PerRequestPrice: testPtrFloat64(0.08)},
 		},
 	}
 
 	// Allow binary representation residue in these USD unit-price comparisons.
-	require.InDelta(t, 0.04, billingpricing.GetRequestTierPrice(resolved, "1K"), 1e-12)
-	require.InDelta(t, 0.04, billingpricing.GetRequestTierPrice(resolved, "1k"), 1e-12)
-	require.InDelta(t, 0.08, billingpricing.GetRequestTierPrice(resolved, "2K"), 1e-12)
-	require.InDelta(t, 0.0, billingpricing.GetRequestTierPrice(resolved, "4K"), 1e-12)
+	p1, ok := billingpricing.GetRequestTierPriceValue(resolved, "1K")
+	require.True(t, ok)
+	require.InDelta(t, 0.04, p1, 1e-12)
+	p1Lower, ok := billingpricing.GetRequestTierPriceValue(resolved, "1k")
+	require.True(t, ok)
+	require.InDelta(t, 0.04, p1Lower, 1e-12)
+	p2, ok := billingpricing.GetRequestTierPriceValue(resolved, "2K")
+	require.True(t, ok)
+	require.InDelta(t, 0.08, p2, 1e-12)
 
 	price, ok := billingpricing.GetRequestTierPriceValue(resolved, "4K")
 	require.False(t, ok)
@@ -365,16 +369,20 @@ func TestGetRequestTierPrice(t *testing.T) {
 // amounts, while zero context returns zero with an absent-match flag.
 func TestGetRequestTierPriceByContext(t *testing.T) {
 	resolved := &billingpricing.ResolvedPricing{
-		Mode: routing.BillingModePerRequest,
-		RequestTiers: []routing.PricingInterval{
+		Mode: billingpricing.BillingModePerRequest,
+		RequestTiers: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), PerRequestPrice: testPtrFloat64(0.05)},
 			{MinTokens: 128000, MaxTokens: nil, PerRequestPrice: testPtrFloat64(0.10)},
 		},
 	}
 
 	// Allow binary representation residue in these USD unit-price comparisons.
-	require.InDelta(t, 0.05, billingpricing.GetRequestTierPriceByContext(resolved, 50000), 1e-12)
-	require.InDelta(t, 0.10, billingpricing.GetRequestTierPriceByContext(resolved, 200000), 1e-12)
+	pShort, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 50000)
+	require.True(t, ok)
+	require.InDelta(t, 0.05, pShort, 1e-12)
+	pLong, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 200000)
+	require.True(t, ok)
+	require.InDelta(t, 0.10, pLong, 1e-12)
 
 	price, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 0)
 	require.False(t, ok)
@@ -386,23 +394,25 @@ func TestGetRequestTierPriceByContext(t *testing.T) {
 // missing price, without establishing an explicit free tier.
 func TestGetRequestTierPrice_NilPerRequestPrice(t *testing.T) {
 	resolved := &billingpricing.ResolvedPricing{
-		Mode: routing.BillingModePerRequest,
-		RequestTiers: []routing.PricingInterval{
+		Mode: billingpricing.BillingModePerRequest,
+		RequestTiers: []billingpricing.PricingInterval{
 			{TierLabel: "1K", PerRequestPrice: nil},
 		},
 	}
 
 	// Allow binary representation residue in these USD unit-price comparisons.
-	require.InDelta(t, 0.0, billingpricing.GetRequestTierPrice(resolved, "1K"), 1e-12)
+	price, ok := billingpricing.GetRequestTierPriceValue(resolved, "1K")
+	require.False(t, ok)
+	require.Zero(t, price)
 }
 
 // TestResolve_WithPricingConfigOverride_TokenFlat supplies manual input and
 // output amounts for a known model. Resolution must choose configuration
 // source, keep those rates and leave absent catalog priority prices unset.
 func TestResolve_WithPricingConfigOverride_TokenFlat(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(10e-6),
 		OutputPrice: testPtrFloat64(50e-6),
 	}})
@@ -413,7 +423,7 @@ func TestResolve_WithPricingConfigOverride_TokenFlat(t *testing.T) {
 	})
 
 	require.NotNil(t, resolved)
-	require.Equal(t, routing.BillingModeToken, resolved.Mode)
+	require.Equal(t, billingpricing.BillingModeToken, resolved.Mode)
 	require.Equal(t, "pricing_config", resolved.Source)
 	require.NotNil(t, resolved.BasePricing)
 	// Allow binary representation residue in these per-token rate comparisons.
@@ -439,9 +449,9 @@ func TestResolve_WithPricingConfigOverride_TokenFlatPreservesNativeTierRatio(t *
 		CacheReadPricePerTokenPriority: 1e-6,
 	}
 	bs := newCalculatorWithPrices(nil, prices)
-	r := billingtestkit.ResolverWithCards(t, bs, []routing.ModelPricingEntry{{
+	r := billingtestkit.ResolverWithCards(t, bs, []billingpricing.ModelPricingEntry{{
 		Models:         []string{"gpt-5.4"},
-		BillingMode:    routing.BillingModeToken,
+		BillingMode:    billingpricing.BillingModeToken,
 		InputPrice:     testPtrFloat64(7e-6),
 		OutputPrice:    testPtrFloat64(30e-6),
 		CacheReadPrice: testPtrFloat64(2e-6),
@@ -459,9 +469,9 @@ func TestResolve_WithPricingConfigOverride_TokenFlatPreservesNativeTierRatio(t *
 // input amount on a known catalog model. The input changes to its manual rate,
 // while output inherits the available fixture amount.
 func TestResolve_WithPricingConfigOverride_TokenPartialOverride(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(20e-6),
 	}})
 
@@ -483,9 +493,9 @@ func TestResolve_WithPricingConfigOverride_TokenPartialOverride(t *testing.T) {
 // catalog source and fixture rates, with no effective selected configuration
 // price.
 func TestResolve_WithPricingConfigOverride_PriceMultiplierOnlyIsIgnored(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:          []string{"claude-sonnet-4"},
-		BillingMode:     routing.BillingModeToken,
+		BillingMode:     billingpricing.BillingModeToken,
 		PriceMultiplier: testPtrFloat64(2),
 	}})
 
@@ -496,7 +506,7 @@ func TestResolve_WithPricingConfigOverride_PriceMultiplierOnlyIsIgnored(t *testi
 
 	require.NotNil(t, resolved)
 	require.Equal(t, billingpricing.PricingSourceCatalog, resolved.Source)
-	require.False(t, resolved.HasEffectivePricing())
+	require.False(t, resolved.HasEffectiveOverridePricing())
 	require.NotNil(t, resolved.BasePricing)
 	// Allow binary representation residue in these per-token rate comparisons.
 	require.InDelta(t, 3e-6, resolved.BasePricing.InputPricePerToken, 1e-12)
@@ -508,9 +518,9 @@ func TestResolve_WithPricingConfigOverride_PriceMultiplierOnlyIsIgnored(t *testi
 // no effective configuration price and leave the image explicit-price marker
 // false.
 func TestResolve_BlankConfigPricingIsIgnoredForNonQoder(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 	}})
 
 	resolved := r.Resolve(context.Background(), billing.PricingInput{
@@ -520,7 +530,7 @@ func TestResolve_BlankConfigPricingIsIgnoredForNonQoder(t *testing.T) {
 
 	require.NotNil(t, resolved)
 	require.Equal(t, billingpricing.PricingSourceCatalog, resolved.Source)
-	require.False(t, resolved.HasEffectivePricing())
+	require.False(t, resolved.HasEffectiveOverridePricing())
 	require.NotNil(t, resolved.BasePricing)
 	// Allow binary representation residue in these per-token rate comparisons.
 	require.InDelta(t, 3e-6, resolved.BasePricing.InputPricePerToken, 1e-12)
@@ -538,9 +548,9 @@ func TestResolve_QoderCustomAliasMappedToRouteKeyZerosMissingPartialConfigPricin
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"custom-qoder"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 	}
 	cache.Models[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = "qmodel"
@@ -573,9 +583,9 @@ func TestResolve_QoderStandardModelMappedToRouteKeyKeepsBaseForPartialConfigPric
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"gpt-5.4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 	}
 	cache.Models[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = "qmodel"
@@ -613,10 +623,10 @@ func TestResolve_QoderStandardModelMappedToRouteKeyKeepsBaseForPartialIntervalPr
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"gpt-5.4"},
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: &maxTokens, InputPrice: &inputPrice},
 		},
 	}
@@ -655,9 +665,9 @@ func TestResolve_QoderCustomAliasUnknownBaseZerosMissingPartialConfigPricing(t *
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"custom-qoder"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 	}
 	cache.LoadedAt = time.Now()
@@ -690,10 +700,10 @@ func TestResolve_QoderCustomAliasUnknownBaseZerosMissingPartialIntervalPricing(t
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "custom-qoder"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"custom-qoder"},
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: &maxTokens, InputPrice: &inputPrice},
 		},
 	}
@@ -727,13 +737,13 @@ func TestResolve_QoderBlankRouteKeyPricingIsUnpricedButAliasManualPricingWorks(t
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"qmodel"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 	}
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"qwen3.7-plus"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 	}
 	cache.LoadedAt = time.Now()
@@ -749,7 +759,7 @@ func TestResolve_QoderBlankRouteKeyPricingIsUnpricedButAliasManualPricingWorks(t
 	require.NotNil(t, routeResolved)
 	require.Equal(t, billingpricing.PricingSourceUnpriced, routeResolved.Source)
 	require.Nil(t, routeResolved.BasePricing)
-	require.False(t, routeResolved.HasEffectivePricing())
+	require.False(t, routeResolved.HasEffectiveOverridePricing())
 
 	aliasResolved := r.Resolve(context.Background(), billing.PricingInput{
 		Model:   "qwen3.7-plus",
@@ -757,7 +767,7 @@ func TestResolve_QoderBlankRouteKeyPricingIsUnpricedButAliasManualPricingWorks(t
 	})
 	require.NotNil(t, aliasResolved)
 	require.Equal(t, billingpricing.PricingSourceConfig, aliasResolved.Source)
-	require.True(t, aliasResolved.HasEffectivePricing())
+	require.True(t, aliasResolved.HasEffectiveOverridePricing())
 	// Allow binary representation residue in these per-token rate comparisons.
 	require.InDelta(t, inputPrice, aliasResolved.BasePricing.InputPricePerToken, 1e-12)
 	require.Zero(t, aliasResolved.BasePricing.OutputPricePerToken)
@@ -776,16 +786,16 @@ func TestResolve_BlankWildcardPricingDoesNotMaskLaterEffectiveWildcard(t *testin
 	cache.PricePatterns[routingtestkit.GroupPlatform{GroupID: groupID, Platform: capability.PlatformQoder}] = []*routingtestkit.PricePattern{
 		{
 			Prefix: "qwen3.",
-			Pricing: &routing.ModelPricingEntry{
+			Pricing: &billingpricing.ModelPricingEntry{
 				Models:      []string{"qwen3.*"},
-				BillingMode: routing.BillingModeToken,
+				BillingMode: billingpricing.BillingModeToken,
 			},
 		},
 		{
 			Prefix: "qwen3.7-",
-			Pricing: &routing.ModelPricingEntry{
+			Pricing: &billingpricing.ModelPricingEntry{
 				Models:      []string{"qwen3.7-*"},
-				BillingMode: routing.BillingModeToken,
+				BillingMode: billingpricing.BillingModeToken,
 				InputPrice:  &inputPrice,
 			},
 		},
@@ -803,7 +813,7 @@ func TestResolve_BlankWildcardPricingDoesNotMaskLaterEffectiveWildcard(t *testin
 
 	require.NotNil(t, resolved)
 	require.Equal(t, billingpricing.PricingSourceConfig, resolved.Source)
-	require.True(t, resolved.HasEffectivePricing())
+	require.True(t, resolved.HasEffectiveOverridePricing())
 	// Allow binary representation residue in these per-token rate comparisons.
 	require.InDelta(t, inputPrice, resolved.BasePricing.InputPricePerToken, 1e-12)
 	require.Zero(t, resolved.BasePricing.OutputPricePerToken)
@@ -820,16 +830,16 @@ func TestResolve_QoderPerRequestRouteKeyTokenOnlyIntervalIsUnpriced(t *testing.T
 	cache := routingtestkit.NewModelConfigData()
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: 1, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"qmodel"},
-		BillingMode: routing.BillingModePerRequest,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModePerRequest,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, InputPrice: &staleTokenPrice},
 		},
 	}
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &routing.ModelPricingEntry{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &billingpricing.ModelPricingEntry{
 		Models:      []string{"qwen3.7-plus"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 	}
 	cache.LoadedAt = time.Now()
@@ -845,7 +855,7 @@ func TestResolve_QoderPerRequestRouteKeyTokenOnlyIntervalIsUnpriced(t *testing.T
 	require.NotNil(t, routeResolved)
 	require.Equal(t, billingpricing.PricingSourceUnpriced, routeResolved.Source)
 	require.Nil(t, routeResolved.BasePricing)
-	require.False(t, routeResolved.HasEffectivePricing())
+	require.False(t, routeResolved.HasEffectiveOverridePricing())
 
 	aliasResolved := r.Resolve(context.Background(), billing.PricingInput{
 		Model:   "qwen3.7-plus",
@@ -853,7 +863,7 @@ func TestResolve_QoderPerRequestRouteKeyTokenOnlyIntervalIsUnpriced(t *testing.T
 	})
 	require.NotNil(t, aliasResolved)
 	require.Equal(t, billingpricing.PricingSourceConfig, aliasResolved.Source)
-	require.True(t, aliasResolved.HasEffectivePricing())
+	require.True(t, aliasResolved.HasEffectiveOverridePricing())
 	// Allow binary representation residue in these USD unit-price comparisons.
 	require.InDelta(t, inputPrice, aliasResolved.BasePricing.InputPricePerToken, 1e-12)
 }
@@ -862,10 +872,10 @@ func TestResolve_QoderPerRequestRouteKeyTokenOnlyIntervalIsUnpriced(t *testing.T
 // token ranges for a known model. Resolution must retain both ranges, and
 // interval lookups must return each range's supplied input/output amounts.
 func TestResolve_WithPricingConfigOverride_TokenWithIntervals(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(8e-6)},
 			{MinTokens: 128000, MaxTokens: nil, InputPrice: testPtrFloat64(4e-6), OutputPrice: testPtrFloat64(16e-6)},
 		},
@@ -897,11 +907,11 @@ func TestResolve_WithPricingConfigOverride_TokenWithIntervals(t *testing.T) {
 // inherited output must both receive the card factor after their amount
 // selection.
 func TestResolve_WithPricingConfigOverride_PriceMultiplierScalesIntervalsAndFallbackFields(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:          []string{"claude-sonnet-4"},
-		BillingMode:     routing.BillingModeToken,
+		BillingMode:     billingpricing.BillingModeToken,
 		PriceMultiplier: testPtrFloat64(2),
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), InputPrice: testPtrFloat64(2e-6)},
 		},
 	}})
@@ -926,12 +936,12 @@ func TestResolve_WithPricingConfigOverride_PriceMultiplierScalesIntervalsAndFall
 // the selected standard total.
 func TestResolve_WithPricingConfigOverride_FastModeMultiplierAppliesToIntervals(t *testing.T) {
 	calculator := billingtestkit.ResolverCalculator()
-	r := billingtestkit.ResolverWithCards(t, calculator, []routing.ModelPricingEntry{{
+	r := billingtestkit.ResolverWithCards(t, calculator, []billingpricing.ModelPricingEntry{{
 		Models:             []string{"claude-sonnet-4"},
-		BillingMode:        routing.BillingModeToken,
+		BillingMode:        billingpricing.BillingModeToken,
 		PriceMultiplier:    testPtrFloat64(1.25),
 		FastModeMultiplier: testPtrFloat64(2),
-		Intervals: []routing.PricingInterval{{
+		Intervals: []billingpricing.PricingInterval{{
 			MinTokens:   0,
 			MaxTokens:   testPtrInt(128000),
 			InputPrice:  testPtrFloat64(2e-6),
@@ -978,9 +988,9 @@ func TestResolve_WithPricingConfigOverride_FastModeMultiplierAppliesToIntervals(
 // amounts for an uncatalogued full model. Resolution must create usable base
 // pricing from those manual buckets and mark configuration as its source.
 func TestResolve_WithPricingConfigOverride_TokenNilBasePricing(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"unknown-model-xyz"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(7e-6),
 		OutputPrice: testPtrFloat64(21e-6),
 	}})
@@ -1002,11 +1012,11 @@ func TestResolve_WithPricingConfigOverride_TokenNilBasePricing(t *testing.T) {
 // amount and two context tiers. Resolution must preserve request mode,
 // configuration source, the default amount and both selected context prices.
 func TestResolve_WithPricingConfigOverride_PerRequest(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:          []string{"claude-sonnet-4"},
-		BillingMode:     routing.BillingModePerRequest,
+		BillingMode:     billingpricing.BillingModePerRequest,
 		PerRequestPrice: testPtrFloat64(0.05),
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), PerRequestPrice: testPtrFloat64(0.03)},
 			{MinTokens: 128000, MaxTokens: nil, PerRequestPrice: testPtrFloat64(0.10)},
 		},
@@ -1018,26 +1028,30 @@ func TestResolve_WithPricingConfigOverride_PerRequest(t *testing.T) {
 	})
 
 	require.NotNil(t, resolved)
-	require.Equal(t, routing.BillingModePerRequest, resolved.Mode)
+	require.Equal(t, billingpricing.BillingModePerRequest, resolved.Mode)
 	require.Equal(t, "pricing_config", resolved.Source)
 	// Allow binary representation residue in these USD unit-price comparisons.
 	require.InDelta(t, 0.05, resolved.DefaultPerRequestPrice, 1e-12)
 	require.Len(t, resolved.RequestTiers, 2)
 
-	require.InDelta(t, 0.03, billingpricing.GetRequestTierPriceByContext(resolved, 50000), 1e-12)
-	require.InDelta(t, 0.10, billingpricing.GetRequestTierPriceByContext(resolved, 200000), 1e-12)
+	pShort, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 50000)
+	require.True(t, ok)
+	require.InDelta(t, 0.03, pShort, 1e-12)
+	pLong, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 200000)
+	require.True(t, ok)
+	require.InDelta(t, 0.10, pLong, 1e-12)
 }
 
 // TestResolve_WithPricingConfigOverride_PriceMultiplierScalesPerRequestPrices
 // supplies a doubled default request amount and context tier. Resolution must
 // scale both the default and the matching tier price by that factor.
 func TestResolve_WithPricingConfigOverride_PriceMultiplierScalesPerRequestPrices(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:          []string{"claude-sonnet-4"},
-		BillingMode:     routing.BillingModePerRequest,
+		BillingMode:     billingpricing.BillingModePerRequest,
 		PriceMultiplier: testPtrFloat64(2),
 		PerRequestPrice: testPtrFloat64(0.05),
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), PerRequestPrice: testPtrFloat64(0.03)},
 		},
 	}})
@@ -1049,7 +1063,9 @@ func TestResolve_WithPricingConfigOverride_PriceMultiplierScalesPerRequestPrices
 
 	// Allow binary representation residue in these USD unit-price comparisons.
 	require.InDelta(t, 0.10, resolved.DefaultPerRequestPrice, 1e-12)
-	require.InDelta(t, 0.06, billingpricing.GetRequestTierPriceByContext(resolved, 50000), 1e-12)
+	pCtx, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 50000)
+	require.True(t, ok)
+	require.InDelta(t, 0.06, pCtx, 1e-12)
 }
 
 // TestResolve_WithPricingConfigOverride_PerRequestNilPrice omits the default
@@ -1059,11 +1075,11 @@ func TestResolve_WithPricingConfigOverride_PerRequestNilPrice(t *testing.T) {
 	// Omit the default amount while retaining an effective context tier. The
 	// numeric zero default slot here does not establish a separately configured
 	// free request price.
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModePerRequest,
+		BillingMode: billingpricing.BillingModePerRequest,
 		// PerRequestPrice intentionally nil
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), PerRequestPrice: testPtrFloat64(0.02)},
 		},
 	}})
@@ -1074,7 +1090,7 @@ func TestResolve_WithPricingConfigOverride_PerRequestNilPrice(t *testing.T) {
 	})
 
 	require.NotNil(t, resolved)
-	require.Equal(t, routing.BillingModePerRequest, resolved.Mode)
+	require.Equal(t, billingpricing.BillingModePerRequest, resolved.Mode)
 	// Allow binary representation residue in these USD unit-price comparisons.
 	require.InDelta(t, 0.0, resolved.DefaultPerRequestPrice, 1e-12)
 	require.Len(t, resolved.RequestTiers, 1)
@@ -1084,11 +1100,11 @@ func TestResolve_WithPricingConfigOverride_PerRequestNilPrice(t *testing.T) {
 // amount and three size tiers. Resolution must preserve image mode,
 // configuration source, that default amount and the complete tier count.
 func TestResolve_WithPricingConfigOverride_Image(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:          []string{"claude-sonnet-4"},
-		BillingMode:     routing.BillingModeImage,
+		BillingMode:     billingpricing.BillingModeImage,
 		PerRequestPrice: testPtrFloat64(0.08),
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)},
 			{TierLabel: "2K", PerRequestPrice: testPtrFloat64(0.08)},
 			{TierLabel: "4K", PerRequestPrice: testPtrFloat64(0.16)},
@@ -1101,7 +1117,7 @@ func TestResolve_WithPricingConfigOverride_Image(t *testing.T) {
 	})
 
 	require.NotNil(t, resolved)
-	require.Equal(t, routing.BillingModeImage, resolved.Mode)
+	require.Equal(t, billingpricing.BillingModeImage, resolved.Mode)
 	require.Equal(t, "pricing_config", resolved.Source)
 	// Allow binary representation residue in these USD unit-price comparisons.
 	require.InDelta(t, 0.08, resolved.DefaultPerRequestPrice, 1e-12)
@@ -1112,10 +1128,10 @@ func TestResolve_WithPricingConfigOverride_Image(t *testing.T) {
 // image amounts for three size labels. Label lookup must return each
 // configured rate and zero when the requested size has no matching tier.
 func TestResolve_WithPricingConfigOverride_ImageTierLabels(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeImage,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeImage,
+		Intervals: []billingpricing.PricingInterval{
 			{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)},
 			{TierLabel: "2K", PerRequestPrice: testPtrFloat64(0.08)},
 			{TierLabel: "4K", PerRequestPrice: testPtrFloat64(0.16)},
@@ -1128,19 +1144,27 @@ func TestResolve_WithPricingConfigOverride_ImageTierLabels(t *testing.T) {
 	})
 
 	// Allow binary representation residue in these USD unit-price comparisons.
-	require.InDelta(t, 0.04, billingpricing.GetRequestTierPrice(resolved, "1K"), 1e-12)
-	require.InDelta(t, 0.08, billingpricing.GetRequestTierPrice(resolved, "2K"), 1e-12)
-	require.InDelta(t, 0.16, billingpricing.GetRequestTierPrice(resolved, "4K"), 1e-12)
-	require.InDelta(t, 0.0, billingpricing.GetRequestTierPrice(resolved, "8K"), 1e-12) // not found
+	p1, ok := billingpricing.GetRequestTierPriceValue(resolved, "1K")
+	require.True(t, ok)
+	require.InDelta(t, 0.04, p1, 1e-12)
+	p2, ok := billingpricing.GetRequestTierPriceValue(resolved, "2K")
+	require.True(t, ok)
+	require.InDelta(t, 0.08, p2, 1e-12)
+	p4, ok := billingpricing.GetRequestTierPriceValue(resolved, "4K")
+	require.True(t, ok)
+	require.InDelta(t, 0.16, p4, 1e-12)
+	p8, ok := billingpricing.GetRequestTierPriceValue(resolved, "8K")
+	require.False(t, ok)
+	require.Zero(t, p8)
 }
 
 // TestResolve_WithPricingConfigOverride_SourceIsPricingConfig supplies one
 // input-rate card for the configured group and catalog model. Resolution must
 // report pricing_config as the source selected for that request.
 func TestResolve_WithPricingConfigOverride_SourceIsPricingConfig(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(1e-6),
 	}})
 
@@ -1156,7 +1180,7 @@ func TestResolve_WithPricingConfigOverride_SourceIsPricingConfig(t *testing.T) {
 // mode with a manual input amount. Resolution must choose token mode,
 // configuration source and the provided input rate for the known model.
 func TestResolve_WithPricingConfigOverride_DefaultMode(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
 		BillingMode: "", // intentionally empty
 		InputPrice:  testPtrFloat64(5e-6),
@@ -1168,7 +1192,7 @@ func TestResolve_WithPricingConfigOverride_DefaultMode(t *testing.T) {
 	})
 
 	require.Equal(t, "pricing_config", resolved.Source)
-	require.Equal(t, routing.BillingModeToken, resolved.Mode)
+	require.Equal(t, billingpricing.BillingModeToken, resolved.Mode)
 	require.NotNil(t, resolved.BasePricing)
 	// Allow binary representation residue in these per-token rate comparisons.
 	require.InDelta(t, 5e-6, resolved.BasePricing.InputPricePerToken, 1e-12)
@@ -1178,10 +1202,10 @@ func TestResolve_WithPricingConfigOverride_DefaultMode(t *testing.T) {
 // ranges over a catalog model. Lookups in each range must use the supplied
 // input and output amounts from the selected configuration interval.
 func TestGetIntervalPricing_WithPricingConfigIntervals(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(100000), InputPrice: testPtrFloat64(1e-6), OutputPrice: testPtrFloat64(5e-6)},
 			{MinTokens: 100000, MaxTokens: nil, InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(10e-6)},
 		},
@@ -1208,10 +1232,10 @@ func TestGetIntervalPricing_WithPricingConfigIntervals(t *testing.T) {
 // configured interval's lower bound. The helper must return the resolution's
 // base pricing and the available fixture input rate for that request.
 func TestGetIntervalPricing_PricingConfigIntervalsNoMatch(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			// Keep this lower bound above the requested context, making the result
 			// exercise base lookup instead of interval amount selection.
 			{MinTokens: 50000, MaxTokens: testPtrInt(200000), InputPrice: testPtrFloat64(9e-6)},
@@ -1246,7 +1270,7 @@ func TestResolve_WithPricingConfigOverride_CacheError(t *testing.T) {
 		Warn: slog.
 			Warn,
 		Now: time.
-			Now, LoadLocation: provider.
+			Now, LoadLocation: billingpricing.
 			LoadPricingLocation,
 	},
 	)
@@ -1271,21 +1295,22 @@ func TestResolve_WithPricingConfigOverride_CacheError(t *testing.T) {
 // must return zero for each, preserving their common missing-tier result.
 func TestGetRequestTierPriceByContext_EmptyTiers(t *testing.T) {
 	resolved := &billingpricing.ResolvedPricing{
-		Mode:         routing.BillingModePerRequest,
+		Mode:         billingpricing.BillingModePerRequest,
 		RequestTiers: nil, // empty
 	}
 
-	price := billingpricing.GetRequestTierPriceByContext(resolved, 50000)
-	// Allow binary representation residue in these USD unit-price comparisons.
-	require.InDelta(t, 0.0, price, 1e-12)
+	price, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 50000)
+	require.False(t, ok)
+	require.Zero(t, price)
 
 	resolved2 := &billingpricing.ResolvedPricing{
-		Mode:         routing.BillingModePerRequest,
-		RequestTiers: []routing.PricingInterval{},
+		Mode:         billingpricing.BillingModePerRequest,
+		RequestTiers: []billingpricing.PricingInterval{},
 	}
 
-	price2 := billingpricing.GetRequestTierPriceByContext(resolved2, 50000)
-	require.InDelta(t, 0.0, price2, 1e-12)
+	price2, ok := billingpricing.GetRequestTierPriceByContextValue(resolved2, 50000)
+	require.False(t, ok)
+	require.Zero(t, price2)
 }
 
 // TestGetRequestTierPriceByContext_ExactBoundary queries 128000 and the
@@ -1293,8 +1318,8 @@ func TestGetRequestTierPriceByContext_EmptyTiers(t *testing.T) {
 // charge the first amount, and the next count must select the second tier.
 func TestGetRequestTierPriceByContext_ExactBoundary(t *testing.T) {
 	resolved := &billingpricing.ResolvedPricing{
-		Mode: routing.BillingModePerRequest,
-		RequestTiers: []routing.PricingInterval{
+		Mode: billingpricing.BillingModePerRequest,
+		RequestTiers: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(128000), PerRequestPrice: testPtrFloat64(0.05)},
 			{MinTokens: 128000, MaxTokens: nil, PerRequestPrice: testPtrFloat64(0.10)},
 		},
@@ -1302,14 +1327,16 @@ func TestGetRequestTierPriceByContext_ExactBoundary(t *testing.T) {
 
 	// The shared matcher uses lower-exclusive and upper-inclusive ranges, so the
 	// exact upper endpoint still belongs to the short-context request tier.
-	price := billingpricing.GetRequestTierPriceByContext(resolved, 128000)
+	price, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 128000)
+	require.True(t, ok)
 	// Allow binary representation residue in these USD unit-price comparisons.
 	require.InDelta(t, 0.05, price, 1e-12)
 
 	// Advance one token beyond that endpoint to exercise the next range; this
 	// distinguishes threshold comparison from a price inherited through the
 	// default path.
-	price2 := billingpricing.GetRequestTierPriceByContext(resolved, 128001)
+	price2, ok := billingpricing.GetRequestTierPriceByContextValue(resolved, 128001)
+	require.True(t, ok)
 	require.InDelta(t, 0.10, price2, 1e-12)
 }
 
@@ -1319,9 +1346,9 @@ func TestGetRequestTierPriceByContext_ExactBoundary(t *testing.T) {
 // not assert returned ownership or values.
 func TestFilterValidTokenIntervals(t *testing.T) {
 	tests := []struct {
-		name      string                    // interval shape case label
-		intervals []routing.PricingInterval // supplied interval shape collection
-		wantLen   int                       // expected retained interval count
+		name      string                           // interval shape case label
+		intervals []billingpricing.PricingInterval // supplied interval shape collection
+		wantLen   int                              // expected retained interval count
 	}{
 		{
 			name:      "empty list",
@@ -1330,56 +1357,56 @@ func TestFilterValidTokenIntervals(t *testing.T) {
 		},
 		{
 			name: "all-nil interval filtered out",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, MaxTokens: testPtrInt(128000)},
 			},
 			wantLen: 0,
 		},
 		{
 			name: "interval with only InputPrice kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, MaxTokens: testPtrInt(128000), InputPrice: testPtrFloat64(1e-6)},
 			},
 			wantLen: 1,
 		},
 		{
 			name: "interval with only OutputPrice kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, MaxTokens: testPtrInt(128000), OutputPrice: testPtrFloat64(2e-6)},
 			},
 			wantLen: 1,
 		},
 		{
 			name: "interval with only CacheWritePrice kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, CacheWritePrice: testPtrFloat64(3e-6)},
 			},
 			wantLen: 1,
 		},
 		{
 			name: "interval with only CacheReadPrice kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, CacheReadPrice: testPtrFloat64(0.5e-6)},
 			},
 			wantLen: 1,
 		},
 		{
 			name: "interval with only InputMultiplier kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, InputMultiplier: testPtrFloat64(1.2)},
 			},
 			wantLen: 1,
 		},
 		{
 			name: "interval with only PerRequestPrice filtered out for token mode",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)},
 			},
 			wantLen: 0,
 		},
 		{
 			name: "mixed valid and invalid",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, MaxTokens: testPtrInt(128000), InputPrice: testPtrFloat64(1e-6)},
 				{MinTokens: 128000, MaxTokens: nil}, // all-nil → filtered out
 				{MinTokens: 256000, OutputPrice: testPtrFloat64(5e-6)},
@@ -1401,34 +1428,34 @@ func TestFilterValidTokenIntervals(t *testing.T) {
 // zero request price while dropping shapes without a request amount pointer.
 func TestFilterValidRequestIntervals(t *testing.T) {
 	tests := []struct {
-		name      string                    // interval shape case label
-		intervals []routing.PricingInterval // supplied interval shape collection
-		wantLen   int                       // expected retained interval count
+		name      string                           // interval shape case label
+		intervals []billingpricing.PricingInterval // supplied interval shape collection
+		wantLen   int                              // expected retained interval count
 	}{
 		{
 			name: "all-nil interval filtered out",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{TierLabel: "1K"},
 			},
 			wantLen: 0,
 		},
 		{
 			name: "token-only interval filtered out for request mode",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{MinTokens: 0, MaxTokens: testPtrInt(128000), InputPrice: testPtrFloat64(1e-6)},
 			},
 			wantLen: 0,
 		},
 		{
 			name: "per-request interval kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)},
 			},
 			wantLen: 1,
 		},
 		{
 			name: "explicit zero per-request interval kept",
-			intervals: []routing.PricingInterval{
+			intervals: []billingpricing.PricingInterval{
 				{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0)},
 			},
 			wantLen: 1,
@@ -1448,39 +1475,39 @@ func TestFilterValidRequestIntervals(t *testing.T) {
 // are ineffective, while explicit zero amounts and the supplied token Fast
 // modifier qualify.
 func TestModelPricingEntryHasEffectivePricingIsModeAware(t *testing.T) {
-	require.False(t, (&routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+	require.False(t, (&billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)},
 		},
 	}).HasEffectivePricing())
 
-	require.False(t, (&routing.ModelPricingEntry{
-		BillingMode: routing.BillingModePerRequest,
-		Intervals: []routing.PricingInterval{
+	require.False(t, (&billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModePerRequest,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, InputPrice: testPtrFloat64(1e-6)},
 		},
 	}).HasEffectivePricing())
 
-	require.True(t, (&routing.ModelPricingEntry{
-		BillingMode: routing.BillingModePerRequest,
-		Intervals: []routing.PricingInterval{
+	require.True(t, (&billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModePerRequest,
+		Intervals: []billingpricing.PricingInterval{
 			{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0)},
 		},
 	}).HasEffectivePricing())
 
-	require.True(t, (&routing.ModelPricingEntry{
-		BillingMode:     routing.BillingModeVideo,
+	require.True(t, (&billingpricing.ModelPricingEntry{
+		BillingMode:     billingpricing.BillingModeVideo,
 		PerRequestPrice: testPtrFloat64(0),
 	}).HasEffectivePricing())
 
-	require.True(t, (&routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	require.True(t, (&billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(0),
 	}).HasEffectivePricing())
 
-	require.True(t, (&routing.ModelPricingEntry{
-		BillingMode:    routing.BillingModeToken,
+	require.True(t, (&billingpricing.ModelPricingEntry{
+		BillingMode:    billingpricing.BillingModeToken,
 		FastMultiplier: testPtrFloat64(1.5),
 	}).HasEffectivePricing())
 }
@@ -1490,9 +1517,9 @@ func TestModelPricingEntryHasEffectivePricingIsModeAware(t *testing.T) {
 // explicit with zero, retaining configuration absence as the selected zero
 // image rate.
 func TestApplyTokenOverrides_FlatSetsImageOutputPriceExplicit(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(3e-6),
 		OutputPrice: testPtrFloat64(15e-6),
 		// Image output price intentionally omitted.
@@ -1512,9 +1539,9 @@ func TestApplyTokenOverrides_FlatSetsImageOutputPriceExplicit(t *testing.T) {
 // explicit image marker and the supplied image price for subsequent token
 // calculation.
 func TestApplyTokenOverrides_FlatWithImageOutputPriceSetsExplicit(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:           []string{"claude-sonnet-4"},
-		BillingMode:      routing.BillingModeToken,
+		BillingMode:      billingpricing.BillingModeToken,
 		InputPrice:       testPtrFloat64(3e-6),
 		OutputPrice:      testPtrFloat64(15e-6),
 		ImageOutputPrice: testPtrFloat64(50e-6),
@@ -1534,9 +1561,9 @@ func TestApplyTokenOverrides_FlatWithImageOutputPriceSetsExplicit(t *testing.T) 
 // configuration source and expose the configured image-input amount in its
 // base pricing.
 func TestApplyTokenOverrides_FlatUsesPricingConfigImageInputPrice(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:          []string{"claude-sonnet-4"},
-		BillingMode:     routing.BillingModeToken,
+		BillingMode:     billingpricing.BillingModeToken,
 		InputPrice:      testPtrFloat64(3e-6),
 		ImageInputPrice: testPtrFloat64(8e-6),
 	}})
@@ -1557,9 +1584,9 @@ func TestApplyTokenOverrides_FlatUsesPricingConfigImageInputPrice(t *testing.T) 
 func TestIntervalToModelPricingWithBaseClearsUnsetPricingConfigImageInputPrice(t *testing.T) {
 	base := &billingpricing.ModelPricing{ImageInputPricePerToken: 99e-6}
 	pricing := billingpricing.IntervalToModelPricingWithBase(
-		&routing.PricingInterval{MinTokens: 0, InputPrice: testPtrFloat64(3e-6)},
+		&billingpricing.PricingInterval{MinTokens: 0, InputPrice: testPtrFloat64(3e-6)},
 		false,
-		&routing.ModelPricingEntry{BillingMode: routing.BillingModeToken},
+		&billingpricing.ModelPricingEntry{BillingMode: billingpricing.BillingModeToken},
 		base,
 	)
 
@@ -1582,14 +1609,14 @@ func TestIntervalToModelPricingWithBaseAppliesMultipliersAndPreservesTierRatio(t
 		CacheReadPricePerTokenPriority:     1e-6,
 	}
 	pricing := billingpricing.IntervalToModelPricingWithBase(
-		&routing.PricingInterval{
+		&billingpricing.PricingInterval{
 			InputMultiplier:      testPtrFloat64(1.5),
 			OutputMultiplier:     testPtrFloat64(0.5),
 			CacheWriteMultiplier: testPtrFloat64(2),
 			CacheReadMultiplier:  testPtrFloat64(0.25),
 		},
 		false,
-		&routing.ModelPricingEntry{BillingMode: routing.BillingModeToken, FastMultiplier: testPtrFloat64(2), UltrafastMultiplier: testPtrFloat64(4)},
+		&billingpricing.ModelPricingEntry{BillingMode: billingpricing.BillingModeToken, FastMultiplier: testPtrFloat64(2), UltrafastMultiplier: testPtrFloat64(4)},
 		base,
 	)
 
@@ -1613,11 +1640,11 @@ func TestIntervalToModelPricingWithBaseAppliesMultipliersAndPreservesTierRatio(t
 // intervals with omitted image output. Both the resolution's base pricing and
 // its selected interval must retain an explicit zero image-output bucket.
 func TestApplyTokenOverrides_IntervalSetsImageOutputPriceExplicit(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		// Image output price intentionally omitted.
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(100000), InputPrice: testPtrFloat64(3e-6), OutputPrice: testPtrFloat64(15e-6)},
 		},
 	}})
@@ -1645,13 +1672,13 @@ func TestIntervalToModelPricingWithBaseClearsImageOutputWhenPricingConfigUnset(t
 		ImageOutputPricePerToken: 99e-6,
 	}
 	pricing := billingpricing.IntervalToModelPricingWithBase(
-		&routing.PricingInterval{
+		&billingpricing.PricingInterval{
 			MinTokens:   0,
 			InputPrice:  testPtrFloat64(3e-6),
 			OutputPrice: testPtrFloat64(15e-6),
 		},
 		false,
-		&routing.ModelPricingEntry{BillingMode: routing.BillingModeToken},
+		&billingpricing.ModelPricingEntry{BillingMode: billingpricing.BillingModeToken},
 		base,
 	)
 
@@ -1666,9 +1693,9 @@ func TestIntervalToModelPricingWithBaseClearsImageOutputWhenPricingConfigUnset(t
 func TestApplyTokenOverrides_FlatDoesNotPolluteFallbackPrices(t *testing.T) {
 	prices := billingtestkit.ResolverFallbackPrices()
 	calculator := newCalculatorWithPrices(nil, prices)
-	r := billingtestkit.ResolverWithCards(t, calculator, []routing.ModelPricingEntry{{
+	r := billingtestkit.ResolverWithCards(t, calculator, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  testPtrFloat64(10e-6), // Base input price: 3e-6.
 		OutputPrice: testPtrFloat64(50e-6), // Base output price: 15e-6.
 	}})
@@ -1696,10 +1723,10 @@ func TestApplyTokenOverrides_FlatDoesNotPolluteFallbackPrices(t *testing.T) {
 func TestApplyTokenOverrides_IntervalDoesNotPolluteFallbackPrices(t *testing.T) {
 	prices := billingtestkit.ResolverFallbackPrices()
 	calculator := newCalculatorWithPrices(nil, prices)
-	r := billingtestkit.ResolverWithCards(t, calculator, []routing.ModelPricingEntry{{
+	r := billingtestkit.ResolverWithCards(t, calculator, []billingpricing.ModelPricingEntry{{
 		Models:      []string{"claude-sonnet-4"},
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(100000), InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(8e-6)},
 		},
 	}})
@@ -1723,8 +1750,8 @@ func TestApplyTokenOverrides_IntervalDoesNotPolluteFallbackPrices(t *testing.T) 
 // output amounts for a known model. Resolution must report configuration
 // source and return both manual rates for that group request.
 func TestResolve_SharedPricingIsAuthoritative(t *testing.T) {
-	r := newResolverWithPricingConfig(t, []routing.ModelPricingEntry{{
-		Models: []string{"claude-sonnet-4"}, BillingMode: routing.BillingModeToken,
+	r := newResolverWithPricingConfig(t, []billingpricing.ModelPricingEntry{{
+		Models: []string{"claude-sonnet-4"}, BillingMode: billingpricing.BillingModeToken,
 		InputPrice: testPtrFloat64(10e-6), OutputPrice: testPtrFloat64(20e-6),
 	}})
 
@@ -1749,10 +1776,10 @@ func TestResolve_ConfigIntervalsOverridePresetRegardlessOfToggle(t *testing.T) {
 	bs := newCalculatorWithPrices(nil, prices)
 	settings := billingpricing.DefaultBillingSettings()
 	settings.LongContextPricingEnabled = false
-	cards := []routing.ModelPricingEntry{{
-		Models: []string{"claude-sonnet-4"}, BillingMode: routing.BillingModeToken,
+	cards := []billingpricing.ModelPricingEntry{{
+		Models: []string{"claude-sonnet-4"}, BillingMode: billingpricing.BillingModeToken,
 		InputPrice: testPtrFloat64(1e-6), OutputPrice: testPtrFloat64(2e-6),
-		Intervals: []routing.PricingInterval{
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: testPtrInt(200000), InputPrice: testPtrFloat64(9e-6)},
 			{MinTokens: 200000, InputPrice: testPtrFloat64(18e-6)},
 		},
@@ -1787,7 +1814,7 @@ func testPtrInt(v int) *int { return &v }
 // with a fresh Claude base calculator. It delegates to testkit and marks its
 // caller as a test helper; supplied cards remain stable while the repository
 // reads them.
-func newResolverWithPricingConfig(t *testing.T, pricing []routing.ModelPricingEntry) *billing.PriceResolver {
+func newResolverWithPricingConfig(t *testing.T, pricing []billingpricing.ModelPricingEntry) *billing.PriceResolver {
 	t.Helper()
 	return billingtestkit.ResolverWithCards(t, billingtestkit.ResolverCalculator(), pricing)
 }

@@ -89,7 +89,7 @@ func TestCustomerPricingQuotesIntervalsAndFreeAmounts(t *testing.T) {
 		},
 	}
 	resolved := ResolvePriceCards(card, base, PricingSourceCatalog, true)
-	quote, ok := DisplayPricingFromResolved("custom", 0.2, resolved.WithStandardAcceleration())
+	quote, ok := DisplayPricingFromResolvedAt("custom", 0.2, resolved.WithStandardAcceleration(), time.Now())
 	require.True(t, ok)
 	require.Len(t, quote.ContextIntervals, 2)
 	for _, interval := range quote.ContextIntervals {
@@ -115,12 +115,12 @@ func TestCustomerPricingRetainsTierAvailability(t *testing.T) {
 	require.Same(t, media, media.WithStandardAcceleration())
 	base := &ModelPricing{InputPricePerToken: 2e-6, OutputPricePerToken: 10e-6}
 	resolved := ResolvePriceCards(nil, base, PricingSourceCatalog, true)
-	quote, ok := DisplayPricingFromResolved("standard-only", 1, resolved.WithStandardAcceleration())
+	quote, ok := DisplayPricingFromResolvedAt("standard-only", 1, resolved.WithStandardAcceleration(), time.Now())
 	require.True(t, ok)
 	require.Zero(t, quote.FastInputPricePerToken)
 	require.Nil(t, quote.Ultrafast)
 	base.ServiceTierPrices = []CatalogServicePrice{{Tier: "priority", Before: "2020-01-01", Zone: "UTC", Factor: new(2.0)}}
-	quote, ok = DisplayPricingFromResolved("expired", 1, resolved.WithStandardAcceleration())
+	quote, ok = DisplayPricingFromResolvedAt("expired", 1, resolved.WithStandardAcceleration(), time.Now())
 	require.True(t, ok)
 	require.Zero(t, quote.FastInputPricePerToken)
 	base.ContextPrices = []ContextModelPrice{{Threshold: 100, Pricing: &ModelPricing{
@@ -128,7 +128,7 @@ func TestCustomerPricingRetainsTierAvailability(t *testing.T) {
 		ServiceTierPrices: []CatalogServicePrice{{Tier: "ultrafast", Factor: new(6.0)}},
 	}}}
 	copy := resolved.WithStandardAcceleration()
-	long := BuildTokenDisplayPricing(copy.BasePricing.ContextPrices[0].Pricing, 1)
+	long := BuildTokenDisplayPricingAt(copy.BasePricing.ContextPrices[0].Pricing, 1, time.Now())
 	require.Equal(t, 4e-6, long.FastInputPricePerToken)
 	require.Equal(t, 4e-6, long.Ultrafast.Input)
 	require.Equal(t, 2.0, *base.ContextPrices[0].Pricing.FastMultiplier)

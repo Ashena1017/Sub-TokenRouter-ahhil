@@ -37,15 +37,9 @@ const (
 	chatObjectCompletion = "chat.completion"       // non-streaming completion object tag
 	chatObjectChunk      = "chat.completion.chunk" // streaming chunk object tag
 
-	// defaultResponseSchemaName supplies a valid identifier when a cross-protocol
-	// json_schema OutputFormat arrives without a schema name.
-	defaultResponseSchemaName = "response_schema" // fallback json_schema wrapper name
-
-	// toolOutputMediaMarker and toolMediaAttributionFmt pair the placeholder left
-	// inside role="tool" messages with the call-attributed user text part
+	// toolMediaAttributionFmt formats the call-attributed user text part
 	// prepended ahead of relocated tool-result media attachments.
-	toolOutputMediaMarker   = "[Tool output media moved to the following user message]" // tool-side relocation marker
-	toolMediaAttributionFmt = "[Tool output media for call %s]"                         // user-side call attribution marker
+	toolMediaAttributionFmt = "[Tool output media for call %s]" // user-side call attribution marker
 )
 
 // Codec implements client-side and upstream-side protocol encoding and decoding
@@ -264,9 +258,8 @@ type wireToolCall struct {
 
 // wireFunctionCall represents the nested function object on a tool_call or legacy function_call.
 type wireFunctionCall struct {
-	Name      string         `json:"name,omitzero"`      // invoked target function name
-	Arguments string         `json:"-"`                  // decoded string or raw JSON argument text
-	RawArgs   jsontext.Value `json:"arguments,omitzero"` // raw JSON wire representation of arguments
+	Name    string         `json:"name,omitzero"`      // invoked target function name
+	RawArgs jsontext.Value `json:"arguments,omitzero"` // raw JSON wire representation of arguments
 }
 
 // wireToolCallWrite serializes one complete or incremental tool_call with explicit string arguments.

@@ -22,9 +22,9 @@ import (
 // Fulfillment admission records RECHARGING and a claim time for paid/failed or
 // stale recharging rows, returning an affected count before grant work begins.
 // The core rereads that time for later conditional completion rather than
-// retaining a row lock during entitlement delivery. Ordinary audit presence is
-// a weaker observation that suppresses query errors into false; financial
-// recovery claims use their transaction-specific persistence methods.
+// retaining a row lock during entitlement delivery. Ordinary audit presence
+// checks propagate query errors so callers can distinguish missing history from
+// failed reads; financial recovery claims use their transaction-specific methods.
 
 // IsNotFound reports whether Ent classified an order lookup as missing.
 func (s *OrderStore) IsNotFound(err error) bool { return dbent.IsNotFound(err) }
@@ -96,26 +96,51 @@ func (s *OrderStore) TransitionOrder(ctx context.Context, c payment.OrderTransit
 
 // ClaimFulfillment conditionally writes RECHARGING, the supplied claim time,
 // and cleared failure fields for paid, failed, or sufficiently stale
-// recharging orders. The stale comparison is inclusive and occurs in that same
-// update.
-//
-// The returned affected count reports admission rather than a retained
-// database lock over grant work. AcquirePaymentFulfillmentLease rereads the
-// stored timestamp for its later completion/failure version check; entitlement
-// replay protection belongs to the grant operation. The claim applies its
-// supplied times directly and performs no lease renewal or paid_at requirement
-// of its own.
-func (s *OrderStore) ClaimFulfillment(ctx context.Context, id int64, now, stale time.Time) (int, error) {
-	return s.client.PaymentOrder.Update().Where(paymentorder.IDEQ(id), paymentorder.Or(paymentorder.StatusIn(payment.OrderStatusPaid, payment.OrderStatusFailed), paymentorder.And(paymentorder.StatusEQ(payment.OrderStatusRecharging), paymentorder.UpdatedAtLTE(stale)))).SetStatus(payment.OrderStatusRecharging).SetUpdatedAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+// recharging orders, returning the stored updated_at value via RETURNING so
+// callers avoid a second racy read.
+func (s *OrderStore) ClaimFulfillment(ctx context.Context, id int64, now, stale time.Time) (time.Time, bool, error) {
+	const query = `
+		UPDATE payment_orders
+		SET status = $1, updated_at = $2, failed_at = NULL, failed_reason = NULL
+		WHERE id = $3
+		  AND (status IN ($4, $5) OR (status = $1 AND updated_at <= $6))
+		RETURNING updated_at
+	`
+	rows, err := s.client.QueryContext(ctx, query,
+		payment.OrderStatusRecharging,
+		now,
+		id,
+		payment.OrderStatusPaid,
+		payment.OrderStatusFailed,
+		stale,
+	)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return time.Time{}, false, err
+		}
+		return time.Time{}, false, nil
+	}
+	var updatedAt time.Time
+	if err := rows.Scan(&updatedAt); err != nil {
+		return time.Time{}, false, err
+	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, false, err
+	}
+	return updatedAt, true, nil
 }
 
-// HasAudit reports whether an order/action count is positive. It discards the
-// Ent count error, so false can represent missing history or query failure and
-// must not be treated as a successful transaction claim.
-func (s *OrderStore) HasAudit(ctx context.Context, id int64, action string) bool {
-	// Discard the count error and test its value directly. A zero result from
-	// absence or failed reading is indistinguishable to callers, while financial
-	// claims use separate transactions.
-	count, _ := s.client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(id, 10)), paymentauditlog.ActionEQ(action)).Limit(1).Count(ctx)
-	return count > 0
+// HasAudit reports whether at least one audit row exists for the order and
+// action, returning any Ent count error to the caller instead of treating a
+// failed read as absent history.
+func (s *OrderStore) HasAudit(ctx context.Context, id int64, action string) (bool, error) {
+	count, err := s.client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(id, 10)), paymentauditlog.ActionEQ(action)).Limit(1).Count(ctx)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

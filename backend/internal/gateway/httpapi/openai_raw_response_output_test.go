@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -65,7 +65,7 @@ func TestConvertedRawOptions_PreCommittedSSEAndTruncationFailover(t *testing.T) 
 			name:     "messages client receives anthropic event error",
 			path:     "/v1/messages",
 			source:   protocol.ProtocolAnthropicMessages,
-			expected: "event: error\ndata: {\"error\":{\"message\":\"chat upstream failed\",\"type\":\"api_error\"},\"type\":\"error\"}",
+			expected: "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"chat upstream failed\"}}",
 		},
 		{
 			name:     "responses client receives synthetic response.failed",
@@ -97,7 +97,7 @@ func TestConvertedRawOptions_PreCommittedSSEAndTruncationFailover(t *testing.T) 
 			require.Contains(t, rec.Body.String(), tc.expected)
 
 			foErr := opts.TruncatedFailover(openai.ErrOpenAIUpstreamStreamTruncated)
-			var typedFailover *forwardcore.UpstreamFailoverError
+			var typedFailover *failover.UpstreamFailoverError
 			require.True(t, errors.As(foErr, &typedFailover))
 			require.Equal(t, http.StatusBadGateway, typedFailover.StatusCode)
 			require.Equal(t, "req-raw-61", http.Header(typedFailover.ResponseHeaders).Get("X-Request-Id"))

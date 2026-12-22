@@ -1,15 +1,6 @@
-# .golangci.yml configures backend analysis and Go formatting for local checks
-# and CI. The enabled analyzers check declaration layout, API use, error handling,
-# and code correctness, while formatter settings keep source layout consistent
-# with repository conventions.
 version: "2"
 
-run:
-  # decorder v0.4.2 writes shared declaration maps during package analysis.
-  # A single worker prevents overlapping map reads and writes in that analyzer.
-  concurrency: 1
-
-# 架构依赖由 make test-architecture 单独检查。
+# make lint-go runs tools/architecture before golangci-lint.
 
 linters:
   default: none
@@ -17,6 +8,7 @@ linters:
     - copyloopvar
     - decorder
     - errcheck
+    - forbidigo
     - funcorder
     - gocritic
     - godot
@@ -34,6 +26,15 @@ linters:
     - whitespace
 
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^http\.Default(Client|Transport)$'
+          pkg: '^net/http$'
+          msg: 'Use infra/httpclient instead of http.DefaultClient or http.DefaultTransport.'
+        - pattern: '^http\.(Client|Transport)$'
+          pkg: '^net/http$'
+          msg: 'Use infra/httpclient instead of constructing http.Client or http.Transport directly.'
     gosec:
       excludes:
         - G101
@@ -177,6 +178,29 @@ linters:
       local-variables-are-used: false
       # Default: true — must be true, ent generates 130K+ lines of code
       generated-is-used: true
+
+  exclusions:
+    rules:
+      # Allow direct http.Client/Transport in tests, testkits, CLI entrypoints, the canonical
+      # pool, and the low-level telemetry wrapper (which infra/httpclient depends on).
+      - linters:
+          - forbidigo
+        path: '(_test\.go$|^(cmd|tests)/|(^|/)testkit/|^internal/infra/httpclient/|^internal/infra/telemetry/timing/http\.go$)'
+      # Allow *http.Client / *http.Transport type references in signatures, fields, and
+      # assertions. forbidigo matches selectors in type positions as well as literals; lines
+      # containing '&' or bare 'Client{'/'Transport{'/'new(...)' remain enforced.
+      - linters:
+          - forbidigo
+        text: 'use of `[[:alnum:]_]+\.(Client|Transport)` forbidden'
+        source: '^[^&]*\*[[:alnum:]_]+\.(Client|Transport)([^{[:alnum:]_][^&]*)?$'
+      # Custom DNS-pinned public-IP transports (IP-pinning dialer outside shared pool).
+      - linters:
+          - forbidigo
+        path: '^(internal/identity/provider/mcp_oauth_clients|internal/moderation/provider/media)\.go$'
+      # Remaining legacy raw http.Client / http.Default* callers pending OP-03 migration.
+      - linters:
+          - forbidigo
+        path: '^(internal/modelcatalog/provider/remote|internal/payment/provider/(airwallex|easypay|epusdt|infini)|internal/search/provider/(brave|tavily)|internal/upstream/grok/(sso_device|transport_fallback))\.go$'
 
 formatters:
   enable:

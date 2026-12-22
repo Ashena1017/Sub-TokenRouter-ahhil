@@ -6,7 +6,7 @@ import (
 
 	"github.com/lib/pq"
 
-	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 )
 
 func (r *ProviderStore) UpdateDisplayOrder(ctx context.Context, ids []int64) error {
@@ -30,7 +30,7 @@ func (r *ProviderStore) UpdateDisplayOrder(ctx context.Context, ids []int64) err
 		return err
 	}
 	if count != int64(len(ids)) {
-		return provider.ErrProviderNotFound
+		return billing.ErrProviderNotFound
 	}
 	return transaction.Commit()
 }

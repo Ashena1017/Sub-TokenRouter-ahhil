@@ -6,9 +6,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messageforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
@@ -21,7 +21,7 @@ import (
 
 // MessagesExecutor creates an HTTP output adapter for each runtime call.
 type MessagesExecutor struct {
-	runtime *messageforward.Runtime // shared Messages forwarding runtime
+	runtime *messages.Runtime // shared Messages forwarding runtime
 	// filter is shared across request-local output adapters. Nil selects shared
 	// header filtering defaults, with passthrough defaults handled by MessageForwardBoundary.
 	filter *egress.CompiledHeaderFilter
@@ -31,7 +31,7 @@ type MessagesExecutor struct {
 // header filter. It allocates no request state; callers supply a runtime
 // before forwarding, and each method creates output for its active Gin
 // request.
-func NewMessagesExecutor(runtime *messageforward.Runtime, filter *egress.CompiledHeaderFilter) *MessagesExecutor {
+func NewMessagesExecutor(runtime *messages.Runtime, filter *egress.CompiledHeaderFilter) *MessagesExecutor {
 	return &MessagesExecutor{runtime: runtime, filter: filter}
 }
 
@@ -46,7 +46,7 @@ func (e *MessagesExecutor) ApplyBedrockCCCompat(c *gin.Context, body []byte, mod
 // Forward executes the selected provider with parsed Messages input and a new
 // HTTP output adapter. The runtime owns platform preparation and response-body
 // lifetime; outer orchestration interprets the returned result and error.
-func (e *MessagesExecutor) Forward(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, parsed *requeststate.ParsedRequest) (*forward.MessagesResult, error) {
+func (e *MessagesExecutor) Forward(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, parsed *requeststate.ParsedRequest) (*gatewayexecution.NativeResult, error) {
 	return e.runtime.Execute(ctx, NewMessageForwardBoundary(c, e.filter), target, parsed)
 }
 
@@ -60,6 +60,6 @@ func (e *MessagesExecutor) ForwardCountTokens(ctx context.Context, c *gin.Contex
 // ForwardConverted delegates IR-based OpenAI Chat or Responses conversion across
 // Anthropic, Vertex, and Bedrock providers through e.runtime.Converted with a
 // fresh request-local MessageForwardBoundary.
-func (e *MessagesExecutor) ForwardConverted(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, source protocol.ProtocolID, body []byte) (*forward.MessagesResult, error) {
+func (e *MessagesExecutor) ForwardConverted(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, source protocol.ProtocolID, body []byte) (*gatewayexecution.NativeResult, error) {
 	return e.runtime.Converted(ctx, NewMessageForwardBoundary(c, e.filter), target, source, body)
 }

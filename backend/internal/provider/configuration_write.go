@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // configuration_write.go merges selected administrator configuration fields
@@ -44,8 +47,6 @@ const (
 	ConfigSchedulable                                        // administrator scheduling switch
 	ConfigExpiresAt                                          // provider expiration timestamp
 	ConfigAutoPauseOnExpired                                 // expiration scheduling policy
-	ConfigParentProviderID                                   // credential parent identity
-	ConfigQuotaDimension                                     // provider usage dimension
 )
 
 // ConfigurationFields selects administrator-owned values during a locked
@@ -137,8 +138,11 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 		out.Credentials = desired.Credentials
 		if change.CredentialPatch != nil {
 			out.Credentials = MergeCredentials(current.Credentials, CloneValues(change.CredentialPatch))
-			// Normalize patched effort_model_mapping values against the merged map
-			// so direct ConfigurationWriter callers cannot persist uncanonical effort keys.
+			// Normalize patched header overrides and effort_model_mapping values against
+			// the merged map so direct ConfigurationWriter callers cannot persist invalid templates or effort keys.
+			if err := egress.NormalizeHeaderOverrideCredentials(out.Credentials); err != nil {
+				return nil, err
+			}
 			if err := NormalizeEffortModelMappingCredentials(out.Credentials); err != nil {
 				return nil, err
 			}
@@ -183,12 +187,6 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 	}
 	if change.Fields&ConfigAutoPauseOnExpired != 0 {
 		out.AutoPauseOnExpired = desired.AutoPauseOnExpired
-	}
-	if change.Fields&ConfigParentProviderID != 0 {
-		out.ParentProviderID = desired.ParentProviderID
-	}
-	if change.Fields&ConfigQuotaDimension != 0 {
-		out.QuotaDimension = desired.QuotaDimension
 	}
 	out.GroupIDs = desired.GroupIDs
 	out.Credentials = CloneValues(out.Credentials)
@@ -237,7 +235,7 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 		// The overages observation and credit limits describe the former allowance
 		// setting. Clear that observation, and clear all model limits when enabling
 		// overages or just the AICredits entry when disabling it.
-		if current.Platform == PlatformAntigravity && current.IsOveragesEnabled() != out.IsOveragesEnabled() {
+		if current.Platform == capability.PlatformAntigravity && current.IsOveragesEnabled() != out.IsOveragesEnabled() {
 			delete(out.Extra, "antigravity_credits_overages")
 			if out.IsOveragesEnabled() {
 				delete(out.Extra, "model_rate_limits")

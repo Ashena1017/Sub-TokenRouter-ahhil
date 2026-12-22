@@ -44,25 +44,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 `
 
-	// atlasSchemaRevisionsTableDDL creates Atlas-compatible baseline storage before
-	// startup aligns an empty revision table to the latest release SQL file.
-	atlasSchemaRevisionsTableDDL = `
-CREATE TABLE IF NOT EXISTS atlas_schema_revisions (
-	version TEXT PRIMARY KEY,
-	description TEXT NOT NULL,
-	type INTEGER NOT NULL,
-	applied INTEGER NOT NULL DEFAULT 0,
-	total INTEGER NOT NULL DEFAULT 0,
-	executed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-	execution_time BIGINT NOT NULL DEFAULT 0,
-	error TEXT NULL,
-	error_stmt TEXT NULL,
-	hash TEXT NOT NULL DEFAULT '',
-	partial_hashes TEXT[] NULL,
-	operator_version TEXT NULL
-);
-`
-
 	// migrationsAdvisoryLockID serializes migrations across application instances.
 	// Keep this value stable and distinct from other advisory locks in the database.
 	migrationsAdvisoryLockID                     int64 = 694208311321144027
@@ -85,24 +66,39 @@ CREATE TABLE IF NOT EXISTS atlas_schema_revisions (
 	auditLogsRequestIDIndex                            = "idx_audit_logs_request_id_created_at"
 )
 
-// migrationChecksumCompatibilityRules accepts known historical file versions.
-// Both the database and current file checksum must belong to the named migration's
-// allowlist, including when a historical file version is restored.
-var migrationChecksumCompatibilityRules = map[string]migrationChecksumCompatibilityRule{
-	"054_drop_legacy_cache_columns.sql":                       newMigrationChecksumCompatibilityRule("82de761156e03876653e7a6a4eee883cd927847036f779b0b9f34c42a8af7a7d", "182c193f3359946cf094090cd9e57d5c3fd9abaffbc1e8fc378646b8a6fa12b4"),
-	"061_add_usage_log_request_type.sql":                      newMigrationChecksumCompatibilityRule("66207e7aa5dd0429c2e2c0fabdaf79783ff157fa0af2e81adff2ee03790ec65c", "08a248652cbab7cfde147fc6ef8cda464f2477674e20b718312faa252e0481c0", "222b4a09c797c22e5922b6b172327c824f5463aaa8760e4f621bc5c22e2be0f3"),
-	"109_auth_identity_compat_backfill.sql":                   newMigrationChecksumCompatibilityRule("0580b4602d85435edf9aca1633db580bb3932f26517f75134106f80275ec2ace", "551e498aa5616d2d91096e9d72cf9fb36e418ee22eacc557f8811cadbc9e20ee"),
-	"110_pending_auth_and_provider_default_grants.sql":        newMigrationChecksumCompatibilityRule("32cf87ee787b1bb36b5c691367c96eee37518fa3eed6f3322cf68795e3745279", "e3d1f433be2b564cfbdc549adf98fce13c5c7b363ebc20fd05b765d0563b0925"),
-	"112_add_payment_order_provider_key_snapshot.sql":         newMigrationChecksumCompatibilityRule("b75f8f56d39455682787696a3d92ad25b055444ca328fb7fca9a460a15d68d99", "ffd3e8a2c9295fa9cbefefd629a78268877e5b51bc970a82d9b3f46ec4ebd15e"),
-	"115_auth_identity_legacy_external_backfill.sql":          newMigrationChecksumCompatibilityRule("022aadd97bb53e755f0cf7a3a957e0cb1a1353b0c39ec4de3234acd2871fd04f", "4cf39e508be9fd1a5aa41610cbbebeb80385c9adda45bf78a706de9db4f1385f"),
-	"116_auth_identity_legacy_external_safety_reports.sql":    newMigrationChecksumCompatibilityRule("07edb09fa8d04ffb172b0621e3c22f4d1757d20a24ae267b3b36b087ab72d488", "f7757bd929ac67ffb08ce69fa4cf20fad39dbff9d5a5085fb2adabb7607e5877"),
-	"118_wechat_dual_mode_and_auth_source_defaults.sql":       newMigrationChecksumCompatibilityRule("b54194d7a3e4fbf710e0a3590d22a2fe7966804c487052a356e0b55f53ef96b0", "e0cdf835d6c688d64100f483d31bc02ac9ebad414bf1837af239a84bf75b8227", "a38243ca0a72c3a01c0a92b7986423054d6133c0399441f853b99802852720fb"),
-	"119_enforce_payment_orders_out_trade_no_unique.sql":      newMigrationChecksumCompatibilityRule("0bbe809ae48a9d811dabda1ba1c74955bd71c4a9cc610f9128816818dfa6c11e", "ebd2c67cce0116393fb4f1b5d5116a67c6aceb73820dfb5133d1ff6f36d72d34"),
-	"120_enforce_payment_orders_out_trade_no_unique_notx.sql": newMigrationChecksumCompatibilityRule("34aadc0db59a4e390f92a12b73bd74642d9724f33124f73638ae00089ea5e074", "e77921f79d539bc24575cb9c16cbe566d2b23ce816190343d0a7568f6a3fcf61", "707431450603e70a43ce9fbd61e0c12fa67da4875158ccefabacea069587ab22", "04b082b5a239c525154fe9185d324ee2b05ff90da9297e10dba19f9be79aa59a"),
-	"123_fix_legacy_auth_source_grant_on_signup_defaults.sql": newMigrationChecksumCompatibilityRule("2ce43c2cd89e9f9e1febd34a407ed9e84d177386c5544b6f02c1f58a21129f57", "6cd33422f215dcd1f486ab6f35c0ea5805d9ca69bb25906d94bc649156657145"),
-	"180_batch_image_foundation.sql":                          newMigrationChecksumCompatibilityRule("d902b70982025ec519749faf058aab7631e82c3f48167b9a4ae4db718eb72cce", "82da85b5d98e67a0507647b873a40373e84538e4adafdeed6767c0ac8b6570b2"),
-	"183_batch_image_pricing_snapshot.sql":                    newMigrationChecksumCompatibilityRule("4012af3e43636cb6af22e0176d59d1fcc70615c0f310194329461ae462c4fbd6", "96d915c9b7a6941ae99039e0ff3f1a61481eb9bddd933d11c6fadb2274554e87"),
-}
+var (
+	// legacyGooseDownMigrations lists the three historical migration files that
+	// retain Goose Down markers. Keep their files untouched to preserve released
+	// schema_migrations checksums; migration 353 repairs their forward state.
+	legacyGooseDownMigrations = map[string]struct{}{
+		"019_migrate_wechat_to_attributes.sql": {},
+		"024_add_gemini_tier_id.sql":           {},
+		"037_ops_alert_silences.sql":           {},
+	}
+
+	// migrationChecksumCompatibilityRules accepts known historical file versions.
+	// Both the database and current file checksum must belong to the named migration's
+	// allowlist, including when a historical file version is restored.
+	//
+	// FROZEN: This map is locked to the 13 legacy entries recorded before the
+	// immutability freeze. Do not edit already-released migration files or append
+	// new entries here; author a new forward-only migration file instead.
+	migrationChecksumCompatibilityRules = map[string]migrationChecksumCompatibilityRule{
+		"054_drop_legacy_cache_columns.sql":                       newMigrationChecksumCompatibilityRule("82de761156e03876653e7a6a4eee883cd927847036f779b0b9f34c42a8af7a7d", "182c193f3359946cf094090cd9e57d5c3fd9abaffbc1e8fc378646b8a6fa12b4"),
+		"061_add_usage_log_request_type.sql":                      newMigrationChecksumCompatibilityRule("66207e7aa5dd0429c2e2c0fabdaf79783ff157fa0af2e81adff2ee03790ec65c", "08a248652cbab7cfde147fc6ef8cda464f2477674e20b718312faa252e0481c0", "222b4a09c797c22e5922b6b172327c824f5463aaa8760e4f621bc5c22e2be0f3"),
+		"109_auth_identity_compat_backfill.sql":                   newMigrationChecksumCompatibilityRule("0580b4602d85435edf9aca1633db580bb3932f26517f75134106f80275ec2ace", "551e498aa5616d2d91096e9d72cf9fb36e418ee22eacc557f8811cadbc9e20ee"),
+		"110_pending_auth_and_provider_default_grants.sql":        newMigrationChecksumCompatibilityRule("32cf87ee787b1bb36b5c691367c96eee37518fa3eed6f3322cf68795e3745279", "e3d1f433be2b564cfbdc549adf98fce13c5c7b363ebc20fd05b765d0563b0925"),
+		"112_add_payment_order_provider_key_snapshot.sql":         newMigrationChecksumCompatibilityRule("b75f8f56d39455682787696a3d92ad25b055444ca328fb7fca9a460a15d68d99", "ffd3e8a2c9295fa9cbefefd629a78268877e5b51bc970a82d9b3f46ec4ebd15e"),
+		"115_auth_identity_legacy_external_backfill.sql":          newMigrationChecksumCompatibilityRule("022aadd97bb53e755f0cf7a3a957e0cb1a1353b0c39ec4de3234acd2871fd04f", "4cf39e508be9fd1a5aa41610cbbebeb80385c9adda45bf78a706de9db4f1385f"),
+		"116_auth_identity_legacy_external_safety_reports.sql":    newMigrationChecksumCompatibilityRule("07edb09fa8d04ffb172b0621e3c22f4d1757d20a24ae267b3b36b087ab72d488", "f7757bd929ac67ffb08ce69fa4cf20fad39dbff9d5a5085fb2adabb7607e5877"),
+		"118_wechat_dual_mode_and_auth_source_defaults.sql":       newMigrationChecksumCompatibilityRule("b54194d7a3e4fbf710e0a3590d22a2fe7966804c487052a356e0b55f53ef96b0", "e0cdf835d6c688d64100f483d31bc02ac9ebad414bf1837af239a84bf75b8227", "a38243ca0a72c3a01c0a92b7986423054d6133c0399441f853b99802852720fb"),
+		"119_enforce_payment_orders_out_trade_no_unique.sql":      newMigrationChecksumCompatibilityRule("0bbe809ae48a9d811dabda1ba1c74955bd71c4a9cc610f9128816818dfa6c11e", "ebd2c67cce0116393fb4f1b5d5116a67c6aceb73820dfb5133d1ff6f36d72d34"),
+		"120_enforce_payment_orders_out_trade_no_unique_notx.sql": newMigrationChecksumCompatibilityRule("34aadc0db59a4e390f92a12b73bd74642d9724f33124f73638ae00089ea5e074", "e77921f79d539bc24575cb9c16cbe566d2b23ce816190343d0a7568f6a3fcf61", "707431450603e70a43ce9fbd61e0c12fa67da4875158ccefabacea069587ab22", "04b082b5a239c525154fe9185d324ee2b05ff90da9297e10dba19f9be79aa59a"),
+		"123_fix_legacy_auth_source_grant_on_signup_defaults.sql": newMigrationChecksumCompatibilityRule("2ce43c2cd89e9f9e1febd34a407ed9e84d177386c5544b6f02c1f58a21129f57", "6cd33422f215dcd1f486ab6f35c0ea5805d9ca69bb25906d94bc649156657145"),
+		"180_batch_image_foundation.sql":                          newMigrationChecksumCompatibilityRule("d902b70982025ec519749faf058aab7631e82c3f48167b9a4ae4db718eb72cce", "82da85b5d98e67a0507647b873a40373e84538e4adafdeed6767c0ac8b6570b2"),
+		"183_batch_image_pricing_snapshot.sql":                    newMigrationChecksumCompatibilityRule("4012af3e43636cb6af22e0176d59d1fcc70615c0f310194329461ae462c4fbd6", "96d915c9b7a6941ae99039e0ff3f1a61481eb9bddd933d11c6fadb2274554e87"),
+	}
+)
 
 // migrationChecksumCompatibilityRule stores designated, historical, and
 // effective checksum memberships.
@@ -185,12 +181,6 @@ func ApplyMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 
 	if _, err := lockConn.ExecContext(ctx, schemaMigrationsTableDDL); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
-	}
-
-	// Prepare Atlas metadata before ordinary migration transactions. Its latest-FS
-	// baseline is compatibility metadata and may remain if later SQL application fails.
-	if err := ensureAtlasBaselineAligned(ctx, lockConn, fsys); err != nil {
-		return err
 	}
 
 	// Zero-padded prefixes such as 001_init.sql determine execution order.
@@ -440,95 +430,6 @@ func indexIsInvalid(ctx context.Context, db migrationConnection, indexName strin
 	return invalid, err
 }
 
-// ensureAtlasBaselineAligned leaves absent legacy migration tracking or a
-// nonempty Atlas revision table unchanged. Otherwise it creates missing Atlas
-// storage and inserts the latest available SQL filename/hash as one baseline
-// row, using the caller's selected session.
-//
-// The baseline describes the release migration FS and does not prove each SQL
-// file has already executed. Table creation and insertion occur as separate
-// statements before ordinary file transactions; errors retain earlier
-// successful metadata changes, which a later startup checks again.
-func ensureAtlasBaselineAligned(ctx context.Context, db migrationConnection, fsys fs.FS) error {
-	hasLegacy, err := tableExists(ctx, db, "schema_migrations")
-	if err != nil {
-		return fmt.Errorf("check schema_migrations: %w", err)
-	}
-	if !hasLegacy {
-		return nil
-	}
-
-	hasAtlas, err := tableExists(ctx, db, "atlas_schema_revisions")
-	if err != nil {
-		return fmt.Errorf("check atlas_schema_revisions: %w", err)
-	}
-	if !hasAtlas {
-		if _, err := db.ExecContext(ctx, atlasSchemaRevisionsTableDDL); err != nil {
-			return fmt.Errorf("create atlas_schema_revisions: %w", err)
-		}
-	}
-
-	var count int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM atlas_schema_revisions").Scan(&count); err != nil {
-		return fmt.Errorf("count atlas_schema_revisions: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-
-	version, description, hash, err := latestMigrationBaseline(fsys)
-	if err != nil {
-		return fmt.Errorf("atlas baseline version: %w", err)
-	}
-
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO atlas_schema_revisions (version, description, type, applied, total, executed_at, execution_time, hash)
-		VALUES ($1, $2, $3, 0, 0, NOW(), 0, $4)
-	`, version, description, 1, hash); err != nil {
-		return fmt.Errorf("insert atlas baseline: %w", err)
-	}
-	return nil
-}
-
-// tableExists reports whether the named table is present in PostgreSQL's
-// public schema.
-func tableExists(ctx context.Context, db migrationConnection, tableName string) (bool, error) {
-	var exists bool
-	err := db.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM information_schema.tables
-			WHERE table_schema = 'public' AND table_name = $1
-		)
-	`, tableName).Scan(&exists)
-	return exists, err
-}
-
-// latestMigrationBaseline returns the last sorted SQL filename without its
-// suffix as version and description, plus trimmed-content SHA-256. Empty
-// filesystems use baseline and empty hash; listing or reading failures return
-// errors.
-func latestMigrationBaseline(fsys fs.FS) (string, string, string, error) {
-	files, err := fs.Glob(fsys, "*.sql")
-	if err != nil {
-		return "", "", "", err
-	}
-	if len(files) == 0 {
-		return "baseline", "baseline", "", nil
-	}
-	sort.Strings(files)
-	name := files[len(files)-1]
-	contentBytes, err := fs.ReadFile(fsys, name)
-	if err != nil {
-		return "", "", "", err
-	}
-	content := strings.TrimSpace(string(contentBytes))
-	sum := sha256.Sum256([]byte(content))
-	hash := hex.EncodeToString(sum[:])
-	version := strings.TrimSuffix(name, ".sql")
-	return version, version, hash, nil
-}
-
 // checksumSet returns a new membership map containing each supplied checksum
 // once.
 func checksumSet(values ...string) map[string]struct{} {
@@ -582,6 +483,9 @@ func isMigrationChecksumCompatible(name, dbChecksum, fileChecksum string) bool {
 // keyword checks also pass.
 func validateMigrationExecutionMode(name, content string) (bool, error) {
 	normalizedName := strings.ToLower(strings.TrimSpace(name))
+	if _, exempt := legacyGooseDownMigrations[normalizedName]; !exempt && hasGooseDownDirective(content) {
+		return false, errors.New("migrations are forward-only and must not contain '-- +goose Down' directives")
+	}
 	// Whole-content keyword checks precede per-statement line-comment removal.
 	// Authors keep concurrent and transaction-control words out of unrelated
 	// comments or literals because those words still affect this lexical validation.
@@ -625,6 +529,22 @@ func validateMigrationExecutionMode(name, content string) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// hasGooseDownDirective reports whether any SQL line comment starts with a
+// case-insensitive "+goose down" directive, ignoring surrounding whitespace.
+func hasGooseDownDirective(content string) bool {
+	for line := range strings.SplitSeq(content, "\n") {
+		_, comment, ok := strings.Cut(line, "--")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(strings.ToLower(strings.TrimSpace(comment)))
+		if len(fields) >= 2 && fields[0] == "+goose" && fields[1] == "down" {
+			return true
+		}
+	}
+	return false
 }
 
 // splitSQLStatements divides content at every semicolon and omits

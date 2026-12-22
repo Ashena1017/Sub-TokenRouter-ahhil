@@ -109,9 +109,9 @@ func RecoverClaudeIR(
 	input ClaudeIRRecoveryInput,
 	resp *http.Response,
 	options ClaudeIRRecoveryOptions,
-) *http.Response {
+) (*http.Response, error) {
 	if resp == nil || resp.StatusCode < http.StatusBadRequest || input.Exchange == nil {
-		return resp
+		return resp, nil
 	}
 	var respBody []byte
 	if options.ReadErrorBody != nil {
@@ -157,15 +157,15 @@ func RecoverClaudeIR(
 		// Try thinking-only removal ahead of tool-block downgrading so structured
 		// functionCall and functionResponse turns survive whenever possible.
 		stages := []struct {
-			name   string                                                                     // diagnostic recovery stage label
-			mutate func(*ir.Request, *convert.Dialect, *convert.ReencodeEditor) (bool, error) // detached IR mutation stage
+			name   string                                                                // diagnostic recovery stage label
+			mutate func(*ir.Request, *ir.Dialect, *convert.ReencodeEditor) (bool, error) // detached IR mutation stage
 		}{
 			{name: "thinking-only", mutate: stripIRThinkingForClaudeRecovery},
 			{name: "thinking+tools", mutate: stripIRThinkingAndToolsForClaudeRecovery},
 		}
 
 		lastGeminiBody := input.InitialGeminiBody
-		for _, stage := range stages {
+		for index, stage := range stages {
 			reencodedGemini, stageLosses, changed, txErr := input.Exchange.ReencodeUpstreamLosses(stage.mutate)
 			if txErr != nil || !changed || (len(lastGeminiBody) > 0 && bytes.Equal(reencodedGemini, lastGeminiBody)) {
 				continue
@@ -190,24 +190,22 @@ func RecoverClaudeIR(
 
 			logger.LegacyPrintf("service.antigravity_gateway", "Antigravity provider %d: detected signature-related 400, retrying once (%s)", input.ProviderID, stage.name)
 
+			repairKind := upstream.RepairSignature
+			if index != 0 {
+				repairKind = upstream.RepairToolHistory
+			}
+			if !upstream.TakeRepair(ctx, repairKind) {
+				continue
+			}
 			retryResp, retryErr := options.Retry(wrappedRetryBody)
 			if retryErr != nil {
-				if options.Observe != nil {
-					options.Observe(RetryObservation{
-						ProviderID:         input.ProviderID,
-						ProviderName:       input.ProviderName,
-						UpstreamStatusCode: 0,
-						Kind:               "signature_retry_request_error",
-						Message:            logredact.SanitizeUpstreamQueries(retryErr.Error()),
-					})
-				}
-				logger.LegacyPrintf("service.antigravity_gateway", "Antigravity provider %d: signature retry request failed (%s): %v", input.ProviderID, stage.name, retryErr)
-				continue
+				_ = resp.Body.Close()
+				return nil, retryErr
 			}
 
 			if retryResp.StatusCode < http.StatusBadRequest {
 				_ = resp.Body.Close()
-				return retryResp
+				return retryResp, nil
 			}
 
 			// Bound failed signature-retry body reads to eight KiB and close the
@@ -283,10 +281,10 @@ func RecoverClaudeIR(
 				})
 			}
 
-			reencodedBudget, budgetLosses, changed, txErr := input.Exchange.ReencodeUpstreamLosses(func(req *ir.Request, dialect *convert.Dialect, _ *convert.ReencodeEditor) (bool, error) {
+			reencodedBudget, budgetLosses, changed, txErr := input.Exchange.ReencodeUpstreamLosses(func(req *ir.Request, dialect *ir.Dialect, _ *convert.ReencodeEditor) (bool, error) {
 				return applyIRBudgetRectification(req, dialect, options.BudgetTokens, options.MinMaxTokens, options.MaxTokens), nil
 			})
-			if txErr == nil && changed && options.Retry != nil {
+			if txErr == nil && changed && options.Retry != nil && upstream.TakeRepair(ctx, upstream.RepairThinkingBudget) {
 				wrappedBudget, wrapErr := wrapClaudeRecoveryGeminiBody(
 					input.ProjectID,
 					input.Model,
@@ -303,7 +301,7 @@ func RecoverClaudeIR(
 					if retryErr == nil {
 						if retryResp.StatusCode < http.StatusBadRequest {
 							_ = resp.Body.Close()
-							return retryResp
+							return retryResp, nil
 						}
 						var retryBody []byte
 						if options.ReadErrorBody != nil {
@@ -320,7 +318,8 @@ func RecoverClaudeIR(
 							Body:       io.NopCloser(bytes.NewReader(retryBody)),
 						}
 					} else {
-						logger.LegacyPrintf("service.antigravity_gateway", "Antigravity provider %d: budget rectifier retry failed: %v", input.ProviderID, retryErr)
+						_ = resp.Body.Close()
+						return nil, retryErr
 					}
 				}
 			}
@@ -330,7 +329,7 @@ func RecoverClaudeIR(
 	if resp.StatusCode >= http.StatusBadRequest {
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 	}
-	return resp
+	return resp, nil
 }
 
 // stripIRThinkingForClaudeRecovery disables top-level reasoning, clears any
@@ -339,7 +338,7 @@ func RecoverClaudeIR(
 // ir.Loss entries while keeping source part coordinates aligned through edit.
 // Messages emptied by reasoning removal receive a synthetic "(content removed)"
 // placeholder part.
-func stripIRThinkingForClaudeRecovery(req *ir.Request, _ *convert.Dialect, edit *convert.ReencodeEditor) (bool, error) {
+func stripIRThinkingForClaudeRecovery(req *ir.Request, _ *ir.Dialect, edit *convert.ReencodeEditor) (bool, error) {
 	if req == nil {
 		return false, nil
 	}
@@ -431,7 +430,7 @@ func stripIRThinkingForClaudeRecovery(req *ir.Request, _ *convert.Dialect, edit 
 // recovery-stage ir.Loss entries while keeping source part coordinates aligned
 // through edit. Dedicated RoleTool messages convert to RoleUser while retaining
 // embedded media attachments.
-func stripIRThinkingAndToolsForClaudeRecovery(req *ir.Request, _ *convert.Dialect, edit *convert.ReencodeEditor) (bool, error) {
+func stripIRThinkingAndToolsForClaudeRecovery(req *ir.Request, _ *ir.Dialect, edit *convert.ReencodeEditor) (bool, error) {
 	if req == nil {
 		return false, nil
 	}
@@ -631,7 +630,7 @@ func formatDowngradedIRToolResult(res *ir.ToolResult) string {
 // budgets, and adaptive thinking requests return false without mutating req or dialect.
 func applyIRBudgetRectification(
 	req *ir.Request,
-	dialect *convert.Dialect,
+	dialect *ir.Dialect,
 	budgetTokens, minMaxTokens, maxTokens int,
 ) bool {
 	if req == nil || dialect == nil || budgetTokens <= 0 {

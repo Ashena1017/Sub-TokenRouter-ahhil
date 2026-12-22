@@ -1,14 +1,12 @@
 <template>
   <div>
     <div class="mb-1.5 flex items-center justify-between gap-2">
-      <label :for="inputId" class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
-        label
-      }}</label>
+      <label :for="inputId" class="text-sm font-medium text-ink-ui">{{ label }}</label>
       <!-- Reset clears this field override so the server uses its deployment default. -->
       <button
         v-if="overridden"
         type="button"
-        class="inline-flex rounded-compact p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-50 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-gray-300"
+        class="inline-flex rounded-compact p-0.5 text-gray-400 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-50 dark:text-dark-400 dark:enabled:hover:text-gray-300"
         :title="t('admin.settings.responsesWS.resetField')"
         :aria-label="`${label}: ${t('admin.settings.responsesWS.resetField')}`"
         :disabled="disabled"
@@ -31,7 +29,7 @@
         :disabled="disabled"
         :value="modelValue"
         :placeholder="placeholder"
-        :aria-describedby="field.hint ? `${inputId}-hint` : undefined"
+        :aria-describedby="`${inputId}-hint`"
         @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)"
       />
       <span
@@ -40,7 +38,7 @@
         >{{ t(`admin.settings.responsesWS.units.${field.unit}`) }}</span
       >
     </div>
-    <p v-if="field.hint" :id="`${inputId}-hint`" class="input-hint">
+    <p :id="`${inputId}-hint`" class="input-hint">
       {{ t(`admin.settings.responsesWS.hints.${field.key}`) }}
     </p>
   </div>
@@ -53,9 +51,10 @@ import Icon from '@/components/icons/Icon.vue'
 import type { ResponsesWSNumberField } from './responsesWsFields'
 
 /**
- * ResponsesWSNumberField.vue renders one numeric WebSocket override with a unit label
- * and an optional reset action. The parent supplies values in display units and
- * interprets the emitted raw string, including an empty value that removes the override.
+ * ResponsesWSNumberField.vue renders one numeric WebSocket override with a translated
+ * hint, an optional unit label, and a reset action for active overrides. The parent
+ * supplies values in display units and interprets the emitted raw string, including
+ * an empty value that removes the override.
  */
 // field supplies display metadata, modelValue supplies the editable override, and placeholder
 // supplies its effective value. overridden enables removal, while disabled prevents edits

@@ -1,16 +1,21 @@
 import { apiClient } from './client'
 import { buildApiUrl } from './url'
-import { refreshAuthTokens, type RefreshTokenResponse } from './tokenRefresh'
-export type { RefreshTokenResponse } from './tokenRefresh'
+import {
+  clearAuthSessionStorage,
+  persistAuthSession,
+  readAuthToken,
+  readRefreshToken,
+  removeAuthUser,
+} from './authSessionStorage'
 import type {
   LoginRequest,
   RegisterRequest,
   AuthResponse,
-  CurrentUserResponse,
   SendVerifyCodeRequest,
   SendVerifyCodeResponse,
   ActionCaptchaRequestProof,
 } from '@/api/auth.types'
+import type { User } from '@/api/identity.types'
 import type { PublicSettings } from '@/api/settings.types'
 import type { TotpLoginResponse, TotpLogin2FARequest } from '@/api/totp.types'
 
@@ -105,7 +110,7 @@ export async function startOAuthLogin(
   const { data } = await apiClient.post<OAuthLoginStartResponse>(
     `/auth/oauth/${request.provider}/start`,
     proof,
-    { params: request.params },
+    { params: request.params, skipAuthRefresh: true },
   )
   return data
 }
@@ -117,7 +122,11 @@ export async function startOAuthLogin(
 export async function exchangeGoogleOneTap(
   request: GoogleOneTapRequest,
 ): Promise<GoogleOneTapResponse> {
-  const { data } = await apiClient.post<GoogleOneTapResponse>('/auth/oauth/google/one-tap', request)
+  const { data } = await apiClient.post<GoogleOneTapResponse>(
+    '/auth/oauth/google/one-tap',
+    request,
+    { skipAuthRefresh: true },
+  )
   return data
 }
 
@@ -130,141 +139,36 @@ export function isTotp2FARequired(response: LoginResponse): response is TotpLogi
 }
 
 /**
- * setAuthToken stores the access token used by subsequent shared-client
- * requests. Storage exceptions propagate to the caller, and publishing companion
- * refresh, expiry and user values remains the caller's responsibility.
- */
-export function setAuthToken(token: string): void {
-  localStorage.setItem('auth_token', token)
-}
-
-/**
- * setRefreshToken stores the refresh token used for later session rotation.
- * Storage exceptions propagate to the caller, which chooses its ordering
- * relative to access-token and expiry publication.
- */
-export function setRefreshToken(token: string): void {
-  localStorage.setItem('refresh_token', token)
-}
-
-/**
- * setTokenExpiresAt converts a relative lifetime in seconds to a millisecond
- * expiration timestamp and stores it. Storage exceptions propagate; callers pass
- * the server's expires_in value when adopting authentication data.
- */
-export function setTokenExpiresAt(expiresIn: number): void {
-  /**
-   * Convert server lifetime seconds into the millisecond timestamp used by
-   * browser expiry comparisons.
-   */
-  const expiresAt = Date.now() + expiresIn * 1000
-  localStorage.setItem('token_expires_at', String(expiresAt))
-}
-
-/**
- * getAuthToken reads the access token used by the shared request interceptor.
- * Missing storage returns null, and localStorage access failures propagate to
- * the caller that is inspecting the browser session.
- */
-export function getAuthToken(): string | null {
-  return localStorage.getItem('auth_token')
-}
-
-/**
- * getRefreshToken reads the rotation credential from browser storage. A missing
- * entry returns null, letting logout skip server revocation and refresh callers
- * detect that session rotation is unavailable.
- */
-export function getRefreshToken(): string | null {
-  return localStorage.getItem('refresh_token')
-}
-
-/**
- * clearAuthToken removes access token, refresh token, serialized user and expiry
- * from localStorage. The removals occur in that order and storage failures
- * propagate, so this helper does not roll back partial cleanup.
- */
-export function clearAuthToken(): void {
-  localStorage.removeItem('auth_token')
-  localStorage.removeItem('refresh_token')
-  localStorage.removeItem('auth_user')
-  localStorage.removeItem('token_expires_at')
-}
-
-/**
  * login submits credentials and returns either session data or a TOTP challenge.
- * A challenge leaves browser storage untouched so the second-factor screen can
- * complete login before adopting a session. Completed authentication writes
- * access token, optional refresh token, optional expiry and serialized user in
- * that order. These writes are sequential and storage failures propagate after
- * any preceding write, so callers cannot treat publication as one atomic storage
- * operation.
+ * Session persistence is owned by the caller (typically useAuthStore) so storage
+ * keys are written once in strict refresh_token-last order.
  */
 export async function login(credentials: LoginRequest): Promise<LoginResponse> {
-  const { data } = await apiClient.post<LoginResponse>('/auth/login', credentials)
-
-  // A challenge response is not a completed login; publish credentials and user data only after the response passes the TOTP discriminator.
-  if (!isTotp2FARequired(data)) {
-    setAuthToken(data.access_token)
-    if (data.refresh_token) {
-      setRefreshToken(data.refresh_token)
-    }
-    if (data.expires_in) {
-      setTokenExpiresAt(data.expires_in)
-    }
-    localStorage.setItem('auth_user', JSON.stringify(data.user))
-  }
-
+  const { data } = await apiClient.post<LoginResponse>('/auth/login', credentials, {
+    skipAuthRefresh: true,
+  })
   return data
 }
 
 /**
- * login2FA submits the temporary challenge token and TOTP code, then adopts the
- * completed browser session. It writes access token first, then truthy refresh
- * and expiry values, followed by the serialized user before returning
- * authentication data. Missing companion values leave their existing storage
- * entries untouched. Storage exceptions propagate after any preceding write, so
- * this sequence provides ordered publication rather than rollback of a partially
- * written session.
+ * login2FA submits the temporary challenge token and TOTP code and returns the
+ * completed authentication response without mutating browser storage directly.
  */
 export async function login2FA(request: TotpLogin2FARequest): Promise<AuthResponse> {
-  const { data } = await apiClient.post<AuthResponse>('/auth/login/2fa', request)
-
-  // Publish the access token and available companion values before the user snapshot so subsequent browser reads can observe the completed authentication data.
-  setAuthToken(data.access_token)
-  if (data.refresh_token) {
-    setRefreshToken(data.refresh_token)
-  }
-  if (data.expires_in) {
-    setTokenExpiresAt(data.expires_in)
-  }
-  localStorage.setItem('auth_user', JSON.stringify(data.user))
-
+  const { data } = await apiClient.post<AuthResponse>('/auth/login/2fa', request, {
+    skipAuthRefresh: true,
+  })
   return data
 }
 
 /**
- * register submits account-registration data and adopts the session returned for
- * that account. It writes the access token before optional refresh and expiry
- * values, then stores the serialized user and returns the authentication
- * response. Missing companion values leave existing entries untouched, and a
- * storage exception interrupts the sequence after any earlier writes. Consumers
- * therefore receive a completed response only after these storage operations
- * finish successfully.
+ * register submits account-registration data and returns the completed
+ * authentication response without mutating browser storage directly.
  */
 export async function register(userData: RegisterRequest): Promise<AuthResponse> {
-  const { data } = await apiClient.post<AuthResponse>('/auth/register', userData)
-
-  // Publish the access token and available companion values before the user snapshot so subsequent browser reads can observe the completed authentication data.
-  setAuthToken(data.access_token)
-  if (data.refresh_token) {
-    setRefreshToken(data.refresh_token)
-  }
-  if (data.expires_in) {
-    setTokenExpiresAt(data.expires_in)
-  }
-  localStorage.setItem('auth_user', JSON.stringify(data.user))
-
+  const { data } = await apiClient.post<AuthResponse>('/auth/register', userData, {
+    skipAuthRefresh: true,
+  })
   return data
 }
 
@@ -274,7 +178,7 @@ export async function register(userData: RegisterRequest): Promise<AuthResponse>
  * property after the shared interceptor unwraps the API envelope.
  */
 export async function getCurrentUser() {
-  return apiClient.get<CurrentUserResponse>('/auth/me')
+  return apiClient.get<User>('/auth/me')
 }
 
 /**
@@ -283,7 +187,7 @@ export async function getCurrentUser() {
  * complete; localStorage access errors continue to propagate.
  */
 export async function logout(): Promise<void> {
-  const refreshToken = getRefreshToken()
+  const refreshToken = readRefreshToken()
 
   // Try to revoke the refresh token on the server
   if (refreshToken) {
@@ -294,7 +198,7 @@ export async function logout(): Promise<void> {
     }
   }
 
-  clearAuthToken()
+  clearAuthSessionStorage()
 }
 
 /**
@@ -327,10 +231,37 @@ export interface PendingOAuthBindLoginResponse extends Partial<OAuthTokenRespons
 }
 
 /**
+ * PendingOAuthProvider enumerates providers handled by the shared pending OAuth
+ * callback view.
+ */
+export type PendingOAuthProvider = 'linuxdo' | 'oidc' | 'wechat' | 'dingtalk'
+
+/**
  * PendingOAuthExchangeResponse names the pending completion response shared with
  * the OAuth bind-login exchange flow.
  */
 export type PendingOAuthExchangeResponse = PendingOAuthBindLoginResponse
+
+/**
+ * PendingOAuthActionResponse extends the pending completion response with
+ * continuation and compatibility email fields emitted by provider callback flows.
+ */
+export interface PendingOAuthActionResponse extends PendingOAuthExchangeResponse {
+  step?: string // Server continuation step.
+  status?: string // Compatibility continuation status.
+  state?: string // Compatibility continuation state.
+  intent?: string // Server authentication intent.
+  provider?: string // Authentication provider identifier.
+  email?: string // Account email address.
+  resolved_email?: string // Resolved account email.
+  pending_email?: string // Pending creation email.
+  existing_account_email?: string // Existing account email.
+  compat_email?: string // Compatibility account email.
+  suggested_email?: string // Suggested account email.
+  provider_fallback?: string // Compatibility provider label.
+  requires_email_completion?: boolean // DingTalk email completion flag.
+  existing_account_bindable?: boolean // Existing-account binding availability.
+}
 
 /**
  * PendingOAuthCreateAccountResponse adds optional completion metadata to
@@ -384,7 +315,9 @@ export interface OAuthAdoptionDecision {
  * invent a choice for the other. A fresh payload leaves the caller's original
  * decision object unchanged and gives each endpoint the same presence information.
  */
-function serializeOAuthAdoptionDecision(decision?: OAuthAdoptionDecision): Record<string, boolean> {
+export function serializeOAuthAdoptionDecision(
+  decision?: OAuthAdoptionDecision,
+): Record<string, boolean> {
   const payload: Record<string, boolean> = {}
 
   /**
@@ -423,50 +356,25 @@ export function getOAuthCompletionKind(
 }
 
 /**
- * getPendingOAuthBindLoginKind classifies pending binding completion through the
- * shared OAuth completion helper.
- */
-export function getPendingOAuthBindLoginKind(
-  completion: PendingOAuthBindLoginResponse,
-): OAuthCompletionKind {
-  return getOAuthCompletionKind(completion)
-}
-
-/**
- * isPendingOAuthCreateAccountRequired reports whether completion requires an
- * invitation to create an account.
- */
-export function isPendingOAuthCreateAccountRequired(
-  completion: Pick<PendingOAuthBindLoginResponse, 'error'>,
-): boolean {
-  return completion.error === 'invitation_required'
-}
-
-/**
- * hasPendingOAuthSuggestedProfile reports whether completion supplies a truthy
- * display-name or avatar suggestion.
- */
-export function hasPendingOAuthSuggestedProfile(
-  completion: Pick<
-    PendingOAuthBindLoginResponse,
-    'suggested_display_name' | 'suggested_avatar_url'
-  >,
-): boolean {
-  return Boolean(completion.suggested_display_name || completion.suggested_avatar_url)
-}
-
-/**
- * persistOAuthTokenContext stores truthy refresh-token and expiry values from an
- * OAuth completion. It leaves access-token and user adoption to the caller, and
- * missing companion values leave existing storage entries unchanged.
+ * persistOAuthTokenContext stores OAuth completion credentials in strict
+ * publication order (`auth_token` -> `token_expires_at` -> `refresh_token`) so
+ * peer tabs never observe a new refresh token paired with an older access token
+ * or expiry. When replacing a different access token, the previous user snapshot
+ * is cleared first so another tab cannot adopt these tokens under the old user.
  */
 export function persistOAuthTokenContext(tokens: Partial<OAuthTokenResponse>): void {
-  if (tokens.refresh_token) {
-    setRefreshToken(tokens.refresh_token)
+  const accessToken =
+    typeof tokens.access_token === 'string' && tokens.access_token.trim()
+      ? tokens.access_token
+      : undefined
+  if (accessToken && readAuthToken() !== accessToken) {
+    removeAuthUser()
   }
-  if (tokens.expires_in) {
-    setTokenExpiresAt(tokens.expires_in)
-  }
+  persistAuthSession({
+    accessToken,
+    expiresInSeconds: tokens.expires_in ? tokens.expires_in : undefined,
+    refreshToken: tokens.refresh_token || undefined,
+  })
 }
 
 /**
@@ -475,18 +383,10 @@ export function persistOAuthTokenContext(tokens: Partial<OAuthTokenResponse>): v
  * immediately; callers await completion before navigating to a binding URL.
  */
 export async function prepareOAuthBindAccessTokenCookie(): Promise<void> {
-  if (!getAuthToken()) {
+  if (!readAuthToken()) {
     return
   }
   await apiClient.post('/auth/oauth/bind-token')
-}
-
-/**
- * refreshToken delegates browser session rotation to the shared refresh
- * coordinator and returns the resulting access and refresh tokens.
- */
-export async function refreshToken(): Promise<RefreshTokenResponse> {
-  return refreshAuthTokens()
 }
 
 /**
@@ -739,6 +639,7 @@ export async function sendPendingOAuthVerifyCode(
   const { data } = await apiClient.post<PendingOAuthSendVerifyCodeResponse>(
     '/auth/oauth/pending/send-verify-code',
     request,
+    { skipAuthRefresh: true },
   )
   return data
 }
@@ -851,7 +752,7 @@ export async function completeLinuxDoOAuthRegistration(
   decision?: OAuthAdoptionDecision,
   affiliateCode?: string,
 ): Promise<OAuthTokenResponse> {
-  return createPendingLinuxDoOAuthAccount(invitationCode, decision, affiliateCode)
+  return createPendingOAuthAccount('linuxdo', invitationCode, decision, affiliateCode)
 }
 
 /**
@@ -863,19 +764,19 @@ export async function completeOIDCOAuthRegistration(
   decision?: OAuthAdoptionDecision,
   affiliateCode?: string,
 ): Promise<OAuthTokenResponse> {
-  return createPendingOIDCOAuthAccount(invitationCode, decision, affiliateCode)
+  return createPendingOAuthAccount('oidc', invitationCode, decision, affiliateCode)
 }
 
 /**
- * completeWeChatOAuthRegistration delegates complete we chat o auth registration
- * to createPendingWeChatOAuthAccount and returns its result.
+ * completeWeChatOAuthRegistration completes WeChat OAuth registration by
+ * supplying an invitation code.
  */
 export async function completeWeChatOAuthRegistration(
   invitationCode: string,
   decision?: OAuthAdoptionDecision,
   affiliateCode?: string,
 ): Promise<OAuthTokenResponse> {
-  return createPendingWeChatOAuthAccount(invitationCode, decision, affiliateCode)
+  return createPendingOAuthAccount('wechat', invitationCode, decision, affiliateCode)
 }
 
 /**
@@ -884,7 +785,7 @@ export async function completeWeChatOAuthRegistration(
  * including an affiliate code only when trimming leaves a nonempty value.
  */
 async function createPendingOAuthAccount(
-  provider: 'linuxdo' | 'oidc' | 'wechat' | 'dingtalk',
+  provider: PendingOAuthProvider,
   invitationCode: string,
   decision?: OAuthAdoptionDecision,
   affiliateCode?: string,
@@ -896,106 +797,93 @@ async function createPendingOAuthAccount(
       ...(affiliateCode?.trim() ? { aff_code: affiliateCode.trim() } : {}),
       ...serializeOAuthAdoptionDecision(decision),
     },
+    { skipAuthRefresh: true },
   )
   return data
 }
 
 /**
- * createPendingLinuxDoOAuthAccount delegates pending linux do o auth account to
- * createPendingOAuthAccount and returns its result.
+ * completeDingTalkOAuthRegistration completes DingTalk OAuth registration by
+ * supplying an invitation code.
  */
-export async function createPendingLinuxDoOAuthAccount(
+export async function completeDingTalkOAuthRegistration(
   invitationCode: string,
   decision?: OAuthAdoptionDecision,
   affiliateCode?: string,
 ): Promise<PendingOAuthCreateAccountResponse> {
-  return createPendingOAuthAccount('linuxdo', invitationCode, decision, affiliateCode)
+  return createPendingOAuthAccount('dingtalk', invitationCode, decision, affiliateCode)
 }
 
 /**
- * createPendingOIDCOAuthAccount delegates pending oidco auth account to
- * createPendingOAuthAccount and returns its result.
+ * completeProviderOAuthRegistration posts a registration completion payload to
+ * the provider-specific endpoint with skipAuthRefresh enabled so pending-session
+ * 401 responses stay on the callback form.
  */
-export async function createPendingOIDCOAuthAccount(
-  invitationCode: string,
-  decision?: OAuthAdoptionDecision,
-  affiliateCode?: string,
-): Promise<PendingOAuthCreateAccountResponse> {
-  return createPendingOAuthAccount('oidc', invitationCode, decision, affiliateCode)
-}
-
-/**
- * createPendingWeChatOAuthAccount delegates pending we chat o auth account to
- * createPendingOAuthAccount and returns its result.
- */
-export async function createPendingWeChatOAuthAccount(
-  invitationCode: string,
-  decision?: OAuthAdoptionDecision,
-  affiliateCode?: string,
-): Promise<PendingOAuthCreateAccountResponse> {
-  return createPendingOAuthAccount('wechat', invitationCode, decision, affiliateCode)
-}
-
-/**
- * completePendingOAuthBindLogin submits complete pending o auth bind login and
- * returns the server response data.
- */
-export async function completePendingOAuthBindLogin(
-  decision?: OAuthAdoptionDecision,
-): Promise<PendingOAuthBindLoginResponse> {
-  const { data } = await apiClient.post<PendingOAuthBindLoginResponse>(
-    '/auth/oauth/pending/exchange',
-    serializeOAuthAdoptionDecision(decision),
+export async function completeProviderOAuthRegistration<T = PendingOAuthActionResponse>(
+  provider: OAuthLoginProvider,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const { data } = await apiClient.post<T>(
+    `/auth/oauth/${provider}/complete-registration`,
+    payload,
+    {
+      skipAuthRefresh: true,
+    },
   )
   return data
 }
 
 /**
- * exchangePendingOAuthCompletion delegates exchange pending o auth completion to
- * completePendingOAuthBindLogin and returns its result.
+ * submitPendingOAuthCreateAccount posts the pending OAuth account-creation form
+ * payload with skipAuthRefresh enabled.
+ */
+export async function submitPendingOAuthCreateAccount<T = PendingOAuthActionResponse>(
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const { data } = await apiClient.post<T>('/auth/oauth/pending/create-account', payload, {
+    skipAuthRefresh: true,
+  })
+  return data
+}
+
+/**
+ * submitPendingOAuthBindLogin authenticates an existing account to bind a pending
+ * OAuth identity, with skipAuthRefresh enabled so wrong passwords do not trigger
+ * token refresh or clear the active host session.
+ */
+export async function submitPendingOAuthBindLogin<T = PendingOAuthActionResponse>(
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const { data } = await apiClient.post<T>('/auth/oauth/pending/bind-login', payload, {
+    skipAuthRefresh: true,
+  })
+  return data
+}
+
+/**
+ * exchangePendingOAuthCompletion exchanges pending OAuth completion decisions
+ * and returns the server completion payload.
  */
 export async function exchangePendingOAuthCompletion(
   decision?: OAuthAdoptionDecision,
 ): Promise<PendingOAuthExchangeResponse> {
-  return completePendingOAuthBindLogin(decision)
+  const { data } = await apiClient.post<PendingOAuthExchangeResponse>(
+    '/auth/oauth/pending/exchange',
+    serializeOAuthAdoptionDecision(decision),
+    { skipAuthRefresh: true },
+  )
+  return data
 }
 
 /**
- * authAPI groups this module's HTTP operations for callers using the module's
- * named or default API object.
+ * authAPI groups core authentication HTTP operations for callers using the
+ * module's named API object.
  */
 export const authAPI = {
   login,
   login2FA,
-  isTotp2FARequired,
   register,
   getCurrentUser,
   logout,
-  setAuthToken,
-  setRefreshToken,
-  setTokenExpiresAt,
-  getAuthToken,
-  getRefreshToken,
-  clearAuthToken,
   getPublicSettings,
-  sendVerifyCode,
-  sendPendingOAuthVerifyCode,
-  validatePromoCode,
-  validateInvitationCode,
-  forgotPassword,
-  resetPassword,
-  refreshToken,
-  getPendingOAuthBindLoginKind,
-  isPendingOAuthCreateAccountRequired,
-  hasPendingOAuthSuggestedProfile,
-  completePendingOAuthBindLogin,
-  createPendingLinuxDoOAuthAccount,
-  createPendingOIDCOAuthAccount,
-  createPendingWeChatOAuthAccount,
-  exchangePendingOAuthCompletion,
-  completeLinuxDoOAuthRegistration,
-  completeOIDCOAuthRegistration,
-  completeWeChatOAuthRegistration,
 }
-
-export default authAPI

@@ -2,15 +2,10 @@
   <div class="flex justify-between gap-4" :class="layoutClass" :data-setting-row="setting">
     <div class="min-w-0">
       <div class="flex items-center gap-2">
-        <label
-          v-if="labelFor"
-          :for="labelFor"
-          class="text-sm font-medium text-primary-900 dark:text-dark-50"
-          >{{ label }}</label
-        >
-        <span v-else class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
+        <label v-if="labelFor" :for="labelFor" class="text-sm font-medium text-ink-ui">{{
           label
-        }}</span>
+        }}</label>
+        <span v-else class="text-sm font-medium text-ink-ui">{{ label }}</span>
         <HelpTooltip
           v-if="help"
           :content="help"
@@ -40,15 +35,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed } from 'vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 /**
  * SettingRow.vue lays out a setting label, explanation, help tooltip, and slotted
- * control. Field rows stack on narrow screens, while desktop alignment depends on
- * whether a text or slot hint exists; input identifiers connect labels and help
- * descriptions.
+ * control. Controls center against the whole label and hint block, field rows stack
+ * on narrow screens, and input identifiers connect labels and help descriptions.
  */
 
 /**
@@ -71,20 +65,10 @@ const props = defineProps<{
 }>()
 
 /**
- * slots provides the named hint slot presence used alongside hint text to choose
- * control alignment.
+ * layoutClass centers controls against the whole label and hint block; field rows
+ * stack before the small breakpoint.
  */
-const slots = useSlots()
-
-/**
- * layoutClass aligns controls with the top of explanatory hints or centers a lone
- * label; field rows stack before the small breakpoint.
- */
-const layoutClass = computed(() => {
-  const hasHint = Boolean(props.hint || slots.hint)
-  if (!props.field) return hasHint ? 'items-start' : 'items-center'
-  return hasHint
-    ? 'flex-col gap-y-2 sm:flex-row sm:items-start'
-    : 'flex-col gap-y-2 sm:flex-row sm:items-center'
-})
+const layoutClass = computed(() =>
+  props.field ? 'flex-col gap-y-2 sm:flex-row sm:items-center' : 'items-center',
+)
 </script>

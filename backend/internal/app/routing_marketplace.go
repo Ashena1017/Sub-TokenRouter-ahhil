@@ -102,23 +102,30 @@ func (m marketplaceRuntimeMetrics) GetGroupModelMetrics(ctx context.Context, que
 	points := make([]routing.MarketplaceRuntimeMetricsPoint, 0, len(res.Points))
 	for _, point := range res.Points {
 		points = append(points, routing.MarketplaceRuntimeMetricsPoint{
-			Bucket:          point.Bucket,
-			AvgTTFTMs:       point.AvgTTFTMs,
-			AvgTPS:          point.AvgTPS,
-			AvgCacheHitRate: point.AvgCacheHitRate,
-			AvgDurationMs:   point.AvgDurationMs,
+			Bucket:                           point.Bucket,
+			MarketplaceRuntimeMetricsSummary: marketplaceMetricsSummary(point.GroupModelMetricsSummary),
 		})
 	}
 	return &routing.MarketplaceRuntimeMetricsSnapshot{
-		Summary: routing.MarketplaceRuntimeMetricsSummary{
-			SampleCount:     res.Summary.SampleCount,
-			AvgTTFTMs:       res.Summary.AvgTTFTMs,
-			AvgTPS:          res.Summary.AvgTPS,
-			AvgCacheHitRate: res.Summary.AvgCacheHitRate,
-			AvgDurationMs:   res.Summary.AvgDurationMs,
-		},
-		Points: points,
+		Summary: marketplaceMetricsSummary(res.Summary),
+		Points:  points,
 	}, nil
+}
+
+// marketplaceMetricsSummary passes the weights for both buckets and the window
+// to routing, where visibility and sample settings are applied together.
+func marketplaceMetricsSummary(v usage.GroupModelMetricsSummary) routing.MarketplaceRuntimeMetricsSummary {
+	return routing.MarketplaceRuntimeMetricsSummary{
+		SampleCount:         v.SampleCount,
+		TTFTSampleCount:     v.TTFTSampleCount,
+		TPSSampleCount:      v.TPSSampleCount,
+		DurationSampleCount: v.DurationSampleCount,
+		TotalInputTokens:    v.TotalInputTokens,
+		AvgTTFTMs:           v.AvgTTFTMs,
+		AvgTPS:              v.AvgTPS,
+		AvgCacheHitRate:     v.AvgCacheHitRate,
+		AvgDurationMs:       v.AvgDurationMs,
+	}
 }
 
 // PublicStats returns dashboard token and user counts for public marketplace
@@ -148,9 +155,23 @@ func (p marketplacePrices) Quote(ctx context.Context, request routing.Marketplac
 // model-quoting closure that reuses settings on unchanged pricing snapshots and
 // atomically refreshes settings alongside card views if a new snapshot publishes.
 func (p marketplacePrices) GroupQuoter(ctx context.Context, groupID int64) func(context.Context, routing.MarketplaceQuoteRequest) pricing.ModelDisplayPricing {
-	groupQuote := p.resolver.GroupPublicQuoter(ctx, groupID)
-	return func(callCtx context.Context, request routing.MarketplaceQuoteRequest) pricing.ModelDisplayPricing {
-		return groupQuote(callCtx, billing.PublicQuoteInput{
+	quoteModel, _ := p.GroupQuoteSession(ctx, groupID)
+	return quoteModel
+}
+
+// GroupQuoteSession captures one group's effective billing settings once and
+// returns model and standalone DeepSeek tool quoting closures. Both closures
+// read from the same atomic pricing snapshot so listings never split revisions.
+func (p marketplacePrices) GroupQuoteSession(
+	ctx context.Context,
+	groupID int64,
+) (
+	func(context.Context, routing.MarketplaceQuoteRequest) pricing.ModelDisplayPricing,
+	func(context.Context, string, float64) pricing.ModelDisplayPricing,
+) {
+	session := p.resolver.NewGroupPublicQuoteSession(ctx, groupID)
+	quoteModel := func(callCtx context.Context, request routing.MarketplaceQuoteRequest) pricing.ModelDisplayPricing {
+		return session.QuoteModel(callCtx, billing.PublicQuoteInput{
 			PricingInput: billing.PricingInput{
 				Model:   request.Model,
 				GroupID: &request.GroupID,
@@ -160,12 +181,19 @@ func (p marketplacePrices) GroupQuoter(ctx context.Context, groupID int64) func(
 			ServiceTiers:       request.ServiceTiers,
 		})
 	}
+	return quoteModel, session.QuoteDeepSeekTool
 }
 
 // GetModelModalities delegates input and output modality reads to the shared
 // calculator.
 func (p marketplacePrices) GetModelModalities(model string) ([]string, []string) {
 	return p.calculator.GetModelModalities(model)
+}
+
+// QuoteDeepSeekTool delegates standalone DeepSeek tool operation quoting to the
+// shared billing price resolver.
+func (p marketplacePrices) QuoteDeepSeekTool(ctx context.Context, groupID int64, tool string, rateMultiplier float64) pricing.ModelDisplayPricing {
+	return p.resolver.PublicDeepSeekToolQuote(ctx, groupID, tool, rateMultiplier)
 }
 
 // provideMarketplaceHTTP combines the marketplace with public statistics and

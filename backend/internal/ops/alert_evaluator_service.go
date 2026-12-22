@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
 // alert_evaluator_service.go evaluates alert thresholds, maintains firing
@@ -76,13 +79,9 @@ type OpsAlertEvaluatorService struct {
 	cfg        *Options // deployment evaluator options
 	instanceID string   // Redis lease owner
 
-	// stopCh, startOnce, stopOnce, and wg coordinate the one registered
-	// loop and its join. Callers serialize Start before Stop because
-	// independent once guards provide no common lifecycle barrier.
-	stopCh    chan struct{}  // loop termination signal
-	startOnce sync.Once      // first loop registration
-	stopOnce  sync.Once      // first signal closure
-	wg        sync.WaitGroup // registered loop completion
+	// lifecycle coordinates the single evaluator loop, cancellation, and bounded
+	// shutdown wait.
+	lifecycle opsLifecycle // startup, cancellation, and shutdown join
 
 	// mu protects ruleStates and the LastEvaluatedAt and
 	// ConsecutiveBreaches fields in its state objects. Removed rules lose state,
@@ -163,84 +162,51 @@ func NewOpsAlertEvaluatorService(
 	}
 }
 
-// Start registers one evaluator loop, accepting a nil receiver as a no-op. It
-// creates a stop channel when needed and registers the wait count before
-// launching work; dependency and deployment gates are checked by each cycle.
-//
-// Callers finish startup before invoking Stop and serialize lifecycle calls.
-// Separate once guards do not protect stop-channel publication or a first
-// WaitGroup increment against shutdown. Stopping before this registration
-// consumes the closure guard, so later startup can leave an open termination
-// channel.
-func (s *OpsAlertEvaluatorService) Start() {
+// Start registers one evaluator loop once unless Stop has permanently sealed
+// admission, accepting a nil receiver as a no-op. Nil ctx selects
+// context.Background; cycle queries derive their timeouts from ctx.
+func (s *OpsAlertEvaluatorService) Start(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	// Publish the stop channel and register the wait count before launch;
-	// repeated starts share this guard, but Stop uses another guard.
-	s.startOnce.Do(func() {
-		if s.stopCh == nil {
-			s.stopCh = make(chan struct{})
-		}
-		s.wg.Add(1)
-		go s.run()
+	s.lifecycle.start(ctx, func(runCtx context.Context, wg *sync.WaitGroup) {
+		wg.Go(func() { s.run(runCtx) })
 	})
 }
 
-// Stop closes the published termination channel once and waits for registered
-// evaluator work. Call it after Start under serialized lifecycle ownership; it
-// accepts a nil receiver and repeated calls share the completed closure
-// attempt.
-//
-// Active queries use a background cycle timeout and are not cancelled by this
-// channel; accepted-mail marker updates use Background without that deadline. A
-// ready timer can also win the select before the closed channel is observed.
-// Stop before registration consumes stopOnce with no channel, leaving a later
-// loop outside this signal. Stop has no caller deadline.
-func (s *OpsAlertEvaluatorService) Stop() {
+// Stop permanently seals future Start calls, cancels the evaluator lifecycle
+// context, and waits for the registered loop or until ctx expires. Nil receiver
+// succeeds; nil ctx waits without a caller deadline.
+func (s *OpsAlertEvaluatorService) Stop(ctx context.Context) error {
 	if s == nil {
-		return
+		return nil
 	}
-	// Consume the first closure attempt even when registration has not
-	// published a channel; the subsequent wait joins only work already
-	// registered.
-	s.stopOnce.Do(func() {
-		if s.stopCh != nil {
-			close(s.stopCh)
-		}
-	})
-	s.wg.Wait()
+	return s.lifecycle.stop(ctx)
 }
 
-// run owns the registered loop's wait-count release and reusable timer. Start
-// establishes stopCh and increments wg before launch; direct calls require that
-// same setup.
-//
-// A zero-delay timer admits the first evaluation through select, where an
-// already-closed stop channel can compete with readiness. Every admitted cycle
-// reads its interval before evaluating and resets the timer after work
-// completes. Thus the delay follows completion, and shutdown waits for ongoing
-// background-budget evaluation before the loop can observe its signal.
-func (s *OpsAlertEvaluatorService) run() {
-	// Own both wait-count release and timer cleanup here; Stop's join
-	// completes after admitted evaluation and loop termination finish in
-	// this goroutine.
-	defer s.wg.Done()
-
+// run drives periodic alert evaluation with a reusable timer until runCtx is
+// canceled.
+func (s *OpsAlertEvaluatorService) run(runCtx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
 	for {
 		select {
+		case <-runCtx.Done():
+			return
 		case <-timer.C:
+			if runCtx.Err() != nil {
+				return
+			}
 			interval := s.getInterval()
+			if runCtx.Err() != nil {
+				return
+			}
 			s.evaluateOnce(interval)
 			// Schedule the next delay after evaluation returns, so
 			// a slow query increases the interval between cycle
 			// starts instead of overlapping local work.
 			timer.Reset(interval)
-		case <-s.stopCh:
-			return
 		}
 	}
 }
@@ -255,7 +221,7 @@ func (s *OpsAlertEvaluatorService) getInterval() time.Duration {
 	if s == nil || s.opsService == nil {
 		return interval
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(s.lifecycle.context(), 2*time.Second)
 	defer cancel()
 
 	// Read failure keeps the ordinary cadence for this cycle; the detached
@@ -307,9 +273,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		return
 	}
 
-	// The cycle uses its own background budget, so a stop-channel closure
-	// waits for active query work instead of cancelling this context.
-	ctx, cancel := context.WithTimeout(context.Background(), opsAlertEvaluatorTimeout)
+	// Derive the cycle budget from the service lifecycle context so Stop
+	// cancels active query work promptly.
+	ctx, cancel := context.WithTimeout(s.lifecycle.context(), opsAlertEvaluatorTimeout)
 	defer cancel()
 
 	if s.opsService != nil && !s.opsService.IsMonitoringEnabled(ctx) {
@@ -326,11 +292,34 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		}
 	}
 
-	release, ok := s.tryAcquireLeaderLock(ctx, runtimeCfg.DistributedLock)
-	if !ok {
-		return
-	}
-	if release != nil {
+	if lock := runtimeCfg.DistributedLock; lock.Enabled {
+		key := strings.TrimSpace(lock.Key)
+		if key == "" {
+			key = opsAlertEvaluatorLeaderLockKey
+		}
+		ttl := time.Duration(lock.TTLSeconds) * time.Second
+		if ttl <= 0 {
+			ttl = opsAlertEvaluatorLeaderLockTTL
+		}
+		release, ok := acquireOpsLeaderLock(ctx, s.redisClient, nil, key, s.instanceID, ttl, lease.Options{
+			MissingPolicy:  lease.FailOpen,
+			ErrorPolicy:    lease.FailClosed,
+			ReleaseTimeout: 5 * time.Second,
+			OnLeaderMissing: func() {
+				s.warnNoRedisOnce.Do(func() {
+					reportOptions(s.cfg, "[OpsAlertEvaluator] redis not configured; running without distributed lock")
+				})
+			},
+			OnLeaderError: func(err error) {
+				s.warnNoRedisOnce.Do(func() {
+					reportOptions(s.cfg, "[OpsAlertEvaluator] leader lock SetNX failed; skipping this cycle: %v", err)
+				})
+			},
+			OnContended: func() { s.maybeLogSkip(key) },
+		})
+		if !ok {
+			return
+		}
 		defer release()
 	}
 
@@ -494,7 +483,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 	// Bound the summary under the job's UTF-8 byte cap; individual rule
 	// failures already skipped can coexist with this success status.
-	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent), 2048)
+	result := logredact.TruncateUTF8(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
@@ -1031,11 +1020,12 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		anySent = true
 	}
 
-	// Mark the event after any accepted callback using Background with no
-	// method-specific timeout; ignored storage error leaves the true return
-	// independent of durable marking.
+	// Mark the event after any accepted callback using a bounded detached budget
+	// so shutdown cancellation does not lose the durable marker or hang forever.
 	if anySent {
-		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
+		markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer markCancel()
+		_ = s.opsRepo.UpdateAlertEventEmailSent(markCtx, event.ID, true)
 	}
 	return anySent
 }
@@ -1250,58 +1240,6 @@ func isOpsAlertSilenced(now time.Time, rule *OpsAlertRule, event *OpsAlertEvent,
 	return false
 }
 
-// tryAcquireLeaderLock claims the configured evaluator lease and returns an
-// owner-checked release callback. Use a nonnil service when locking is enabled.
-// Disabled locking or missing Redis permits execution; configured Redis errors
-// and contention refuse it. Blank key and nonpositive TTL use evaluator
-// fallback constants. Claims are unrenewed, while release uses a detached
-// five-second budget and ignores errors.
-func (s *OpsAlertEvaluatorService) tryAcquireLeaderLock(ctx context.Context, lock OpsDistributedLockSettings) (func(), bool) {
-	if !lock.Enabled {
-		return nil, true
-	}
-	// Missing Redis permits local evaluation and selects a warning once;
-	// this shares its diagnostic guard with configured-client claim
-	// failures.
-	if s.redisClient == nil {
-		s.warnNoRedisOnce.Do(func() {
-			reportOptions(s.cfg, "[OpsAlertEvaluator] redis not configured; running without distributed lock")
-		})
-		return nil, true
-	}
-	key := strings.TrimSpace(lock.Key)
-	if key == "" {
-		key = opsAlertEvaluatorLeaderLockKey
-	}
-	ttl := time.Duration(lock.TTLSeconds) * time.Second
-	if ttl <= 0 {
-		ttl = opsAlertEvaluatorLeaderLockTTL
-	}
-
-	ok, err := s.redisClient.Claim(ctx, key, s.instanceID, ttl)
-	if err != nil {
-		// Reject the cycle when Redis cannot establish ownership; the
-		// shared warning guard can already have been consumed by the
-		// missing-client path.
-		s.warnNoRedisOnce.Do(func() {
-			reportOptions(s.cfg, "[OpsAlertEvaluator] leader lock SetNX failed; skipping this cycle: %v", err)
-		})
-		return nil, false
-	}
-	if !ok {
-		s.maybeLogSkip(key)
-		return nil, false
-	}
-	// Release through a detached five-second context so cycle cancellation
-	// need not block owner cleanup; ignored release failure still leaves
-	// expiration as the remaining lease exit.
-	return func() {
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer releaseCancel()
-		_ = s.redisClient.Release(releaseCtx, key, s.instanceID)
-	}, true
-}
-
 // maybeLogSkip selects a contention diagnostic at most once per shared skip
 // interval under skipLogMu. All supplied keys share skipLogAt, and timestamp
 // selection advances even when reportOptions has no configured output.
@@ -1339,7 +1277,7 @@ func (s *OpsAlertEvaluatorService) recordHeartbeatSuccess(runAt time.Time, durat
 		msg = "ok"
 	}
 	// Cap the job diagnostic by UTF-8 byte length.
-	msg = truncateString(msg, 2048)
+	msg = logredact.TruncateUTF8(msg, 2048)
 	// Record status with a detached budget after cycle work, so
 	// query-context expiry need not prevent diagnostics. Ignored write
 	// failure cannot undo earlier event changes; a zero duration is omitted
@@ -1365,7 +1303,7 @@ func (s *OpsAlertEvaluatorService) recordHeartbeatError(runAt time.Time, duratio
 	// diagnostics.
 	durMs := duration.Milliseconds()
 	// Cap the job diagnostic by UTF-8 byte length.
-	msg := truncateString(err.Error(), 2048)
+	msg := logredact.TruncateUTF8(err.Error(), 2048)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	// Use detached status persistence after a rule-snapshot failure;

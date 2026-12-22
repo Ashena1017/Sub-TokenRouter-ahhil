@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -36,7 +35,7 @@ type PluginsConfig struct {
 	DevDirs []string `yaml:"dev_dirs"`
 }
 
-// defaultPluginsConfig constructs version 2 startup defaults for plugin execution and distribution.
+// defaultPluginsConfig constructs startup defaults for plugin execution and distribution.
 func defaultPluginsConfig() PluginsConfig {
 	return PluginsConfig{
 		Enabled:           true,
@@ -57,14 +56,7 @@ func defaultPluginsConfig() PluginsConfig {
 func (p *PluginsConfig) normalize(dataDir string) {
 	p.Dir = strings.TrimSpace(p.Dir)
 	if p.Dir == "" {
-		base := strings.TrimSpace(os.Getenv("DATA_DIR"))
-		if base == "" {
-			base = strings.TrimSpace(dataDir)
-		}
-		if base == "" {
-			base = "./data"
-		}
-		p.Dir = filepath.Join(base, "plugins")
+		p.Dir = filepath.Join(ResolveDataDir(dataDir), "plugins")
 	}
 	p.OfficialIndexURL = strings.TrimSpace(p.OfficialIndexURL)
 	p.DownloadProxy = strings.TrimSpace(p.DownloadProxy)
@@ -94,8 +86,8 @@ func (p PluginsConfig) validate() error {
 			continue
 		}
 		u, err := url.Parse(value)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
-			return fmt.Errorf("plugins.%s must use an HTTP, HTTPS, or SOCKS5 proxy", name)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
+			return fmt.Errorf("plugins.%s must use an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy", name)
 		}
 	}
 	return nil

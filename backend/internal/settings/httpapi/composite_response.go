@@ -7,6 +7,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/settings/composite"
 	settingsdto "github.com/TokenFlux/TokenRouter/internal/settings/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/site"
+	"github.com/TokenFlux/TokenRouter/internal/site/content"
 	sitedto "github.com/TokenFlux/TokenRouter/internal/site/httpapi/dto"
 )
 
@@ -49,7 +50,7 @@ func buildSystemSettingsResponse(
 		LoginAgreementEnabled:                            settings.LoginAgreementEnabled,
 		LoginAgreementMode:                               settings.LoginAgreementMode,
 		LoginAgreementUpdatedAt:                          settings.LoginAgreementUpdatedAt,
-		LoginAgreementDocuments:                          loginAgreementDocumentsToDTO(settings.LoginAgreementDocuments),
+		LoginAgreementDocuments:                          append([]content.LoginAgreementDocument{}, settings.LoginAgreementDocuments...),
 		SMTPHost:                                         settings.SMTPHost,
 		SMTPPort:                                         settings.SMTPPort,
 		SMTPUsername:                                     settings.SMTPUsername,
@@ -165,9 +166,9 @@ func buildSystemSettingsResponse(
 		UsageRankingShowTotalTokens:                      settings.UsageRankingShowTotalTokens,
 		UsageRankingShowRequests:                         settings.UsageRankingShowRequests,
 		UsageRankingShowActualCost:                       settings.UsageRankingShowActualCost,
-		CustomMenuItems:                                  sitedto.ParseCustomMenuItems(settings.CustomMenuItems),
-		CustomEndpoints:                                  sitedto.ParseCustomEndpoints(settings.CustomEndpoints),
-		FooterLinks:                                      sitedto.ParseFooterLinks(settings.FooterLinks),
+		CustomMenuItems:                                  content.ParseMenus(settings.CustomMenuItems),
+		CustomEndpoints:                                  content.ParseEndpoints(settings.CustomEndpoints),
+		FooterLinks:                                      content.ParseFooterGroups(settings.FooterLinks),
 		FooterText:                                       settings.FooterText,
 		HomeFeaturedModels:                               sitedto.ParseHomeFeaturedModels(settings.HomeFeaturedModels),
 		DefaultConcurrency:                               settings.DefaultConcurrency,
@@ -201,11 +202,8 @@ func buildSystemSettingsResponse(
 		USDExchangeRate:                                  settings.USDExchangeRate,
 		MarketplaceAvailabilityWindowDays:                settings.MarketplaceAvailabilityWindowDays,
 		MarketplaceAvailabilityBucketMinutes:             settings.MarketplaceAvailabilityBucketMinutes,
-		EnableModelFallback:                              settings.EnableModelFallback,
-		FallbackModelAnthropic:                           settings.FallbackModelAnthropic,
-		FallbackModelOpenAI:                              settings.FallbackModelOpenAI,
-		FallbackModelGemini:                              settings.FallbackModelGemini,
-		FallbackModelAntigravity:                         settings.FallbackModelAntigravity,
+		MarketplaceMetricsMinSamples:                     settings.MarketplaceMetricsMinSamples,
+		MarketplaceMetricsMinInputTokens:                 settings.MarketplaceMetricsMinInputTokens,
 		GrokDefaultTextModel:                             settings.GrokDefaultTextModel,
 		GrokDefaultBaseURLMode:                           settings.GrokDefaultBaseURLMode,
 		EnableIdentityPatch:                              settings.EnableIdentityPatch,
@@ -224,8 +222,6 @@ func buildSystemSettingsResponse(
 		EnableClaudeOAuthSystemPromptInjection:           settings.EnableClaudeOAuthSystemPromptInjection,
 		ClaudeOAuthSystemPrompt:                          settings.ClaudeOAuthSystemPrompt,
 		ClaudeOAuthSystemPromptBlocks:                    settings.ClaudeOAuthSystemPromptBlocks,
-		EnableAnthropicCacheTTL1hInjection:               settings.EnableAnthropicCacheTTL1hInjection,
-		RewriteMessageCacheControl:                       settings.RewriteMessageCacheControl,
 		RequestCaptureEnabled:                            settings.RequestCaptureEnabled,
 		EnableClientDatelineNormalization:                settings.EnableClientDatelineNormalization,
 		AntigravityUserAgentVersion:                      settings.AntigravityUserAgentVersion,
@@ -275,6 +271,10 @@ func buildSystemSettingsResponse(
 		BalanceLowNotifyThreshold:                        settings.BalanceLowNotifyThreshold,
 		BalanceLowNotifyRechargeURL:                      settings.BalanceLowNotifyRechargeURL,
 		SubscriptionExpiryNotifyEnabled:                  settings.SubscriptionExpiryNotifyEnabled,
+		ChatCostGuardEnabled:                             settings.ChatCostGuardEnabled,
+		ChatCostGuardMaxRequestCost:                      settings.ChatCostGuardMaxRequestCost,
+		ChatCostGuardOverdraftTolerance:                  settings.ChatCostGuardOverdraftTolerance,
+		ChatCostGuardEstimateMultiplier:                  settings.ChatCostGuardEstimateMultiplier,
 		ProviderQuotaNotifyEnabled:                       settings.ProviderQuotaNotifyEnabled,
 		ProviderQuotaNotifyEmails:                        identitydto.NotifyEmailEntriesFromIdentity(settings.ProviderQuotaNotifyEmails),
 		PaymentEnabled:                                   paymentCfg.Enabled,

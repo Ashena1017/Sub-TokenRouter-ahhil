@@ -213,42 +213,6 @@ func TestApplyMigrations_DelegatesToApplyMigrationsFS(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// TestLatestMigrationBaseline uses empty, sorted multi-file, and unreadable
-// filesystem fixtures. It requires the default baseline or latest filename
-// identity and hash length, with a read error retained for an unreadable last
-// path.
-func TestLatestMigrationBaseline(t *testing.T) {
-	t.Run("empty_fs_returns_baseline", func(t *testing.T) {
-		version, description, hash, err := latestMigrationBaseline(fstest.MapFS{})
-		require.NoError(t, err)
-		require.Equal(t, "baseline", version)
-		require.Equal(t, "baseline", description)
-		require.Equal(t, "", hash)
-	})
-
-	t.Run("uses_latest_sorted_sql_file", func(t *testing.T) {
-		fsys := fstest.MapFS{
-			"001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE t1(id int);")},
-			"010_final.sql": &fstest.MapFile{
-				Data: []byte("CREATE TABLE t2(id int);"),
-			},
-		}
-		version, description, hash, err := latestMigrationBaseline(fsys)
-		require.NoError(t, err)
-		require.Equal(t, "010_final", version)
-		require.Equal(t, "010_final", description)
-		require.Len(t, hash, 64)
-	})
-
-	t.Run("read_file_error", func(t *testing.T) {
-		fsys := fstest.MapFS{
-			"010_bad.sql": &fstest.MapFile{Mode: fs.ModeDir},
-		}
-		_, _, _, err := latestMigrationBaseline(fsys)
-		require.Error(t, err)
-	})
-}
-
 // TestIsMigrationChecksumCompatible_AdditionalCases chooses one configured
 // rule and compares unknown, designated, and historical checksums. It
 // requires rejection of unaccepted values and acceptance of a known
@@ -301,133 +265,16 @@ func TestMigrationChecksumCompatibilityRules_CoverEditedUpgradeCompatibilityMigr
 	}
 }
 
-// TestEnsureAtlasBaselineAligned models absent legacy tracking, Atlas
-// creation, and failures at each exercised baseline stage. It requires the
-// ordered queries/statements and contextual errors, protecting the
-// conditional metadata initialization flow.
-func TestEnsureAtlasBaselineAligned(t *testing.T) {
-	t.Run("skip_when_no_legacy_table", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("schema_migrations").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-
-		err = ensureAtlasBaselineAligned(context.Background(), db, fstest.MapFS{})
-		require.NoError(t, err)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("create_atlas_and_insert_baseline_when_empty", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("schema_migrations").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("atlas_schema_revisions").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-		mock.ExpectExec("CREATE TABLE IF NOT EXISTS atlas_schema_revisions").
-			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM atlas_schema_revisions").
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-		mock.ExpectExec("INSERT INTO atlas_schema_revisions").
-			WithArgs("002_next", "002_next", 1, sqlmock.AnyArg()).
-			WillReturnResult(sqlmock.NewResult(1, 1))
-
-		fsys := fstest.MapFS{
-			"001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE t1(id int);")},
-			"002_next.sql": &fstest.MapFile{Data: []byte("CREATE TABLE t2(id int);")},
-		}
-		err = ensureAtlasBaselineAligned(context.Background(), db, fsys)
-		require.NoError(t, err)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("error_when_checking_legacy_table", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("schema_migrations").
-			WillReturnError(errors.New("exists failed"))
-
-		err = ensureAtlasBaselineAligned(context.Background(), db, fstest.MapFS{})
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "check schema_migrations")
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("error_when_counting_atlas_rows", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("schema_migrations").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("atlas_schema_revisions").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM atlas_schema_revisions").
-			WillReturnError(errors.New("count failed"))
-
-		err = ensureAtlasBaselineAligned(context.Background(), db, fstest.MapFS{})
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "count atlas_schema_revisions")
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("error_when_creating_atlas_table", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("schema_migrations").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("atlas_schema_revisions").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-		mock.ExpectExec("CREATE TABLE IF NOT EXISTS atlas_schema_revisions").
-			WillReturnError(errors.New("create failed"))
-
-		err = ensureAtlasBaselineAligned(context.Background(), db, fstest.MapFS{})
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "create atlas_schema_revisions")
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("error_when_inserting_baseline", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("schema_migrations").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectQuery("SELECT EXISTS \\(").
-			WithArgs("atlas_schema_revisions").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM atlas_schema_revisions").
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-		mock.ExpectExec("INSERT INTO atlas_schema_revisions").
-			WithArgs("001_init", "001_init", 1, sqlmock.AnyArg()).
-			WillReturnError(errors.New("insert failed"))
-
-		fsys := fstest.MapFS{
-			"001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE t(id int);")},
-		}
-		err = ensureAtlasBaselineAligned(context.Background(), db, fsys)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "insert atlas baseline")
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
+// TestMigrationChecksumCompatibilityRules_Frozen keeps the fork's thirteen
+// historical exceptions tied to embedded SQL files. An upstream-only migration
+// must not introduce a compatibility rule for an absent filename.
+func TestMigrationChecksumCompatibilityRules_Frozen(t *testing.T) {
+	const frozenMigrationChecksumCompatibilityCount = 13
+	require.Len(t, migrationChecksumCompatibilityRules, frozenMigrationChecksumCompatibilityCount)
+	for name := range migrationChecksumCompatibilityRules {
+		_, err := fs.Stat(migrations.FS, name)
+		require.NoError(t, err, name)
+	}
 }
 
 // TestApplyMigrationsFS_ChecksumMismatchRejected supplies a recorded filename
@@ -632,6 +479,51 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_b;
 `)
 		require.True(t, nonTx)
 		require.NoError(t, err)
+	})
+
+	t.Run("rejects_goose_down_directive_in_new_migrations", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string // migration filename under test
+			content string // SQL text containing a Goose Down directive
+		}{
+			{name: "353_new.sql", content: "CREATE TABLE t(id INT);\n-- +goose Down\nDROP TABLE t;"},
+			{name: "353_new.sql", content: "SELECT 1;\n--+GOOSE   down\nSELECT 2;"},
+			{name: "353_new_notx.sql", content: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_a ON t(a);\n-- +goose down"},
+		} {
+			_, err := validateMigrationExecutionMode(tc.name, tc.content)
+			require.Error(t, err, tc.name)
+		}
+	})
+
+	t.Run("allows_legacy_exempt_goose_down_migrations", func(t *testing.T) {
+		for name := range legacyGooseDownMigrations {
+			nonTx, err := validateMigrationExecutionMode(name, "SELECT 1;\n-- +goose Down\nSELECT 2;")
+			require.False(t, nonTx, name)
+			require.NoError(t, err, name)
+		}
+	})
+
+	t.Run("embedded_migrations_have_no_unexempt_goose_down_directives", func(t *testing.T) {
+		files, err := fs.Glob(migrations.FS, "*.sql")
+		require.NoError(t, err)
+		require.NotEmpty(t, files)
+
+		var foundRepair bool
+		for _, name := range files {
+			raw, readErr := fs.ReadFile(migrations.FS, name)
+			require.NoError(t, readErr, name)
+			content := strings.TrimSpace(string(raw))
+			if content == "" {
+				continue
+			}
+			_, validateErr := validateMigrationExecutionMode(name, content)
+			require.NoError(t, validateErr, "migration %s failed execution-mode validation", name)
+			if name == "353_repair_goose_down_migrations.sql" {
+				foundRepair = true
+				require.False(t, hasGooseDownDirective(content))
+			}
+		}
+		require.True(t, foundRepair, "expected 353_repair_goose_down_migrations.sql to be embedded")
 	})
 }
 
@@ -934,21 +826,11 @@ func migrationChecksum(content string) string {
 }
 
 // prepareMigrationsBootstrapExpectations queues successful lock and
-// tracking-storage expectations for later runner fixtures. It models a
-// present nonempty Atlas table so those tests can focus on per-file behavior
-// without baseline insertion.
+// tracking-storage expectations for later runner fixtures.
 func prepareMigrationsBootstrapExpectations(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("SELECT pg_try_advisory_lock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
 	mock.ExpectExec("CREATE TABLE IF NOT EXISTS schema_migrations").
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("SELECT EXISTS \\(").
-		WithArgs("schema_migrations").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery("SELECT EXISTS \\(").
-		WithArgs("atlas_schema_revisions").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM atlas_schema_revisions").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 }

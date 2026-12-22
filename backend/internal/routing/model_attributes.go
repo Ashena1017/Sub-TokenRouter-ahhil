@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,8 +13,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
+	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // model_attributes.go validates and saves group attribute profiles and builds
@@ -160,19 +161,19 @@ type ModelAttributeSnapshot struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
-// EffectiveModelAttributes aliases the aggregate presentation returned for
-// locally eligible model routes.
-type EffectiveModelAttributes = modelcatalog.Presentation
-
 // resolvedModelAttributes retains localized values shared by overall and protocol
 // summaries within one group profile and catalogue publication.
 type resolvedModelAttributes struct {
+	serviceTiers map[modelrules.TargetKey]*[]string // declared tiers by complete route
+
 	// values and byProtocol refer to the same resolved attribute values. Consumers
 	// aggregate them into detached presentations before returning data to callers.
-	values      []modelcatalog.Attributes                           // all distinct route attributes
-	byProtocol  map[capability.ProtocolID][]modelcatalog.Attributes // values grouped by client protocol
-	searchTerms []string                                            // translated model search texts
-	resolution  *locale.Resolution                                  // resolved display name language
+	values             []modelcatalog.Attributes                             // all distinct route attributes
+	byProtocol         map[protocolcore.ProtocolID][]modelcatalog.Attributes // values grouped by client protocol
+	videoReadProtocols []protocolcore.ProtocolID                             // sorted client protocols advertising video_read
+	author             string                                                // unanimous verified canonical author ID
+	searchTerms        []string                                              // translated model search texts
+	resolution         *locale.Resolution                                    // resolved display name language
 }
 
 // ModelAttributeService saves group profiles and resolves their overrides for
@@ -184,7 +185,7 @@ type ModelAttributeService struct {
 	// draft require a configured repository.
 	Repo        ModelAttributeRepository // profile and association repository
 	Catalog     ModelAttributeCatalog    // catalogue resolution and refresh callbacks
-	Invalidator GroupAuthInvalidator     // optional group authentication invalidator
+	Invalidator GroupAuthInvalidator     // retained for caller compatibility; auth snapshots exclude model attributes
 }
 
 // Save validates and normalizes a mutable profile, retains supplied rule
@@ -244,7 +245,6 @@ func (s *ModelAttributeService) Save(ctx context.Context, config *ModelAttribute
 		}
 		seenGroups[id] = true
 	}
-	var oldGroups []int64
 	oldRules := map[string]ModelAttributeRule{}
 	if config.ID != 0 {
 		old, err := s.Repo.Get(ctx, config.ID)
@@ -261,7 +261,6 @@ func (s *ModelAttributeService) Save(ctx context.Context, config *ModelAttribute
 		for _, rule := range old.Rules {
 			oldRules[rule.ID] = rule
 		}
-		oldGroups = old.GroupIDs
 	}
 	EnsureModelRuleIDs(config)
 	seenRuleIDs := map[string]bool{}
@@ -306,186 +305,141 @@ func (s *ModelAttributeService) Save(ctx context.Context, config *ModelAttribute
 	if config.GroupIDs == nil {
 		config.GroupIDs = []int64{}
 	}
-	if err := s.Repo.Save(ctx, config); err != nil {
-		return err
-	}
-	// Publish cache invalidation after persistence succeeds, including removed
-	// memberships so their next authentication read restores inherited attributes.
-	s.invalidate(ctx, append(oldGroups, config.GroupIDs...))
-	return nil
+	return s.Repo.Save(ctx, config)
 }
 
-// Delete reads a profile's group associations, deletes its persisted record,
-// and then invalidates affected group authentication caches. Read and deletion
-// failures return before invalidation so those groups retain their existing
-// snapshot state.
-//
-// The pre-deletion read supplies the associated identifiers needed after the
-// repository removes the profile and its associations. Invalidation is optional
-// and deduplicated by the service helper; a successful delete returns after
-// invoking the configured invalidator for those captured groups.
+// Delete removes a persisted profile after confirming it exists. Read and
+// deletion failures are returned directly; APIKeyAuthSnapshot does not store
+// model attributes, so deletion does not invalidate group auth caches.
 func (s *ModelAttributeService) Delete(ctx context.Context, id int64) error {
-	old, err := s.Repo.Get(ctx, id)
-	if err != nil {
+	if _, err := s.Repo.Get(ctx, id); err != nil {
 		return err
 	}
-	if err := s.Repo.Delete(ctx, id); err != nil {
-		return err
-	}
-	// The deleted profile's captured associations identify which group snapshots
-	// need rereading after its stored rules and membership links have been
-	// removed.
-	s.invalidate(ctx, old.GroupIDs)
-	return nil
+	return s.Repo.Delete(ctx, id)
 }
 
-// invalidate invokes the optional authentication cache invalidator once per
-// distinct group identifier. A missing invalidator performs no work; repository
-// mutation callers invoke this helper after successful persistence.
-func (s *ModelAttributeService) invalidate(ctx context.Context, groups []int64) {
-	if s.Invalidator == nil {
-		return
-	}
-	seen := map[int64]bool{}
-	for _, id := range groups {
-		if !seen[id] {
-			// Multiple membership lists can mention the same group; invalidate it once
-			// so old and new associations share one cache refresh notification.
-			s.Invalidator.InvalidateAuthCacheByGroupID(ctx, id)
-			seen[id] = true
-		}
-	}
+// ResolveModels aggregates common capabilities using the current snapshot.
+func (s *ModelAttributeService) ResolveModels(ctx context.Context, groupID int64, models []RequestableModel) (map[string]modelcatalog.Presentation, error) {
+	return s.sessionFor(ctx).DisplayModels(ctx, groupID, models)
 }
 
-// ResolveModels reads one group's profile and returns aggregated display
-// attributes keyed by request model ID. A missing repository uses default
-// attributes; profile read failures return an error before resolving models.
-func (s *ModelAttributeService) ResolveModels(ctx context.Context, groupID int64, models []RequestableModel) (map[string]EffectiveModelAttributes, error) {
-	var config *ModelAttributeConfig
-	if s.Repo != nil {
-		var err error
-		config, err = s.Repo.ForGroup(ctx, groupID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return s.resolveModels(s.viewForContext(ctx), config, models, locale.FromContext(ctx)), nil
-}
-
-// ResolveGroups batch-loads profiles for groups with visible models and uses
-// one catalogue View across the batch. Empty groups are omitted, repository
-// failures return an error, and absent profiles inherit defaults.
-func (s *ModelAttributeService) ResolveGroups(ctx context.Context, groups map[int64][]RequestableModel) (map[int64]map[string]EffectiveModelAttributes, error) {
-	result := make(map[int64]map[string]EffectiveModelAttributes, len(groups))
+// displayGroups loads only profiles missing from the retained session. Batch
+// callers explicitly propagate errors instead of returning incomplete coverage.
+func (s *ModelAttributeService) displayGroups(ctx context.Context, groups map[int64][]RequestableModel) (*ModelAttributeSession, []int64, error) {
 	ids := make([]int64, 0, len(groups))
 	for id, models := range groups {
 		if len(models) > 0 {
 			ids = append(ids, id)
 		}
 	}
-	if len(ids) == 0 {
-		return result, nil
-	}
-	configs := map[int64]*ModelAttributeConfig{}
-	if s.Repo != nil {
-		var err error
-		configs, err = s.Repo.ForGroups(ctx, ids)
+	session := s.sessionFor(ctx)
+	return session, ids, session.loadGroups(ctx, ids)
+}
+
+// DisplayModels projects each model once from the same route cache used for admission.
+func (s *ModelAttributeSession) DisplayModels(ctx context.Context, groupID int64, models []RequestableModel) (map[string]modelcatalog.Presentation, error) {
+	out := make(map[string]modelcatalog.Presentation, len(models))
+	for _, model := range models {
+		resolved, err := s.resolveModelRoutes(ctx, groupID, model)
 		if err != nil {
 			return nil, err
 		}
+		attrs, different := modelcatalog.Common(resolved.values)
+		out[model.ID] = modelcatalog.Presentation{Attributes: attrs, RouteDifferences: different, SearchTerms: resolved.searchTerms, LocalizationResolution: resolved.resolution}
 	}
-	view := s.viewForContext(ctx)
-	for _, id := range ids {
-		result[id] = s.resolveModels(view, configs[id], groups[id], locale.FromContext(ctx))
+	return out, nil
+}
+
+// ResolveDisplayRoute gives protocol-specific presenters a detached
+// resolution with the same display-name selection as aggregated views.
+func (s *ModelAttributeSession) ResolveDisplayRoute(ctx context.Context, groupID int64, target modelrules.Target) (modelrules.Resolution, error) {
+	result, err := s.Resolve(ctx, groupID, target)
+	if err != nil {
+		return modelrules.Resolution{}, err
 	}
+	localizeDisplayName(&result.Attributes, locale.FromContext(ctx))
 	return result, nil
 }
 
-// resolveModels combines attributes for every retained route of each request
-// model and resolves its display language. Legacy inputs with no targets derive
-// routes from upstream names, or the request ID when those names are also
-// missing.
-//
-// Complete target keys remove duplicate routes, while attribute keys let
-// equivalent services reuse one resolution across distinct raw relay addresses.
-// Localization is resolved per route before modelcatalog.Common combines known
-// limits and shared capabilities. The result records route differences and
-// searchable translated text under each client request identity.
-func (s *ModelAttributeService) resolveModels(view modelrules.View, config *ModelAttributeConfig, models []RequestableModel, language string) map[string]EffectiveModelAttributes {
-	candidates := s.identityCandidates()
-	result := map[string]EffectiveModelAttributes{}
-	resolvedTargets := make(map[modelrules.TargetKey]modelcatalog.Attributes)
-	for _, model := range models {
-		resolved := s.resolveModelRoutes(view, config, model, language, candidates, resolvedTargets)
-		attrs, different := modelcatalog.Common(resolved.values)
-		result[model.ID] = EffectiveModelAttributes{Attributes: attrs, RouteDifferences: different, SearchTerms: resolved.searchTerms, LocalizationResolution: resolved.resolution}
+// localizeDisplayName changes only the outer attribute copy. Shared
+// translations and the original encoding resolution stay untouched.
+func localizeDisplayName(attrs *modelcatalog.Attributes, language string) *locale.Resolution {
+	labels := attrs.DisplayNameLocalization
+	if labels == nil {
+		return nil
 	}
-	return result
+	value, actual := labels.Resolve(language)
+	if value != "" {
+		attrs.DisplayName = &value
+	}
+	attrs.DisplayNameLocalization = nil
+	return &actual
 }
 
-// resolveModelRoutes resolves final route identities and localizes their display
-// names before either marketplace or client-export aggregation. The supplied
-// cache is scoped to one group profile and catalogue View.
-//
-// Exact target keys suppress duplicate routes, while equivalent attribute keys
-// reuse resolution across relay addresses. Legacy inputs derive name-only targets
-// from upstream names or the request ID. Protocol buckets reference these same
-// localized values so their summaries cannot observe a different metadata version
-// or apply a different administrator override from the overall model summary.
-func (s *ModelAttributeService) resolveModelRoutes(view modelrules.View, config *ModelAttributeConfig, model RequestableModel, language string, candidates func(string) []string, resolvedTargets map[modelrules.TargetKey]modelcatalog.Attributes) resolvedModelAttributes {
-	routes := model.AttributeTargets
-	// Older callers can supply model names without route metadata. Derive
-	// name-only targets so those display queries still resolve their configured
-	// identities.
+// resolveModelRoutes retains distinct service and pricing identities even
+// when their resolved attributes share an equivalent cache key.
+func (s *ModelAttributeSession) resolveModelRoutes(ctx context.Context, groupID int64, model RequestableModel) (resolvedModelAttributes, error) {
+	routes := model.Routes
 	if len(routes) == 0 {
+		// Standalone display callers may supply names without execution routes.
 		names := model.UpstreamModels
-		// A model with no retained upstream names uses its request identity for
-		// display lookup, allowing legacy catalogue inputs to receive known
-		// attributes.
 		if len(names) == 0 {
 			names = []string{model.ID}
 		}
 		for _, name := range names {
-			routes = append(routes, modelrules.Target{Model: name})
+			routes = append(routes, RequestableRoute{Target: modelrules.Target{Model: name}})
 		}
 	}
-	resolved := resolvedModelAttributes{byProtocol: map[capability.ProtocolID][]modelcatalog.Attributes{}}
+	resolved := resolvedModelAttributes{byProtocol: map[protocolcore.ProtocolID][]modelcatalog.Attributes{}}
 	var searchTerms []string
 	var resolution *locale.Resolution
+	author := ""
+	authorConflict := false
 	seen := make(map[modelrules.TargetKey]bool)
-	for _, target := range routes {
+	for _, route := range routes {
+		target := route.Target
 		key := target.Key()
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		// Service identity is already captured in the full key; omitting the raw
-		// address lets equivalent relay routes share attributes while route
-		// deduplication stays exact.
-		attributeKey := key.ForAttributes()
-		base, found := resolvedTargets[attributeKey]
-		if !found {
-			base = s.resolve(view, config, target, candidates).Attributes
-			resolvedTargets[attributeKey] = base
+		entry, err := s.readRoute(ctx, groupID, target, key)
+		if err != nil {
+			return resolvedModelAttributes{}, err
 		}
-		if base.DisplayNameLocalization != nil {
-			searchTerms = append(searchTerms, locale.SearchTexts(base.DisplayNameLocalization.Content, func(text string) []string { return []string{text} })...)
-			value, actual := base.DisplayNameLocalization.Resolve(language)
-			resolution = &actual
-			if value != "" {
-				base.DisplayName = &value
+		if entry.CanonicalAuthor != "" && !authorConflict {
+			if author == "" {
+				author = entry.CanonicalAuthor
+			} else if author != entry.CanonicalAuthor {
+				author = ""
+				authorConflict = true
 			}
-			base.DisplayNameLocalization = nil
+		}
+		base := entry.Attributes
+		if base.ServiceTiers != nil && target.ServiceID() == "openai" {
+			if resolved.serviceTiers == nil {
+				resolved.serviceTiers = make(map[modelrules.TargetKey]*[]string)
+			}
+			resolved.serviceTiers[key] = base.ServiceTiers
+		}
+		if labels := base.DisplayNameLocalization; labels != nil {
+			searchTerms = append(searchTerms, locale.SearchTexts(labels.Content, func(text string) []string { return []string{text} })...)
+			resolution = localizeDisplayName(&base, locale.FromContext(ctx))
 		}
 		resolved.values = append(resolved.values, base)
 		if target.ClientProtocol != "" {
-			protocol := capability.ProtocolID(target.ClientProtocol)
+			protocol := protocolcore.ProtocolID(target.ClientProtocol)
 			resolved.byProtocol[protocol] = append(resolved.byProtocol[protocol], base)
+			if entry.AdvertisesResponsesVideoRead() && !slices.Contains(resolved.videoReadProtocols, protocol) {
+				resolved.videoReadProtocols = append(resolved.videoReadProtocols, protocol)
+			}
 		}
 	}
+	slices.Sort(resolved.videoReadProtocols)
+	resolved.author = author
 	resolved.searchTerms = searchTerms
 	resolved.resolution = resolution
-	return resolved
+	return resolved, nil
 }
 
 // matchRule selects the first applicable rule for a model and optional route.

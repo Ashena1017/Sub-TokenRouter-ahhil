@@ -150,7 +150,7 @@
           </button>
         </div>
         <div
-          class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-3 text-sm dark:border-dark-700"
+          class="mx-6 flex items-center justify-between gap-4 border-t border-black/6 py-3 text-sm dark:border-dark-700"
         >
           <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
             <span
@@ -266,7 +266,7 @@
         </button>
       </div>
       <div
-        class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-3 text-sm dark:border-dark-700"
+        class="mx-6 flex items-center justify-between gap-4 border-t border-black/6 py-3 text-sm dark:border-dark-700"
       >
         <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
           <span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true"></span>
@@ -279,7 +279,7 @@
           }}</span>
         </span>
       </div>
-      <div class="border-t border-gray-100 p-4 dark:border-dark-700">
+      <div class="mx-6 border-t border-black/6 py-4 dark:border-dark-700">
         <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
@@ -292,7 +292,7 @@
         <Icon
           name="recharge"
           size="xl"
-          class="mx-auto text-primary-600"
+          class="mx-auto text-gray-600 dark:text-dark-300"
           :animate-on-hover="false"
         />
         <h2 class="mt-4 text-lg font-semibold text-gray-900 dark:text-white">{{
@@ -331,7 +331,7 @@
         >
       </dl>
       <p
-        class="mt-4 rounded-control bg-gray-50 p-4 text-xs leading-6 text-gray-500 dark:bg-dark-950 dark:text-dark-300"
+        class="mt-4 rounded-control bg-surface-subtle p-4 text-xs leading-6 text-gray-500 dark:text-dark-300"
         >{{ t('payment.crypto.confirmationHint') }}</p
       >
       <button class="btn btn-secondary mt-4 w-full" :disabled="cancelling" @click="handleCancel">{{
@@ -359,7 +359,7 @@
         </button>
       </div>
       <div
-        class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-3 text-sm dark:border-dark-700"
+        class="mx-6 flex items-center justify-between gap-4 border-t border-black/6 py-3 text-sm dark:border-dark-700"
       >
         <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
           <span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true"></span>
@@ -369,7 +369,7 @@
           countdownDisplay
         }}</span>
       </div>
-      <div class="border-t border-gray-100 p-4 dark:border-dark-700">
+      <div class="mx-6 border-t border-black/6 py-4 dark:border-dark-700">
         <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
@@ -383,7 +383,7 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RechargeBreakdown from './RechargeBreakdown.vue'
 import { usePaymentStore } from '@/stores/payment'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'

@@ -10,6 +10,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/google"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // antigravity_authorization.go exchanges and refreshes Antigravity credentials
@@ -24,6 +25,28 @@ import (
 // transient LoadCodeAssist failures preserve existing saved project_id values.
 // Public operations register separately with activity for shutdown cancellation
 // and waiting.
+
+// AntigravitySessionTTL bounds authorization proof reuse while Get checks age
+// and periodic cleanup removes expired entries.
+const AntigravitySessionTTL = 30 * time.Minute
+
+// AntigravityAuthorizationSession retains temporary OAuth proof, optional
+// project selection, and any cached exchanged token awaiting Project ID completion.
+type AntigravityAuthorizationSession struct {
+	State        string `json:"state"`                // generated OAuth state proof
+	CodeVerifier string `json:"code_verifier"`        // stored PKCE verifier text
+	ProxyURL     string `json:"proxy_url,omitempty"`  // selected authorization proxy URL
+	ProjectID    string `json:"project_id,omitempty"` // optional operator-supplied GCP project ID
+	// ExchangedToken, ExchangedCodeHash, and ExchangedAt cache a successfully
+	// exchanged Google token when project discovery requires operator input or
+	// verification, allowing retry with the same code without a second login.
+	ExchangedToken    *google.AntigravityTokenResponse `json:"-"` // cached exchanged token response
+	ExchangedCodeHash string                           `json:"-"` // hex SHA-256 of trimmed exchanged code
+	ExchangedAt       time.Time                        `json:"-"` // timestamp when ExchangedToken was obtained
+	// CreatedAt anchors lookup expiry and periodic removal. Keep it unchanged
+	// while the retained session is stored and read by the cleanup worker.
+	CreatedAt time.Time `json:"created_at"`
+}
 
 // AntigravityAuthorizationClient executes token, project, account, and privacy
 // protocol requests.
@@ -87,7 +110,7 @@ type AntigravityAuthorizationOptions struct {
 // @project-doc docs/interfaces/antigravity_upstream.md#antigravity_native_execution
 type AntigravityAuthorization struct {
 	// Store holds borrowed proof pointers and owns cleanup lifecycle.
-	Store *AntigravityAuthorizationSessions
+	Store *AuthorizationSessionStore[AntigravityAuthorizationSession]
 	// Options copies callback values at construction.
 	Options  AntigravityAuthorizationOptions
 	activity operationActivity // registered operation cancellation state
@@ -142,7 +165,13 @@ type loadCodeAssistResult struct {
 // NewAntigravityAuthorization copies option callbacks and creates idle session
 // storage.
 func NewAntigravityAuthorization(options AntigravityAuthorizationOptions) *AntigravityAuthorization {
-	return &AntigravityAuthorization{Store: NewAntigravityAuthorizationSessions(), Options: options}
+	return &AntigravityAuthorization{
+		Store: NewAuthorizationSessionStore(
+			AntigravitySessionTTL,
+			func(session *AntigravityAuthorizationSession) time.Time { return session.CreatedAt },
+		),
+		Options: options,
+	}
 }
 
 // Start enables the authorization store cleanup worker through its lifecycle gate.
@@ -445,7 +474,7 @@ func IsNonRetryableAntigravityOAuthError(err error) bool {
 // nonblank refresh token while preserving existing stored project_id on
 // transient discovery errors.
 func (s *AntigravityAuthorization) refreshProviderToken(ctx context.Context, provider *Record) (*AntigravityTokenInfo, error) {
-	if provider.Platform != PlatformAntigravity || provider.Type != ProviderTypeOAuth {
+	if provider.Platform != capability.PlatformAntigravity || provider.Type != capability.ProviderTypeOAuth {
 		return nil, fmt.Errorf("provider is not an Antigravity OAuth provider")
 	}
 
@@ -790,22 +819,6 @@ func (s *AntigravityAuthorization) ExchangeCode(ctx context.Context, input *Anti
 	}
 	defer done()
 	return s.exchangeCode(operation, input)
-}
-
-// RefreshToken registers credential renewal and releases its activity on return.
-func (s *AntigravityAuthorization) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*AntigravityTokenInfo, error) {
-	operation, done, err := s.activity.begin(ctx, fmt.Errorf("antigravity authorization is stopped"))
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return s.refreshToken(operation, refreshToken, proxyURL)
-}
-
-// ValidateRefreshToken registers renewal plus account validation without an
-// explicit project hint, delegating to ValidateRefreshTokenWithProject.
-func (s *AntigravityAuthorization) ValidateRefreshToken(ctx context.Context, refreshToken string, proxyID *int64) (*AntigravityTokenInfo, error) {
-	return s.ValidateRefreshTokenWithProject(ctx, refreshToken, "", proxyID)
 }
 
 // ValidateRefreshTokenWithProject registers renewal plus account validation

@@ -8,7 +8,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
-	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // options.go defines deployment options, observation interfaces, and callbacks
@@ -19,12 +18,9 @@ import (
 // effective load factor. Logging callbacks connect runtime configuration
 // changes with the process logger and cleanup reporting.
 
-// Repository error sentinels let Ops distinguish absent settings from absent
-// observation rows when its injected storage adapters classify failures.
-var (
-	ErrSettingNotFound = settings.ErrSettingNotFound     // stored setting key is absent
-	ErrRowNotFound     = errors.New("ops row not found") // requested observation row is absent
-)
+// ErrRowNotFound marks an absent observation row when injected storage
+// adapters classify failures.
+var ErrRowNotFound = errors.New("ops row not found")
 
 // Options supplies deployment limits, logging callbacks, and retention defaults
 // to Ops services.
@@ -70,10 +66,6 @@ type RuntimeOptions struct {
 	Enabled     bool
 	Cleanup     CleanupOptions     // deployment cleanup scheduling defaults
 	Aggregation AggregationOptions // deployment aggregation availability settings
-	// MetricsCollectorCache is copied from deployment configuration by
-	// provideOpsOptions. Current sampling uses MetricsQueries and has no reader of
-	// this accepted cache setting.
-	MetricsCollectorCache MetricsCollectorCacheOptions
 }
 
 // CleanupOptions describes deployment cleanup scheduling, batch pacing, and
@@ -90,25 +82,15 @@ type CleanupOptions struct {
 	// target when it reaches opsCleanupPlan.
 	BatchSize, BatchPauseMS, ErrorLogRetentionDays, SystemLogRetentionDays, MinuteMetricsRetentionDays, HourlyMetricsRetentionDays int
 }
-type (
-	// AggregationOptions carries deployment availability for the Ops hour and day
-	// aggregators.
-	AggregationOptions struct {
-		// Enabled permits Ops aggregation under deployment configuration. The shared
-		// runtime switch and overall monitoring switch can further disable an
-		// otherwise available job.
-		Enabled bool
-	}
-	// MetricsCollectorCacheOptions carries accepted deployment cache settings
-	// copied into Ops runtime options.
-	MetricsCollectorCacheOptions struct {
-		// Enabled and TTL retain the deployment values supplied by app.
-		// MetricsQueries currently reads SQL directly, so these fields do not
-		// determine its query reuse or expiration.
-		Enabled bool          // accepted metrics-cache availability preference
-		TTL     time.Duration // accepted metrics-cache reuse duration
-	}
-)
+
+// AggregationOptions carries deployment availability for the Ops hour and day
+// aggregators.
+type AggregationOptions struct {
+	// Enabled permits Ops aggregation under deployment configuration. The shared
+	// runtime switch and overall monitoring switch can further disable an
+	// otherwise available job.
+	Enabled bool
+}
 
 // LogOptions supplies the deployment baseline used to construct runtime logging
 // settings.
@@ -238,29 +220,16 @@ type ConcurrencyReader interface {
 	// and include users whose resulting load shows activity.
 	GetUsersLoadBatch(context.Context, []scheduler.UserWithConcurrency) (map[int64]*scheduler.UserLoadInfo, error)
 }
-type (
-	// ProviderWithConcurrency pairs a scheduler provider identity with its load
-	// limit.
-	ProviderWithConcurrency = scheduler.ProviderWithConcurrency
-	// ProviderLoadInfo is the scheduler provider-load observation consumed by Ops
-	// concurrency views.
-	ProviderLoadInfo = scheduler.ProviderLoadInfo
-	// UserWithConcurrency pairs a scheduler user identity with its concurrency
-	// limit.
-	UserWithConcurrency = scheduler.UserWithConcurrency
-	// UserLoadInfo is the scheduler user-load observation consumed by Ops
-	// concurrency views.
-	UserLoadInfo = scheduler.UserLoadInfo
-	// AuthHealthReader supplies authentication invalidation outbox observations
-	// for administrator diagnostics.
-	AuthHealthReader interface {
-		// Health returns authentication invalidation outbox observations using the
-		// supplied context. GetAuthCacheInvalidationHealth places this result
-		// alongside independently sampled subscriber, lookup, and abuse diagnostics
-		// from the API-key service.
-		Health(context.Context) apikey.AuthCacheInvalidationHealth
-	}
-)
+
+// AuthHealthReader supplies authentication invalidation outbox observations
+// for administrator diagnostics.
+type AuthHealthReader interface {
+	// Health returns authentication invalidation outbox observations using the
+	// supplied context. GetAuthCacheInvalidationHealth places this result
+	// alongside independently sampled subscriber, lookup, and abuse diagnostics
+	// from the API-key service.
+	Health(context.Context) apikey.AuthCacheInvalidationHealth
+}
 
 // KeyHealthReader supplies API-key lookup, subscriber, and invalid-credential
 // pressure observations.
@@ -275,30 +244,26 @@ type KeyHealthReader interface {
 	// the Ops health response.
 	InvalidAuthAbuseHealth() apikey.InvalidAuthAbuseHealth
 }
-type (
-	// OpsAuthCacheInvalidationHealth combines authentication publication and local
-	// lookup diagnostics for Ops responses.
-	OpsAuthCacheInvalidationHealth = apikey.OpsAuthCacheInvalidationHealth
-	// LogControl applies process logging settings and reports administrator change
-	// or failure audits.
-	LogControl interface {
-		// Apply installs the process logging configuration requested by Ops settings
-		// operations. A successful call changes the running logger before the
-		// settings service attempts persistence; failures are returned for its audit
-		// and response.
-		Apply(*OpsRuntimeLogConfig) error
-		// Changed reports the operator, previous configuration, saved configuration,
-		// and successful action for a runtime logging update or reset. The settings
-		// service invokes it after persistence and then attempts cleanup schedule
-		// refresh.
-		Changed(int64, *OpsRuntimeLogConfig, *OpsRuntimeLogConfig, string)
-		// Failed reports the operator, prior and candidate configurations, and
-		// failure reason for a logging update or reset. The settings service retains
-		// error reporting and attempts any logger restoration before a
-		// persistence-failure audit.
-		Failed(int64, *OpsRuntimeLogConfig, *OpsRuntimeLogConfig, string)
-	}
-)
+
+// LogControl applies process logging settings and reports administrator change
+// or failure audits.
+type LogControl interface {
+	// Apply installs the process logging configuration requested by Ops settings
+	// operations. A successful call changes the running logger before the
+	// settings service attempts persistence; failures are returned for its audit
+	// and response.
+	Apply(*OpsRuntimeLogConfig) error
+	// Changed reports the operator, previous configuration, saved configuration,
+	// and successful action for a runtime logging update or reset. The settings
+	// service invokes it after persistence and then attempts cleanup schedule
+	// refresh.
+	Changed(int64, *OpsRuntimeLogConfig, *OpsRuntimeLogConfig, string)
+	// Failed reports the operator, prior and candidate configurations, and
+	// failure reason for a logging update or reset. The settings service retains
+	// error reporting and attempts any logger restoration before a
+	// persistence-failure audit.
+	Failed(int64, *OpsRuntimeLogConfig, *OpsRuntimeLogConfig, string)
+}
 
 // EffectiveLoadFactor returns the scheduler load limit copied into this
 // observation.

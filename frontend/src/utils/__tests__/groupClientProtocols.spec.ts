@@ -2,7 +2,6 @@ import { useProtocolCatalogFixture } from '@/__tests__/helpers/protocolCatalog'
 import { describe, expect, it } from 'vitest'
 import { protocolCatalog } from '@/api/admin/protocolCapabilities'
 import {
-  defaultGroupClientProtocols,
   effectiveGroupClientProtocols,
   sanitizeGroupProtocolFallbacks,
   setGroupClientProtocol,
@@ -19,21 +18,15 @@ import {
 useProtocolCatalogFixture()
 describe('通用分组协议', () => {
   /**
-   * The loaded fixture supplies a common group protocol catalog and its defaults.
-   * Supported choices follow client entries, while default choices contain the three
-   * configured text entrypoints.
+   * The loaded fixture supplies a common group protocol catalog. Supported choices
+   * follow client entries in catalog order while excluding upstream-only protocols.
    */
-  it('所有分组使用统一入口目录，新组只默认开放三个文本入口', () => {
+  it('所有分组使用统一入口目录', () => {
     expect(supportedGroupClientProtocols()).toEqual(
       protocolCatalog
         .value!.protocols.filter((protocol) => !protocol.upstream_only)
         .map((protocol) => protocol.id),
     )
-    expect(defaultGroupClientProtocols()).toEqual([
-      'anthropic_messages',
-      'openai_responses',
-      'openai_chat_completions',
-    ])
   })
   /**
    * Both omitted configuration and an explicit empty selection reach the
@@ -83,24 +76,27 @@ describe('通用分组协议', () => {
     const sanitized = sanitizeGroupProtocolFallbacks({
       anthropic_messages: ['openai_responses'],
       qoder_chat: ['openai_responses'],
-      vertex_batch_prediction: [],
-      gemini_batch_generate_content: ['openai_responses'],
-    })
+      retired_source: [],
+    } as unknown as Parameters<typeof sanitizeGroupProtocolFallbacks>[0])
     expect(sanitized).toEqual({ anthropic_messages: ['openai_responses'] })
   })
   /**
    * Conversion targets include duplicates and invalid edges alongside a source with no
-   * allowed survivors. Sanitization deduplicates targets and retains an explicit empty
-   * target list for that source.
+   * allowed survivors and an explicit native-only array. Sanitization deduplicates valid
+   * Gemini and Anthropic targets and retains explicit empty target lists.
    */
   it('非法目标被过滤去重，显式空数组保留仅原生语义', () => {
     const sanitized = sanitizeGroupProtocolFallbacks({
       anthropic_messages: ['openai_responses', 'openai_responses', 'bogus_target'],
-      gemini_generate_content: ['openai_responses'],
+      gemini_generate_content: ['openai_responses', 'qoder_chat', 'gemini_generate_content'],
+      openai_embeddings: ['openai_responses'],
+      systemone: [],
     })
     expect(sanitized).toEqual({
       anthropic_messages: ['openai_responses'],
-      gemini_generate_content: [],
+      gemini_generate_content: ['openai_responses', 'qoder_chat'],
+      openai_embeddings: [],
+      systemone: [],
     })
   })
   /**

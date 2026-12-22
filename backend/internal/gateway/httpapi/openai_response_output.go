@@ -12,6 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -34,6 +35,7 @@ const OpenAIResponseDefaultMaxLineSize = 500 * 1024 * 1024
 // Configured enables their settings; error-body capture also reads its logging
 // limit directly.
 type OpenAIResponseOptions struct {
+	ImageLimits protocol.ImageLimits // dedicated to generation and editing
 	// ImageStreamDataIntervalTimeout and ImageStreamKeepaliveInterval configure
 	// image reader timers together. Image helpers disable either timer when
 	// options are unconfigured or its own value is nonpositive.
@@ -56,7 +58,7 @@ type OpenAIResponseOptions struct {
 	StreamKeepaliveInterval int
 	// OpenAIFirstOutputTimeoutSeconds enables the native first-output budget.
 	// OpenAIHighEffortFirstOutputTimeoutSeconds replaces that positive base for
-	// high, xhigh or max when its own value is positive; it cannot enable a
+	// high, xhigh, max or persistent when its own value is positive; it cannot enable a
 	// disabled base budget. Both values are configured whole seconds.
 	// OpenAIFirstOutputTimeoutSeconds: base first-output timeout seconds.
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high-effort override timeout seconds.
@@ -100,7 +102,7 @@ type OpenAIResponseOutput struct {
 	// Redact supplies optional provider-identity cleanup for captured errors.
 	// Without this callback, redact returns the supplied body bytes as received.
 	Redact    func(context.Context, *gatewayadapter.ExecutionProvider, []byte) []byte
-	Responses session.OpenAIWSStateStore // shared Responses session store
+	Responses *session.OpenAIWSStateStore // shared Responses session store
 	// ResponseTTL supplies response-provider and owner binding lifetimes.
 	// BindResponseProvider requires this callback when Responses storage is configured.
 	ResponseTTL func() time.Duration

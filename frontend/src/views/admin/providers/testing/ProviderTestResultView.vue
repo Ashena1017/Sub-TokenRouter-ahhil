@@ -33,7 +33,7 @@
         <div class="flex items-center gap-1">
           <button
             type="button"
-            class="btn-icon-sm text-gray-500 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-dark-100"
+            class="btn-icon-sm text-gray-500 enabled:hover:bg-surface-hover enabled:hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40 dark:text-dark-400 dark:enabled:hover:text-dark-100"
             :disabled="!copyText"
             :title="t('admin.providers.testDialog.copy')"
             :aria-label="t('admin.providers.testDialog.copy')"
@@ -105,12 +105,23 @@
             ></span>
           </div>
 
+          <div v-if="!decision && run.audios.length > 0" class="mt-3 space-y-2">
+            <audio
+              v-for="(audio, index) in run.audios"
+              :key="`${index}-${audio.url.length}-${audio.url.slice(-24)}`"
+              controls
+              :src="audio.url"
+              class="w-full"
+              data-testid="provider-test-audio"
+            />
+          </div>
+
           <div v-if="!decision && run.images.length > 0" class="mt-3 flex flex-wrap gap-3">
             <button
               v-for="(image, index) in run.images"
               :key="`${image.url}-${index}`"
               type="button"
-              class="group/img relative overflow-hidden rounded-surface border border-gray-200 bg-white transition hover:border-black/20 dark:border-dark-600 dark:bg-dark-900 dark:hover:border-dark-500"
+              class="group/img relative overflow-hidden rounded-surface border control-surface transition"
               @click="previewImageUrl = image.url"
             >
               <img
@@ -137,13 +148,13 @@
             <Icon
               v-if="running"
               name="loader"
-              size="xl"
-              class="mb-2 animate-spin text-primary-500"
+              size="lg"
+              class="animate-spin text-primary-500"
               :animate-on-hover="false"
             />
-            <Icon v-else name="beaker" size="xl" class="mb-2 text-gray-400 dark:text-dark-500" />
-            <div class="text-sm font-medium text-gray-900 dark:text-dark-50">{{ emptyTitle }}</div>
-            <p class="max-w-sm text-xs leading-relaxed text-gray-500 dark:text-dark-400">
+            <Icon v-else name="beaker" size="lg" class="text-gray-300 dark:text-dark-600" />
+            <div class="text-sm font-medium text-gray-700 dark:text-dark-200">{{ emptyTitle }}</div>
+            <p class="max-w-sm text-xs text-gray-500 dark:text-dark-400">
               {{ emptyDescription }}
             </p>
           </div>
@@ -154,9 +165,13 @@
             v-if="decisionJSON"
             class="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-gray-800 dark:text-dark-100"
             >{{ decisionJSON }}</pre>
-          <p v-else-if="run.status !== 'error'" class="text-xs text-gray-500 dark:text-dark-400">
-            {{ emptyDescription }}
-          </p>
+          <div
+            v-else-if="run.status !== 'error'"
+            class="flex h-full min-h-40 flex-col items-center justify-center gap-2 text-center text-sm text-gray-500 dark:text-dark-400"
+          >
+            <Icon name="document" size="lg" class="text-gray-300 dark:text-dark-600" />
+            <span>{{ emptyDescription }}</span>
+          </div>
         </template>
 
         <template v-else>
@@ -169,9 +184,13 @@
               {{ line.text }}
             </div>
           </div>
-          <p v-else class="text-xs text-gray-500 dark:text-dark-400">
-            {{ t('admin.providers.testDialog.logEmpty') }}
-          </p>
+          <div
+            v-else
+            class="flex h-full min-h-40 flex-col items-center justify-center gap-2 text-center text-sm text-gray-500 dark:text-dark-400"
+          >
+            <Icon name="terminal" size="lg" class="text-gray-300 dark:text-dark-600" />
+            <span>{{ t('admin.providers.testDialog.logEmpty') }}</span>
+          </div>
         </template>
       </div>
     </div>
@@ -208,7 +227,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import SettingsNotice from '@/components/common/settings/SettingsNotice.vue'
-import { Icon } from '@/components/icons'
+import Icon from '@/components/icons/Icon.vue'
 import { vSegmented } from '@/directives/segmented'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatTokens } from '@/utils/format'
@@ -267,7 +286,7 @@ const running = computed(() => props.run.status === 'connecting')
 const hasReply = computed(() =>
   props.decision
     ? !!props.run.decisionResult
-    : !!props.run.replyText || props.run.images.length > 0,
+    : !!props.run.replyText || props.run.images.length > 0 || props.run.audios.length > 0,
 )
 /**
  * Decision display values format the response for copying and require the separate usage-valid

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { getActivePinia } from 'pinia'
-import { useAuthStore } from '@/stores'
+import { useAuthStore } from '@/stores/auth'
 import { useI18n } from 'vue-i18n'
 import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
@@ -145,7 +145,7 @@ onBeforeUnmount(() => clearTimeout(copiedTimer))
     >
     <button
       type="button"
-      class="shrink-0 rounded-compact p-0.5 transition-colors hover:bg-gray-200 dark:hover:bg-dark-700"
+      class="shrink-0 rounded-compact p-0.5 transition-colors hover:bg-surface-hover"
       :class="
         showCopied
           ? 'text-emerald-500'

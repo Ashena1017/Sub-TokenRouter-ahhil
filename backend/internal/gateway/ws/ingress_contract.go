@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
-	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
-	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
-	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 )
 
@@ -24,15 +21,12 @@ import (
 // ClientPayload retains normalized turn bytes and the model and retry inputs
 // that produced them.
 type ClientPayload struct {
-	// PayloadRaw is forwarded after normalization. ProviderIdentitySourceRaw
-	// retains a separate copy from before provider scoping; RawForHash can share
-	// the supplied trimmed client bytes and remains immutable during hashing or
-	// replay.
-	PayloadRaw                []byte // normalized provider request bytes
-	ProviderIdentitySourceRaw []byte // request before identity scoping
-	RawForHash                []byte // prompt-replaced client request bytes
-	PromptCacheKey            string // client prompt cache key
-	PreviousResponseID        string // client supplied continuation identifier
+	// ClientRaw precedes group policy and provider scoping. Replacements
+	// must start from the same client choices as the initial provider.
+	PayloadRaw         []byte // normalized provider request bytes
+	ClientRaw          []byte // immutable input for session hashing and failover
+	PromptCacheKey     string // client prompt cache key
+	PreviousResponseID string // client supplied continuation identifier
 	// OriginalModel, RoutingModel, and image billing metadata describe different
 	// consumers. Eligibility uses RoutingModel, response restoration uses
 	// OriginalModel, and image usage uses ImageBillingModel when generated output
@@ -44,72 +38,6 @@ type ClientPayload struct {
 	ImageInputSize           string  // image request size label
 	PayloadBytes             int     // normalized payload byte count
 	RequestedReasoningEffort *string // client effort before policy
-}
-
-// ForwardResult supplies one turn's accounting observations, output metadata,
-// and replay material.
-type ForwardResult struct {
-	RequestAttempt telemetry.RequestAttemptRef `json:"-"` // originating diagnostic dispatch reference
-	// LocalWarmup marks a locally completed generate=false request. RunEntry skips
-	// upstream health, quota refresh, and normal usage submission for this result.
-	LocalWarmup           bool                         `json:"-"` // gateway handled warmup locally
-	UpstreamResponseModel string                       // observed upstream response model
-	VideoCount            int                          // observed generated video count
-	VideoResolution       string                       // observed video resolution label
-	VideoDurationSeconds  int                          // seconds
-	WebSearchCalls        int                          // observed upstream web-search calls
-	SearchCount           int                          // observed billable search count
-	AudioUsage            *protocol.AudioUsage         // observed audio usage breakdown
-	UpstreamWarning       *forwardcore.UpstreamWarning // observed upstream risk warning
-
-	// RequestID and ResponseID retain the execution adapter's result identifiers.
-	// Pooled relay uses the observed response ID as RequestID; HTTP bridge can
-	// retain both protocol and correlation values.
-	RequestID  string // result correlation request identifier
-	ResponseID string // protocol response object identifier
-	// UpstreamHeaders and ResponseHeaders can be shared through provider result
-	// conversion. Completion consumers treat the returned maps and nested slices
-	// as immutable after capture.
-	UpstreamHeaders             map[string][]string // upstream exchange header values
-	Usage                       wire.ForwardUsage   // observed turn token usage
-	Model                       string              // client requested model identifier
-	BillingModel                string              // selected billing model identifier
-	UpstreamModel               string              // actual provider request model
-	UpstreamResponseServiceTier string              // observed upstream service tier
-	UpstreamEndpoint            string              // actual upstream endpoint label
-	// ServiceTier and ReasoningEffort reflect accepted request metadata;
-	// RequestedReasoningEffort captures the client choice before rewriting.
-	// UpstreamResponseServiceTier separately reports the observed response tier
-	// for completion resolution.
-	ServiceTier              *string             // accepted request service tier
-	ReasoningEffort          *string             // accepted recorded reasoning effort
-	RequestedReasoningEffort *string             // client effort before policy
-	Stream                   bool                // client requested streaming behavior
-	OpenAIWSMode             bool                // WS execution result marker
-	UpstreamTerminalEvent    string              // normalized terminal event label
-	ResponseHeaders          map[string][]string // completion response header values
-	ResponseTurnState        string              // returned opaque turn state
-	Duration                 time.Duration       // elapsed turn execution duration
-	// Timings records upstream content independently of downstream commitment.
-	// Completion clones the observations before a later turn can reuse mutable request state.
-	Timings            *timing.Performance           // frozen exchange performance observations
-	ProtocolConversion *telemetry.ProtocolConversion // bounded protocol transformation diagnostics
-	ClientDisconnect   bool                          // downstream client disconnected marker
-	ImageCount         int                           // observed generated image count
-	ImageFrameCount    int                           // encoded output frame billing units
-	ImageSize          string                        // image billing size tier
-	ImageInputSize     string                        // input image size label
-	ImageOutputSize    string                        // selected output image size
-	ImageOutputSizes   []string                      // observed output image sizes
-	ImageSizeSource    string                        // image size observation source
-	ImageSizeBreakdown map[string]int                // output counts by image size
-	// WSReplayInput and WSReplayInputExists retain normalized ordinary history,
-	// including explicit empty input. WSProviderFailoverReplayInput keeps the
-	// bridge's separate output history used to build a self-contained
-	// replacement-provider request.
-	WSReplayInput                 []json.RawMessage // ordinary continuation replay items
-	WSReplayInputExists           bool              // ordinary replay input presence
-	WSProviderFailoverReplayInput []json.RawMessage // replacement-provider replay output items
 }
 
 // TurnCapture associates a turn outcome with its accepted request and logical
@@ -126,14 +54,15 @@ type TurnCapture struct {
 	// Result can be nil on a failed or missing turn. Err and image observations
 	// together determine whether entry handles partial output and whether
 	// completion can be submitted.
-	Result        *ForwardResult // available turn execution observations
-	Err           error          // final turn execution failure
-	PayloadSource string         // request capture source label
+	Result        *gatewayexecution.Observation // available turn execution observations
+	Err           error                         // final turn execution failure
+	PayloadSource string                        // request capture source label
 }
 
 // IngressHooks supplies admission and completion callbacks called by the
 // sequential ingress loop.
 type IngressHooks struct {
+	Chain *ResponseChain // shared response-chain reasoning index
 	// TurnStarted, BeforeTurn, BeforeRequest, and AfterTurn are optional
 	// synchronous hooks. Run ignores absent callbacks, while each execution path
 	// chooses its timing for observed, admitted, and completed turns.
@@ -360,7 +289,7 @@ type IngressPort interface {
 	// replay-expanded body and cache identity. The result includes ordinary and
 	// replacement-provider output histories; errors can be wrapped with
 	// current-turn replay for entry failover.
-	Bridge(context.Context, ClientPayload, []byte, string, int) (*ForwardResult, error)
+	Bridge(context.Context, ClientPayload, []byte, string, int) (*gatewayexecution.Observation, error)
 	// SetRequestState publishes the current turn-state header and session hash to
 	// the execution adapter.
 	SetRequestState(string, string)
@@ -381,7 +310,7 @@ type IngressPort interface {
 	// classified failure. Ingress owns lease release; pre-output transport
 	// failures and eligible missing-response errors may be retried before
 	// AfterTurn receives a final outcome.
-	Relay(int, ConnLease, ClientPayload) (*ForwardResult, error)
+	Relay(int, ConnLease, ClientPayload) (*gatewayexecution.Observation, error)
 	// PinConn reserves the supplied provider connection for store-disabled session
 	// reuse and reports success. Ingress tracks only a successful pin and unpins
 	// that exact connection before release or changing its session reservation.
@@ -433,7 +362,6 @@ type IngressOptions struct {
 	ProviderID      int64  // selected upstream provider identifier
 	Platform        string // selected upstream platform label
 	GroupID         int64  // authenticated request group identifier
-	UseBridge       bool   // adapter selected bridge mode
 	Debug           bool   // detailed ingress diagnostics enabled
 	// PreviousRecovery, ResponseStickyTTL, and SessionStickyTTL are refreshed
 	// before each loop iteration when Refresh is configured. Other option values
@@ -458,12 +386,12 @@ type IngressSession struct {
 	// State, Codec, and Port are required and owned by one sequential Run
 	// invocation. Session fields are mutated across turns; callers do not run the
 	// same instance concurrently.
-	State   *IngressState              // mutable session affinity state
-	Store   session.OpenAIWSStateStore // optional response session cache
-	Options IngressOptions             // initial provider session options
-	Hooks   *IngressHooks              // optional turn lifecycle callbacks
-	Codec   ReplayCodec                // protocol replay algorithm dependency
-	Port    IngressPort                // execution adapter operation dependency
+	State   *IngressState               // mutable session affinity state
+	Store   *session.OpenAIWSStateStore // optional response session cache
+	Options IngressOptions              // initial provider session options
+	Hooks   *IngressHooks               // optional turn lifecycle callbacks
+	Codec   ReplayCodec                 // protocol replay algorithm dependency
+	Port    IngressPort                 // execution adapter operation dependency
 }
 
 // AcquireRecoveryError marks an acquire failure eligible for one

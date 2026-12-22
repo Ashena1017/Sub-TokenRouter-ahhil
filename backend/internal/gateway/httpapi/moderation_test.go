@@ -1,38 +1,19 @@
 package httpapi
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
-	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/team"
 )
-
-// ingressModerationStub models an allowed review decision or a service failure.
-type ingressModerationStub struct {
-	ModerationPort       // unused warning operations
-	err            error // check failure result
-}
-
-// requestGateModeration models a runtime switch and counts actual review calls.
-type requestGateModeration struct {
-	ModerationPort      // unused warning operations
-	enabled        bool // current ordinary switch
-	checks         int  // actual review invocations
-}
 
 // TestBuildContentModerationInputTeamKeyUsesActorAndKeepsBillingAttribution
 // supplies distinct team actor and owner records. It requires actor risk
@@ -138,90 +119,29 @@ func newContentModerationHelperTestContext() *gin.Context {
 	return c
 }
 
-// RequestModerationEnabled keeps policy active for the ingress timing fixture's service calls.
-func (s ingressModerationStub) RequestModerationEnabled(context.Context) bool { return true }
-
-// Check simulates bounded policy work and returns its configured decision outcome.
-func (s ingressModerationStub) Check(context.Context, moderation.ContentModerationCheckInput) (*moderation.ContentModerationDecision, error) {
-	time.Sleep(time.Millisecond)
-	return &moderation.ContentModerationDecision{Allowed: true}, s.err
-}
-
-// TestRunContentModerationSeparatesIngressDelay measures a long wait before policy evaluation.
-// Both allow and error paths retain separate entry and completion times, and
-// absent moderation services do not manufacture a check that never happened.
-func TestRunContentModerationSeparatesIngressDelay(t *testing.T) {
-	for _, checkErr := range []error{nil, context.Canceled} {
-		synctest.Test(t, func(t *testing.T) {
-			c := newContentModerationHelperTestContext()
-			ctx, stages := timing.WithStages(c.Request.Context(), time.Now(), nil)
-			c.Request = c.Request.WithContext(ctx)
-			time.Sleep(215 * time.Second)
-			svc := ingressModerationStub{err: checkErr}
-			decision := RunContentModeration(GatewayModerationEndpoints{}, c, nil, svc, nil, authctx.AuthSubject{}, moderation.ContentModerationProtocolOpenAIChat, "model", []byte(`{"messages":[]}`))
-			require.Equal(t, checkErr == nil, decision != nil)
-			got := stages.FailureSnapshot()
-			require.Equal(t, int64(215000), got["moderation_started_ms"])
-			require.Equal(t, int64(215001), got["moderation_finished_ms"])
-		})
-	}
+// TestBuildContentModerationInputReusesSnapshotUntilBodyChanges publishes a
+// Cyber request snapshot and builds moderation inputs before and after body
+// replacement. Identical protocol and backing bytes populate PreExtracted, while
+// a rewritten slice clears PreExtracted so moderation reparses the new payload.
+func TestBuildContentModerationInputReusesSnapshotUntilBodyChanges(t *testing.T) {
 	c := newContentModerationHelperTestContext()
-	ctx, stages := timing.WithStages(c.Request.Context(), time.Now(), nil)
-	c.Request = c.Request.WithContext(ctx)
-	require.Nil(t, RunContentModeration(nil, c, nil, nil, nil, authctx.AuthSubject{}, "", "", nil))
-	require.NotContains(t, stages.Snapshot(), "moderation_started_ms")
-}
-
-// RequestModerationEnabled returns the fixture's current ordinary policy switch.
-func (s *requestGateModeration) RequestModerationEnabled(context.Context) bool { return s.enabled }
-
-// Check counts admitted reviews and allows their input to continue.
-func (s *requestGateModeration) Check(context.Context, moderation.ContentModerationCheckInput) (*moderation.ContentModerationDecision, error) {
-	s.checks++
-	return &moderation.ContentModerationDecision{Allowed: true}, nil
-}
-
-// TestRunContentModerationDisabledBypassesReview toggles policy around three requests.
-// Disabled requests never build review metadata, invoke Check, emit review logs,
-// or establish review milestones; re-enabling immediately restores ordinary checks.
-func TestRunContentModerationDisabledBypassesReview(t *testing.T) {
-	core, logs := observer.New(zap.InfoLevel)
-	service := &requestGateModeration{}
-	for _, enabled := range []bool{false, true, false} {
-		service.enabled = enabled
-		c := newContentModerationHelperTestContext()
-		ctx, stages := timing.WithStages(c.Request.Context(), time.Now(), nil)
-		c.Request = c.Request.WithContext(ctx)
-		var endpoints ModerationEndpoints
-		if enabled {
-			endpoints = GatewayModerationEndpoints{}
-		}
-		decision := RunContentModeration(endpoints, c, zap.New(core), service, nil, authctx.AuthSubject{}, moderation.ContentModerationProtocolOpenAIChat, "model", []byte(`{"messages":[]}`))
-		if enabled {
-			require.True(t, decision.Allowed)
-			require.Contains(t, stages.Snapshot(), "moderation_started_ms")
-		} else {
-			require.Nil(t, decision)
-			require.NotContains(t, stages.Snapshot(), "moderation_started_ms")
-			require.NotContains(t, stages.Snapshot(), "moderation_finished_ms")
-		}
-	}
-	require.Equal(t, 1, service.checks)
-	require.Equal(t, 1, logs.FilterMessage("content_moderation.gateway_check_start").Len())
-	require.Equal(t, 1, logs.FilterMessage("content_moderation.gateway_check_done").Len())
-}
-
-// TestBuildContentModerationInputPreservesCurrentBodyAndCyberSnapshot builds a
-// review after a prompt rewrite has replaced the captured Cyber warning body.
-// Ordinary moderation receives the current bytes while warning evidence retains
-// the original current-turn text.
-func TestBuildContentModerationInputPreservesCurrentBodyAndCyberSnapshot(t *testing.T) {
-	c := newContentModerationHelperTestContext()
-	body := []byte(`{"input":[{"type":"message","role":"user","content":"original prompt"}]}`)
+	body := []byte(`{"input":[{"type":"message","role":"user","content":"check this prompt"}]}`)
 	SetOpenAICyberWarningRequestSnapshot(c, moderation.ContentModerationProtocolOpenAIResponses, body)
 
+	reused := BuildContentModerationInput(
+		GatewayModerationEndpoints{},
+		c,
+		nil,
+		authctx.AuthSubject{UserID: 42},
+		moderation.ContentModerationProtocolOpenAIResponses,
+		"gpt-5",
+		body,
+	)
+	require.NotNil(t, reused.PreExtracted)
+	require.Equal(t, "check this prompt", reused.PreExtracted.Text)
+
 	rewritten := []byte(`{"input":[{"type":"message","role":"user","content":"rewritten prompt"}]}`)
-	input := BuildContentModerationInput(
+	invalidated := BuildContentModerationInput(
 		GatewayModerationEndpoints{},
 		c,
 		nil,
@@ -230,12 +150,5 @@ func TestBuildContentModerationInputPreservesCurrentBodyAndCyberSnapshot(t *test
 		"gpt-5",
 		rewritten,
 	)
-	require.Equal(t, rewritten, input.Body)
-	current := moderation.ExtractContentModerationInput(input.Protocol, input.Body)
-	require.Equal(t, "rewritten prompt", current.Text)
-	snapshot, exists := c.Get(CyberWarningSnapshotKey)
-	require.True(t, exists)
-	cyberInput, ok := snapshot.(moderation.ContentModerationInput)
-	require.True(t, ok)
-	require.Equal(t, "original prompt", cyberInput.Text)
+	require.Nil(t, invalidated.PreExtracted)
 }

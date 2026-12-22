@@ -44,17 +44,12 @@ type billingSettingsRequest struct {
 	// LongContextPricingEnabled controls catalog context rules; configured
 	// price-card intervals remain applicable when the supplied setting is false.
 	LongContextPricingEnabled *bool `json:"long_context_pricing_enabled"` // built-in context pricing patch
-	// BatchImageDiscountMultiplier and BatchImageHoldMultiplier scale batch
-	// settlement and reservation amounts. Nil retains the current factors;
-	// BillingSettingsPatch.Apply rejects a hold factor smaller than the discount
-	// factor.
-	BatchImageDiscountMultiplier *float64 `json:"batch_image_discount_multiplier"` // batch settlement discount factor
-	BatchImageHoldMultiplier     *float64 `json:"batch_image_hold_multiplier"`     // batch reservation amount factor
 	// WebSearchPricePerCall, SearchPricePer1k, AudioRealtimePricePerMin,
 	// AudioTTSPricePerMillionChars, AudioSTTPricePerHour, DeepSeekSearchPricePer1k,
-	// and DeepSeekFetchPricePer1k retain supplied-field presence. Omission keeps
-	// the existing override, null clears it, and numeric zero supplies free
-	// operation pricing.
+	// DeepSeekFetchPricePer1k, DeepSeekOCRPricePer1kPages,
+	// DeepSeekTTSPricePer10kChars, and DeepSeekASRPricePerHour retain
+	// supplied-field presence. Omission keeps the existing override, null clears
+	// it, and numeric zero supplies free operation pricing.
 	WebSearchPricePerCall           optionalBillingPrice `json:"web_search_price_per_call"`           // USD per web-search call
 	SearchPricePer1k                optionalBillingPrice `json:"search_price_per_1k"`                 // USD per thousand search calls
 	AudioRealtimePricePerMin        optionalBillingPrice `json:"audio_realtime_price_per_min"`        // USD per Realtime minute
@@ -62,6 +57,9 @@ type billingSettingsRequest struct {
 	AudioSTTPricePerHour            optionalBillingPrice `json:"audio_stt_price_per_hour"`            // USD per STT hour
 	DeepSeekSearchPricePer1k        optionalBillingPrice `json:"deepseek_search_price_per_1k"`        // USD per thousand DeepSeek search calls
 	DeepSeekFetchPricePer1k         optionalBillingPrice `json:"deepseek_fetch_price_per_1k"`         // USD per thousand DeepSeek fetch calls
+	DeepSeekOCRPricePer1kPages      optionalBillingPrice `json:"deepseek_ocr_price_per_1k_pages"`     // USD per thousand DeepSeek OCR pages
+	DeepSeekTTSPricePer10kChars     optionalBillingPrice `json:"deepseek_tts_price_per_10k_chars"`    // USD per ten thousand DeepSeek TTS characters
+	DeepSeekASRPricePerHour         optionalBillingPrice `json:"deepseek_asr_price_per_hour"`         // USD per DeepSeek ASR audio hour
 	DeepSeekModelToolBillingEnabled *bool                `json:"deepseek_model_tool_billing_enabled"` // charge DeepSeek model server-side tool calls
 }
 
@@ -79,6 +77,15 @@ func (p *optionalBillingPrice) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &p.Value)
 }
 
+// JSONSchemaDefinition returns the nullable numeric wire schema consumed by
+// management API schema generation for operation-price overrides.
+func (optionalBillingPrice) JSONSchemaDefinition() map[string]any {
+	return map[string]any{
+		"type":        []string{"number", "null"},
+		"description": "Optional non-negative USD price override; omit to keep the existing value, pass null to clear the override, or pass 0 for free pricing.",
+	}
+}
+
 // patch returns the supplied billing settings for application by
 // BillingSettingsPatch.Apply. It retains decoded pointers and operation-price
 // presence, so the consumer can distinguish an unchanged value from a cleared
@@ -91,8 +98,6 @@ func (r billingSettingsRequest) patch() routing.BillingSettingsPatch {
 		PeakRateMultiplier:              r.PeakRateMultiplier,
 		FreeOpenAIFast:                  r.FreeOpenAIFast,
 		LongContextPricingEnabled:       r.LongContextPricingEnabled,
-		BatchImageDiscountMultiplier:    r.BatchImageDiscountMultiplier,
-		BatchImageHoldMultiplier:        r.BatchImageHoldMultiplier,
 		WebSearchPricePerCall:           r.WebSearchPricePerCall.PriceUpdate,
 		SearchPricePer1k:                r.SearchPricePer1k.PriceUpdate,
 		AudioRealtimePricePerMin:        r.AudioRealtimePricePerMin.PriceUpdate,
@@ -100,6 +105,9 @@ func (r billingSettingsRequest) patch() routing.BillingSettingsPatch {
 		AudioSTTPricePerHour:            r.AudioSTTPricePerHour.PriceUpdate,
 		DeepSeekSearchPricePer1k:        r.DeepSeekSearchPricePer1k.PriceUpdate,
 		DeepSeekFetchPricePer1k:         r.DeepSeekFetchPricePer1k.PriceUpdate,
+		DeepSeekOCRPricePer1kPages:      r.DeepSeekOCRPricePer1kPages.PriceUpdate,
+		DeepSeekTTSPricePer10kChars:     r.DeepSeekTTSPricePer10kChars.PriceUpdate,
+		DeepSeekASRPricePerHour:         r.DeepSeekASRPricePerHour.PriceUpdate,
 		DeepSeekModelToolBillingEnabled: r.DeepSeekModelToolBillingEnabled,
 	}
 }

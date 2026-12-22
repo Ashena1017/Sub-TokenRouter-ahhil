@@ -6,21 +6,23 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 func TestProviderClientClass(t *testing.T) {
-	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
-		for _, kind := range []string{ProviderTypeAPIKey, ProviderTypeOAuth, ProviderTypeSetupToken} {
+	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformAnthropic, capability.PlatformGemini} {
+		for _, kind := range []string{capability.ProviderTypeAPIKey, capability.ProviderTypeOAuth, capability.ProviderTypeSetupToken} {
 			for _, class := range []string{ClientClassAny, ClientClassCodex, ClientClassNonCodex} {
 				t.Run(platform+"/"+kind+"/"+class, func(t *testing.T) {
 					record := &Record{Platform: platform, Type: kind, Extra: map[string]any{OpenAIClientClassExtraKey: class}}
-					assert.Equal(t, platform != PlatformOpenAI || class != ClientClassNonCodex, record.AllowsClientClass(true))
-					assert.Equal(t, platform != PlatformOpenAI || class != ClientClassCodex, record.AllowsClientClass(false))
+					assert.Equal(t, platform != capability.PlatformOpenAI || class != ClientClassNonCodex, record.AllowsClientClass(true))
+					assert.Equal(t, platform != capability.PlatformOpenAI || class != ClientClassCodex, record.AllowsClientClass(false))
 				})
 			}
 		}
 	}
-	record := &Record{Platform: PlatformOpenAI}
+	record := &Record{Platform: capability.PlatformOpenAI}
 	assert.True(t, record.AllowsClientClass(true))
 	assert.True(t, record.AllowsClientClass(false))
 	record.Extra = map[string]any{OpenAIClientClassExtraKey: "unknown"}

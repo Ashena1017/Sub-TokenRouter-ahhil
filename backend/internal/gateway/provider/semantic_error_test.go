@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 )
@@ -37,7 +37,7 @@ func TestCheckAnthropicSemanticError(test *testing.T) {
 		store := &semanticHealthStore{fail: persistFailure}
 		now := time.Now()
 		blocked := false
-		health := &provideradapter.UpstreamHealth{Core: providercore.NewHealthService(store, nil, providercore.HealthOptions{
+		health := &provideradapter.UpstreamHealth{Core: providercore.NewHealthService(store, providercore.HealthOptions{
 			Now:   func() time.Time { return now },
 			Block: func(_ *providercore.Record, _ time.Time, _ string) { blocked = true },
 		})}
@@ -46,11 +46,11 @@ func TestCheckAnthropicSemanticError(test *testing.T) {
 		}}}
 		response := &http.Response{StatusCode: 200, Header: http.Header{"X-Request-Id": {"test-request"}}, Body: io.NopCloser(strings.NewReader(`{"type":"message","content":[{"type":"text","text":"Upstream unavailable"}]}`))}
 		err := CheckAnthropicSemanticError(context.Background(), health, target, response)
-		var failure *forward.UpstreamFailoverError
+		var failure *failover.UpstreamFailoverError
 		require.ErrorAs(test, err, &failure)
 		require.Equal(test, 503, failure.StatusCode)
 		require.False(test, failure.RetryableOnSameProvider)
-		require.Equal(test, forward.NextProviderRetry, failure.NextProviderAction)
+		require.Equal(test, failover.NextProviderRetry, failure.NextProviderAction)
 		require.Contains(test, string(failure.ResponseBody), "upstream_semantic_error")
 		require.Equal(test, int64(7), store.providerID)
 		require.Equal(test, now.Add(5*time.Minute), store.until)

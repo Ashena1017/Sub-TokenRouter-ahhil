@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, reactive } from 'vue'
 import WechatCallbackView from '@/views/auth/WechatCallbackView.vue'
 
 // WechatCallbackView.spec.ts checks Wechat callback progression with controlled
@@ -20,7 +21,6 @@ const {
   sendPendingOAuthVerifyCodeMock,
   getPublicSettingsMock,
   prepareOAuthBindAccessTokenCookieMock,
-  getAuthTokenMock,
   replaceMock,
   setTokenMock,
   setPendingAuthSessionMock,
@@ -40,7 +40,6 @@ const {
   sendPendingOAuthVerifyCodeMock: vi.fn(),
   getPublicSettingsMock: vi.fn(),
   prepareOAuthBindAccessTokenCookieMock: vi.fn(),
-  getAuthTokenMock: vi.fn(),
   replaceMock: vi.fn(),
   setTokenMock: vi.fn(),
   setPendingAuthSessionMock: vi.fn(),
@@ -140,14 +139,28 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('@/stores', () => ({
-  // useAuthStore exposes the mocked session state and authentication actions
-  // consumed by the component.
-  useAuthStore: () => ({
-    setToken: setTokenMock,
-    setPendingAuthSession: setPendingAuthSessionMock,
-    clearPendingAuthSession: clearPendingAuthSessionMock,
-  }),
+let authStoreState = reactive({
+  token: null as string | null,
+  isAuthenticated: false,
+})
+
+function setMockAuthToken(token: string | null) {
+  authStoreState.token = token
+  authStoreState.isAuthenticated = Boolean(token)
+}
+
+vi.mock('@/stores/auth', () => ({
+  // useAuthStore exposes the mocked reactive session state and authentication
+  // actions consumed by the component.
+  useAuthStore: () =>
+    Object.assign(authStoreState, {
+      setToken: setTokenMock,
+      setPendingAuthSession: setPendingAuthSessionMock,
+      clearPendingAuthSession: clearPendingAuthSessionMock,
+    }),
+}))
+
+vi.mock('@/stores/app', () => ({
   // useAppStore exposes the toast and settings fixtures consumed by the component.
   useAppStore: () => ({
     ...appStoreState,
@@ -163,6 +176,9 @@ vi.mock('@/api/client', () => ({
     // mock.
     post: (...args: any[]) => apiClientPostMock(...args),
   },
+}))
+
+vi.mock('@/api/url', () => ({
   // buildApiUrl prefixes the fixture API root to callback endpoint paths. It
   // accepts paths with or without a leading slash so navigation assertions can
   // inspect the constructed browser address.
@@ -196,9 +212,6 @@ vi.mock('@/api/auth', async () => {
     // browser binding redirect.
     prepareOAuthBindAccessTokenCookie: (...args: any[]) =>
       prepareOAuthBindAccessTokenCookieMock(...args),
-    // getAuthToken supplies the stored-token fixture used to choose binding
-    // recovery.
-    getAuthToken: (...args: any[]) => getAuthTokenMock(...args),
   }
 })
 
@@ -222,8 +235,8 @@ describe('WechatCallbackView', () => {
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
     prepareOAuthBindAccessTokenCookieMock.mockReset()
-    getAuthTokenMock.mockReset()
     fetchPublicSettingsMock.mockReset()
+    authStoreState = reactive({ token: null as string | null, isAuthenticated: false })
     routeState.query = {}
     appStoreState.cachedPublicSettings = null
     appStoreState.publicSettingsLoaded = false
@@ -264,7 +277,7 @@ describe('WechatCallbackView', () => {
       wechat_oauth_mp_enabled: false,
     }
     appStoreState.publicSettingsLoaded = true
-    getAuthTokenMock.mockReturnValue('current-auth-token')
+    setMockAuthToken('current-auth-token')
 
     mount(WechatCallbackView, {
       global: {
@@ -294,7 +307,7 @@ describe('WechatCallbackView', () => {
       redirect: '/profile',
     }
     fetchPublicSettingsMock.mockResolvedValue(null)
-    getAuthTokenMock.mockReturnValue('current-auth-token')
+    setMockAuthToken('current-auth-token')
 
     mount(WechatCallbackView, {
       global: {
@@ -326,7 +339,7 @@ describe('WechatCallbackView', () => {
       wechat_oauth_enabled: true,
     }
     appStoreState.publicSettingsLoaded = true
-    getAuthTokenMock.mockReturnValue('current-auth-token')
+    setMockAuthToken('current-auth-token')
 
     mount(WechatCallbackView, {
       global: {
@@ -416,12 +429,16 @@ describe('WechatCallbackView', () => {
     await wrapper.find('button').trigger('click')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/wechat/complete-registration', {
-      pending_oauth_token: 'legacy-pending-token',
-      invitation_code: 'invite-code',
-      adopt_display_name: true,
-      adopt_avatar: true,
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/wechat/complete-registration',
+      {
+        pending_oauth_token: 'legacy-pending-token',
+        invitation_code: 'invite-code',
+        adopt_display_name: true,
+        adopt_avatar: true,
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setTokenMock).toHaveBeenCalledWith('legacy-access-token')
     expect(replaceMock).toHaveBeenCalledWith('/legacy-invite')
   })
@@ -663,7 +680,7 @@ describe('WechatCallbackView', () => {
       error: 'invitation_required',
       redirect: '/usage',
     })
-    getAuthTokenMock.mockReturnValue(null)
+    setMockAuthToken(null)
 
     const wrapper = mount(WechatCallbackView, {
       global: {
@@ -697,7 +714,7 @@ describe('WechatCallbackView', () => {
       error: 'invitation_required',
       redirect: '/usage',
     })
-    getAuthTokenMock.mockReturnValue('current-auth-token')
+    setMockAuthToken('current-auth-token')
 
     const wrapper = mount(WechatCallbackView, {
       global: {
@@ -730,7 +747,7 @@ describe('WechatCallbackView', () => {
       error: 'invitation_required',
       redirect: '/usage',
     })
-    getAuthTokenMock.mockReturnValue('current-auth-token')
+    setMockAuthToken('current-auth-token')
     prepareOAuthBindAccessTokenCookieMock.mockRejectedValue(new Error('bind token failed'))
 
     const wrapper = mount(WechatCallbackView, {
@@ -807,14 +824,18 @@ describe('WechatCallbackView', () => {
     await wrapper.get('[data-testid="wechat-create-account-submit"]').trigger('click')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/pending/create-account', {
-      email: 'new@example.com',
-      password: 'secret-123',
-      verify_code: '246810',
-      invitation_code: 'INVITE123',
-      adopt_display_name: true,
-      adopt_avatar: false,
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/pending/create-account',
+      {
+        email: 'new@example.com',
+        password: 'secret-123',
+        verify_code: '246810',
+        invitation_code: 'INVITE123',
+        adopt_display_name: true,
+        adopt_avatar: false,
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setTokenMock).toHaveBeenCalledWith('new-access-token')
     expect(replaceMock).toHaveBeenCalledWith('/welcome')
   })
@@ -999,12 +1020,16 @@ describe('WechatCallbackView', () => {
     await wrapper.get('[data-testid="wechat-bind-login-submit"]').trigger('click')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/pending/bind-login', {
-      email: 'existing@example.com',
-      password: 'secret-password',
-      adopt_display_name: false,
-      adopt_avatar: true,
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/pending/bind-login',
+      {
+        email: 'existing@example.com',
+        password: 'secret-password',
+        adopt_display_name: false,
+        adopt_avatar: true,
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setTokenMock).toHaveBeenCalledWith('bind-access-token')
     expect(replaceMock).toHaveBeenCalledWith('/profile/security')
   })
@@ -1178,7 +1203,7 @@ describe('WechatCallbackView', () => {
       redirect: '/profile',
       mode: 'mp',
     }
-    getAuthTokenMock.mockReturnValue('existing-auth-token')
+    setMockAuthToken('existing-auth-token')
 
     mount(WechatCallbackView, {
       global: {
@@ -1211,7 +1236,7 @@ describe('WechatCallbackView', () => {
       mode: 'mp',
       email: 'resume@example.com',
     }
-    getAuthTokenMock.mockReturnValue(null)
+    setMockAuthToken(null)
 
     mount(WechatCallbackView, {
       global: {
@@ -1232,5 +1257,32 @@ describe('WechatCallbackView', () => {
     expect(replaceMock.mock.calls[0]?.[0]).toContain('wechat_bind_existing%3D1')
     expect(replaceMock.mock.calls[0]?.[0]).toContain('mode%3Dmp')
     expect(replaceMock.mock.calls[0]?.[0]).toContain('email=resume%40example.com')
+  })
+
+  // Updates existing-account binding UI reactively when authStore.token changes
+  // after mount instead of reading localStorage once inside a non-reactive computed.
+  it('updates existing-account binding state reactively when authStore token changes', async () => {
+    exchangePendingOAuthCompletionMock.mockResolvedValue({
+      error: 'invitation_required',
+      redirect: '/usage',
+    })
+    setMockAuthToken(null)
+
+    const wrapper = mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="existing-account-email"]').exists()).toBe(true)
+
+    setMockAuthToken('newly-synced-token')
+    await nextTick()
+    expect(wrapper.find('[data-testid="existing-account-email"]').exists()).toBe(false)
   })
 })

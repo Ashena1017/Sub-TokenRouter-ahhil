@@ -4,21 +4,20 @@ import (
 	"context"
 	"time"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
-// openai_session_contract.go defines OpenAI turn hooks and completion captures
-// shared by HTTP execution adapters.
-// HTTP execution adapters retain per-turn request identity while exposing
-// OpenAI-specific completion results to their callers. OpenAIIngressHooks
+// openai_session_contract.go defines OpenAI turn hooks shared by HTTP execution
+// adapters. HTTP execution adapters retain per-turn request identity while
+// exposing TurnCapture outcomes directly to their callers. OpenAIIngressHooks
 // carries the group policy and callback inputs shared by bridge, pooled, and
-// dedicated forwarding; each adapter chooses callback timing and translates its
-// captured result into this OpenAITurnCapture shape.
+// dedicated forwarding; each adapter chooses callback timing and reports its
+// captured TurnCapture directly without copying the underlying result.
 
 // OpenAIIngressHooks carries HTTP-adapter turn policy, logical request context,
 // and lifecycle callbacks.
 type OpenAIIngressHooks struct {
+	Chain *ResponseChain // connection-scoped continuation and reasoning state
 	// ContextForTurn optionally attaches the logical turn's telemetry and model
 	// attributes to execution. Entry supplies it so provider retries share one
 	// child request identity.
@@ -28,20 +27,15 @@ type OpenAIIngressHooks struct {
 	// retain client cancellation and their own timeout while lease-loss handling
 	// chooses closure separately.
 	ClientLifecycleContext context.Context // client lifetime before lease
-	// InitialRequestModel is the entry model before group mapping. It can already
-	// reflect API Key redirection and supplies model defaults when the first
-	// forwarded frame omits model.
-	InitialRequestModel string // initial entry model default
+	// InitialRequestModel is the public client identity. Omitted models
+	// must pass through the same one-hop Key mapping as explicit frames.
+	InitialRequestModel string // initial client model
 	// InitialTurnStartedAt supplies dedicated passthrough with a first-frame
 	// acceptance time when nonzero. Zero lets that path capture its own clock;
 	// sequential ingress determines its loop timing separately.
-	InitialTurnStartedAt time.Time // first frame acceptance time
-	// MaxReasoningEffort, MaxReasoningEffortOverLimit, and ReasoningEffortMappings
-	// are passed together to frame reasoning policy. The cap action and mappings
-	// are evaluated against each supplied or retained client model.
-	MaxReasoningEffort          string                           // group requested effort ceiling
-	MaxReasoningEffortOverLimit string                           // group excessive effort action
-	ReasoningEffortMappings     []routing.ReasoningEffortMapping // group effort rewrite rules
+	InitialTurnStartedAt time.Time                     // first frame acceptance time
+	EffortPolicy         routing.ReasoningEffortPolicy // group controls for explicit frame choices
+	EffortModel          func(string) string           // scope after Key and group mapping
 	// ResolveRoutingModel maps the client identifier to eligible routing model
 	// using this turn's payload intent. Its error prevents that frame from being
 	// forwarded to the selected provider.
@@ -60,24 +54,18 @@ type OpenAIIngressHooks struct {
 	// AfterTurn supplies observed result and error with the captured request.
 	// Consumers finish capture before mutating shared input or result references
 	// used by completion processing.
-	AfterTurn func(capture OpenAITurnCapture) // captured turn outcome callback
+	AfterTurn func(capture TurnCapture) // captured turn outcome callback
 }
 
-// OpenAITurnCapture associates an HTTP-adapter completion result with one
-// accepted WebSocket turn.
-type OpenAITurnCapture struct {
-	Turn      int       // attempt-local turn sequence number
-	StartedAt time.Time // turn pricing reference time
-	// RequestBody can share the dedicated relay's queued snapshot. Completion
-	// consumers keep those bytes immutable while capturing or retaining the
-	// request for settlement.
-	RequestBody        []byte // captured accepted request bytes
-	OriginalModel      string // client requested model identifier
-	PreviousResponseID string // captured continuation response identifier
-	// Result and Err describe the observed outcome; a failure can have no result.
-	// HTTP adapters translate from gateway capture without promising independent
-	// copies of every nested reference.
-	Result        *forwardcore.OpenAIResult // available OpenAI execution observations
-	Err           error                     // final turn execution failure
-	PayloadSource string                    // captured request source label
+// UsageDecoder returns the shared continuation decoder when entry installed
+// one. Standalone relay callers can omit hooks and still use their own
+// handshake identity for request-local Codex reasoning recognition.
+func (h *OpenAIIngressHooks) UsageDecoder(codex bool) RequestUsageDecoder {
+	if h == nil || h.Chain == nil {
+		return RequestUsageDecoder{Codex: codex}
+	}
+	return RequestUsageDecoder{
+		Codex: h.Chain.Codex() || codex,
+		Chain: h.Chain,
+	}
 }

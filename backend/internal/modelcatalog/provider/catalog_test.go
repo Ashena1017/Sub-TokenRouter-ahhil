@@ -48,7 +48,6 @@ func TestPricingConcurrentReadAndReload(t *testing.T) {
 				if price == nil || price.OutputCostPerToken-price.InputCostPerToken != 1 {
 					inconsistent.Store(true)
 				}
-				_ = service.GetStatus()
 				_ = service.Snapshot()
 			}
 		})
@@ -149,6 +148,8 @@ func TestImage26Supplements(t *testing.T) {
 		attrs := service.ModelAttributes(model)
 		require.NotNil(t, attrs.OutputModalities)
 		require.Equal(t, []string{"image"}, *attrs.OutputModalities)
+		require.NotNil(t, attrs.Media)
+		require.Equal(t, []string{"low", "medium", "high"}, attrs.Media.Complexities)
 	}
 	require.NoError(t, service.publishModelsCatalog([]byte(`{"openai":{"id":"openai","models":{"gpt-image-2.6-sunburst":{"id":"gpt-image-2.6-sunburst","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":0},"output":{"price":0}}}}}}}`), time.Now(), false))
 	require.Zero(t, service.GetModelPricing("gpt-image-2.6-sunburst").InputCostPerToken)

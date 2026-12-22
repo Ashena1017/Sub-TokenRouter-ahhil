@@ -35,10 +35,7 @@
         <template v-else>
           <p class="input-hint mt-0">
             {{ t('admin.backup.s3.descriptionPrefix') }}
-            <button
-              type="button"
-              class="text-primary-600 underline hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
-              @click="showR2Guide = true"
+            <button type="button" class="text-link font-medium" @click="showR2Guide = true"
               >Cloudflare R2</button
             >
             {{ t('admin.backup.s3.descriptionSuffix') }}
@@ -50,10 +47,14 @@
               }}</label>
               <input
                 id="backup-s3-endpoint"
+                aria-describedby="backup-s3-endpoint-hint"
                 v-model="s3Form.endpoint"
                 class="input font-mono text-sm"
                 placeholder="https://<account_id>.r2.cloudflarestorage.com"
               />
+              <p id="backup-s3-endpoint-hint" class="input-hint">{{
+                t('admin.backup.s3.endpointHint')
+              }}</p>
             </div>
             <div>
               <label for="backup-s3-region" class="input-label">{{
@@ -61,16 +62,28 @@
               }}</label>
               <input
                 id="backup-s3-region"
+                aria-describedby="backup-s3-region-hint"
                 v-model="s3Form.region"
                 class="input"
                 placeholder="auto"
               />
+              <p id="backup-s3-region-hint" class="input-hint">{{
+                t('admin.backup.s3.regionHint')
+              }}</p>
             </div>
             <div>
               <label for="backup-s3-bucket" class="input-label">{{
                 t('admin.backup.s3.bucket')
               }}</label>
-              <input id="backup-s3-bucket" v-model="s3Form.bucket" class="input" />
+              <input
+                id="backup-s3-bucket"
+                aria-describedby="backup-s3-bucket-hint"
+                v-model="s3Form.bucket"
+                class="input"
+              />
+              <p id="backup-s3-bucket-hint" class="input-hint">{{
+                t('admin.backup.s3.bucketHint')
+              }}</p>
             </div>
             <div>
               <label for="backup-s3-prefix" class="input-label">{{
@@ -78,10 +91,14 @@
               }}</label>
               <input
                 id="backup-s3-prefix"
+                aria-describedby="backup-s3-prefix-hint"
                 v-model="s3Form.prefix"
                 class="input"
                 placeholder="backups/"
               />
+              <p id="backup-s3-prefix-hint" class="input-hint">{{
+                t('admin.backup.s3.prefixHint')
+              }}</p>
             </div>
             <div>
               <label for="backup-s3-access-key-id" class="input-label">{{
@@ -89,9 +106,13 @@
               }}</label>
               <input
                 id="backup-s3-access-key-id"
+                aria-describedby="backup-s3-access-key-id-hint"
                 v-model="s3Form.access_key_id"
                 class="input font-mono text-sm"
               />
+              <p id="backup-s3-access-key-id-hint" class="input-hint">{{
+                t('admin.backup.s3.accessKeyIdHint')
+              }}</p>
             </div>
             <div>
               <label for="backup-s3-secret-access-key" class="input-label">{{
@@ -99,17 +120,22 @@
               }}</label>
               <input
                 id="backup-s3-secret-access-key"
+                aria-describedby="backup-s3-secret-access-key-hint"
                 v-model="s3Form.secret_access_key"
                 type="password"
                 class="input font-mono text-sm"
                 :placeholder="s3SecretConfigured ? t('admin.backup.s3.secretConfigured') : ''"
               />
+              <p id="backup-s3-secret-access-key-hint" class="input-hint">{{
+                t('admin.backup.s3.secretAccessKeyHint')
+              }}</p>
             </div>
           </div>
           <SettingToggleRow
             id="backup-s3-force-path-style"
             v-model="s3Form.force_path_style"
             :label="t('admin.backup.s3.forcePathStyle')"
+            :hint="t('admin.backup.s3.forcePathStyleHint')"
           />
           <div>
             <p class="input-label">{{ t('admin.backup.s3.uploadMode') }}</p>
@@ -148,6 +174,7 @@
           id="backup-schedule-enabled"
           v-model="scheduleForm.enabled"
           :label="t('admin.backup.schedule.enabled')"
+          :hint="t('admin.backup.schedule.enabledHint')"
         />
         <Collapse :open="scheduleForm.enabled">
           <SettingsSubpanel>
@@ -244,7 +271,7 @@
         <tr
           v-for="record in backups"
           :key="record.id"
-          class="border-b border-gray-100 align-top dark:border-dark-700"
+          class="border-b border-black/6 align-top dark:border-dark-700"
         >
           <td class="py-3 pr-4 font-mono text-xs">{{ record.id }}</td>
           <td class="py-3 pr-4">
@@ -314,7 +341,7 @@
       >
         <div class="fixed inset-0 bg-[var(--overlay-bg)]" @click="showR2Guide = false"></div>
         <div
-          class="relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-surface bg-white p-6 shadow-2xl dark:bg-dark-900 sm:rounded-dialog"
+          class="relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-surface bg-surface p-6 shadow-2xl sm:rounded-dialog"
         >
           <button
             type="button"
@@ -337,7 +364,7 @@
               class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
             >
               <span
-                class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-700 dark:text-dark-200"
                 >1</span
               >
               {{ t('admin.backup.r2Guide.step1.title') }}
@@ -355,7 +382,7 @@
               class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
             >
               <span
-                class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-700 dark:text-dark-200"
                 >2</span
               >
               {{ t('admin.backup.r2Guide.step2.title') }}
@@ -379,7 +406,7 @@
               class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
             >
               <span
-                class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-700 dark:text-dark-200"
                 >3</span
               >
               {{ t('admin.backup.r2Guide.step3.title') }}
@@ -388,7 +415,7 @@
               t('admin.backup.r2Guide.step3.desc')
             }}</p>
             <code
-              class="ml-8 mt-1 block rounded-compact bg-gray-100 px-3 py-2 text-xs text-gray-800 dark:bg-dark-700 dark:text-gray-200"
+              class="ml-8 mt-1 block rounded-compact bg-surface-subtle px-3 py-2 text-xs text-gray-800 dark:text-gray-200"
               >https://&lt;{{
                 t('admin.backup.r2Guide.step3.accountId')
               }}&gt;.r2.cloudflarestorage.com</code
@@ -401,7 +428,7 @@
               class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
             >
               <span
-                class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-700 dark:text-dark-200"
                 >4</span
               >
               {{ t('admin.backup.r2Guide.step4.title') }}
@@ -414,10 +441,10 @@
                   <tr
                     v-for="(row, i) in r2ConfigRows"
                     :key="i"
-                    class="border-b border-gray-100 dark:border-dark-700 last:border-0"
+                    class="border-b border-black/6 dark:border-dark-700 last:border-0"
                   >
                     <td
-                      class="whitespace-nowrap bg-gray-50 px-3 py-2 font-medium text-gray-700 dark:bg-dark-700 dark:text-gray-300"
+                      class="whitespace-nowrap bg-surface px-3 py-2 font-medium text-gray-700 dark:text-gray-300"
                       >{{ row.field }}</td
                     >
                     <td class="px-3 py-2 text-gray-600 dark:text-gray-400"
@@ -455,7 +482,7 @@
       >
         <div class="fixed inset-0 bg-[var(--overlay-bg)]" @click="closeDownloadParts"></div>
         <div
-          class="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-surface bg-white p-6 shadow-2xl dark:bg-dark-900 sm:rounded-dialog"
+          class="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-surface bg-surface p-6 shadow-2xl sm:rounded-dialog"
         >
           <button
             type="button"
@@ -499,8 +526,8 @@
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adminAPI } from '@/api'
-import { useAppStore } from '@/stores'
+import { adminAPI } from '@/api/admin'
+import { useAppStore } from '@/stores/app'
 import type {
   BackupContentConfig,
   BackupDownloadPart,
@@ -509,12 +536,7 @@ import type {
   BackupRecord,
   BackupStorageConfig,
 } from '@/api/admin/backup'
-import {
-  useStepUp,
-  isStepUpBlocked,
-  isStepUpCancelled,
-  stepUpBlockReason,
-} from '@/composables/useStepUp'
+import { useStepUp, isStepUpBlocked, isStepUpCancelled } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useDirtyTracker } from '@/composables/useDirtyTracker'
@@ -576,11 +598,7 @@ const backupStepUp = useStepUp()
  */
 function reportStepUpBlocked(error: unknown): boolean {
   if (!isStepUpBlocked(error)) return false
-  appStore.showError(
-    stepUpBlockReason(error) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
-      ? t('stepUp.adminApiKeyForbidden')
-      : t('stepUp.notEnabled'),
-  )
+  appStore.showError(t('stepUp.notEnabled'))
   return true
 }
 
@@ -647,12 +665,13 @@ type BackupContentOptionKey = keyof Pick<
   'include_usage_records' | 'include_ops_logs' | 'include_audit_logs' | 'include_runtime_data'
 >
 // Content labels and pattern counts translate the four inclusion switches
-// into the displayed number of excluded table patterns.
+// into the displayed number of excluded table patterns, mirroring
+// backupContentTableDataGroups in backend/internal/backup/backup.go (51 total).
 const contentTablePatternCounts: Record<BackupContentOptionKey, number> = {
-  include_usage_records: 10,
-  include_ops_logs: 9,
-  include_audit_logs: 5,
-  include_runtime_data: 6,
+  include_usage_records: 16,
+  include_ops_logs: 12,
+  include_audit_logs: 14,
+  include_runtime_data: 9,
 }
 const contentOptions = computed<
   Array<{
@@ -1338,7 +1357,7 @@ function statusClass(status: string): string {
     case 'failed':
       return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
     default:
-      return 'bg-gray-100 text-gray-700 dark:bg-dark-800 dark:text-gray-300'
+      return 'bg-surface-subtle text-gray-700 dark:text-gray-300'
   }
 }
 

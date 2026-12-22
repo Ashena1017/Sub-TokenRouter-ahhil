@@ -97,7 +97,7 @@ func (ResponsesExecutor) Execute(ctx context.Context, input upstream.AttemptInpu
 		defer done()
 	}
 	started := time.Now()
-	resp, body, err := ExchangeResponses(input.Body, t.Exchange)
+	resp, body, err := ExchangeResponses(ctx, input.Body, t.Exchange)
 	if err != nil {
 		return result, err
 	}
@@ -128,7 +128,7 @@ func (ResponsesExecutor) Execute(ctx context.Context, input upstream.AttemptInpu
 	// disconnect and timing evidence remain separate even when reading failed.
 	if observed.Usage != nil {
 		u := observed.Usage
-		result.Usage = upstream.TokenUsage{
+		result.Usage = protocol.TokenUsage{
 			InputTokens:              u.InputTokens,
 			OutputTokens:             u.OutputTokens,
 			CacheCreationInputTokens: u.CacheCreationInputTokens,

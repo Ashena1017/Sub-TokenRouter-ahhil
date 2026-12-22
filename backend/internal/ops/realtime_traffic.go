@@ -24,8 +24,7 @@ type OpsRealtimeTrafficSummary struct {
 
 	// StartTime and EndTime describe the selected half-open range, which
 	// PostgreSQL requires to be positive and no wider than one hour. Current rates
-	// separately cover the minute ending at EndTime, and can extend before
-	// StartTime for a shorter range.
+	// cover at most the final minute of this interval.
 	StartTime time.Time `json:"start_time"` // inclusive traffic observation start
 	EndTime   time.Time `json:"end_time"`   // exclusive traffic observation end
 
@@ -61,24 +60,4 @@ func (s *OpsService) GetRealtimeTrafficSummary(ctx context.Context, filter *OpsD
 	s.applyOpsIgnoredStatusCodes(ctx, filter)
 
 	return s.opsRepo.GetRealtimeTrafficSummary(ctx, filter)
-}
-
-// GetWindowStats returns request and token observation counts used by realtime
-// and WebSocket sampling after monitoring and repository checks. It builds a
-// fresh filter carrying the runtime status policy; the returned error total
-// includes SLA-excluded client failures. PostgreSQL requires ordered nonzero
-// times, accepts equality, and rejects ranges wider than twenty-four hours.
-func (s *OpsService) GetWindowStats(ctx context.Context, startTime, endTime time.Time) (*OpsWindowStats, error) {
-	if err := s.RequireMonitoringEnabled(ctx); err != nil {
-		return nil, err
-	}
-	if s.opsRepo == nil {
-		return nil, infraerrors.ServiceUnavailable("OPS_REPO_UNAVAILABLE", "Ops repository not available")
-	}
-	filter := &OpsDashboardFilter{
-		StartTime: startTime,
-		EndTime:   endTime,
-	}
-	s.applyOpsIgnoredStatusCodes(ctx, filter)
-	return s.opsRepo.GetWindowStats(ctx, filter)
 }

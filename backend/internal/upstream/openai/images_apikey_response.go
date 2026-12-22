@@ -7,6 +7,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/tidwall/gjson"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/codec/images"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -27,7 +31,7 @@ import (
 
 // ReadImagesNonStreaming reads an API-key image body, captures upstream usage
 // and image dimensions, and writes the backfilled representation with the
-// upstream status. ReadBody, Backfill, and ResponseHeaders are required for
+// upstream status. ResponseHeaders is required for HTTP delivery on
 // this path; the executor retains response-body ownership.
 //
 // Successful JSON is validated before accounting and output. Error envelopes
@@ -37,28 +41,44 @@ import (
 // override the JSON default. Sink delivery uses OutputContext.Data, whose write
 // outcome is not returned by this reader.
 func ReadImagesNonStreaming(resp *http.Response, sink upstream.OutputSink, options ImageResponseOptions) (wire.ForwardUsage, int, []string, error) {
-	body, err := options.ReadBody(resp.Body)
+	body, err := options.read(resp)
 	if err != nil {
 		return wire.ForwardUsage{}, 0, nil, err
 	}
-	if _, err := validateImagesJSONResponse(body); err != nil {
+	doc, err := options.inspect(body)
+	if err != nil {
 		return wire.ForwardUsage{}, 0, nil, err
 	}
-	// Observe accounting before Backfill changes the client representation, so URL
-	// download outcomes cannot remove upstream-reported image usage or dimensions.
-	usage, _ := wire.ExtractNativeImageUsage(body)
-	imageCount := wire.CountOpenAIResponseImageOutputsFromJSONBytes(body)
-	imageSizes := wire.CollectOpenAIResponseImageOutputSizesFromJSONBytes(body)
-	body, usage.ImageFrameCount, err = ValidateGIFImagesResponse(body, options.ExpectedGIF, options.FetchImage)
-	if err != nil {
-		return usage, imageCount, imageSizes, err
+	usage := doc.Usage
+	imageCount, imageSizes := len(doc.Items), doc.Sizes
+	if doc.HasAdditionalOutput {
+		counter := wire.NewOpenAIImageOutputCounter()
+		counter.AddJSONResponse(body)
+		imageCount, imageSizes = counter.Count(), counter.Sizes()
 	}
-	if usage.ImageFrameCount > 0 {
-		// GIF validation obtained complete bytes before delivery. Use their actual
-		// dimensions for billing even when the upstream omitted its size metadata.
-		imageSizes = wire.CollectOpenAIResponseImageOutputSizesFromJSONBytes(body)
+	if err := upstream.RequireImageCount(options.ExpectedImages, len(doc.Items)); err != nil {
+		return usage, len(doc.Items), imageSizes, err
 	}
-	body = options.Backfill(body)
+	if options.Consume != nil {
+		err = options.consumeImages(doc, &usage)
+		return usage, imageCount, doc.Sizes, err
+	}
+	if doc.HasGIF || options.ExpectedGIF {
+		body, usage.ImageFrameCount, err = validateGIFImagesResponse(doc, options)
+		if err != nil {
+			return usage, imageCount, imageSizes, err
+		}
+		imageSizes = doc.Sizes
+		doc.Body = body
+	}
+	if options.Backfill != nil {
+		body = options.Backfill(doc)
+	}
+	if len(body) != len(doc.Body) {
+		if _, err := options.inspect(body); err != nil {
+			return usage, imageCount, imageSizes, err
+		}
+	}
 	c := upstream.NewOutputContext(sink)
 	options.ResponseHeaders(c.Writer.Header(), resp.Header)
 	contentType := "application/json"
@@ -113,7 +133,7 @@ func ReadImagesStreaming(ctx context.Context, resp *http.Response, c *upstream.O
 		lastWrite = time.Now()
 	}
 	result, err := ReadImagesSSE(ctx, resp, options, emit, heartbeat)
-	if err != nil && c.Writer.Written() {
+	if _, local := errors.AsType[*upstream.ImageFailure](err); !local && err != nil && c.Writer.Written() {
 		upstreamErr, ok := errors.AsType[*OpenAIImagesUpstreamError](err)
 		if !ok {
 			upstreamErr = imagesProtocolError("Upstream image stream was interrupted")
@@ -149,6 +169,18 @@ func ReadImagesStreaming(ctx context.Context, resp *http.Response, c *upstream.O
 // failures keep those original observations. The verified JSON is delivered before
 // returning the same size evidence used by the completion recorder.
 func ReadImagesSSEToJSON(ctx context.Context, resp *http.Response, sink upstream.OutputSink, options ImageResponseOptions, responseFormat string) (wire.ForwardUsage, int, []string, error) {
+	if options.Consume != nil {
+		result, err := ReadImagesSSE(ctx, resp, options, nil, nil)
+		sizes := result.Counter.Sizes()
+		if err == nil {
+			doc := &result.Document
+			err = options.consumeImages(doc, &result.Usage)
+			if doc.HasGIF && err == nil {
+				sizes = doc.Sizes
+			}
+		}
+		return result.Usage, result.Counter.Count(), sizes, err
+	}
 	body, result, err := ReadImagesBufferedResponse(ctx, resp, options, responseFormat)
 	imageSizes := result.Counter.Sizes()
 	if err == nil {
@@ -164,4 +196,53 @@ func ReadImagesSSEToJSON(ctx context.Context, resp *http.Response, sink upstream
 		c.Data(http.StatusOK, "application/json", body)
 	}
 	return result.Usage, result.Counter.Count(), imageSizes, err
+}
+
+// response binds the shared transport budget to adapters with custom fixture readers.
+func (o ImageResponseOptions) response() *upstream.ImageResponse {
+	if o.Response != nil {
+		return o.Response
+	}
+	var limits protocol.ImageLimits
+	if o.ReadLimit != nil {
+		limits.ResponseBytes = o.ReadLimit()
+	}
+	return upstream.NewImageResponse(limits)
+}
+
+// read preserves injectable readers for provider probes and transport tests.
+func (o ImageResponseOptions) read(resp *http.Response) ([]byte, error) {
+	r := o.response()
+	if o.ReadBody == nil {
+		return r.Read(resp)
+	}
+	r.Observe(resp)
+	body, err := o.ReadBody(resp.Body)
+	r.BytesRead = int64(len(body))
+	if err == nil && r.BytesRead > r.ResponseLimitBytes {
+		return nil, upstream.ImageOverflow("read")
+	}
+	return body, err
+}
+
+// classify preserves deterministic failures outside OAuth transport recovery.
+func (o ImageResponseOptions) classify(err error) error {
+	if _, ok := errors.AsType[*upstream.ImageFailure](err); ok || o.ClassifyReadError == nil {
+		return err
+	}
+	return o.ClassifyReadError(err)
+}
+
+// inspect keeps native error envelopes under the provider's semantic policy.
+func (o ImageResponseOptions) inspect(body []byte) (*images.Document, error) {
+	doc, raw, err := o.response().InspectImages(body)
+	// Non-executor consumers, including provider previews, also expose the
+	// Images protocol code. Keep the typed failure available through Unwrap.
+	if failure, ok := errors.AsType[*upstream.ImageFailure](err); ok {
+		return nil, ImageFailureResponse(failure)
+	}
+	if raw != nil {
+		return nil, OpenAIImagesUpstreamErrorFromGJSON(gjson.ParseBytes(raw), "")
+	}
+	return doc, err
 }

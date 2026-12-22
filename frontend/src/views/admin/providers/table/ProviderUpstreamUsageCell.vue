@@ -75,7 +75,7 @@
     >
       <button
         type="button"
-        class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-primary-600 transition-colors hover:bg-primary-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-500 dark:hover:bg-primary-500/8"
+        class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white"
         :disabled="loading"
         :title="t('admin.providers.upstreamUsage.query')"
         :aria-label="t('admin.providers.upstreamUsage.query')"
@@ -105,6 +105,7 @@ import type {
 } from '@/api/admin/providers.types'
 import Icon from '@/components/icons/Icon.vue'
 import UsageProgressBar from './UsageProgressBar.vue'
+import { isCnProviderPlatform } from '@/components/provider/form/providerEndpoints'
 import { isUpstreamUsageQueryEnabled } from '@/utils/upstreamUsage'
 
 /**
@@ -175,7 +176,7 @@ const queryEnabled = computed(() => isUpstreamUsageQueryEnabled(props.provider))
  * time, then exposes its stored amounts before a manual result exists.
  */
 const monitorResult = computed<UpstreamUsageQueryResult | null>(() => {
-  if (!['kimi', 'zhipu', 'deepseek', 'minimax'].includes(props.provider.platform)) return null
+  if (!isCnProviderPlatform(props.provider.platform)) return null
   const raw = props.provider.extra?.cn_usage_monitor_snapshot
   if (!raw || typeof raw !== 'object') return null
   const snapshot = raw as Record<string, unknown>

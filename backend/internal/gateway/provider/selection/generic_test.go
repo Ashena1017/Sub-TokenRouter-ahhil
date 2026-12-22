@@ -13,17 +13,21 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
 	schedulercore "github.com/TokenFlux/TokenRouter/internal/scheduler"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 	schedulerredis "github.com/TokenFlux/TokenRouter/internal/scheduler/rediscache"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 	settingstestkit "github.com/TokenFlux/TokenRouter/internal/settings/testkit"
@@ -75,17 +79,6 @@ type stickyGatewayCacheHotpathStub struct {
 
 	stickyID int64        // configured sticky provider identifier
 	getCalls atomic.Int64 // atomic sticky lookup count
-}
-
-// sessionLimitReleaseCacheStub records per-provider session removal calls or
-// returns a configured failure.
-type sessionLimitReleaseCacheStub struct {
-	schedulercore.SessionLimitCache // unused registration operations panic
-
-	unregistered map[int64][]string // recorded provider session removal calls
-	// err supplies the unregister failure. A nonnil value returns before
-	// appending to unregistered, so failed removals leave no entry in that trace.
-	err error // configured session removal failure
 }
 
 // TestCollectSelectionFailureStats supplies one provider for each diagnostic
@@ -310,8 +303,8 @@ func advancedSchedulerRegressionFloat(value float64) *float64 { return &value }
 // weighted stickiness and Top-K one. Callers change individual fields for each
 // scenario, allowing the tests to distinguish supplied zero overrides from
 // inheritance.
-func advancedSchedulerRegressionOverrides() routing.GroupAdvancedSchedulerOverrides {
-	return routing.GroupAdvancedSchedulerOverrides{
+func advancedSchedulerRegressionOverrides() policy.GroupAdvancedSchedulerOverrides {
+	return policy.GroupAdvancedSchedulerOverrides{
 		StickyWeightedEnabled:  advancedSchedulerRegressionBool(true),
 		LBTopK:                 advancedSchedulerRegressionInt(1),
 		WeightPriority:         advancedSchedulerRegressionFloat(0),
@@ -330,10 +323,10 @@ func advancedSchedulerRegressionOverrides() routing.GroupAdvancedSchedulerOverri
 // with supplied overrides. The platform compatibility input is unused, so the
 // fixture's group mode applies independently of later forced-platform
 // filtering.
-func advancedSchedulerRegressionGroup(id int64, platform string, overrides routing.GroupAdvancedSchedulerOverrides) *routing.Group {
+func advancedSchedulerRegressionGroup(id int64, platform string, overrides policy.GroupAdvancedSchedulerOverrides) *routing.Group {
 	return &routing.Group{
 		ID: id, Name: "advanced", Status: billing.StatusActive, Hydrated: true,
-		SchedulerType: routing.GroupSchedulerTypeAdvanced, AdvancedSchedulerOverrides: overrides,
+		SchedulerType: accessview.GroupSchedulerTypeAdvanced, AdvancedSchedulerOverrides: overrides,
 	}
 }
 
@@ -644,7 +637,7 @@ func TestSelectProviderForModelWithExclusions_UsesAdmittedFallbackGroupForGroupR
 		Status:         billing.StatusActive,
 		GroupIDs:       []int64{fallbackID},
 		RestrictModels: true,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-sonnet-4-6"}},
 		},
 	}
@@ -710,7 +703,7 @@ func TestSelectProviderWithLoadAwareness_UsesAdmittedFallbackGroupForGroupRestri
 		Status:         billing.StatusActive,
 		GroupIDs:       []int64{fallbackID},
 		RestrictModels: true,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-sonnet-4-6"}},
 		},
 	}
@@ -925,12 +918,6 @@ func resetGatewayHotpathStatsForTest() {
 	billing.SharedWindowCostMetrics().BatchSQL.Store(0)
 	billing.SharedWindowCostMetrics().Fallback.Store(0)
 	billing.SharedWindowCostMetrics().Errors.Store(0)
-
-	billing.SharedGroupRateMetrics().Hit.Store(0)
-	billing.SharedGroupRateMetrics().Miss.Store(0)
-	billing.SharedGroupRateMetrics().Load.Store(0)
-	billing.SharedGroupRateMetrics().Shared.Store(0)
-	billing.SharedGroupRateMetrics().Fallback.Store(0)
 }
 
 // TestWithWindowCostPrefetch_BatchReadAndContextReuse supplies one cached
@@ -1413,7 +1400,7 @@ func TestSelectProviderWithLoadAwareness_FiltersUpstreamRestrictedProviders(t *t
 					RestrictModels:     true,
 					BillingModelSource: routing.BillingModelSourceUpstream,
 					ModelMapping:       map[string]string{"client-alias": "group-model"},
-					ModelPricing: []routing.ModelPricingEntry{{
+					ModelPricing: []pricing.ModelPricingEntry{{
 						Models: []string{"allowed-upstream"},
 					}},
 				}
@@ -3417,137 +3404,96 @@ func TestGatewayNewSelectionResultReleasesSlotWhenHydrationFails(t *testing.T) {
 	}
 }
 
-// newSessionLimitReleaseCacheStub allocates an empty trace of per-provider
-// session removals.
-func newSessionLimitReleaseCacheStub() *sessionLimitReleaseCacheStub {
-	return &sessionLimitReleaseCacheStub{
-		unregistered: make(map[int64][]string),
-	}
-}
-
-// UnregisterSession appends the provider's session to the fixture removal trace
-// unless an error is configured. It does not deduplicate calls, allowing tests
-// to observe cleanup delegation separately from cache idempotence.
-func (s *sessionLimitReleaseCacheStub) UnregisterSession(_ context.Context, providerID int64, sessionUUID string) error {
-	if s.err != nil {
-		return s.err
-	}
-	s.unregistered[providerID] = append(s.unregistered[providerID], sessionUUID)
-	return nil
-}
-
-// newSessionLimitTestProvider constructs an Anthropic OAuth fixture with one
-// allowed active session.
-func newSessionLimitTestProvider() *gatewayprovider.ExecutionProvider {
-	return &gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 42,
-			Platform: capability.PlatformAnthropic,
-			Type:     capability.ProviderTypeOAuth,
-			Extra:    map[string]any{"max_sessions": 1},
+// TestGenericSelection_MixedGroupClaudeCodeProviderRestriction configures one
+// unrestricted group holding a high-priority CLI-restricted Anthropic provider
+// alongside a lower-priority unrestricted Anthropic provider. CLI Messages
+// requests must select the restricted provider, whereas Desktop Messages,
+// third-party Messages, and OpenAI Chat conversions must exclude it and route
+// to the unrestricted provider.
+func TestGenericSelection_MixedGroupClaudeCodeProviderRestriction(t *testing.T) {
+	groupID := int64(55)
+	group := &routing.Group{
+		ID:       groupID,
+		Status:   billing.StatusActive,
+		Hydrated: true,
+		AllowedProtocols: []protocol.ProtocolID{
+			protocol.ProtocolAnthropicMessages,
+			protocol.ProtocolOpenAIChatCompletions,
 		},
 	}
-}
 
-// TestReleaseProviderSession_ReleasesRegisteredSlot supplies an applicable
-// Anthropic OAuth target with a configured session limit. Cleanup reaches the
-// cache immediately, protecting release before the session's idle lifetime can
-// expire.
-func TestReleaseProviderSession_ReleasesRegisteredSlot(t *testing.T) {
-	cache := newSessionLimitReleaseCacheStub()
-	svc := newGenericSelectionForTest(GenericDependencies{
-		Reads: Reads{}, Shared: Shared{}, Sessions: cache,
-	}, nil)
-
-	acc := newSessionLimitTestProvider()
-
-	svc.ReleaseProviderSession(context.Background(), acc, "session-hash-1")
-
-	require.Equal(t, []string{"session-hash-1"}, cache.unregistered[42],
-		"应立即移除注册的会话槽")
-}
-
-// TestReleaseProviderSession_NoOpForInapplicableProviders supplies API Key,
-// disabled-limit, blank-session, and nil target cases. Cleanup makes no
-// unregister calls, protecting the eligibility rules shared by session
-// registration and removal.
-func TestReleaseProviderSession_NoOpForInapplicableProviders(t *testing.T) {
-	apiKeyAcc := &gatewayprovider.ExecutionProvider{
+	restricted := gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
-			Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 43,
-			Platform: capability.PlatformAnthropic,
-			Type:     capability.ProviderTypeAPIKey,
-			Extra:    map[string]any{"max_sessions": 1},
+			ID:           101,
+			Name:         "cli-only-primary",
+			Platform:     capability.PlatformAnthropic,
+			Type:         capability.ProviderTypeOAuth,
+			Priority:     1,
+			Status:       billing.StatusActive,
+			Schedulable:  true,
+			Concurrency:  10,
+			LoadLocation: time.LoadLocation,
+			Credentials:  map[string]any{"model_whitelist": []string{"*"}},
+			Extra: map[string]any{
+				providercore.ClaudeCodeOnlyExtraKey:           true,
+				providercore.ClaudeCodeAllowedClientsExtraKey: []string{"cli"},
+			},
 		},
 	}
-	noLimitAcc := &gatewayprovider.ExecutionProvider{
+	unrestricted := gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
-			Credentials: map[string]any{"model_whitelist": []string{"*"}}, LoadLocation: time.LoadLocation, ID: 44,
-			Platform: capability.PlatformAnthropic,
-			Type:     capability.ProviderTypeOAuth,
+			ID:           202,
+			Name:         "unrestricted-fallback",
+			Platform:     capability.PlatformAnthropic,
+			Type:         capability.ProviderTypeAPIKey,
+			Priority:     10,
+			Status:       billing.StatusActive,
+			Schedulable:  true,
+			Concurrency:  10,
+			LoadLocation: time.LoadLocation,
+			Credentials:  map[string]any{"model_whitelist": []string{"*"}},
 		},
 	}
-	enabledAcc := newSessionLimitTestProvider()
 
-	cases := []struct {
-		name      string                             // named cleanup scenario
-		provider  *gatewayprovider.ExecutionProvider // configured cleanup target fixture
-		sessionID string                             // supplied session hash identity
-	}{
-		{"api_key_provider", apiKeyAcc, "session-hash"},
-		{"max_sessions_disabled", noLimitAcc, "session-hash"},
-		{"empty_session_id", enabledAcc, ""},
-		{"nil_provider", nil, "session-hash"},
+	repo := &mockProviderRepoForPlatform{
+		providers:     []gatewayprovider.ExecutionProvider{restricted, unrestricted},
+		providersByID: map[int64]*gatewayprovider.ExecutionProvider{101: &restricted, 202: &unrestricted},
 	}
+	groupRepo := &mockGroupRepoForGateway{groups: map[int64]*routing.Group{groupID: group}}
+	svc := newGenericSelectionForTest(
+		GenericDependencies{Reads: Reads{Providers: repo, Groups: groupRepo}, Shared: Shared{}},
+		testConfig(),
+	)
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cache := newSessionLimitReleaseCacheStub()
-			svc := newGenericSelectionForTest(GenericDependencies{
-				Reads: Reads{}, Shared: Shared{}, Sessions: cache,
-			}, nil)
+	cliCtx := requeststate.SetClaudeCodeClientType(
+		requeststate.WithClientProtocol(requeststate.WithGroup(t.Context(), group), protocol.ProtocolAnthropicMessages),
+		protocol.ClaudeCodeClientCLI,
+	)
+	selectedCLI, err := svc.SelectProviderForModel(cliCtx, &groupID, "", "claude-sonnet-4-6")
+	require.NoError(t, err)
+	require.Equal(t, int64(101), selectedCLI.Record.ID)
 
-			svc.ReleaseProviderSession(context.Background(), tc.provider, tc.sessionID)
-			require.Empty(t, cache.unregistered, "不适用提供商不应触发释放")
-		})
-	}
-}
+	desktopCtx := requeststate.SetClaudeCodeClientType(
+		requeststate.WithClientProtocol(requeststate.WithGroup(t.Context(), group), protocol.ProtocolAnthropicMessages),
+		protocol.ClaudeCodeClientDesktop,
+	)
+	selectedDesktop, err := svc.SelectProviderForModel(desktopCtx, &groupID, "", "claude-sonnet-4-6")
+	require.NoError(t, err)
+	require.Equal(t, int64(202), selectedDesktop.Record.ID)
 
-// TestReleaseProviderSession_NilCacheAndErrorTolerance exercises omitted
-// storage and a configured unregister failure. Cleanup returns to the caller in
-// both cases, protecting optional-cache and logged-failure handling of session
-// removal.
-func TestReleaseProviderSession_NilCacheAndErrorTolerance(t *testing.T) {
-	// A nil cache is a no-op.
-	svc := newGenericSelectionForTest(GenericDependencies{
-		Reads: Reads{}, Shared: Shared{},
-	}, nil)
+	thirdPartyMessagesCtx := requeststate.WithClientProtocol(
+		requeststate.WithGroup(t.Context(), group),
+		protocol.ProtocolAnthropicMessages,
+	)
+	selectedThirdParty, err := svc.SelectProviderForModel(thirdPartyMessagesCtx, &groupID, "", "claude-sonnet-4-6")
+	require.NoError(t, err)
+	require.Equal(t, int64(202), selectedThirdParty.Record.ID)
 
-	svc.ReleaseProviderSession(context.Background(), newSessionLimitTestProvider(), "session-hash")
-
-	// A cache error does not panic.
-	cache := &sessionLimitReleaseCacheStub{err: errors.New("redis down")}
-	svc = newGenericSelectionForTest(GenericDependencies{
-		Reads: Reads{}, Shared: Shared{}, Sessions: cache,
-	}, nil)
-
-	svc.ReleaseProviderSession(context.Background(), newSessionLimitTestProvider(), "session-hash")
-}
-
-// TestReleaseProviderSession_Idempotent releases one applicable session twice
-// through a tracing cache. Both calls reach storage, protecting delegated
-// repeated removal rather than claiming the selector deduplicates release calls
-// itself.
-func TestReleaseProviderSession_Idempotent(t *testing.T) {
-	cache := newSessionLimitReleaseCacheStub()
-	svc := newGenericSelectionForTest(GenericDependencies{
-		Reads: Reads{}, Shared: Shared{}, Sessions: cache,
-	}, nil)
-
-	acc := newSessionLimitTestProvider()
-
-	svc.ReleaseProviderSession(context.Background(), acc, "session-hash")
-	svc.ReleaseProviderSession(context.Background(), acc, "session-hash")
-
-	require.Len(t, cache.unregistered[42], 2)
+	openAIChatCtx := requeststate.WithClientProtocol(
+		requeststate.WithGroup(t.Context(), group),
+		protocol.ProtocolOpenAIChatCompletions,
+	)
+	selectedChat, err := svc.SelectProviderForModel(openAIChatCtx, &groupID, "", "claude-sonnet-4-6")
+	require.NoError(t, err)
+	require.Equal(t, int64(202), selectedChat.Record.ID)
 }

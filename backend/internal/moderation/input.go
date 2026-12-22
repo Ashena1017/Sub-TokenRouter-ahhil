@@ -53,7 +53,9 @@ type ContentModerationCheckInput struct {
 	// metadata after units are built. Callers keep the bytes stable while
 	// extraction reads them.
 	Body []byte // submitted request JSON bytes
-
+	// PreExtracted supplies current-turn units already extracted from the identical
+	// Body and Protocol earlier in the same request, skipping duplicate JSON parsing.
+	PreExtracted *ContentModerationInput // optional pre-extracted current-turn content
 	// NoMediaRetention omits ordinary log excerpts, input items, and image
 	// snapshots while retaining decisions, categories, scores, and completeness
 	// metadata. Flagged-input hash recording remains a separate cache operation
@@ -162,26 +164,6 @@ func (in ContentModerationInput) Clone() ContentModerationInput {
 // admission.
 func (in ContentModerationInput) IsEmpty() bool {
 	return strings.TrimSpace(in.Text) == "" && len(in.Images) == 0
-}
-
-// ModerationInput returns aggregate text alone or text/image parts when Images
-// is nonempty. Blank aggregate text is omitted from parts; it retains supplied
-// reference strings and relies on earlier normalization for image filtering.
-func (in ContentModerationInput) ModerationInput() any {
-	if len(in.Images) == 0 {
-		return in.Text
-	}
-	parts := make([]moderationAPIInputPart, 0, len(in.Images)+1)
-	if strings.TrimSpace(in.Text) != "" {
-		parts = append(parts, moderationAPIInputPart{Type: "text", Text: in.Text})
-	}
-	for _, image := range in.Images {
-		parts = append(parts, moderationAPIInputPart{
-			Type:     "image_url",
-			ImageURL: &moderationAPIImageURLRef{URL: image},
-		})
-	}
-	return parts
 }
 
 // normalizeContentModerationSource returns tool for its trimmed

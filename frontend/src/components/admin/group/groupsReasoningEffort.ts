@@ -1,4 +1,5 @@
 import type { ReasoningEffortMapping, ReasoningEffortMatchType } from '@/api/groups.types'
+import { defaultReasoningEfforts } from '@/api/modelAttributes.types'
 
 // groupsReasoningEffort.ts converts group reasoning controls between API mappings and editable
 // groups of effort pairs. Draft rows and pairs receive local identifiers so validation messages
@@ -12,13 +13,16 @@ import type { ReasoningEffortMapping, ReasoningEffortMatchType } from '@/api/gro
 // matching. Validation reports duplicate scopes and duplicate sources against every affected
 // row or pair.
 
-// openAIReasoningEffortValues defines ceiling choices, while mapping choices additionally
-// include none for explicit source and destination mappings.
-const openAIReasoningEffortValues = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+// groupReasoningEffortValues defines ceiling choices, while mapping choices additionally
+// include none from the canonical reasoning effort list.
+const groupReasoningEffortValues = defaultReasoningEfforts.filter(
+  (effort): effort is Exclude<(typeof defaultReasoningEfforts)[number], 'none'> =>
+    effort !== 'none',
+)
 
-// Mapping choices include the shared effort vocabulary; individual provider executors still
-// validate whether they support the selected effort.
-const openAIReasoningEffortMappingValues = ['none', ...openAIReasoningEffortValues] as const
+// Mapping choices reuse the canonical reasoning effort list; individual provider
+// executors still validate whether they support the selected effort.
+const groupReasoningEffortMappingValues = defaultReasoningEfforts
 
 // reasoningEffortOverLimitDowngrade and reasoningEffortOverLimitDeny identify the normalized
 // actions offered when a request exceeds the group ceiling.
@@ -29,31 +33,29 @@ export const reasoningEffortOverLimitDeny = 'deny'
 // and validation of saved mapping rules.
 const reasoningEffortMatchTypes: readonly ReasoningEffortMatchType[] = ['exact', 'prefix', 'suffix']
 
-// reasoningEffortOptionsForPlatform returns the supported reasoning ceiling values as selector
+// groupEffortLimitOptions returns the supported reasoning ceiling values as selector
 // options.
-export function reasoningEffortOptionsForPlatform() {
-  return openAIReasoningEffortValues.map((value) => ({ value, label: value }))
+export function groupEffortLimitOptions() {
+  return groupReasoningEffortValues.map((value) => ({ value, label: value }))
 }
-// reasoningEffortMappingOptionsForPlatform returns effort mapping choices including the none
+// groupEffortMappingOptions returns effort mapping choices including the none
 // value.
-export function reasoningEffortMappingOptionsForPlatform() {
-  return openAIReasoningEffortMappingValues.map((value) => ({ value, label: value }))
+export function groupEffortMappingOptions() {
+  return groupReasoningEffortMappingValues.map((value) => ({ value, label: value }))
 }
-// normalizeReasoningEffortForPlatform trims and lowercases a supported reasoning ceiling value.
+// normalizeGroupEffortLimit trims and lowercases a supported reasoning ceiling value.
 // Missing or unsupported values become an empty string so the form can display its unconfigured
 // state.
-export function normalizeReasoningEffortForPlatform(value: string | null | undefined): string {
+export function normalizeGroupEffortLimit(value: string | null | undefined): string {
   const normalized = value?.trim().toLowerCase() ?? ''
-  return openAIReasoningEffortValues.some((allowed) => allowed === normalized) ? normalized : ''
+  return groupReasoningEffortValues.some((allowed) => allowed === normalized) ? normalized : ''
 }
-// normalizeReasoningEffortMappingForPlatform trims and lowercases a supported mapping effort
+// normalizeGroupMappingEffort trims and lowercases a supported mapping effort
 // value. Mapping choices include none, while missing or unsupported values return an empty
 // string for validation and hydration.
-export function normalizeReasoningEffortMappingForPlatform(
-  value: string | null | undefined,
-): string {
+export function normalizeGroupMappingEffort(value: string | null | undefined): string {
   const normalized = value?.trim().toLowerCase() ?? ''
-  return openAIReasoningEffortMappingValues.some((allowed) => allowed === normalized)
+  return groupReasoningEffortMappingValues.some((allowed) => allowed === normalized)
     ? normalized
     : ''
 }
@@ -184,8 +186,8 @@ export function reasoningEffortMappingsToRows(
   const indexByScope = new Map<string, number>()
 
   ;(mappings ?? []).forEach((mapping) => {
-    const from = normalizeReasoningEffortMappingForPlatform(mapping.from)
-    const to = normalizeReasoningEffortMappingForPlatform(mapping.to)
+    const from = normalizeGroupMappingEffort(mapping.from)
+    const to = normalizeGroupMappingEffort(mapping.to)
     // Stored unsupported effort values are omitted during hydration so the editor builds
     // choices from the supported mapping vocabulary used by validation.
     if (!from || !to) return
@@ -268,7 +270,7 @@ export function validateReasoningEffortMappings(
       const to = pair.to.trim()
       if (!from) {
         errors[pair.id] = { ...errors[pair.id], from: 'fromRequired' }
-      } else if (!normalizeReasoningEffortMappingForPlatform(from)) {
+      } else if (!normalizeGroupMappingEffort(from)) {
         errors[pair.id] = { ...errors[pair.id], from: 'unsupportedFrom' }
       } else {
         const key = `${scope}\0${from.toLowerCase()}`
@@ -276,7 +278,7 @@ export function validateReasoningEffortMappings(
       }
       if (!to) {
         errors[pair.id] = { ...errors[pair.id], to: 'toRequired' }
-      } else if (!normalizeReasoningEffortMappingForPlatform(to)) {
+      } else if (!normalizeGroupMappingEffort(to)) {
         errors[pair.id] = { ...errors[pair.id], to: 'unsupportedTo' }
       }
     })

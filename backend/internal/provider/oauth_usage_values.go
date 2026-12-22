@@ -3,8 +3,7 @@ package provider
 import (
 	"time"
 
-	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
-	"github.com/TokenFlux/TokenRouter/internal/provider/usageview"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // oauth_usage_values.go defines provider usage display values for upstream
@@ -319,11 +318,3 @@ type UsageInfo struct {
 
 	Error string `json:"error,omitempty"` // usage query display diagnostic
 }
-
-type (
-	// ClaudeUsageWindow aliases the upstream scalar utilization and reset
-	// representation.
-	ClaudeUsageWindow = wire.ClaudeUsageWindow
-	// ClaudeUsageResponse aliases the upstream collection of Claude quota windows.
-	ClaudeUsageResponse = wire.ClaudeUsageResponse
-)

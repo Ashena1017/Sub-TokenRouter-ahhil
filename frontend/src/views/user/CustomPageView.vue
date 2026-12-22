@@ -15,7 +15,7 @@
             :description="t('customPage.notFoundDesc')"
           >
             <template #icon>
-              <Icon name="link" class="empty-state-icon h-10 w-10" />
+              <Icon name="link" size="lg" class="empty-state-icon" />
             </template>
           </EmptyState>
         </div>
@@ -80,7 +80,7 @@
             :description="t('customPage.notConfiguredDesc')"
           >
             <template #icon>
-              <Icon name="link" class="empty-state-icon h-10 w-10" />
+              <Icon name="link" size="lg" class="empty-state-icon" />
             </template>
           </EmptyState>
         </div>
@@ -109,13 +109,13 @@ import MotionTransition from '@/components/common/MotionTransition.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { buildApiUrl } from '@/api/client'
+import { buildApiUrl } from '@/api/url'
 import { fetchPageMarkdown } from '@/api/pages'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
 import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
@@ -494,7 +494,7 @@ onUnmounted(() => {
 }
 
 .toc-sidebar {
-  @apply flex flex-col h-full border-r border-gray-200 dark:border-dark-600 bg-gray-50 dark:bg-dark-800;
+  @apply flex flex-col h-full border-r border-gray-200 dark:border-dark-600 bg-surface-subtle;
   width: min(240px, 30%);
   min-width: 160px;
   max-width: 280px;
@@ -554,7 +554,11 @@ onUnmounted(() => {
 }
 
 .toc-header {
-  @apply flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-dark-600;
+  @apply mx-4 flex items-center justify-between border-b border-black/6 py-3;
+}
+
+.dark .toc-header {
+  @apply border-dark-700;
 }
 
 .toc-title {
@@ -562,7 +566,7 @@ onUnmounted(() => {
 }
 
 .toc-close-btn {
-  @apply p-1 rounded-compact text-gray-400 hover:text-gray-600 dark:hover:text-dark-200 hover:bg-gray-200 dark:hover:bg-dark-700 transition-colors;
+  @apply p-1 rounded-compact text-gray-400 hover:text-gray-600 dark:hover:text-dark-200 hover:bg-surface-hover transition-colors;
 }
 
 .toc-nav {
@@ -571,11 +575,11 @@ onUnmounted(() => {
 
 .toc-item {
   @apply block px-2 py-1.5 text-sm rounded-compact transition-colors truncate;
-  @apply text-gray-600 dark:text-dark-300 hover:text-gray-900 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-dark-700;
+  @apply text-gray-600 dark:text-dark-300 hover:text-gray-900 dark:hover:text-white hover:bg-surface-hover;
 }
 
 .toc-item.toc-active {
-  @apply text-primary-600 dark:text-primary-500 bg-primary-50 dark:bg-primary-500/8 font-medium;
+  @apply text-primary-600 dark:text-primary-500 bg-primary-100 dark:bg-primary-500/8 font-medium;
 }
 
 .toc-level-1 {
@@ -593,21 +597,21 @@ onUnmounted(() => {
 
 .toc-toggle-btn {
   @apply absolute left-2 top-2 z-10 flex items-center px-2 py-1.5 rounded-control text-sm;
-  @apply bg-white dark:bg-dark-700 border border-gray-200 dark:border-dark-500;
-  @apply text-gray-600 dark:text-dark-300 hover:bg-gray-100 dark:hover:bg-dark-700;
+  @apply bg-surface border border-gray-200 dark:border-dark-500;
+  @apply text-gray-600 dark:text-dark-300 hover:bg-surface-hover;
   @apply shadow-sm transition-colors cursor-pointer;
 }
 
 .custom-embed-shell {
   @apply relative;
   @apply h-full w-full overflow-hidden rounded-surface;
-  @apply bg-gradient-to-b from-gray-50 to-white dark:from-dark-900 dark:to-dark-950;
+  @apply bg-surface;
   @apply p-0;
 }
 
 .custom-open-fab {
   @apply absolute right-3 top-3 z-10;
-  @apply shadow-sm backdrop-blur supports-[backdrop-filter]:bg-white/80 dark:supports-[backdrop-filter]:bg-dark-800/80;
+  @apply shadow-sm backdrop-blur supports-[backdrop-filter]:bg-surface/80;
 }
 
 .custom-embed-frame {
@@ -666,16 +670,16 @@ onUnmounted(() => {
   @apply w-full border-collapse my-4;
 }
 .markdown-page-content th {
-  @apply border border-gray-300 dark:border-dark-500 px-3 py-2 bg-gray-50 dark:bg-dark-700 font-semibold text-left;
+  @apply border border-gray-300 dark:border-dark-500 px-3 py-2 bg-surface font-semibold text-left;
 }
 .markdown-page-content td {
   @apply border border-gray-300 dark:border-dark-500 px-3 py-2;
 }
 .markdown-page-content code {
-  @apply bg-gray-100 dark:bg-dark-700 px-1.5 py-0.5 rounded-surface text-sm font-mono;
+  @apply bg-surface-subtle px-1.5 py-0.5 rounded-surface text-sm font-mono;
 }
 .markdown-page-content pre {
-  @apply bg-gray-900 dark:bg-dark-900 text-gray-100 p-4 rounded-surface overflow-x-auto my-4 relative;
+  @apply bg-surface-inverse text-gray-100 p-4 rounded-surface overflow-x-auto my-4 relative;
 }
 .markdown-page-content pre code {
   @apply bg-transparent p-0 text-inherit;

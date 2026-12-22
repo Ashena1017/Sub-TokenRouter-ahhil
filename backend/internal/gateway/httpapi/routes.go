@@ -23,30 +23,26 @@ import (
 // admission, preventing malformed suffixes from altering an upstream target.
 // Google's model:action form requires wildcard capture in Gin. Dedicated
 // Antigravity routes install their platform restriction before credential
-// admission, and removed Codex model paths are rejected before the dynamic Live
-// sideband route can treat them as call IDs.
+// admission.
 
 // RouteEndpoints collects gateway HTTP handlers and externally supplied endpoint functions.
 type RouteEndpoints struct {
 	CountTokens  *CountTokensHandler  // Messages token-count HTTP handler
-	GeminiNative *GeminiNativeHandler // Gemini native protocol handler
-	OpenAIText   *OpenAITextHandler   // unified OpenAI text handler
+	Text         *TextHandler         // unified OpenAI text handler
 	OpenAITokens *OpenAITokensHandler // OpenAI token preflight handler
 	ResponsesWS  gin.HandlerFunc      // Responses WebSocket ingress handler
 	Models       *ModelsHandler       // client model catalogue handler
-	Messages     *MessagesHandler     // Antigravity Messages entry handler
 	Media        *MediaHandler        // image and video HTTP handlers
 	Auxiliary    *AuxiliaryHandler    // auxiliary and voice HTTP handlers
-	Live         *LiveHandler         // Live creation and sideband handlers
 	Search       *SearchHandler       // standalone Web and X handlers
 	PublicUsage  gin.HandlerFunc      // authenticated public usage lookup handler
 }
 
 // RegisterGatewayRoutes installs gateway endpoint families with ordered
 // middleware and aliases. Assembly provides required handlers, authentication,
-// request limits and batch registration before serving requests. The root group
-// fixes English protocol error language, and optional model attributes precede
-// route admission.
+// and request limits before serving requests. The root group fixes English
+// protocol error language, and optional model attributes precede route
+// admission.
 //
 // Shared aliases retain the same client protocol controls and provider
 // execution entry. Responses wildcard suffixes validate before their terminal
@@ -55,8 +51,9 @@ type RouteEndpoints struct {
 // path segment. Antigravity families install a forced platform before
 // authentication and retain it through their selected-group execution.
 // @project-doc docs/architecture/gateway_request_lifecycle.md#gateway_pipeline
-func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options RouteMiddleware, registerBatchImages func(*gin.RouterGroup)) {
-	// 网关协议响应使用英文，网站设置和账户语言由网站路由处理。
+func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options RouteMiddleware) {
+	// Install protocol language before admission middleware writes errors, so
+	// credential and handler failures use the gateway's fixed English response language.
 	r := engine.Group("", CaptureClientClass, func(c *gin.Context) {
 		ctx := locale.WithLanguage(c.Request.Context(), "en")
 		ctx = timing.WithModeReader(ctx, options.TTFTMode)
@@ -88,9 +85,9 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	requireExtendedProtocol := guards.RequireExtendedProtocol
 	requireGeminiGenerateContentProtocol := guards.RequireGeminiGenerateContentProtocol
 	countTokensHTTP := endpoints.CountTokens
-	geminiNativeHTTP, openAITextHTTP, responsesWSHTTP := endpoints.GeminiNative, endpoints.OpenAIText, endpoints.ResponsesWS
-	modelsHTTP, messagesHTTP := endpoints.Models, endpoints.Messages
-	mediaHTTP, auxiliaryHTTP, liveHTTP, searchHTTP := endpoints.Media, endpoints.Auxiliary, endpoints.Live, endpoints.Search
+	textHTTP, responsesWSHTTP := endpoints.Text, endpoints.ResponsesWS
+	modelsHTTP := endpoints.Models
+	mediaHTTP, auxiliaryHTTP, searchHTTP := endpoints.Media, endpoints.Auxiliary, endpoints.Search
 	bodyLimit := options.BodyLimit
 	textBodyLimit := options.TextBodyLimit
 	clientRequestID := options.ClientRequestID
@@ -119,15 +116,6 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	videoExtensionHandler := func(c *gin.Context) { mediaHTTP.GrokVideoExtension(c) }
 
 	responsesWebSocketHandler := func(c *gin.Context) { responsesWSHTTP(c) }
-	// The dynamic call-ID route also matches models. Reject that removed
-	// resource before authentication or sideband lookup can interpret it as a Live call.
-	rejectRemovedCodexRoute := func(c *gin.Context) {
-		if c.Param("call_id") == "models" {
-			c.AbortWithStatus(http.StatusNotFound)
-			return
-		}
-		c.Next()
-	}
 	// Responses subpaths are appended to the upstream endpoint, so reject malformed paths
 	// before scheduling or forwarding. The validation is shared with
 	// IsForwardableOpenAIResponsesRequestPath in responses_path.go.
@@ -157,40 +145,40 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	gateway.Use(requireGroupAnthropic, requireExtendedProtocol)
 	{
 		// Text routes fix the client protocol; provider selection determines platform execution.
-		gateway.POST("/messages", messagesProtocolGate, func(c *gin.Context) { openAITextHTTP.Messages(c) })
+		gateway.POST("/messages", messagesProtocolGate, textHTTP.Messages)
 		// The count_tokens handler bridges OpenAI upstream, estimates Grok locally,
 		// and handles other Anthropic-compatible platforms.
 		gateway.POST("/messages/count_tokens", countTokensProtocolGate, countTokensHandler)
 		gateway.GET("/models", modelsHTTP.Models)
 		gateway.GET("/usage", endpoints.PublicUsage)
-		gateway.POST("/live", liveHTTP.Live)
-		gateway.GET("/live/:call_id", liveHTTP.LiveSideband)
 		// Responses execution uses the selected provider's capabilities.
 		gateway.POST("/responses", responsesProtocolGate, func(c *gin.Context) {
 			if IsOpenAIResponsesInputTokensRequestPath(c) {
 				responsesInputTokensHandler(c)
 				return
 			}
-			openAITextHTTP.Responses(c)
+			textHTTP.Responses(c)
 		})
 		gateway.POST("/responses/*subpath", guardResponsesSubpath(withGroupClientProtocol(wireprotocol.ProtocolOpenAIResponses, GroupClientProtocolErrorOpenAI, func(c *gin.Context) {
 			if IsOpenAIResponsesInputTokensRequestPath(c) {
 				responsesInputTokensHandler(c)
 				return
 			}
-			openAITextHTTP.Responses(c)
+			textHTTP.Responses(c)
 		})))
 		gateway.POST("/alpha/search", textBodyLimit, auxiliaryHTTP.AlphaSearch)
 		gateway.POST("/tools/search", textBodyLimit, auxiliaryHTTP.DeepSeekSearch)
 		gateway.POST("/tools/fetch", textBodyLimit, auxiliaryHTTP.DeepSeekFetch)
+		gateway.POST("/tools/ocr", auxiliaryHTTP.DeepSeekOCR)
+		gateway.POST("/tools/tts", textBodyLimit, auxiliaryHTTP.DeepSeekTTS)
+		gateway.POST("/tools/asr", auxiliaryHTTP.DeepSeekASR)
 		gateway.GET("/responses", responsesWebSocketHandler)
 		// Chat Completions execution uses the selected provider's capabilities.
-		gateway.POST("/chat/completions", chatCompletionsProtocolGate, func(c *gin.Context) { openAITextHTTP.ChatCompletions(c) })
+		gateway.POST("/chat/completions", chatCompletionsProtocolGate, func(c *gin.Context) { textHTTP.ChatCompletions(c) })
 		gateway.POST("/systemone", textBodyLimit, func(c *gin.Context) { auxiliaryHTTP.SystemOne(c) })
 		gateway.POST("/embeddings", textBodyLimit, func(c *gin.Context) { auxiliaryHTTP.Embeddings(c) })
 		gateway.POST("/images/generations", imagesHandler)
 		gateway.POST("/images/edits", imagesHandler)
-		registerBatchImages(gateway)
 
 		// OpenAI-compatible clients can create video tasks through /videos; the Grok forwarder
 		// maps this alias to xAI's /videos/generations endpoint.
@@ -248,7 +236,7 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 		gemini.GET("/models/*model", modelsHTTP.GeminiV1BetaGetModel)
 		// Capture the whole model/action suffix because Gemini places a colon
 		// inside its segment and Gin otherwise interprets it as a route parameter marker.
-		gemini.POST("/models/*modelAction", requireGeminiGenerateContentProtocol, geminiNativeHTTP.GeminiV1BetaModels)
+		gemini.POST("/models/*modelAction", requireGeminiGenerateContentProtocol, textHTTP.GeminiV1BetaModels)
 	}
 
 	// Responses aliases without /v1 use the same provider selection and execution.
@@ -257,39 +245,30 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 			responsesInputTokensHandler(c)
 			return
 		}
-		openAITextHTTP.Responses(c)
+		textHTTP.Responses(c)
 	}
 	r.POST("/responses", bodyLimit, clientRequestID, TextRequestTiming(), downstreamKeepalive, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, responsesProtocolGate, responsesHandler)
 	r.POST("/responses/*subpath", bodyLimit, clientRequestID, TextRequestTiming(), downstreamKeepalive, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, guardResponsesSubpath(withGroupClientProtocol(wireprotocol.ProtocolOpenAIResponses, GroupClientProtocolErrorOpenAI, responsesHandler)))
 	r.POST("/alpha/search", textBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, auxiliaryHTTP.AlphaSearch)
 	r.POST("/tools/search", textBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, auxiliaryHTTP.DeepSeekSearch)
 	r.POST("/tools/fetch", textBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, auxiliaryHTTP.DeepSeekFetch)
+	r.POST("/tools/ocr", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, auxiliaryHTTP.DeepSeekOCR)
+	r.POST("/tools/tts", textBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, auxiliaryHTTP.DeepSeekTTS)
+	r.POST("/tools/asr", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, auxiliaryHTTP.DeepSeekASR)
 	r.GET("/responses", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, responsesWebSocketHandler)
 	// Codex clients use /models for the same local catalogue served by /v1/models.
 	r.GET("/models", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, modelsHTTP.Models)
 	r.POST("/messages/count_tokens", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, countTokensProtocolGate, countTokensHandler)
-	r.GET(
-		"/backend-api/codex/:call_id",
-		rejectRemovedCodexRoute,
-		bodyLimit,
-		clientRequestID,
-		opsErrorLogger,
-		endpointNorm,
-		options.APIKeyAuth, tenantResources,
-		requireGroupAnthropic, requireExtendedProtocol,
-		liveHTTP.LiveSideband,
-	)
 	codexDirect := r.Group("/backend-api/codex")
 	codexDirect.Use(bodyLimit, clientRequestID, TextRequestTiming(), downstreamKeepalive, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol)
 	{
-		codexDirect.POST("/realtime/calls", liveHTTP.Live)
 		codexDirect.POST("/responses", responsesProtocolGate, responsesHandler)
 		codexDirect.POST("/responses/*subpath", guardResponsesSubpath(withGroupClientProtocol(wireprotocol.ProtocolOpenAIResponses, GroupClientProtocolErrorOpenAI, responsesHandler)))
 		codexDirect.POST("/alpha/search", textBodyLimit, auxiliaryHTTP.AlphaSearch)
 		codexDirect.GET("/responses", responsesWebSocketHandler)
 	}
 	// Chat Completions aliases without /v1 use the same provider selection and execution.
-	r.POST("/chat/completions", bodyLimit, clientRequestID, TextRequestTiming(), downstreamKeepalive, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, chatCompletionsProtocolGate, func(c *gin.Context) { openAITextHTTP.ChatCompletions(c) })
+	r.POST("/chat/completions", bodyLimit, clientRequestID, TextRequestTiming(), downstreamKeepalive, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, chatCompletionsProtocolGate, func(c *gin.Context) { textHTTP.ChatCompletions(c) })
 	r.POST("/embeddings", textBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, func(c *gin.Context) { auxiliaryHTTP.Embeddings(c) })
 	r.POST("/images/generations", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, imagesHandler)
 	r.POST("/images/edits", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, imagesHandler)
@@ -334,7 +313,7 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 		searchHTTP.XSearch(c)
 	})
 
-	r.GET("/antigravity/models", options.ForceAntigravity, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, modelsHTTP.AntigravityModels)
+	r.GET("/antigravity/models", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.ForceAntigravity, options.APIKeyAuth, tenantResources, requireGroupAnthropic, requireExtendedProtocol, modelsHTTP.AntigravityModels)
 
 	// Antigravity-specific routes restrict selection to Antigravity providers.
 	antigravityV1 := r.Group("/antigravity/v1")
@@ -346,7 +325,7 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	antigravityV1.Use(options.APIKeyAuth, tenantResources)
 	antigravityV1.Use(requireGroupAnthropic, requireExtendedProtocol)
 	{
-		antigravityV1.POST("/messages", messagesProtocolGate, messagesHTTP.Messages)
+		antigravityV1.POST("/messages", messagesProtocolGate, textHTTP.Messages)
 		antigravityV1.POST("/messages/count_tokens", countTokensProtocolGate, countTokensHandler)
 		antigravityV1.GET("/models", modelsHTTP.AntigravityModels)
 		antigravityV1.GET("/usage", endpoints.PublicUsage)
@@ -363,7 +342,7 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	{
 		antigravityV1Beta.GET("/models", modelsHTTP.GeminiV1BetaListModels)
 		antigravityV1Beta.GET("/models/*model", modelsHTTP.GeminiV1BetaGetModel)
-		antigravityV1Beta.POST("/models/*modelAction", requireGeminiGenerateContentProtocol, geminiNativeHTTP.GeminiV1BetaModels)
+		antigravityV1Beta.POST("/models/*modelAction", requireGeminiGenerateContentProtocol, textHTTP.GeminiV1BetaModels)
 	}
 }
 

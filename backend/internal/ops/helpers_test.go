@@ -5,17 +5,13 @@ import (
 	"maps"
 	"time"
 
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
-// These platform and provider-state labels supply Ops fixtures with the same
-// platform values used by routing capabilities.
+// These provider-state labels supply Ops fixtures.
 const (
-	PlatformOpenAI    = capability.PlatformOpenAI    // OpenAI fixture platform
-	PlatformAnthropic = capability.PlatformAnthropic // Anthropic fixture platform
-	StatusActive      = "active"                     // active provider state
-	StatusError       = "error"                      // error provider state
+	StatusActive = "active" // active provider state
+	StatusError  = "error"  // error provider state
 )
 
 // opsRepoMock is checked against the complete OpsRepository interface so
@@ -51,9 +47,6 @@ type opsRepoMock struct {
 	// absent callback succeeds without retaining the supplied audit object.
 	InsertSystemLogCleanupAuditFn func(ctx context.Context, input *OpsSystemLogCleanupAudit) error
 }
-
-// Setting aliases the persisted settings row type used by these Ops fixtures.
-type Setting = settings.Setting
 
 // runtimeSettingRepoStub stores test settings and records reads and successful
 // single-key writes.
@@ -332,21 +325,9 @@ func (m *opsRepoMock) UpsertHourlyMetrics(ctx context.Context, startTime, endTim
 	return nil
 }
 
-// UpsertDailyMetrics accepts fixture daily aggregation requests without
-// retaining any rollup data.
-func (m *opsRepoMock) UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error {
-	return nil
-}
-
 // GetLatestHourlyBucketStart reports no recorded hourly bucket for default
 // aggregation fixtures.
 func (m *opsRepoMock) GetLatestHourlyBucketStart(ctx context.Context) (time.Time, bool, error) {
-	return time.Time{}, false, nil
-}
-
-// GetLatestDailyBucketDate reports no recorded daily bucket for default
-// aggregation fixtures.
-func (m *opsRepoMock) GetLatestDailyBucketDate(ctx context.Context) (time.Time, bool, error) {
 	return time.Time{}, false, nil
 }
 
@@ -362,12 +343,12 @@ func newRuntimeSettingRepoStub() *runtimeSettingRepoStub {
 // Get builds a new Setting from GetValue's result, forwarding any read error.
 // The returned row has the requested key and stored string, while GetValue
 // performs hook selection and read accounting.
-func (s *runtimeSettingRepoStub) Get(ctx context.Context, key string) (*Setting, error) {
+func (s *runtimeSettingRepoStub) Get(ctx context.Context, key string) (*settings.Setting, error) {
 	value, err := s.GetValue(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	return &Setting{Key: key, Value: value}, nil
+	return &settings.Setting{Key: key, Value: value}, nil
 }
 
 // GetValue increments its attempt counter before invoking the optional hook or
@@ -380,7 +361,7 @@ func (s *runtimeSettingRepoStub) GetValue(_ context.Context, key string) (string
 	}
 	value, ok := s.values[key]
 	if !ok {
-		return "", ErrSettingNotFound
+		return "", settings.ErrSettingNotFound
 	}
 	return value, nil
 }
@@ -440,7 +421,7 @@ func (s *runtimeSettingRepoStub) Delete(_ context.Context, key string) error {
 		}
 	}
 	if _, ok := s.values[key]; !ok {
-		return ErrSettingNotFound
+		return settings.ErrSettingNotFound
 	}
 	delete(s.values, key)
 	s.deleted[key] = true

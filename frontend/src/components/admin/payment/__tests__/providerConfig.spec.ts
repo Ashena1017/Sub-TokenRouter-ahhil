@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
-  PAYMENT_CURRENCY_OPTIONS,
+  PROVIDER_CURRENCY_OPTIONS,
   PROVIDER_CONFIG_FIELDS,
   PROVIDER_SUPPORTED_TYPES,
   getAvailableTypes,
   parseEasyPayCustomMethods,
   serializeEasyPayCustomMethods,
 } from '@/components/admin/payment/providerConfig'
+import { PAYMENT_CURRENCY_OPTIONS } from '@/utils/payment/currency'
 import { isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/utils/payment/paymentMethods'
 
 // providerConfig.spec.ts checks credential field metadata, provider currency choices, and
@@ -50,7 +51,10 @@ describe('PROVIDER_CONFIG_FIELDS.airwallex', () => {
 
     expect(currency?.defaultValue).toBe('CNY')
     expect(currency?.hintKey).toBe('admin.settings.payment.field_paymentCurrencyHint')
-    expect(currency?.options).toBe(PAYMENT_CURRENCY_OPTIONS)
+    expect(currency?.options).toBe(PROVIDER_CURRENCY_OPTIONS)
+    expect(PROVIDER_CURRENCY_OPTIONS.map((option) => option.value)).toEqual([
+      ...PAYMENT_CURRENCY_OPTIONS,
+    ])
   })
 
   // Airwallex account selection can use the default account when no identifier is
@@ -83,7 +87,10 @@ describe('PROVIDER_CONFIG_FIELDS.stripe', () => {
 
     expect(currency?.defaultValue).toBe('CNY')
     expect(currency?.hintKey).toBe('admin.settings.payment.field_paymentCurrencyHint')
-    expect(currency?.options).toBe(PAYMENT_CURRENCY_OPTIONS)
+    expect(currency?.options).toBe(PROVIDER_CURRENCY_OPTIONS)
+    expect(PROVIDER_CURRENCY_OPTIONS.map((option) => option.value)).toEqual([
+      ...PAYMENT_CURRENCY_OPTIONS,
+    ])
   })
 
   // Stripe Checkout methods are controlled outside the administrator subtype selector. The

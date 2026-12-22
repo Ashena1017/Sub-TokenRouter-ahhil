@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // health_rules.go matches configured temporary-pause rules and applies
@@ -142,10 +144,6 @@ type HealthService struct {
 	// providerRepo performs the primary health writes. Callers configure it for
 	// reached commands; guarded methods return early when the store is absent.
 	providerRepo HealthStore
-	// tempUnschedCache optionally publishes provider pause metadata after
-	// successful storage. Cache failures are logged separately from the already
-	// completed primary write.
-	tempUnschedCache TempUnschedCache
 	// timeoutCounterCache retains options.TimeoutCounter from construction.
 	// Timeout handling uses it for counting and best-effort reset after successful
 	// primary health writes.
@@ -166,9 +164,8 @@ type TempUnschedulableRuleMatch struct {
 
 // NewHealthService stores the supplied health dependencies and normalizes its
 // diagnostic callbacks. Missing Now uses time.Now, missing Warn and Info become
-// no-ops, and missing APIKeyHealthWarn uses Warn. Optional stores and policy
-// readers retain their supplied values.
-func NewHealthService(store HealthStore, cache TempUnschedCache, options HealthOptions) *HealthService {
+// no-ops, and missing APIKeyHealthWarn uses Warn.
+func NewHealthService(store HealthStore, options HealthOptions) *HealthService {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
@@ -181,7 +178,7 @@ func NewHealthService(store HealthStore, cache TempUnschedCache, options HealthO
 	if options.Info == nil {
 		options.Info = func(string, ...any) {}
 	}
-	return &HealthService{providerRepo: store, tempUnschedCache: cache, timeoutCounterCache: options.TimeoutCounter, options: options}
+	return &HealthService{providerRepo: store, timeoutCounterCache: options.TimeoutCounter, options: options}
 }
 
 // notifyProviderSchedulingBlocked passes the record, deadline, and reason to an
@@ -361,15 +358,6 @@ func (s *HealthService) TriggerTempUnschedulable(ctx context.Context, provider *
 		return false
 	}
 
-	// Publish cached metadata after primary storage succeeds. A failed cache
-	// update is logged while the persisted health result remains handled for this
-	// attempt.
-	if s.tempUnschedCache != nil {
-		if err := s.tempUnschedCache.SetTempUnsched(ctx, provider.ID, state); err != nil {
-			s.options.Warn("temp_unsched_cache_set_failed", "provider_id", provider.ID, "error", err)
-		}
-	}
-
 	s.options.Info("provider_temp_unschedulable", "provider_id", provider.ID, "until", until, "rule_index", ruleIndex, "status_code", statusCode)
 	return true
 }
@@ -536,14 +524,6 @@ func (s *HealthService) TriggerStreamTimeoutTempUnsched(ctx context.Context, pro
 		return false
 	}
 
-	// Cache publication remains auxiliary to the timeout action. If it fails,
-	// retain the persisted pause and continue to timeout-history cleanup below.
-	if s.tempUnschedCache != nil {
-		if err := s.tempUnschedCache.SetTempUnsched(ctx, provider.ID, state); err != nil {
-			s.options.Warn("stream_timeout_set_temp_unsched_cache_failed", "provider_id", provider.ID, "error", err)
-		}
-	}
-
 	// Reset shared failure history only after the primary health write succeeds.
 	// Cleanup errors are logged and leave the completed action's true result
 	// unchanged.
@@ -599,5 +579,5 @@ func (s *HealthService) HandleTempUnschedulable(ctx context.Context, value *Reco
 	if value == nil || !value.ShouldHandleErrorCode(status) {
 		return false
 	}
-	return s.TryTempUnschedulable(ctx, value, status, body, !value.IsPoolMode() && value.Platform != PlatformAntigravity, model)
+	return s.TryTempUnschedulable(ctx, value, status, body, !value.IsPoolMode() && value.Platform != capability.PlatformAntigravity, model)
 }

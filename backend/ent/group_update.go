@@ -237,20 +237,6 @@ func (_u *GroupUpdate) SetNillableAllowImageGeneration(v *bool) *GroupUpdate {
 	return _u
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (_u *GroupUpdate) SetAllowBatchImageGeneration(v bool) *GroupUpdate {
-	_u.mutation.SetAllowBatchImageGeneration(v)
-	return _u
-}
-
-// SetNillableAllowBatchImageGeneration sets the "allow_batch_image_generation" field if the given value is not nil.
-func (_u *GroupUpdate) SetNillableAllowBatchImageGeneration(v *bool) *GroupUpdate {
-	if v != nil {
-		_u.SetAllowBatchImageGeneration(*v)
-	}
-	return _u
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (_u *GroupUpdate) SetRoutingPolicy(v jsontext.Value) *GroupUpdate {
 	_u.mutation.SetRoutingPolicy(v)
@@ -283,6 +269,18 @@ func (_u *GroupUpdate) SetNillableClaudeCodeOnly(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (_u *GroupUpdate) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdate {
+	_u.mutation.SetClaudeCodeAllowedClients(v)
+	return _u
+}
+
+// AppendClaudeCodeAllowedClients appends value to the "claude_code_allowed_clients" field.
+func (_u *GroupUpdate) AppendClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdate {
+	_u.mutation.AppendClaudeCodeAllowedClients(v)
+	return _u
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (_u *GroupUpdate) SetFallbackGroupID(v int64) *GroupUpdate {
 	_u.mutation.ResetFallbackGroupID()
@@ -307,33 +305,6 @@ func (_u *GroupUpdate) AddFallbackGroupID(v int64) *GroupUpdate {
 // ClearFallbackGroupID clears the value of the "fallback_group_id" field.
 func (_u *GroupUpdate) ClearFallbackGroupID() *GroupUpdate {
 	_u.mutation.ClearFallbackGroupID()
-	return _u
-}
-
-// SetFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field.
-func (_u *GroupUpdate) SetFallbackGroupIDOnInvalidRequest(v int64) *GroupUpdate {
-	_u.mutation.ResetFallbackGroupIDOnInvalidRequest()
-	_u.mutation.SetFallbackGroupIDOnInvalidRequest(v)
-	return _u
-}
-
-// SetNillableFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field if the given value is not nil.
-func (_u *GroupUpdate) SetNillableFallbackGroupIDOnInvalidRequest(v *int64) *GroupUpdate {
-	if v != nil {
-		_u.SetFallbackGroupIDOnInvalidRequest(*v)
-	}
-	return _u
-}
-
-// AddFallbackGroupIDOnInvalidRequest adds value to the "fallback_group_id_on_invalid_request" field.
-func (_u *GroupUpdate) AddFallbackGroupIDOnInvalidRequest(v int64) *GroupUpdate {
-	_u.mutation.AddFallbackGroupIDOnInvalidRequest(v)
-	return _u
-}
-
-// ClearFallbackGroupIDOnInvalidRequest clears the value of the "fallback_group_id_on_invalid_request" field.
-func (_u *GroupUpdate) ClearFallbackGroupIDOnInvalidRequest() *GroupUpdate {
-	_u.mutation.ClearFallbackGroupIDOnInvalidRequest()
 	return _u
 }
 
@@ -483,16 +454,16 @@ func (_u *GroupUpdate) SetNillableResponsesImagePolicy(v *string) *GroupUpdate {
 	return _u
 }
 
-// SetAllowLive sets the "allow_live" field.
-func (_u *GroupUpdate) SetAllowLive(v bool) *GroupUpdate {
-	_u.mutation.SetAllowLive(v)
+// SetDefaultImageModel sets the "default_image_model" field.
+func (_u *GroupUpdate) SetDefaultImageModel(v string) *GroupUpdate {
+	_u.mutation.SetDefaultImageModel(v)
 	return _u
 }
 
-// SetNillableAllowLive sets the "allow_live" field if the given value is not nil.
-func (_u *GroupUpdate) SetNillableAllowLive(v *bool) *GroupUpdate {
+// SetNillableDefaultImageModel sets the "default_image_model" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableDefaultImageModel(v *string) *GroupUpdate {
 	if v != nil {
-		_u.SetAllowLive(*v)
+		_u.SetDefaultImageModel(*v)
 	}
 	return _u
 }
@@ -561,6 +532,48 @@ func (_u *GroupUpdate) SetAnthropicContext1mPolicy(v string) *GroupUpdate {
 func (_u *GroupUpdate) SetNillableAnthropicContext1mPolicy(v *string) *GroupUpdate {
 	if v != nil {
 		_u.SetAnthropicContext1mPolicy(*v)
+	}
+	return _u
+}
+
+// SetAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field.
+func (_u *GroupUpdate) SetAnthropicCacheBreakpointPolicy(v string) *GroupUpdate {
+	_u.mutation.SetAnthropicCacheBreakpointPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAnthropicCacheBreakpointPolicy(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetAnthropicCacheBreakpointPolicy(*v)
+	}
+	return _u
+}
+
+// SetAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field.
+func (_u *GroupUpdate) SetAnthropicCacheBreakpointMode(v string) *GroupUpdate {
+	_u.mutation.SetAnthropicCacheBreakpointMode(v)
+	return _u
+}
+
+// SetNillableAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAnthropicCacheBreakpointMode(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetAnthropicCacheBreakpointMode(*v)
+	}
+	return _u
+}
+
+// SetAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field.
+func (_u *GroupUpdate) SetAnthropicCacheTTLPolicy(v string) *GroupUpdate {
+	_u.mutation.SetAnthropicCacheTTLPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAnthropicCacheTTLPolicy(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetAnthropicCacheTTLPolicy(*v)
 	}
 	return _u
 }
@@ -667,6 +680,20 @@ func (_u *GroupUpdate) SetNillableRpmLimit(v *int) *GroupUpdate {
 // AddRpmLimit adds value to the "rpm_limit" field.
 func (_u *GroupUpdate) AddRpmLimit(v int) *GroupUpdate {
 	_u.mutation.AddRpmLimit(v)
+	return _u
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (_u *GroupUpdate) SetOpenaiPersistentEnabled(v bool) *GroupUpdate {
+	_u.mutation.SetOpenaiPersistentEnabled(v)
+	return _u
+}
+
+// SetNillableOpenaiPersistentEnabled sets the "openai_persistent_enabled" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableOpenaiPersistentEnabled(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetOpenaiPersistentEnabled(*v)
+	}
 	return _u
 }
 
@@ -1024,6 +1051,21 @@ func (_u *GroupUpdate) check() error {
 			return &ValidationError{Name: "anthropic_context_1m_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_context_1m_policy": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.AnthropicCacheBreakpointPolicy(); ok {
+		if err := group.AnthropicCacheBreakpointPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_breakpoint_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_breakpoint_policy": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicCacheBreakpointMode(); ok {
+		if err := group.AnthropicCacheBreakpointModeValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_breakpoint_mode", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_breakpoint_mode": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicCacheTTLPolicy(); ok {
+		if err := group.AnthropicCacheTTLPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_ttl_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_ttl_policy": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.DefaultMappedModel(); ok {
 		if err := group.DefaultMappedModelValidator(v); err != nil {
 			return &ValidationError{Name: "default_mapped_model", err: fmt.Errorf(`ent: validator failed for field "Group.default_mapped_model": %w`, err)}
@@ -1108,9 +1150,6 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AllowImageGeneration(); ok {
 		_spec.SetField(group.FieldAllowImageGeneration, field.TypeBool, value)
 	}
-	if value, ok := _u.mutation.AllowBatchImageGeneration(); ok {
-		_spec.SetField(group.FieldAllowBatchImageGeneration, field.TypeBool, value)
-	}
 	if value, ok := _u.mutation.RoutingPolicy(); ok {
 		_spec.SetField(group.FieldRoutingPolicy, field.TypeJSON, value)
 	}
@@ -1125,6 +1164,14 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
 	}
+	if value, ok := _u.mutation.ClaudeCodeAllowedClients(); ok {
+		_spec.SetField(group.FieldClaudeCodeAllowedClients, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedClaudeCodeAllowedClients(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldClaudeCodeAllowedClients, value)
+		})
+	}
 	if value, ok := _u.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)
 	}
@@ -1133,15 +1180,6 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.FallbackGroupIDCleared() {
 		_spec.ClearField(group.FieldFallbackGroupID, field.TypeInt64)
-	}
-	if value, ok := _u.mutation.FallbackGroupIDOnInvalidRequest(); ok {
-		_spec.SetField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedFallbackGroupIDOnInvalidRequest(); ok {
-		_spec.AddField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64, value)
-	}
-	if _u.mutation.FallbackGroupIDOnInvalidRequestCleared() {
-		_spec.ClearField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.UnavailableFallbackGroupID(); ok {
 		_spec.SetField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
@@ -1195,8 +1233,8 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.ResponsesImagePolicy(); ok {
 		_spec.SetField(group.FieldResponsesImagePolicy, field.TypeString, value)
 	}
-	if value, ok := _u.mutation.AllowLive(); ok {
-		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
+	if value, ok := _u.mutation.DefaultImageModel(); ok {
+		_spec.SetField(group.FieldDefaultImageModel, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.OpenaiFastPolicy(); ok {
 		_spec.SetField(group.FieldOpenaiFastPolicy, field.TypeString, value)
@@ -1217,6 +1255,15 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AnthropicContext1mPolicy(); ok {
 		_spec.SetField(group.FieldAnthropicContext1mPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicCacheBreakpointPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicCacheBreakpointPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicCacheBreakpointMode(); ok {
+		_spec.SetField(group.FieldAnthropicCacheBreakpointMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicCacheTTLPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicCacheTTLPolicy, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
@@ -1241,6 +1288,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(group.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.OpenaiPersistentEnabled(); ok {
+		_spec.SetField(group.FieldOpenaiPersistentEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.MaxReasoningEffort(); ok {
 		_spec.SetField(group.FieldMaxReasoningEffort, field.TypeString, value)
@@ -1784,20 +1834,6 @@ func (_u *GroupUpdateOne) SetNillableAllowImageGeneration(v *bool) *GroupUpdateO
 	return _u
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (_u *GroupUpdateOne) SetAllowBatchImageGeneration(v bool) *GroupUpdateOne {
-	_u.mutation.SetAllowBatchImageGeneration(v)
-	return _u
-}
-
-// SetNillableAllowBatchImageGeneration sets the "allow_batch_image_generation" field if the given value is not nil.
-func (_u *GroupUpdateOne) SetNillableAllowBatchImageGeneration(v *bool) *GroupUpdateOne {
-	if v != nil {
-		_u.SetAllowBatchImageGeneration(*v)
-	}
-	return _u
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (_u *GroupUpdateOne) SetRoutingPolicy(v jsontext.Value) *GroupUpdateOne {
 	_u.mutation.SetRoutingPolicy(v)
@@ -1830,6 +1866,18 @@ func (_u *GroupUpdateOne) SetNillableClaudeCodeOnly(v *bool) *GroupUpdateOne {
 	return _u
 }
 
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (_u *GroupUpdateOne) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdateOne {
+	_u.mutation.SetClaudeCodeAllowedClients(v)
+	return _u
+}
+
+// AppendClaudeCodeAllowedClients appends value to the "claude_code_allowed_clients" field.
+func (_u *GroupUpdateOne) AppendClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdateOne {
+	_u.mutation.AppendClaudeCodeAllowedClients(v)
+	return _u
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (_u *GroupUpdateOne) SetFallbackGroupID(v int64) *GroupUpdateOne {
 	_u.mutation.ResetFallbackGroupID()
@@ -1854,33 +1902,6 @@ func (_u *GroupUpdateOne) AddFallbackGroupID(v int64) *GroupUpdateOne {
 // ClearFallbackGroupID clears the value of the "fallback_group_id" field.
 func (_u *GroupUpdateOne) ClearFallbackGroupID() *GroupUpdateOne {
 	_u.mutation.ClearFallbackGroupID()
-	return _u
-}
-
-// SetFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field.
-func (_u *GroupUpdateOne) SetFallbackGroupIDOnInvalidRequest(v int64) *GroupUpdateOne {
-	_u.mutation.ResetFallbackGroupIDOnInvalidRequest()
-	_u.mutation.SetFallbackGroupIDOnInvalidRequest(v)
-	return _u
-}
-
-// SetNillableFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field if the given value is not nil.
-func (_u *GroupUpdateOne) SetNillableFallbackGroupIDOnInvalidRequest(v *int64) *GroupUpdateOne {
-	if v != nil {
-		_u.SetFallbackGroupIDOnInvalidRequest(*v)
-	}
-	return _u
-}
-
-// AddFallbackGroupIDOnInvalidRequest adds value to the "fallback_group_id_on_invalid_request" field.
-func (_u *GroupUpdateOne) AddFallbackGroupIDOnInvalidRequest(v int64) *GroupUpdateOne {
-	_u.mutation.AddFallbackGroupIDOnInvalidRequest(v)
-	return _u
-}
-
-// ClearFallbackGroupIDOnInvalidRequest clears the value of the "fallback_group_id_on_invalid_request" field.
-func (_u *GroupUpdateOne) ClearFallbackGroupIDOnInvalidRequest() *GroupUpdateOne {
-	_u.mutation.ClearFallbackGroupIDOnInvalidRequest()
 	return _u
 }
 
@@ -2030,16 +2051,16 @@ func (_u *GroupUpdateOne) SetNillableResponsesImagePolicy(v *string) *GroupUpdat
 	return _u
 }
 
-// SetAllowLive sets the "allow_live" field.
-func (_u *GroupUpdateOne) SetAllowLive(v bool) *GroupUpdateOne {
-	_u.mutation.SetAllowLive(v)
+// SetDefaultImageModel sets the "default_image_model" field.
+func (_u *GroupUpdateOne) SetDefaultImageModel(v string) *GroupUpdateOne {
+	_u.mutation.SetDefaultImageModel(v)
 	return _u
 }
 
-// SetNillableAllowLive sets the "allow_live" field if the given value is not nil.
-func (_u *GroupUpdateOne) SetNillableAllowLive(v *bool) *GroupUpdateOne {
+// SetNillableDefaultImageModel sets the "default_image_model" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableDefaultImageModel(v *string) *GroupUpdateOne {
 	if v != nil {
-		_u.SetAllowLive(*v)
+		_u.SetDefaultImageModel(*v)
 	}
 	return _u
 }
@@ -2108,6 +2129,48 @@ func (_u *GroupUpdateOne) SetAnthropicContext1mPolicy(v string) *GroupUpdateOne 
 func (_u *GroupUpdateOne) SetNillableAnthropicContext1mPolicy(v *string) *GroupUpdateOne {
 	if v != nil {
 		_u.SetAnthropicContext1mPolicy(*v)
+	}
+	return _u
+}
+
+// SetAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field.
+func (_u *GroupUpdateOne) SetAnthropicCacheBreakpointPolicy(v string) *GroupUpdateOne {
+	_u.mutation.SetAnthropicCacheBreakpointPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAnthropicCacheBreakpointPolicy(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAnthropicCacheBreakpointPolicy(*v)
+	}
+	return _u
+}
+
+// SetAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field.
+func (_u *GroupUpdateOne) SetAnthropicCacheBreakpointMode(v string) *GroupUpdateOne {
+	_u.mutation.SetAnthropicCacheBreakpointMode(v)
+	return _u
+}
+
+// SetNillableAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAnthropicCacheBreakpointMode(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAnthropicCacheBreakpointMode(*v)
+	}
+	return _u
+}
+
+// SetAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field.
+func (_u *GroupUpdateOne) SetAnthropicCacheTTLPolicy(v string) *GroupUpdateOne {
+	_u.mutation.SetAnthropicCacheTTLPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAnthropicCacheTTLPolicy(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAnthropicCacheTTLPolicy(*v)
 	}
 	return _u
 }
@@ -2214,6 +2277,20 @@ func (_u *GroupUpdateOne) SetNillableRpmLimit(v *int) *GroupUpdateOne {
 // AddRpmLimit adds value to the "rpm_limit" field.
 func (_u *GroupUpdateOne) AddRpmLimit(v int) *GroupUpdateOne {
 	_u.mutation.AddRpmLimit(v)
+	return _u
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (_u *GroupUpdateOne) SetOpenaiPersistentEnabled(v bool) *GroupUpdateOne {
+	_u.mutation.SetOpenaiPersistentEnabled(v)
+	return _u
+}
+
+// SetNillableOpenaiPersistentEnabled sets the "openai_persistent_enabled" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableOpenaiPersistentEnabled(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetOpenaiPersistentEnabled(*v)
+	}
 	return _u
 }
 
@@ -2584,6 +2661,21 @@ func (_u *GroupUpdateOne) check() error {
 			return &ValidationError{Name: "anthropic_context_1m_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_context_1m_policy": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.AnthropicCacheBreakpointPolicy(); ok {
+		if err := group.AnthropicCacheBreakpointPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_breakpoint_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_breakpoint_policy": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicCacheBreakpointMode(); ok {
+		if err := group.AnthropicCacheBreakpointModeValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_breakpoint_mode", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_breakpoint_mode": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicCacheTTLPolicy(); ok {
+		if err := group.AnthropicCacheTTLPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_ttl_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_ttl_policy": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.DefaultMappedModel(); ok {
 		if err := group.DefaultMappedModelValidator(v); err != nil {
 			return &ValidationError{Name: "default_mapped_model", err: fmt.Errorf(`ent: validator failed for field "Group.default_mapped_model": %w`, err)}
@@ -2685,9 +2777,6 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	if value, ok := _u.mutation.AllowImageGeneration(); ok {
 		_spec.SetField(group.FieldAllowImageGeneration, field.TypeBool, value)
 	}
-	if value, ok := _u.mutation.AllowBatchImageGeneration(); ok {
-		_spec.SetField(group.FieldAllowBatchImageGeneration, field.TypeBool, value)
-	}
 	if value, ok := _u.mutation.RoutingPolicy(); ok {
 		_spec.SetField(group.FieldRoutingPolicy, field.TypeJSON, value)
 	}
@@ -2702,6 +2791,14 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
 	}
+	if value, ok := _u.mutation.ClaudeCodeAllowedClients(); ok {
+		_spec.SetField(group.FieldClaudeCodeAllowedClients, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedClaudeCodeAllowedClients(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldClaudeCodeAllowedClients, value)
+		})
+	}
 	if value, ok := _u.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)
 	}
@@ -2710,15 +2807,6 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if _u.mutation.FallbackGroupIDCleared() {
 		_spec.ClearField(group.FieldFallbackGroupID, field.TypeInt64)
-	}
-	if value, ok := _u.mutation.FallbackGroupIDOnInvalidRequest(); ok {
-		_spec.SetField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedFallbackGroupIDOnInvalidRequest(); ok {
-		_spec.AddField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64, value)
-	}
-	if _u.mutation.FallbackGroupIDOnInvalidRequestCleared() {
-		_spec.ClearField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.UnavailableFallbackGroupID(); ok {
 		_spec.SetField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
@@ -2772,8 +2860,8 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	if value, ok := _u.mutation.ResponsesImagePolicy(); ok {
 		_spec.SetField(group.FieldResponsesImagePolicy, field.TypeString, value)
 	}
-	if value, ok := _u.mutation.AllowLive(); ok {
-		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
+	if value, ok := _u.mutation.DefaultImageModel(); ok {
+		_spec.SetField(group.FieldDefaultImageModel, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.OpenaiFastPolicy(); ok {
 		_spec.SetField(group.FieldOpenaiFastPolicy, field.TypeString, value)
@@ -2794,6 +2882,15 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.AnthropicContext1mPolicy(); ok {
 		_spec.SetField(group.FieldAnthropicContext1mPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicCacheBreakpointPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicCacheBreakpointPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicCacheBreakpointMode(); ok {
+		_spec.SetField(group.FieldAnthropicCacheBreakpointMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicCacheTTLPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicCacheTTLPolicy, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
@@ -2818,6 +2915,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(group.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.OpenaiPersistentEnabled(); ok {
+		_spec.SetField(group.FieldOpenaiPersistentEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.MaxReasoningEffort(); ok {
 		_spec.SetField(group.FieldMaxReasoningEffort, field.TypeString, value)

@@ -5,6 +5,8 @@ import (
 	"maps"
 	"strings"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // refresh_post_actions.go cleans up health state and synchronizes caches after
@@ -51,8 +53,6 @@ type RefreshPostActions struct {
 	// disables SyncProvider on a health comparison conflict while retaining Invalidate,
 	// so an observed stale record cannot overwrite a newer scheduling snapshot.
 	Invalidate, SyncProvider func(context.Context, *Record) error
-	// optional runtime pause deletion
-	DeleteCooldown func(context.Context, int64) error
 	// ClearBlock is callable after a matched health clear. NeedsReauth and
 	// ClearReauth are callable when the Grok follow-up reaches them; the predicate
 	// selects whether the stored reauthentication hint needs clearing.
@@ -83,7 +83,7 @@ func (s *RefreshPostActions) Run(ctx context.Context, provider *Record) {
 	// Compare the observed missing-project error before local recovery so an
 	// administrator's newer error or authorization remains authoritative if storage
 	// reports a conflict; a matched clear permits runtime unblocking.
-	if provider.Platform == PlatformAntigravity &&
+	if provider.Platform == capability.PlatformAntigravity &&
 		provider.Status == StatusError &&
 		strings.Contains(provider.ErrorMessage, "missing_project_id:") {
 		if applied, clearErr := s.ClearError(ctx, provider); clearErr != nil {
@@ -94,6 +94,9 @@ func (s *RefreshPostActions) Run(ctx context.Context, provider *Record) {
 		} else if applied {
 			provider.Status = StatusActive
 			provider.ErrorMessage = ""
+			if provider.Version > 0 {
+				provider.Version++
+			}
 			s.Info("token_refresh.cleared_missing_project_id_error", "provider_id", provider.ID)
 			s.ClearBlock(provider.ID)
 		} else {
@@ -110,18 +113,13 @@ func (s *RefreshPostActions) Run(ctx context.Context, provider *Record) {
 		} else if applied {
 			provider.TempUnschedulableUntil = nil
 			provider.TempUnschedulableReason = ""
+			if provider.Version > 0 {
+				provider.Version++
+			}
 			s.Info("token_refresh.cleared_temp_unschedulable", "provider_id", provider.ID)
 			s.ClearBlock(provider.ID)
 		} else {
 			changed = true
-		}
-		// Distinguish a comparison conflict from storage failure: the conflict
-		// protects newer runtime cache state, while a write error still permits
-		// the existing best-effort deletion path for the observed pause.
-		if (applied || clearErr != nil) && s.DeleteCooldown != nil {
-			if err := s.DeleteCooldown(ctx, provider.ID); err != nil {
-				s.Warn("token_refresh.clear_temp_unsched_cache_failed", "provider_id", provider.ID, "error", err)
-			}
 		}
 	}
 	// A comparison conflict means this exchanged record is stale for publication.
@@ -141,7 +139,7 @@ func (s *RefreshPostActions) Run(ctx context.Context, provider *Record) {
 	s.Privacy.RefreshAntigravityPrivacy(ctx, provider)
 	// A successful eligible Grok refresh can clear the administrator-facing
 	// reauthentication hint after token and health cleanup have been attempted.
-	if provider != nil && provider.Platform == PlatformGrok && s.NeedsReauth(provider) {
+	if provider != nil && provider.Platform == capability.PlatformGrok && s.NeedsReauth(provider) {
 		s.ClearReauth(ctx, provider)
 	}
 }
@@ -178,7 +176,7 @@ func (s *RefreshPostActions) Sync(ctx context.Context, provider *Record) {
 	// Request invalidation for credential kinds with cached rotating tokens.
 	// An error is logged so scheduler publication can still be attempted
 	// afterward.
-	if s.Invalidate != nil && (provider.Type == ProviderTypeOAuth || provider.IsQoderCosy()) {
+	if s.Invalidate != nil && (provider.Type == capability.ProviderTypeOAuth || provider.IsQoderCosy()) {
 		if err := s.Invalidate(ctx, provider); err != nil {
 			s.Warn("token_refresh.invalidate_token_cache_failed",
 				"provider_id", provider.ID,
@@ -251,6 +249,9 @@ func (s *RefreshPostActions) ClearRefreshRequest(ctx context.Context, provider *
 	// storage.
 	if provider.Extra != nil {
 		maps.Copy(provider.Extra, updates)
+	}
+	if provider.Version > 0 {
+		provider.Version++
 	}
 	s.Info("token_refresh.cleared_antigravity_force_refresh",
 		"provider_id", provider.ID,

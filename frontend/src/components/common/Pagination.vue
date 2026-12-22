@@ -1,13 +1,13 @@
 <template>
   <div
-    class="pagination-root flex shrink-0 items-center justify-between border-t border-gray-200 bg-white px-4 py-1 dark:border-dark-700 dark:bg-dark-900 lg:bg-gray-50/80 lg:px-6"
+    class="pagination-root flex shrink-0 items-center justify-between border-t border-black/6 bg-surface px-4 py-1 dark:border-dark-700 lg:px-6"
   >
     <div class="pagination-mobile flex flex-1 items-center justify-between lg:hidden">
       <!-- Mobile pagination -->
       <button
         @click="goToPage(page - 1)"
         :disabled="page <= 1"
-        class="pagination-control relative inline-flex h-7 items-center rounded-control border border-gray-300 bg-white px-4 py-0 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-950 dark:text-gray-200 dark:hover:bg-dark-800"
+        class="pagination-control relative inline-flex h-7 items-center rounded-control border control-surface px-4 py-0 text-sm font-medium text-ink-secondary disabled:cursor-not-allowed disabled:opacity-50"
       >
         {{ t('pagination.previous') }}
       </button>
@@ -32,7 +32,7 @@
       <button
         @click="goToPage(page + 1)"
         :disabled="page >= totalPages"
-        class="pagination-control relative ml-3 inline-flex h-7 items-center rounded-control border border-gray-300 bg-white px-4 py-0 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-950 dark:text-gray-200 dark:hover:bg-dark-800"
+        class="pagination-control relative ml-3 inline-flex h-7 items-center rounded-control border control-surface px-4 py-0 text-sm font-medium text-ink-secondary disabled:cursor-not-allowed disabled:opacity-50"
       >
         {{ t('pagination.next') }}
       </button>
@@ -43,7 +43,7 @@
     >
       <!-- Desktop pagination info -->
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <p class="pagination-summary text-sm text-gray-700 dark:text-gray-300">
+        <p class="pagination-summary text-sm text-ink-secondary">
           {{ t('pagination.showing') }}
           <span class="font-medium">{{ fromItem }}</span>
           {{ t('pagination.to') }}
@@ -55,9 +55,7 @@
 
         <!-- Page size selector -->
         <div v-if="showPageSizeSelector" class="flex items-center space-x-2">
-          <span class="text-sm text-gray-700 dark:text-gray-300"
-            >{{ t('pagination.perPage') }}:</span
-          >
+          <span class="text-sm text-ink-secondary">{{ t('pagination.perPage') }}:</span>
           <!--
             The 96px wrapper leaves room for three-digit page sizes after trigger
             padding and the dropdown icon consume 60px.
@@ -72,7 +70,7 @@
         </div>
 
         <div v-if="showJump" class="flex items-center space-x-2">
-          <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('pagination.jumpTo') }}</span>
+          <span class="text-sm text-ink-secondary">{{ t('pagination.jumpTo') }}</span>
           <input
             v-model="jumpPage"
             type="number"
@@ -102,7 +100,7 @@
         <button
           @click="goToPage(page - 1)"
           :disabled="page <= 1"
-          class="pagination-control relative inline-flex h-7 items-center rounded-l-control border border-gray-300 bg-white px-2 py-0 text-sm font-medium text-gray-500 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-950 dark:text-gray-400 dark:hover:bg-dark-800"
+          class="pagination-control relative inline-flex h-7 items-center rounded-l-control border control-surface px-2 py-0 text-sm font-medium text-ink-secondary disabled:cursor-not-allowed disabled:opacity-50"
           :aria-label="t('pagination.previous')"
         >
           <Icon name="chevronLeft" size="sm" :animate-on-hover="false" />
@@ -117,8 +115,8 @@
           :class="[
             'pagination-control pagination-page-button relative inline-flex h-7 min-w-7 items-center justify-center border px-2 py-0 text-sm font-medium',
             pageNum === page
-              ? 'z-10 border-primary-500 bg-primary-50 text-primary-600 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500'
-              : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-950 dark:text-gray-300 dark:hover:bg-dark-800',
+              ? 'z-10 border-black/15 bg-surface-hover font-semibold text-ink dark:border-dark-500 dark:bg-surface-strong'
+              : 'control-surface text-ink-secondary',
             typeof pageNum !== 'number' && 'cursor-default',
           ]"
           :aria-label="
@@ -133,7 +131,7 @@
         <button
           @click="goToPage(page + 1)"
           :disabled="page >= totalPages"
-          class="pagination-control relative inline-flex h-7 items-center rounded-r-control border border-gray-300 bg-white px-2 py-0 text-sm font-medium text-gray-500 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-950 dark:text-gray-400 dark:hover:bg-dark-800"
+          class="pagination-control relative inline-flex h-7 items-center rounded-r-control border control-surface px-2 py-0 text-sm font-medium text-ink-secondary disabled:cursor-not-allowed disabled:opacity-50"
           :aria-label="t('pagination.next')"
         >
           <Icon name="chevronRight" size="sm" :animate-on-hover="false" />
@@ -148,13 +146,13 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import Select from './Select.vue'
-import { getConfiguredTablePageSizeOptions, normalizeTablePageSize } from '@/utils/tablePreferences'
 import { setPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { getConfiguredTablePageSizeOptions, normalizeTablePageSize } from '@/utils/tablePreferences'
 
 // Pagination.vue renders page navigation, record counts, page-size selection, and
 // optional numeric jumping. The parent owns the current page and record total, while
-// valid size selections update the shared persisted preference before publishing the
-// new page size.
+// valid size selections are normalized against configured table options before
+// publishing the new page size.
 //
 // Every control in the bar is 28px tall with 4px of vertical padding, so the bar
 // matches the 36px table header row that sits above it in the shared table frame.
@@ -267,15 +265,13 @@ const goToPage = (newPage: number) => {
 }
 
 // handlePageSizeChange normalizes a string or numeric selection into a supported page
-// size. Null and boolean inputs are ignored; the shared preference is updated before
-// the model event reaches the parent.
+// size before publishing the model event to the parent. Null and boolean inputs are
+// ignored without emitting an update.
 const handlePageSizeChange = (value: string | number | boolean | null) => {
   if (value === null || typeof value === 'boolean') return
   const newPageSize = normalizeTablePageSize(
     typeof value === 'string' ? parseInt(value, 10) : value,
   )
-  // Persist the normalized preference before publishing the model change so subsequent
-  // consumers reading the shared page size observe the selected value.
   setPersistedPageSize(newPageSize)
   emit('update:pageSize', newPageSize)
 }

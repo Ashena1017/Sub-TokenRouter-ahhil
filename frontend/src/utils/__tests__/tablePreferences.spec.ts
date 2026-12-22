@@ -17,6 +17,7 @@ import {
 
 describe('tablePreferences', () => {
   afterEach(() => {
+    localStorage.clear()
     delete window.__APP_CONFIG__
   })
 
@@ -112,16 +113,18 @@ describe('tablePreferences', () => {
   })
 
   /**
-   * Injected option lists can be empty or contain only values outside supported bounds.
-   * Both cases must leave the standard selections available for rendering and restoring
-   * browser preferences.
+   * Injected table settings specify a larger default while localStorage retains
+   * an older user preference. Reading the normalized default page size must use
+   * the configured runtime default instead of stale browser storage.
    */
-  it.each([{ options: [] }, { options: [0, 2, 1001] }])(
-    'keeps standard choices for unusable options $options',
-    ({ options }) => {
-      window.__APP_CONFIG__ = { table_page_size_options: options } as any
+  it('uses the system table default instead of stale localStorage state', () => {
+    window.__APP_CONFIG__ = {
+      table_default_page_size: 1000,
+      table_page_size_options: [20, 50, 1000],
+    } as any
+    localStorage.setItem('table-page-size', '50')
+    localStorage.setItem('table-page-size-source', 'user')
 
-      expect(getConfiguredTablePageSizeOptions()).toEqual([10, 20, 30, 50, 100])
-    },
-  )
+    expect(normalizeTablePageSize()).toBe(1000)
+  })
 })

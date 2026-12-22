@@ -28,6 +28,12 @@ import (
 // bytes and URL reachability are not validated here; GIF completion checks
 // require complete containers independently from request frame limits.
 
+const (
+	// ImagesVerbatimPromptInstructions asks the image tool to retain the prompt
+	// text; actual model compliance is evaluated through the response.
+	ImagesVerbatimPromptInstructions = "When invoking the image_generation tool, use the user's image prompt verbatim. Do not rewrite, expand, summarize, embellish, translate, normalize punctuation, or add or remove visual details or constraints. Preserve the original language, wording, capitalization, quotes, and punctuation exactly."
+)
+
 // ErrGIFResultInvalid identifies generated animation bytes that cannot establish
 // a complete supported result; callers must stop delivery without resubmitting generation.
 var ErrGIFResultInvalid = errors.New("upstream returned invalid GIF output")
@@ -331,8 +337,16 @@ func HashOpenAIImageOutputResult(result string) string {
 	if result == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(result))
-	return hex.EncodeToString(sum[:])
+	// Converting the whole Base64 string to []byte would allocate a second
+	// copy of the image for every anonymous completion, including duplicates.
+	h := sha256.New()
+	var block [16 << 10]byte
+	for result != "" {
+		n := copy(block[:], result)
+		_, _ = h.Write(block[:n])
+		result = result[n:]
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // CountOpenAIResponseImageOutputsFromJSONBytes counts image evidence through a

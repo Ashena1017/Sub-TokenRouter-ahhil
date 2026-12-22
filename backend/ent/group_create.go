@@ -233,20 +233,6 @@ func (_c *GroupCreate) SetNillableAllowImageGeneration(v *bool) *GroupCreate {
 	return _c
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (_c *GroupCreate) SetAllowBatchImageGeneration(v bool) *GroupCreate {
-	_c.mutation.SetAllowBatchImageGeneration(v)
-	return _c
-}
-
-// SetNillableAllowBatchImageGeneration sets the "allow_batch_image_generation" field if the given value is not nil.
-func (_c *GroupCreate) SetNillableAllowBatchImageGeneration(v *bool) *GroupCreate {
-	if v != nil {
-		_c.SetAllowBatchImageGeneration(*v)
-	}
-	return _c
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (_c *GroupCreate) SetRoutingPolicy(v jsontext.Value) *GroupCreate {
 	_c.mutation.SetRoutingPolicy(v)
@@ -267,6 +253,12 @@ func (_c *GroupCreate) SetNillableClaudeCodeOnly(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (_c *GroupCreate) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupCreate {
+	_c.mutation.SetClaudeCodeAllowedClients(v)
+	return _c
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (_c *GroupCreate) SetFallbackGroupID(v int64) *GroupCreate {
 	_c.mutation.SetFallbackGroupID(v)
@@ -277,20 +269,6 @@ func (_c *GroupCreate) SetFallbackGroupID(v int64) *GroupCreate {
 func (_c *GroupCreate) SetNillableFallbackGroupID(v *int64) *GroupCreate {
 	if v != nil {
 		_c.SetFallbackGroupID(*v)
-	}
-	return _c
-}
-
-// SetFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field.
-func (_c *GroupCreate) SetFallbackGroupIDOnInvalidRequest(v int64) *GroupCreate {
-	_c.mutation.SetFallbackGroupIDOnInvalidRequest(v)
-	return _c
-}
-
-// SetNillableFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field if the given value is not nil.
-func (_c *GroupCreate) SetNillableFallbackGroupIDOnInvalidRequest(v *int64) *GroupCreate {
-	if v != nil {
-		_c.SetFallbackGroupIDOnInvalidRequest(*v)
 	}
 	return _c
 }
@@ -403,16 +381,16 @@ func (_c *GroupCreate) SetNillableResponsesImagePolicy(v *string) *GroupCreate {
 	return _c
 }
 
-// SetAllowLive sets the "allow_live" field.
-func (_c *GroupCreate) SetAllowLive(v bool) *GroupCreate {
-	_c.mutation.SetAllowLive(v)
+// SetDefaultImageModel sets the "default_image_model" field.
+func (_c *GroupCreate) SetDefaultImageModel(v string) *GroupCreate {
+	_c.mutation.SetDefaultImageModel(v)
 	return _c
 }
 
-// SetNillableAllowLive sets the "allow_live" field if the given value is not nil.
-func (_c *GroupCreate) SetNillableAllowLive(v *bool) *GroupCreate {
+// SetNillableDefaultImageModel sets the "default_image_model" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableDefaultImageModel(v *string) *GroupCreate {
 	if v != nil {
-		_c.SetAllowLive(*v)
+		_c.SetDefaultImageModel(*v)
 	}
 	return _c
 }
@@ -475,6 +453,48 @@ func (_c *GroupCreate) SetAnthropicContext1mPolicy(v string) *GroupCreate {
 func (_c *GroupCreate) SetNillableAnthropicContext1mPolicy(v *string) *GroupCreate {
 	if v != nil {
 		_c.SetAnthropicContext1mPolicy(*v)
+	}
+	return _c
+}
+
+// SetAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field.
+func (_c *GroupCreate) SetAnthropicCacheBreakpointPolicy(v string) *GroupCreate {
+	_c.mutation.SetAnthropicCacheBreakpointPolicy(v)
+	return _c
+}
+
+// SetNillableAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAnthropicCacheBreakpointPolicy(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetAnthropicCacheBreakpointPolicy(*v)
+	}
+	return _c
+}
+
+// SetAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field.
+func (_c *GroupCreate) SetAnthropicCacheBreakpointMode(v string) *GroupCreate {
+	_c.mutation.SetAnthropicCacheBreakpointMode(v)
+	return _c
+}
+
+// SetNillableAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAnthropicCacheBreakpointMode(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetAnthropicCacheBreakpointMode(*v)
+	}
+	return _c
+}
+
+// SetAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field.
+func (_c *GroupCreate) SetAnthropicCacheTTLPolicy(v string) *GroupCreate {
+	_c.mutation.SetAnthropicCacheTTLPolicy(v)
+	return _c
+}
+
+// SetNillableAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAnthropicCacheTTLPolicy(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetAnthropicCacheTTLPolicy(*v)
 	}
 	return _c
 }
@@ -573,6 +593,20 @@ func (_c *GroupCreate) SetRpmLimit(v int) *GroupCreate {
 func (_c *GroupCreate) SetNillableRpmLimit(v *int) *GroupCreate {
 	if v != nil {
 		_c.SetRpmLimit(*v)
+	}
+	return _c
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (_c *GroupCreate) SetOpenaiPersistentEnabled(v bool) *GroupCreate {
+	_c.mutation.SetOpenaiPersistentEnabled(v)
+	return _c
+}
+
+// SetNillableOpenaiPersistentEnabled sets the "openai_persistent_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableOpenaiPersistentEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetOpenaiPersistentEnabled(*v)
 	}
 	return _c
 }
@@ -798,13 +832,13 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultAllowImageGeneration
 		_c.mutation.SetAllowImageGeneration(v)
 	}
-	if _, ok := _c.mutation.AllowBatchImageGeneration(); !ok {
-		v := group.DefaultAllowBatchImageGeneration
-		_c.mutation.SetAllowBatchImageGeneration(v)
-	}
 	if _, ok := _c.mutation.ClaudeCodeOnly(); !ok {
 		v := group.DefaultClaudeCodeOnly
 		_c.mutation.SetClaudeCodeOnly(v)
+	}
+	if _, ok := _c.mutation.ClaudeCodeAllowedClients(); !ok {
+		v := group.DefaultClaudeCodeAllowedClients
+		_c.mutation.SetClaudeCodeAllowedClients(v)
 	}
 	if _, ok := _c.mutation.ModelRoutingEnabled(); !ok {
 		v := group.DefaultModelRoutingEnabled
@@ -838,9 +872,9 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultResponsesImagePolicy
 		_c.mutation.SetResponsesImagePolicy(v)
 	}
-	if _, ok := _c.mutation.AllowLive(); !ok {
-		v := group.DefaultAllowLive
-		_c.mutation.SetAllowLive(v)
+	if _, ok := _c.mutation.DefaultImageModel(); !ok {
+		v := group.DefaultDefaultImageModel
+		_c.mutation.SetDefaultImageModel(v)
 	}
 	if _, ok := _c.mutation.OpenaiFastPolicy(); !ok {
 		v := group.DefaultOpenaiFastPolicy
@@ -861,6 +895,18 @@ func (_c *GroupCreate) defaults() error {
 	if _, ok := _c.mutation.AnthropicContext1mPolicy(); !ok {
 		v := group.DefaultAnthropicContext1mPolicy
 		_c.mutation.SetAnthropicContext1mPolicy(v)
+	}
+	if _, ok := _c.mutation.AnthropicCacheBreakpointPolicy(); !ok {
+		v := group.DefaultAnthropicCacheBreakpointPolicy
+		_c.mutation.SetAnthropicCacheBreakpointPolicy(v)
+	}
+	if _, ok := _c.mutation.AnthropicCacheBreakpointMode(); !ok {
+		v := group.DefaultAnthropicCacheBreakpointMode
+		_c.mutation.SetAnthropicCacheBreakpointMode(v)
+	}
+	if _, ok := _c.mutation.AnthropicCacheTTLPolicy(); !ok {
+		v := group.DefaultAnthropicCacheTTLPolicy
+		_c.mutation.SetAnthropicCacheTTLPolicy(v)
 	}
 	if _, ok := _c.mutation.ForceOpenaiFast(); !ok {
 		v := group.DefaultForceOpenaiFast
@@ -889,6 +935,10 @@ func (_c *GroupCreate) defaults() error {
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		v := group.DefaultRpmLimit
 		_c.mutation.SetRpmLimit(v)
+	}
+	if _, ok := _c.mutation.OpenaiPersistentEnabled(); !ok {
+		v := group.DefaultOpenaiPersistentEnabled
+		_c.mutation.SetOpenaiPersistentEnabled(v)
 	}
 	if _, ok := _c.mutation.MaxReasoningEffort(); !ok {
 		v := group.DefaultMaxReasoningEffort
@@ -969,11 +1019,11 @@ func (_c *GroupCreate) check() error {
 	if _, ok := _c.mutation.AllowImageGeneration(); !ok {
 		return &ValidationError{Name: "allow_image_generation", err: errors.New(`ent: missing required field "Group.allow_image_generation"`)}
 	}
-	if _, ok := _c.mutation.AllowBatchImageGeneration(); !ok {
-		return &ValidationError{Name: "allow_batch_image_generation", err: errors.New(`ent: missing required field "Group.allow_batch_image_generation"`)}
-	}
 	if _, ok := _c.mutation.ClaudeCodeOnly(); !ok {
 		return &ValidationError{Name: "claude_code_only", err: errors.New(`ent: missing required field "Group.claude_code_only"`)}
+	}
+	if _, ok := _c.mutation.ClaudeCodeAllowedClients(); !ok {
+		return &ValidationError{Name: "claude_code_allowed_clients", err: errors.New(`ent: missing required field "Group.claude_code_allowed_clients"`)}
 	}
 	if _, ok := _c.mutation.ModelRoutingEnabled(); !ok {
 		return &ValidationError{Name: "model_routing_enabled", err: errors.New(`ent: missing required field "Group.model_routing_enabled"`)}
@@ -999,8 +1049,8 @@ func (_c *GroupCreate) check() error {
 	if _, ok := _c.mutation.ResponsesImagePolicy(); !ok {
 		return &ValidationError{Name: "responses_image_policy", err: errors.New(`ent: missing required field "Group.responses_image_policy"`)}
 	}
-	if _, ok := _c.mutation.AllowLive(); !ok {
-		return &ValidationError{Name: "allow_live", err: errors.New(`ent: missing required field "Group.allow_live"`)}
+	if _, ok := _c.mutation.DefaultImageModel(); !ok {
+		return &ValidationError{Name: "default_image_model", err: errors.New(`ent: missing required field "Group.default_image_model"`)}
 	}
 	if _, ok := _c.mutation.OpenaiFastPolicy(); !ok {
 		return &ValidationError{Name: "openai_fast_policy", err: errors.New(`ent: missing required field "Group.openai_fast_policy"`)}
@@ -1032,6 +1082,30 @@ func (_c *GroupCreate) check() error {
 			return &ValidationError{Name: "anthropic_context_1m_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_context_1m_policy": %w`, err)}
 		}
 	}
+	if _, ok := _c.mutation.AnthropicCacheBreakpointPolicy(); !ok {
+		return &ValidationError{Name: "anthropic_cache_breakpoint_policy", err: errors.New(`ent: missing required field "Group.anthropic_cache_breakpoint_policy"`)}
+	}
+	if v, ok := _c.mutation.AnthropicCacheBreakpointPolicy(); ok {
+		if err := group.AnthropicCacheBreakpointPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_breakpoint_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_breakpoint_policy": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.AnthropicCacheBreakpointMode(); !ok {
+		return &ValidationError{Name: "anthropic_cache_breakpoint_mode", err: errors.New(`ent: missing required field "Group.anthropic_cache_breakpoint_mode"`)}
+	}
+	if v, ok := _c.mutation.AnthropicCacheBreakpointMode(); ok {
+		if err := group.AnthropicCacheBreakpointModeValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_breakpoint_mode", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_breakpoint_mode": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.AnthropicCacheTTLPolicy(); !ok {
+		return &ValidationError{Name: "anthropic_cache_ttl_policy", err: errors.New(`ent: missing required field "Group.anthropic_cache_ttl_policy"`)}
+	}
+	if v, ok := _c.mutation.AnthropicCacheTTLPolicy(); ok {
+		if err := group.AnthropicCacheTTLPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_cache_ttl_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_cache_ttl_policy": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.ForceOpenaiFast(); !ok {
 		return &ValidationError{Name: "force_openai_fast", err: errors.New(`ent: missing required field "Group.force_openai_fast"`)}
 	}
@@ -1057,6 +1131,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		return &ValidationError{Name: "rpm_limit", err: errors.New(`ent: missing required field "Group.rpm_limit"`)}
+	}
+	if _, ok := _c.mutation.OpenaiPersistentEnabled(); !ok {
+		return &ValidationError{Name: "openai_persistent_enabled", err: errors.New(`ent: missing required field "Group.openai_persistent_enabled"`)}
 	}
 	if _, ok := _c.mutation.MaxReasoningEffort(); !ok {
 		return &ValidationError{Name: "max_reasoning_effort", err: errors.New(`ent: missing required field "Group.max_reasoning_effort"`)}
@@ -1167,10 +1244,6 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldAllowImageGeneration, field.TypeBool, value)
 		_node.AllowImageGeneration = value
 	}
-	if value, ok := _c.mutation.AllowBatchImageGeneration(); ok {
-		_spec.SetField(group.FieldAllowBatchImageGeneration, field.TypeBool, value)
-		_node.AllowBatchImageGeneration = value
-	}
 	if value, ok := _c.mutation.RoutingPolicy(); ok {
 		_spec.SetField(group.FieldRoutingPolicy, field.TypeJSON, value)
 		_node.RoutingPolicy = value
@@ -1179,13 +1252,13 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
 		_node.ClaudeCodeOnly = value
 	}
+	if value, ok := _c.mutation.ClaudeCodeAllowedClients(); ok {
+		_spec.SetField(group.FieldClaudeCodeAllowedClients, field.TypeJSON, value)
+		_node.ClaudeCodeAllowedClients = value
+	}
 	if value, ok := _c.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)
 		_node.FallbackGroupID = &value
-	}
-	if value, ok := _c.mutation.FallbackGroupIDOnInvalidRequest(); ok {
-		_spec.SetField(group.FieldFallbackGroupIDOnInvalidRequest, field.TypeInt64, value)
-		_node.FallbackGroupIDOnInvalidRequest = &value
 	}
 	if value, ok := _c.mutation.UnavailableFallbackGroupID(); ok {
 		_spec.SetField(group.FieldUnavailableFallbackGroupID, field.TypeInt64, value)
@@ -1227,9 +1300,9 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldResponsesImagePolicy, field.TypeString, value)
 		_node.ResponsesImagePolicy = value
 	}
-	if value, ok := _c.mutation.AllowLive(); ok {
-		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
-		_node.AllowLive = value
+	if value, ok := _c.mutation.DefaultImageModel(); ok {
+		_spec.SetField(group.FieldDefaultImageModel, field.TypeString, value)
+		_node.DefaultImageModel = value
 	}
 	if value, ok := _c.mutation.OpenaiFastPolicy(); ok {
 		_spec.SetField(group.FieldOpenaiFastPolicy, field.TypeString, value)
@@ -1250,6 +1323,18 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.AnthropicContext1mPolicy(); ok {
 		_spec.SetField(group.FieldAnthropicContext1mPolicy, field.TypeString, value)
 		_node.AnthropicContext1mPolicy = value
+	}
+	if value, ok := _c.mutation.AnthropicCacheBreakpointPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicCacheBreakpointPolicy, field.TypeString, value)
+		_node.AnthropicCacheBreakpointPolicy = value
+	}
+	if value, ok := _c.mutation.AnthropicCacheBreakpointMode(); ok {
+		_spec.SetField(group.FieldAnthropicCacheBreakpointMode, field.TypeString, value)
+		_node.AnthropicCacheBreakpointMode = value
+	}
+	if value, ok := _c.mutation.AnthropicCacheTTLPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicCacheTTLPolicy, field.TypeString, value)
+		_node.AnthropicCacheTTLPolicy = value
 	}
 	if value, ok := _c.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
@@ -1278,6 +1363,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RpmLimit(); ok {
 		_spec.SetField(group.FieldRpmLimit, field.TypeInt, value)
 		_node.RpmLimit = value
+	}
+	if value, ok := _c.mutation.OpenaiPersistentEnabled(); ok {
+		_spec.SetField(group.FieldOpenaiPersistentEnabled, field.TypeBool, value)
+		_node.OpenaiPersistentEnabled = value
 	}
 	if value, ok := _c.mutation.MaxReasoningEffort(); ok {
 		_spec.SetField(group.FieldMaxReasoningEffort, field.TypeString, value)
@@ -1635,18 +1724,6 @@ func (u *GroupUpsert) UpdateAllowImageGeneration() *GroupUpsert {
 	return u
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (u *GroupUpsert) SetAllowBatchImageGeneration(v bool) *GroupUpsert {
-	u.Set(group.FieldAllowBatchImageGeneration, v)
-	return u
-}
-
-// UpdateAllowBatchImageGeneration sets the "allow_batch_image_generation" field to the value that was provided on create.
-func (u *GroupUpsert) UpdateAllowBatchImageGeneration() *GroupUpsert {
-	u.SetExcluded(group.FieldAllowBatchImageGeneration)
-	return u
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (u *GroupUpsert) SetRoutingPolicy(v jsontext.Value) *GroupUpsert {
 	u.Set(group.FieldRoutingPolicy, v)
@@ -1677,6 +1754,18 @@ func (u *GroupUpsert) UpdateClaudeCodeOnly() *GroupUpsert {
 	return u
 }
 
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (u *GroupUpsert) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpsert {
+	u.Set(group.FieldClaudeCodeAllowedClients, v)
+	return u
+}
+
+// UpdateClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateClaudeCodeAllowedClients() *GroupUpsert {
+	u.SetExcluded(group.FieldClaudeCodeAllowedClients)
+	return u
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (u *GroupUpsert) SetFallbackGroupID(v int64) *GroupUpsert {
 	u.Set(group.FieldFallbackGroupID, v)
@@ -1698,30 +1787,6 @@ func (u *GroupUpsert) AddFallbackGroupID(v int64) *GroupUpsert {
 // ClearFallbackGroupID clears the value of the "fallback_group_id" field.
 func (u *GroupUpsert) ClearFallbackGroupID() *GroupUpsert {
 	u.SetNull(group.FieldFallbackGroupID)
-	return u
-}
-
-// SetFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsert) SetFallbackGroupIDOnInvalidRequest(v int64) *GroupUpsert {
-	u.Set(group.FieldFallbackGroupIDOnInvalidRequest, v)
-	return u
-}
-
-// UpdateFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field to the value that was provided on create.
-func (u *GroupUpsert) UpdateFallbackGroupIDOnInvalidRequest() *GroupUpsert {
-	u.SetExcluded(group.FieldFallbackGroupIDOnInvalidRequest)
-	return u
-}
-
-// AddFallbackGroupIDOnInvalidRequest adds v to the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsert) AddFallbackGroupIDOnInvalidRequest(v int64) *GroupUpsert {
-	u.Add(group.FieldFallbackGroupIDOnInvalidRequest, v)
-	return u
-}
-
-// ClearFallbackGroupIDOnInvalidRequest clears the value of the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsert) ClearFallbackGroupIDOnInvalidRequest() *GroupUpsert {
-	u.SetNull(group.FieldFallbackGroupIDOnInvalidRequest)
 	return u
 }
 
@@ -1869,15 +1934,15 @@ func (u *GroupUpsert) UpdateResponsesImagePolicy() *GroupUpsert {
 	return u
 }
 
-// SetAllowLive sets the "allow_live" field.
-func (u *GroupUpsert) SetAllowLive(v bool) *GroupUpsert {
-	u.Set(group.FieldAllowLive, v)
+// SetDefaultImageModel sets the "default_image_model" field.
+func (u *GroupUpsert) SetDefaultImageModel(v string) *GroupUpsert {
+	u.Set(group.FieldDefaultImageModel, v)
 	return u
 }
 
-// UpdateAllowLive sets the "allow_live" field to the value that was provided on create.
-func (u *GroupUpsert) UpdateAllowLive() *GroupUpsert {
-	u.SetExcluded(group.FieldAllowLive)
+// UpdateDefaultImageModel sets the "default_image_model" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateDefaultImageModel() *GroupUpsert {
+	u.SetExcluded(group.FieldDefaultImageModel)
 	return u
 }
 
@@ -1938,6 +2003,42 @@ func (u *GroupUpsert) SetAnthropicContext1mPolicy(v string) *GroupUpsert {
 // UpdateAnthropicContext1mPolicy sets the "anthropic_context_1m_policy" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateAnthropicContext1mPolicy() *GroupUpsert {
 	u.SetExcluded(group.FieldAnthropicContext1mPolicy)
+	return u
+}
+
+// SetAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field.
+func (u *GroupUpsert) SetAnthropicCacheBreakpointPolicy(v string) *GroupUpsert {
+	u.Set(group.FieldAnthropicCacheBreakpointPolicy, v)
+	return u
+}
+
+// UpdateAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAnthropicCacheBreakpointPolicy() *GroupUpsert {
+	u.SetExcluded(group.FieldAnthropicCacheBreakpointPolicy)
+	return u
+}
+
+// SetAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field.
+func (u *GroupUpsert) SetAnthropicCacheBreakpointMode(v string) *GroupUpsert {
+	u.Set(group.FieldAnthropicCacheBreakpointMode, v)
+	return u
+}
+
+// UpdateAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAnthropicCacheBreakpointMode() *GroupUpsert {
+	u.SetExcluded(group.FieldAnthropicCacheBreakpointMode)
+	return u
+}
+
+// SetAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field.
+func (u *GroupUpsert) SetAnthropicCacheTTLPolicy(v string) *GroupUpsert {
+	u.Set(group.FieldAnthropicCacheTTLPolicy, v)
+	return u
+}
+
+// UpdateAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAnthropicCacheTTLPolicy() *GroupUpsert {
+	u.SetExcluded(group.FieldAnthropicCacheTTLPolicy)
 	return u
 }
 
@@ -2028,6 +2129,18 @@ func (u *GroupUpsert) UpdateRpmLimit() *GroupUpsert {
 // AddRpmLimit adds v to the "rpm_limit" field.
 func (u *GroupUpsert) AddRpmLimit(v int) *GroupUpsert {
 	u.Add(group.FieldRpmLimit, v)
+	return u
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (u *GroupUpsert) SetOpenaiPersistentEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldOpenaiPersistentEnabled, v)
+	return u
+}
+
+// UpdateOpenaiPersistentEnabled sets the "openai_persistent_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateOpenaiPersistentEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldOpenaiPersistentEnabled)
 	return u
 }
 
@@ -2337,20 +2450,6 @@ func (u *GroupUpsertOne) UpdateAllowImageGeneration() *GroupUpsertOne {
 	})
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (u *GroupUpsertOne) SetAllowBatchImageGeneration(v bool) *GroupUpsertOne {
-	return u.Update(func(s *GroupUpsert) {
-		s.SetAllowBatchImageGeneration(v)
-	})
-}
-
-// UpdateAllowBatchImageGeneration sets the "allow_batch_image_generation" field to the value that was provided on create.
-func (u *GroupUpsertOne) UpdateAllowBatchImageGeneration() *GroupUpsertOne {
-	return u.Update(func(s *GroupUpsert) {
-		s.UpdateAllowBatchImageGeneration()
-	})
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (u *GroupUpsertOne) SetRoutingPolicy(v jsontext.Value) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
@@ -2386,6 +2485,20 @@ func (u *GroupUpsertOne) UpdateClaudeCodeOnly() *GroupUpsertOne {
 	})
 }
 
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (u *GroupUpsertOne) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetClaudeCodeAllowedClients(v)
+	})
+}
+
+// UpdateClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateClaudeCodeAllowedClients() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateClaudeCodeAllowedClients()
+	})
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (u *GroupUpsertOne) SetFallbackGroupID(v int64) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
@@ -2411,34 +2524,6 @@ func (u *GroupUpsertOne) UpdateFallbackGroupID() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearFallbackGroupID() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearFallbackGroupID()
-	})
-}
-
-// SetFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsertOne) SetFallbackGroupIDOnInvalidRequest(v int64) *GroupUpsertOne {
-	return u.Update(func(s *GroupUpsert) {
-		s.SetFallbackGroupIDOnInvalidRequest(v)
-	})
-}
-
-// AddFallbackGroupIDOnInvalidRequest adds v to the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsertOne) AddFallbackGroupIDOnInvalidRequest(v int64) *GroupUpsertOne {
-	return u.Update(func(s *GroupUpsert) {
-		s.AddFallbackGroupIDOnInvalidRequest(v)
-	})
-}
-
-// UpdateFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field to the value that was provided on create.
-func (u *GroupUpsertOne) UpdateFallbackGroupIDOnInvalidRequest() *GroupUpsertOne {
-	return u.Update(func(s *GroupUpsert) {
-		s.UpdateFallbackGroupIDOnInvalidRequest()
-	})
-}
-
-// ClearFallbackGroupIDOnInvalidRequest clears the value of the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsertOne) ClearFallbackGroupIDOnInvalidRequest() *GroupUpsertOne {
-	return u.Update(func(s *GroupUpsert) {
-		s.ClearFallbackGroupIDOnInvalidRequest()
 	})
 }
 
@@ -2610,17 +2695,17 @@ func (u *GroupUpsertOne) UpdateResponsesImagePolicy() *GroupUpsertOne {
 	})
 }
 
-// SetAllowLive sets the "allow_live" field.
-func (u *GroupUpsertOne) SetAllowLive(v bool) *GroupUpsertOne {
+// SetDefaultImageModel sets the "default_image_model" field.
+func (u *GroupUpsertOne) SetDefaultImageModel(v string) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
-		s.SetAllowLive(v)
+		s.SetDefaultImageModel(v)
 	})
 }
 
-// UpdateAllowLive sets the "allow_live" field to the value that was provided on create.
-func (u *GroupUpsertOne) UpdateAllowLive() *GroupUpsertOne {
+// UpdateDefaultImageModel sets the "default_image_model" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateDefaultImageModel() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
-		s.UpdateAllowLive()
+		s.UpdateDefaultImageModel()
 	})
 }
 
@@ -2691,6 +2776,48 @@ func (u *GroupUpsertOne) SetAnthropicContext1mPolicy(v string) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateAnthropicContext1mPolicy() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAnthropicContext1mPolicy()
+	})
+}
+
+// SetAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field.
+func (u *GroupUpsertOne) SetAnthropicCacheBreakpointPolicy(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAnthropicCacheBreakpointPolicy(v)
+	})
+}
+
+// UpdateAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAnthropicCacheBreakpointPolicy() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAnthropicCacheBreakpointPolicy()
+	})
+}
+
+// SetAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field.
+func (u *GroupUpsertOne) SetAnthropicCacheBreakpointMode(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAnthropicCacheBreakpointMode(v)
+	})
+}
+
+// UpdateAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAnthropicCacheBreakpointMode() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAnthropicCacheBreakpointMode()
+	})
+}
+
+// SetAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field.
+func (u *GroupUpsertOne) SetAnthropicCacheTTLPolicy(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAnthropicCacheTTLPolicy(v)
+	})
+}
+
+// UpdateAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAnthropicCacheTTLPolicy() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAnthropicCacheTTLPolicy()
 	})
 }
 
@@ -2796,6 +2923,20 @@ func (u *GroupUpsertOne) AddRpmLimit(v int) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateRpmLimit() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (u *GroupUpsertOne) SetOpenaiPersistentEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetOpenaiPersistentEnabled(v)
+	})
+}
+
+// UpdateOpenaiPersistentEnabled sets the "openai_persistent_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateOpenaiPersistentEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateOpenaiPersistentEnabled()
 	})
 }
 
@@ -3279,20 +3420,6 @@ func (u *GroupUpsertBulk) UpdateAllowImageGeneration() *GroupUpsertBulk {
 	})
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (u *GroupUpsertBulk) SetAllowBatchImageGeneration(v bool) *GroupUpsertBulk {
-	return u.Update(func(s *GroupUpsert) {
-		s.SetAllowBatchImageGeneration(v)
-	})
-}
-
-// UpdateAllowBatchImageGeneration sets the "allow_batch_image_generation" field to the value that was provided on create.
-func (u *GroupUpsertBulk) UpdateAllowBatchImageGeneration() *GroupUpsertBulk {
-	return u.Update(func(s *GroupUpsert) {
-		s.UpdateAllowBatchImageGeneration()
-	})
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (u *GroupUpsertBulk) SetRoutingPolicy(v jsontext.Value) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
@@ -3328,6 +3455,20 @@ func (u *GroupUpsertBulk) UpdateClaudeCodeOnly() *GroupUpsertBulk {
 	})
 }
 
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (u *GroupUpsertBulk) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetClaudeCodeAllowedClients(v)
+	})
+}
+
+// UpdateClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateClaudeCodeAllowedClients() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateClaudeCodeAllowedClients()
+	})
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (u *GroupUpsertBulk) SetFallbackGroupID(v int64) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
@@ -3353,34 +3494,6 @@ func (u *GroupUpsertBulk) UpdateFallbackGroupID() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearFallbackGroupID() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearFallbackGroupID()
-	})
-}
-
-// SetFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsertBulk) SetFallbackGroupIDOnInvalidRequest(v int64) *GroupUpsertBulk {
-	return u.Update(func(s *GroupUpsert) {
-		s.SetFallbackGroupIDOnInvalidRequest(v)
-	})
-}
-
-// AddFallbackGroupIDOnInvalidRequest adds v to the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsertBulk) AddFallbackGroupIDOnInvalidRequest(v int64) *GroupUpsertBulk {
-	return u.Update(func(s *GroupUpsert) {
-		s.AddFallbackGroupIDOnInvalidRequest(v)
-	})
-}
-
-// UpdateFallbackGroupIDOnInvalidRequest sets the "fallback_group_id_on_invalid_request" field to the value that was provided on create.
-func (u *GroupUpsertBulk) UpdateFallbackGroupIDOnInvalidRequest() *GroupUpsertBulk {
-	return u.Update(func(s *GroupUpsert) {
-		s.UpdateFallbackGroupIDOnInvalidRequest()
-	})
-}
-
-// ClearFallbackGroupIDOnInvalidRequest clears the value of the "fallback_group_id_on_invalid_request" field.
-func (u *GroupUpsertBulk) ClearFallbackGroupIDOnInvalidRequest() *GroupUpsertBulk {
-	return u.Update(func(s *GroupUpsert) {
-		s.ClearFallbackGroupIDOnInvalidRequest()
 	})
 }
 
@@ -3552,17 +3665,17 @@ func (u *GroupUpsertBulk) UpdateResponsesImagePolicy() *GroupUpsertBulk {
 	})
 }
 
-// SetAllowLive sets the "allow_live" field.
-func (u *GroupUpsertBulk) SetAllowLive(v bool) *GroupUpsertBulk {
+// SetDefaultImageModel sets the "default_image_model" field.
+func (u *GroupUpsertBulk) SetDefaultImageModel(v string) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
-		s.SetAllowLive(v)
+		s.SetDefaultImageModel(v)
 	})
 }
 
-// UpdateAllowLive sets the "allow_live" field to the value that was provided on create.
-func (u *GroupUpsertBulk) UpdateAllowLive() *GroupUpsertBulk {
+// UpdateDefaultImageModel sets the "default_image_model" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateDefaultImageModel() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
-		s.UpdateAllowLive()
+		s.UpdateDefaultImageModel()
 	})
 }
 
@@ -3633,6 +3746,48 @@ func (u *GroupUpsertBulk) SetAnthropicContext1mPolicy(v string) *GroupUpsertBulk
 func (u *GroupUpsertBulk) UpdateAnthropicContext1mPolicy() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAnthropicContext1mPolicy()
+	})
+}
+
+// SetAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field.
+func (u *GroupUpsertBulk) SetAnthropicCacheBreakpointPolicy(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAnthropicCacheBreakpointPolicy(v)
+	})
+}
+
+// UpdateAnthropicCacheBreakpointPolicy sets the "anthropic_cache_breakpoint_policy" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAnthropicCacheBreakpointPolicy() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAnthropicCacheBreakpointPolicy()
+	})
+}
+
+// SetAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field.
+func (u *GroupUpsertBulk) SetAnthropicCacheBreakpointMode(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAnthropicCacheBreakpointMode(v)
+	})
+}
+
+// UpdateAnthropicCacheBreakpointMode sets the "anthropic_cache_breakpoint_mode" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAnthropicCacheBreakpointMode() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAnthropicCacheBreakpointMode()
+	})
+}
+
+// SetAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field.
+func (u *GroupUpsertBulk) SetAnthropicCacheTTLPolicy(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAnthropicCacheTTLPolicy(v)
+	})
+}
+
+// UpdateAnthropicCacheTTLPolicy sets the "anthropic_cache_ttl_policy" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAnthropicCacheTTLPolicy() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAnthropicCacheTTLPolicy()
 	})
 }
 
@@ -3738,6 +3893,20 @@ func (u *GroupUpsertBulk) AddRpmLimit(v int) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateRpmLimit() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (u *GroupUpsertBulk) SetOpenaiPersistentEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetOpenaiPersistentEnabled(v)
+	})
+}
+
+// UpdateOpenaiPersistentEnabled sets the "openai_persistent_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateOpenaiPersistentEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateOpenaiPersistentEnabled()
 	})
 }
 

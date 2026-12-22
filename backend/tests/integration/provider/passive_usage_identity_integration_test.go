@@ -13,6 +13,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Anthropic active usage synchronization writes Extra observations and session-
@@ -54,7 +55,7 @@ func TestPassiveUsageIdentityAndIndependentWindow(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			oldEnd := now.Add(time.Hour)
 			newEnd := now.Add(2 * time.Hour)
-			row, err := client.Provider.Create().SetName("test-passive").SetPlatform(provider.PlatformAnthropic).SetType(provider.ProviderTypeOAuth).SetStatus(provider.StatusActive).SetCredentials(map[string]any{"access_token": "old"}).SetSessionWindowEnd(oldEnd).SetExtra(map[string]any{"unrelated": "keep"}).Save(ctx)
+			row, err := client.Provider.Create().SetName("test-passive").SetPlatform(capability.PlatformAnthropic).SetType(capability.ProviderTypeOAuth).SetStatus(provider.StatusActive).SetCredentials(map[string]any{"access_token": "old"}).SetSessionWindowEnd(oldEnd).SetExtra(map[string]any{"unrelated": "keep"}).Save(ctx)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, client.Provider.DeleteOneID(row.ID).Exec(context.Background())) })
 			store := newProviderStoreContract(client, integrationDB, nil)
@@ -74,7 +75,9 @@ func TestPassiveUsageIdentityAndIndependentWindow(t *testing.T) {
 					require.NoError(t, client.Provider.UpdateOneID(row.ID).SetSessionWindowEnd(newEnd.Add(time.Hour)).Exec(ctx))
 				}
 			case "window_outbox_failed":
-				store.SetEvents(failConfigurationOutbox{})
+				writer.afterExtra = func() {
+					store.SetEvents(failConfigurationOutbox{})
+				}
 			case "extra_write_failed":
 				// Reject the utilization key for this fixture row while permitting
 				// session-window columns, so the independently attempted window write can succeed.
@@ -126,7 +129,8 @@ func TestPassiveUsageIdentityAndIndependentWindow(t *testing.T) {
 				require.True(t, newEnd.Add(time.Hour).Equal(*got.SessionWindowEnd))
 			case "window_outbox_failed":
 				require.Equal(t, .37, got.Extra["session_window_utilization"])
-				require.True(t, newEnd.Equal(*got.SessionWindowEnd))
+				require.True(t, oldEnd.Equal(*got.SessionWindowEnd))
+				require.NotEmpty(t, warnings)
 			case "extra_write_failed":
 				require.NotContains(t, got.Extra, "session_window_utilization")
 				require.True(t, newEnd.Equal(*got.SessionWindowEnd))

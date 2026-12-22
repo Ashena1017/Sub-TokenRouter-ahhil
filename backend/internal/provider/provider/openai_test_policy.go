@@ -9,8 +9,10 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressprovider "github.com/TokenFlux/TokenRouter/internal/egress/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
@@ -40,9 +42,6 @@ type OpenAIProbePolicy struct {
 	// outbound agent. A nonblank matched router agent wins before forced
 	// replacement.
 	ForceCLI bool
-	// Read resolves a shadow's credential owner when an automatic OAuth probe has
-	// no supplied agent. Lookup errors abort preparation.
-	Read func(context.Context, int64) (*provider.Record, error)
 	// AllowClaudeCode optionally reads dynamic allowance when the record requires
 	// Codex CLI. An absent callback adds no Claude Code client exemption.
 	AllowClaudeCode func(context.Context) bool
@@ -73,7 +72,7 @@ type OpenAIProbePolicy struct {
 // Prepare validates an automatic probe's client identity before executor
 // credential lookup. Manual runs return immediately, while an unavailable
 // automatic policy returns a configuration error. An empty OAuth agent is
-// obtained from the credential owner or the canonical Codex value.
+// obtained from the provider or the canonical Codex value.
 //
 // Preparation replaces originator according to the final inbound agent, obtains
 // its router match, and evaluates configured client restrictions with dynamic
@@ -90,18 +89,8 @@ func (p *OpenAIProbePolicy) Prepare(run *TestRun, value *provider.Record) error 
 	}
 	userAgent := strings.TrimSpace(run.GetHeader("User-Agent"))
 	if userAgent == "" && value.IsOpenAIOAuth() {
-		credential := value
-		if value.IsCredentialShadow() {
-			resolved, err := provider.ResolveCredentialRecord(run.Context, p.Read, value)
-			if err != nil {
-				return err
-			}
-			credential = resolved
-		}
-		userAgent = strings.TrimSpace(credential.GetOpenAIUserAgent())
-		// An OAuth record lacking a credential-owner agent still needs a recognized
-		// probe identity before client restriction checks, so select canonical Codex
-		// after that lookup.
+		userAgent = strings.TrimSpace(value.GetOpenAIUserAgent())
+		// Client restrictions need a recognized agent even without a configured override.
 		if userAgent == "" {
 			userAgent = openai.CodexCanonicalUserAgent()
 		}
@@ -114,7 +103,7 @@ func (p *OpenAIProbePolicy) Prepare(run *TestRun, value *provider.Record) error 
 	// that companion header from the agent before evaluating client identity and
 	// TLS routing.
 	run.Headers.Del("originator")
-	if originator, _, ok := openai.PairCodexClientIdentity(userAgent); ok {
+	if originator, _, ok := clientmeta.PairCodexClientIdentity(userAgent); ok {
 		run.Headers.Set("originator", originator)
 	}
 	var match egress.TLSFingerprintRouterMatchResult
@@ -132,7 +121,7 @@ func (p *OpenAIProbePolicy) Prepare(run *TestRun, value *provider.Record) error 
 	} else {
 		// The built-in path uses the same official and allowed-client predicates as
 		// gateway admission when callers do not inject a specialized detector.
-		result = provider.DetectCodexClient(provider.CodexClientOptions{ForceCLI: p.ForceCLI, OfficialUserAgent: openai.IsCodexOfficialClientRequestStrict, OfficialOriginator: openai.IsCodexOfficialClientOriginator, AllowedClients: openai.MatchAllowedClients}, readClient, value, allowed, match.Matched)
+		result = provider.DetectCodexClient(provider.CodexClientOptions{ForceCLI: p.ForceCLI, OfficialUserAgent: clientmeta.IsCodexOfficialClientRequestStrict, OfficialOriginator: clientmeta.IsCodexOfficialClientOriginator, AllowedClients: openai.MatchAllowedClients}, readClient, value, allowed, match.Matched)
 	}
 	if result.Enabled && !result.Matched {
 		return fmt.Errorf("OpenAI automatic probe rejected: policy=%s reason=%s", result.Policy, result.Reason)
@@ -159,7 +148,7 @@ func (p *OpenAIProbePolicy) ApplyTestRouting(run *TestRun, value *provider.Recor
 		req.Header.Set("User-Agent", agent)
 	}
 	if oauth {
-		req.Header.Set("originator", openai.ResolveUpstreamOriginator(func() string { return run.GetHeader("originator") }, openai.IsCodexOfficialClientByHeaders(run.GetHeader("User-Agent"), run.GetHeader("originator")), match.Matched, match.UpstreamOriginator))
+		req.Header.Set("originator", openai.ResolveUpstreamOriginator(func() string { return run.GetHeader("originator") }, clientmeta.IsCodexOfficialClientByHeaders(run.GetHeader("User-Agent"), run.GetHeader("originator")), match.Matched, match.UpstreamOriginator))
 	}
 	p.ApplyUserAgent(req.Context(), value, req, false, match)
 }
@@ -199,12 +188,12 @@ func (p *OpenAIProbePolicy) ApplyUserAgent(ctx context.Context, value *provider.
 	// Capture browser identity before replacement, because a configured browser
 	// agent can look nonofficial afterward and still belongs to the browser path
 	// during passthrough normalization.
-	wasBrowser := value != nil && value.Type == provider.ProviderTypeOAuth && openai.IsBrowserUserAgent(req.Header.Get("user-agent"))
+	wasBrowser := value != nil && value.Type == capability.ProviderTypeOAuth && clientmeta.IsBrowserUserAgent(req.Header.Get("user-agent"))
 	p.applyBrowserUserAgent(ctx, value, req)
 	// Passthrough OAuth clients outside the browser path need recognized Codex
 	// identity after other choices. Canonicalize remaining nonofficial agents
 	// while keeping browser-derived replacements in their own path.
-	if passthrough && value != nil && value.Type == provider.ProviderTypeOAuth && !wasBrowser && !openai.IsCodexOfficialClientRequest(req.Header.Get("user-agent")) {
+	if passthrough && value != nil && value.Type == capability.ProviderTypeOAuth && !wasBrowser && !clientmeta.IsCodexOfficialClientRequest(req.Header.Get("user-agent")) {
 		req.Header.Set("user-agent", openai.CodexCanonicalUserAgent())
 	}
 }
@@ -213,7 +202,7 @@ func (p *OpenAIProbePolicy) ApplyUserAgent(ctx context.Context, value *provider.
 // supplied default or a nonblank dynamic setting. Nil requests, nil records,
 // other authentication types, and nonbrowser agents leave headers unchanged.
 func (p *OpenAIProbePolicy) applyBrowserUserAgent(ctx context.Context, value *provider.Record, req *http.Request) {
-	if req == nil || value == nil || !value.IsOAuth() || !openai.IsBrowserUserAgent(req.Header.Get("user-agent")) {
+	if req == nil || value == nil || !value.IsOAuth() || !clientmeta.IsBrowserUserAgent(req.Header.Get("user-agent")) {
 		return
 	}
 	agent := p.DefaultBrowserUserAgent

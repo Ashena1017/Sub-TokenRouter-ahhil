@@ -6,17 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/tidwall/gjson"
 
-	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
@@ -27,20 +28,21 @@ import (
 // those observations separate from delivery, continuing to parse upstream usage
 // after a write failure until completion, read failure, or idle timeout.
 //
-// A scanner goroutine sends complete lines while the main loop handles event
-// framing and upstream timeout checks. Blank lines trigger processing of
-// the first nonempty data payload in the pending frame; cache categories,
-// matching model names, and tool aliases are adjusted for output. Raw
+// A protocol/sse.Reader goroutine emits blank-line-terminated frames while an
+// activity-tracking body wrapper renews the idle clock on every nonempty read.
+// Cache-read aliases, matching model names, and tool aliases are adjusted for output. Raw
 // observations precede those edits. Terminal evidence controls whether EOF or a
 // later read error completes successfully, while pre-commitment read failures
 // can request failover. The reader signals scanner delivery to stop on return;
 // its caller closes the body to release any read still blocked in the
 // transport.
 
-// sseDataPattern identifies a data prefix after event lines are trimmed,
-// allowing the standard reader to select its first nonempty data payload from a
-// framed event.
-var sseDataPattern = regexp.MustCompile(`^data:\s*`)
+// sseActivityReader wraps an upstream body so every nonempty Read records a
+// fresh UnixNano timestamp independently of downstream frame consumption.
+type sseActivityReader struct {
+	r          io.Reader     // underlying upstream response body
+	lastReadAt *atomic.Int64 // UnixNano timestamp of the most recent nonempty read
+}
 
 // StreamResult contains accumulated Messages usage
 // and the reader's downstream-disconnect observation.
@@ -48,7 +50,7 @@ type StreamResult struct {
 	// Usage points to the counters accumulated by the selected reader.
 	// ObserveState receives the same mutable value during processing, and the
 	// returned result can retain partial counts after failure.
-	Usage *upstream.TokenUsage
+	Usage *protocol.TokenUsage
 
 	// ClientDisconnect records ordinary stream write failure, or
 	// a context-cancelled read before terminal completion. Synthesized error
@@ -69,7 +71,7 @@ type StreamOptions struct {
 	// after a payload follows the selected reader's usage-processing path.
 	// Standard named error frames return before this callback. Consumers copy
 	// retained counters while later events can still update the shared usage.
-	ObserveState func(*upstream.TokenUsage)
+	ObserveState func(*protocol.TokenUsage)
 	ProviderID   int64 // selected provider record ID
 	// MaxLineSize selects Scanner's buffer-growth limit in bytes; nonpositive
 	// values use upstream.DefaultSSELineLimit. The initial pooled buffer is
@@ -83,10 +85,6 @@ type StreamOptions struct {
 	ToolNames    *ToolNameRewrite                   // request-local tool restoration mapping
 	UpdateWindow func(context.Context, http.Header) // optional response-header quota observation
 	WriteHeaders func(http.Header, http.Header)     // optional client header preparation
-	// OverrideCache resolves current TTL classification when the standard
-	// reader processes usage events. Absent callbacks retain observed
-	// categories; passthrough usage parsing does not consult this override.
-	OverrideCache func(context.Context) (string, bool)
 	// OnTimeout observes an idle failure while the client is still connected.
 	// After a write disconnect, timeout returns partial state without invoking
 	// this provider-update callback.
@@ -109,14 +107,13 @@ type StreamErrorEventError struct {
 	RawData string // raw upstream SSE payload
 }
 
-// override queries the optional cache-TTL classification callback for this
-// context. An absent callback returns an empty target and false, leaving
-// response usage under its observed categories.
-func (o StreamOptions) override(ctx context.Context) (string, bool) {
-	if o.OverrideCache == nil {
-		return "", false
+// Read delegates to r and records completion time whenever bytes are returned.
+func (a *sseActivityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.lastReadAt.Store(time.Now().UnixNano())
 	}
-	return o.OverrideCache(ctx)
+	return n, err
 }
 
 // failover constructs the configured pre-output read failure from body. When no
@@ -176,29 +173,35 @@ func StreamResponse(ctx context.Context, resp *http.Response, c *upstream.Output
 		return nil, errors.New("streaming not supported")
 	}
 
-	usage := &upstream.TokenUsage{}
+	usage := &protocol.TokenUsage{}
 
-	scanner := bufio.NewScanner(resp.Body)
-	// Scanner grows only after its pooled 64 KiB storage fills; a smaller
-	// MaxLineSize does not shrink that initial capacity for accepted lines.
 	maxLineSize := options.MaxLineSize
 	if maxLineSize <= 0 {
 		maxLineSize = upstream.DefaultSSELineLimit
 	}
-	scanBuf := httpclient.GetSSEScannerBuf64K()
-	scanner.Buffer(scanBuf[:0], maxLineSize)
+	// Publish completed-read timestamps atomically inside the body wrapper so
+	// upstream heartbeats, comments, and partial frames renew the idle clock
+	// independently of downstream write delays.
+	var lastReadAt atomic.Int64
+	lastReadAt.Store(time.Now().UnixNano())
+	reader := sse.NewReaderWithOptions(&sseActivityReader{r: resp.Body, lastReadAt: &lastReadAt}, sse.ReaderOptions{
+		MaxFrameBytes:           maxLineSize,
+		EmitEmptyErrorEvent:     true,
+		DropUnterminatedOnError: true,
+		RequireBlankLine:        true,
+	})
 
-	// scanEvent carries one scanner line or read error to the response loop.
-	type scanEvent struct {
-		line string // upstream scanner line text
-		err  error  // upstream scanner read failure
+	// frameEvent carries one completed SSE frame or reader failure to the response loop.
+	type frameEvent struct {
+		frame sse.Frame // completed upstream SSE frame
+		err   error     // upstream SSE reader failure
 	}
-	// The scanner sends lines through a bounded channel while the response loop
+	// The reader sends frames through a bounded channel while the response loop
 	// handles timers and writes. Closing done makes delivery cancellable when
 	// the reader returns, leaving body closure to its caller.
-	events := make(chan scanEvent, 16)
+	events := make(chan frameEvent, 16)
 	done := make(chan struct{})
-	sendEvent := func(ev scanEvent) bool {
+	sendEvent := func(ev frameEvent) bool {
 		select {
 		case events <- ev:
 			return true
@@ -206,27 +209,22 @@ func StreamResponse(ctx context.Context, resp *http.Response, c *upstream.Output
 			return false
 		}
 	}
-	// The scanner publishes completed-read timestamps atomically for the
-	// response loop's idle checks. Downstream write delays can postpone
-	// dequeuing a line, so timer decisions use that independent read clock.
-	var lastReadAt int64
-	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-	go func(scanBuf *httpclient.SSEScannerBuf64K) {
-		defer httpclient.PutSSEScannerBuf64K(scanBuf)
+	go func() {
 		defer close(events)
-		for scanner.Scan() {
-			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
+		for reader.Scan() {
+			if !sendEvent(frameEvent{frame: reader.Frame()}) {
 				return
 			}
 		}
-		if err := scanner.Err(); err != nil {
-			_ = sendEvent(scanEvent{err: err})
+		if err := reader.Err(); err != nil {
+			if errors.Is(err, sse.ErrFrameTooLarge) {
+				err = bufio.ErrTooLong
+			}
+			_ = sendEvent(frameEvent{err: err})
 		}
-	}(scanBuf)
-	// Stop scanner delivery when response processing returns. A scanner blocked
-	// in Body.Read still needs the caller's body close; the pooled buffer stays
-	// with that goroutine until it exits.
+	}()
+	// Stop frame delivery when response processing returns. A reader blocked in
+	// Body.Read still needs the caller's body close to exit.
 	defer close(done)
 
 	streamInterval := options.Interval
@@ -274,25 +272,10 @@ func StreamResponse(ctx context.Context, resp *http.Response, c *upstream.Output
 	needModelReplace := originalModel != mappedModel
 	clientDisconnected := false // downstream writes have not failed
 	sawTerminalEvent := false
-	pendingEventLines := make([]string, 0, 4)
 
-	processSSEEvent := func(lines []string) ([]string, string, *wire.SseUsagePatch, error) {
-		if len(lines) == 0 {
-			return nil, "", nil, nil
-		}
-
-		eventName := ""
-		dataLine := ""
-		for _, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if after, ok0 := strings.CutPrefix(trimmed, "event:"); ok0 {
-				eventName = strings.TrimSpace(after)
-				continue
-			}
-			if dataLine == "" && sseDataPattern.MatchString(trimmed) {
-				dataLine = sseDataPattern.ReplaceAllString(trimmed, "")
-			}
-		}
+	processSSEEvent := func(frame sse.Frame) ([]string, string, *wire.SseUsagePatch, error) {
+		eventName := strings.TrimSpace(frame.Event)
+		dataLine := strings.TrimSpace(string(frame.Data))
 
 		if options.Observe != nil {
 			options.Observe(wire.ObserveEvent(dataLine))
@@ -342,9 +325,8 @@ func StreamResponse(ctx context.Context, resp *http.Response, c *upstream.Output
 		eventChanged := false
 
 		// Compatible message_start and message_delta usage can report
-		// cached_tokens. Normalize those selected usage maps before TTL
-		// classification and patch extraction so the canonical cache-read
-		// observation is available.
+		// cached_tokens. Normalize those selected usage maps before patch
+		// extraction so the canonical cache-read observation is available.
 		if eventType == "message_start" {
 			if msg, ok := event["message"].(map[string]any); ok {
 				if u, ok := msg["usage"].(map[string]any); ok {
@@ -355,24 +337,6 @@ func StreamResponse(ctx context.Context, resp *http.Response, c *upstream.Output
 		if eventType == "message_delta" {
 			if u, ok := event["usage"].(map[string]any); ok {
 				eventChanged = ReconcileCachedTokens(u) || eventChanged
-			}
-		}
-
-		// Resolve current TTL classification while processing each event.
-		// Rewriting the selected usage map precedes patch extraction so output
-		// and local billing counts use the same classified detail buckets.
-		if overrideTarget, ok := options.override(ctx); ok {
-			if eventType == "message_start" {
-				if msg, ok := event["message"].(map[string]any); ok {
-					if u, ok := msg["usage"].(map[string]any); ok {
-						eventChanged = RewriteCacheCreationJSON(u, overrideTarget) || eventChanged
-					}
-				}
-			}
-			if eventType == "message_delta" {
-				if u, ok := event["usage"].(map[string]any); ok {
-					eventChanged = RewriteCacheCreationJSON(u, overrideTarget) || eventChanged
-				}
 			}
 		}
 
@@ -486,57 +450,44 @@ func StreamResponse(ctx context.Context, resp *http.Response, c *upstream.Output
 				sendErrorEvent("stream_read_error", disconnectMsg)
 				return &StreamResult{Usage: usage}, fmt.Errorf("stream read error: %w", ev.err)
 			}
-			line := ev.line
-			trimmed := strings.TrimSpace(line)
-
-			if trimmed == "" {
-				if len(pendingEventLines) == 0 {
-					continue
+			outputBlocks, data, usagePatch, err := processSSEEvent(ev.frame)
+			if err != nil {
+				// A named error frame ends a stream whose client already
+				// failed writing. Return the usage retained from earlier
+				// processed frames because further delivery cannot provide
+				// that client another event.
+				if clientDisconnected {
+					return &StreamResult{Usage: usage, ClientDisconnect: true}, nil
 				}
-
-				outputBlocks, data, usagePatch, err := processSSEEvent(pendingEventLines)
-				pendingEventLines = pendingEventLines[:0]
-				if err != nil {
-					// A named error frame ends a stream whose client already
-					// failed writing. Return the usage retained from earlier
-					// processed frames because further delivery cannot provide
-					// that client another event.
-					if clientDisconnected {
-						return &StreamResult{Usage: usage, ClientDisconnect: true}, nil
-					}
-					return nil, err
-				}
-				for _, block := range outputBlocks {
-					if !clientDisconnected {
-						observation := wire.ObserveEvent(data)
-						c.NextEvent(observation.Semantic, observation.Terminal)
-						restored := RestoreToolNamesInMessagesPayload([]byte(block), options.ToolNames)
-						if _, werr := fmt.Fprint(w, string(restored)); werr != nil {
-							clientDisconnected = true
-							logger.LegacyPrintf("service.gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
-							// Keep processing this event and later usage after
-							// the write fails. Skipping this event could omit
-							// tokens already consumed upstream.
-						} else {
-							flusher.Flush()
-						}
-					}
-					if data != "" {
-						if usagePatch != nil {
-							wire.MergeSSEUsagePatch(usage, usagePatch)
-						}
-						if options.ObserveState != nil {
-							options.ObserveState(usage)
-						}
+				return nil, err
+			}
+			for _, block := range outputBlocks {
+				if !clientDisconnected {
+					observation := wire.ObserveEvent(data)
+					c.NextEvent(observation.Semantic, observation.Terminal)
+					restored := RestoreToolNamesInMessagesPayload([]byte(block), options.ToolNames)
+					if _, werr := fmt.Fprint(w, string(restored)); werr != nil {
+						clientDisconnected = true
+						logger.LegacyPrintf("service.gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
+						// Keep processing this event and later usage after
+						// the write fails. Skipping this event could omit
+						// tokens already consumed upstream.
+					} else {
+						flusher.Flush()
 					}
 				}
-				continue
+				if data != "" {
+					if usagePatch != nil {
+						wire.MergeSSEUsagePatch(usage, usagePatch)
+					}
+					if options.ObserveState != nil {
+						options.ObserveState(usage)
+					}
+				}
 			}
 
-			pendingEventLines = append(pendingEventLines, line)
-
 		case <-intervalCh:
-			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
+			lastRead := time.Unix(0, lastReadAt.Load())
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}

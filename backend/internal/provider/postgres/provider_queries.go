@@ -16,6 +16,7 @@ import (
 	dbpredicate "github.com/TokenFlux/TokenRouter/ent/predicate"
 	dbprovider "github.com/TokenFlux/TokenRouter/ent/provider"
 	dbprovidergroup "github.com/TokenFlux/TokenRouter/ent/providergroup"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	acctcore "github.com/TokenFlux/TokenRouter/internal/provider"
 )
@@ -53,19 +54,15 @@ type ProviderGroupQueryOptions struct {
 	platforms []string
 }
 
-// GetByCRSAccountID returns the root provider whose crs_account_id equals the
+// GetByCRSAccountID returns the provider whose crs_account_id equals the
 // supplied source ID. Empty input, no row, or no hydrated result returns nil
-// without error; multiple matches remain an Ent Only error, and shadows are
-// excluded.
+// without error. Multiple matches remain an Ent Only error.
 func (r *ProviderStore) GetByCRSAccountID(ctx context.Context, crsProviderID string) (*acctcore.Record, error) {
 	if crsProviderID == "" {
 		return nil, nil
 	}
 
-	// Match source identity on roots so CRS cannot replace the credentials, type,
-	// or proxy inherited by a shadow from its parent through synchronization.
 	m, err := r.client.Provider.Query().
-		Where(dbprovider.ParentProviderIDIsNil()).
 		Where(func(s *entsql.Selector) {
 			s.Where(sqljson.ValueEQ(dbprovider.FieldExtra, crsProviderID, sqljson.Path("crs_account_id")))
 		}).
@@ -144,25 +141,21 @@ func (r *ProviderStore) FindByExtraField(ctx context.Context, key string, value 
 		).
 		All(ctx)
 	if err != nil {
-		return nil, translatePersistenceError(err, acctcore.ErrProviderNotFound, nil)
+		return nil, translatePersistenceError(err, billing.ErrProviderNotFound, nil)
 	}
 
 	return r.RecordsFromEntities(ctx, providers)
 }
 
-// ListCRSAccountIDs maps nonempty root-provider CRS source IDs to stored
-// numeric provider IDs. Raw SQL excludes retained deletions and shadows;
+// ListCRSAccountIDs maps nonempty provider CRS source IDs to stored
+// numeric provider IDs. Raw SQL excludes retained deletions;
 // duplicate source IDs overwrite an earlier map entry in unspecified row
 // order, and row failures are returned.
 func (r *ProviderStore) ListCRSAccountIDs(ctx context.Context) (map[string]int64, error) {
-	// Index root source identities for CRS preview and synchronization; inherited
-	// shadow configuration stays attached to its parent instead of becoming
-	// an import target.
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT id, extra->>'crs_account_id'
 		FROM providers
 		WHERE deleted_at IS NULL
-			AND parent_provider_id IS NULL
 			AND extra->>'crs_account_id' IS NOT NULL
 			AND extra->>'crs_account_id' != ''
 	`)
@@ -284,20 +277,6 @@ func (r *ProviderStore) ListByGroup(ctx context.Context, groupID int64) ([]acctc
 		return nil, err
 	}
 	return providers, nil
-}
-
-// ListActive returns active providers ordered by their stored global
-// priority. It does not filter the scheduling switch or temporary health
-// windows, so consumers apply any request eligibility required by their use.
-func (r *ProviderStore) ListActive(ctx context.Context) ([]acctcore.Record, error) {
-	providers, err := r.client.Provider.Query().
-		Where(dbprovider.StatusEQ(acctcore.StatusActive)).
-		Order(dbent.Asc(dbprovider.FieldPriority)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return r.RecordsFromEntities(ctx, providers)
 }
 
 // ListOAuthRefreshCandidatePage selects a strictly ascending ID page for the
@@ -706,24 +685,6 @@ func (r *ProviderStore) ListModelAvailabilityCandidates(
 		return nil, err
 	}
 	return r.RecordsFromEntities(ctx, providers)
-}
-
-// ListShadowsByParent returns Spark-dimension rows attached to parentID using
-// the store's ordinary Ent query. Normal soft-delete filtering hides retained
-// deletions; these minimally converted records omit hydration and can share
-// scalar pointers with their Ent rows.
-func (r *ProviderStore) ListShadowsByParent(ctx context.Context, parentID int64) ([]*acctcore.Record, error) {
-	rows, err := r.client.Provider.Query().
-		Where(dbprovider.ParentProviderIDEQ(parentID), dbprovider.QuotaDimensionEQ(dbprovider.QuotaDimensionSpark)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*acctcore.Record, 0, len(rows))
-	for _, m := range rows {
-		out = append(out, r.recordFromEntity(m))
-	}
-	return out, nil
 }
 
 // QueryProvidersByGroup returns hydrated membership records in global

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
@@ -41,21 +41,16 @@ import (
 // through provider navigation.
 const (
 	LinuxDoOAuthCookiePath         = "/api/v1/auth/oauth/linuxdo"
-	OauthBindAccessTokenCookiePath = "/api/v1/auth/oauth"
 	LinuxDoOAuthStateCookieName    = "linuxdo_oauth_state"     // LinuxDo authorization state cookie
 	LinuxDoOAuthVerifierCookie     = "linuxdo_oauth_verifier"  // LinuxDo PKCE verifier cookie
 	LinuxDoOAuthRedirectCookie     = "linuxdo_oauth_redirect"  // LinuxDo local return cookie
 	LinuxDoOAuthIntentCookieName   = "linuxdo_oauth_intent"    // LinuxDo account intent cookie
 	LinuxDoOAuthBindUserCookieName = "linuxdo_oauth_bind_user" // signed target account cookie
-	OauthBindAccessTokenCookieName = "oauth_bind_access_token" // shared bind credential cookie
 	LinuxDoOAuthCookieMaxAgeSec    = 10 * 60                   // seconds
 	LinuxDoOAuthDefaultRedirectTo  = "/dashboard"
 	LinuxDoOAuthDefaultFrontendCB  = "/auth/linuxdo/callback"
 
 	LinuxDoOAuthMaxFragmentValueLen = 512 // bytes
-
-	OauthIntentLogin           = "login"             // external account login intent
-	OauthIntentBindCurrentUser = "bind_current_user" // authenticated account binding intent
 )
 
 // LinuxDoHandler manages subject-based LinuxDo login and browser current-user
@@ -65,19 +60,6 @@ type LinuxDoHandler struct {
 	binding         *OAuthBindHandler                                           // signed current-account binding helper
 	client          identity.LinuxDoOAuthClient                                 // LinuxDo authorization and profile client
 	loadConfig      func(context.Context) (identity.LinuxDoOAuthOptions, error) // current LinuxDo configuration callback
-}
-
-// CompleteLinuxDoOAuthRequest carries invitation and profile choices for
-// legacy pending signup completion.
-type CompleteLinuxDoOAuthRequest struct {
-	InvitationCode string `json:"invitation_code" binding:"required"` // required registration invitation code
-	AffCode        string `json:"aff_code,omitempty"`                 // optional signup affiliate code
-	// AdoptDisplayName and AdoptAvatar keep omitted choices as nil and supplied
-	// false values as refusals. The helper retains saved values for omitted
-	// flags and otherwise defaults those flags to false before applying supplied
-	// choices.
-	AdoptDisplayName *bool `json:"adopt_display_name,omitempty"` // optional provider-name adoption choice
-	AdoptAvatar      *bool `json:"adopt_avatar,omitempty"`       // optional provider-avatar adoption choice
 }
 
 // NewLinuxDoHandler retains shared pending and binding handlers, provider
@@ -118,13 +100,13 @@ func (h *LinuxDoHandler) LinuxDoOAuthStart(c *gin.Context) {
 		redirectTo = LinuxDoOAuthDefaultRedirectTo
 	}
 
-	browserSessionKey, err := GenerateOAuthPendingBrowserSession()
+	browserSessionKey, err := oauthpkce.Verifier()
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Replace browser proof and expire its prior pending token beside the new
 	// LinuxDo start context. Binding and PKCE work follows, so its failures can
 	// leave these already emitted cookie headers.
@@ -135,7 +117,7 @@ func (h *LinuxDoHandler) LinuxDoOAuthStart(c *gin.Context) {
 	CaptureOAuthPromoCode(c, secureCookie)
 	SetOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	ClearOAuthPendingSessionCookie(c, secureCookie)
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		bindCookieValue, err := h.binding.BuildOAuthBindUserCookieFromContext(c)
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -208,7 +190,7 @@ func (h *LinuxDoHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Once code and state are present, expire LinuxDo callback and promotion
 	// cookies on every later exit. Pending browser proof remains available for
 	// the continuation created by successful resolution.
@@ -316,14 +298,14 @@ func (h *LinuxDoHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	if compatEmail != "" && !strings.EqualFold(strings.TrimSpace(compatEmail), strings.TrimSpace(email)) {
 		upstreamClaims["compat_email"] = compatEmail
 	}
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		targetUserID, err := h.binding.ReadOAuthBindUserIDFromCookie(c, LinuxDoOAuthBindUserCookieName)
 		if err != nil {
 			RedirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth bind target", "")
 			return
 		}
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent:                 OauthIntentBindCurrentUser,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent:                 identity.OAuthIntentBindCurrentUser,
 			Identity:               identityKey,
 			TargetUserID:           &targetUserID,
 			ResolvedEmail:          email,
@@ -347,8 +329,8 @@ func (h *LinuxDoHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		return
 	}
 	if existingIdentityUser != nil {
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent:                 OauthIntentLogin,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent:                 identity.OAuthIntentLogin,
 			Identity:               identityKey,
 			TargetUserID:           &existingIdentityUser.ID,
 			ResolvedEmail:          existingIdentityUser.Email,
@@ -378,26 +360,55 @@ func (h *LinuxDoHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			RedirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
 		}
-		// Authentication may issue a pair before external-subject binding succeeds.
-		// Keep that binding ahead of fragment delivery; failure withholds the response
-		// after earlier account or credential work.
-		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(c.Request.Context(), email, username, "", "", ReadOAuthPromoCode(c), "linuxdo")
+		ctx := c.Request.Context()
+		existingUser, lookupErr := h.flow.Database.FindUserByNormalizedEmail(ctx, email)
+		if lookupErr != nil && !errors.Is(lookupErr, billing.ErrUserNotFound) {
+			RedirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(lookupErr), infraerrors.Message(lookupErr))
+			return
+		}
+		wasExisting := lookupErr == nil && existingUser != nil
+		// Create or resolve the account, bind its external subject, then hand off
+		// via a browser-bound pending session instead of placing tokens in a URL
+		// fragment. Any discarded refresh credential is revoked immediately.
+		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx, email, username, "", "", ReadOAuthPromoCode(c), "linuxdo")
 		if err == nil {
-			if err := h.flow.Database.ApplyBinding(c.Request.Context(), identity.PendingBinding{Session: &identity.PendingAuthSession{
-				Intent:                 OauthIntentLogin,
+			revokeIssued := func() {
+				if tokenPair != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+					_ = h.authService.RevokeRefreshToken(ctx, tokenPair.RefreshToken)
+				}
+			}
+			if err := h.flow.Database.ApplyBinding(ctx, identity.PendingBinding{Session: &identity.PendingAuthSession{
+				Intent:                 identity.OAuthIntentLogin,
 				ProviderType:           identityKey.ProviderType,
 				ProviderKey:            identityKey.ProviderKey,
 				ProviderSubject:        identityKey.ProviderSubject,
 				ResolvedEmail:          email,
 				UpstreamIdentityClaims: upstreamClaims,
 			}, OverrideUserID: &user.ID, ForceBind: true}); err != nil {
+				revokeIssued()
+				if !wasExisting && user != nil && user.ID > 0 {
+					_ = h.authService.RollbackOAuthEmailAccountCreation(ctx, user.ID, "")
+				}
 				RedirectOAuthError(c, frontendCallback, "session_error", "failed to bind oauth identity", "")
 				return
 			}
-			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-			ClearOAuthPendingSessionCookie(c, secureCookie)
-			ClearOAuthPendingBrowserCookie(c, secureCookie)
-			RedirectOAuthTokenPair(c, frontendCallback, tokenPair, redirectTo)
+			revokeIssued()
+			if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+				Intent:                 identity.OAuthIntentLogin,
+				Identity:               identityKey,
+				TargetUserID:           &user.ID,
+				ResolvedEmail:          user.Email,
+				RedirectTo:             redirectTo,
+				BrowserSessionKey:      browserSessionKey,
+				UpstreamIdentityClaims: upstreamClaims,
+				CompletionResponse: map[string]any{
+					"redirect": redirectTo,
+				},
+			}); err != nil {
+				RedirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
+				return
+			}
+			RedirectToFrontendCallback(c, frontendCallback)
 			return
 		}
 		if !errors.Is(err, identity.ErrOAuthInvitationRequired) {
@@ -425,113 +436,9 @@ func (h *LinuxDoHandler) LinuxDoOAuthCallback(c *gin.Context) {
 }
 
 // CompleteLinuxDoOAuthRegistration handles a browser-bound legacy invitation
-// completion or returns updated account-choice state. The flow first
-// reevaluates local email requirements and backend-mode registration
-// admission.
-//
-// A usable synthetic email and username plus available provider identity are
-// required before creating or resolving the account. Saved adoption choice
-// then enters the combined adoption-and-consumption database operation.
-// Credentials may already have been issued by authentication before that later
-// operation fails. Successful completion records login, expires pending
-// cookies, and writes a top-level token response.
+// completion by delegating to the shared transactional PendingHandler use case.
 func (h *LinuxDoHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
-	var req CompleteLinuxDoOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := IsRequestHTTPS(c)
-	sessionToken, err := ReadOAuthPendingSessionCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := ReadOAuthPendingBrowserCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := EnsurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	updatedSession, handled, err := h.flow.LegacyRegistrationStatus(c.Request.Context(), session, h.authService != nil && h.authService.IsEmailVerifyEnabled(c.Request.Context()), h.isForceEmailOnThirdPartySignup(c.Request.Context()))
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, BuildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	}
-	session = updatedSession
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := PendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	if !h.flow.Available() {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := h.flow.Database.EnsureRegistrationIdentityAvailable(c.Request.Context(), session); err != nil {
-		RespondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, OauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(c.Request.Context(), email, username, req.InvitationCode, req.AffCode, PendingOAuthPromoCode(session), "linuxdo")
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// Authentication has already produced credentials. Persist adoption and the
-	// browser claim together before returning them; transaction failure leaves
-	// that earlier credential issuance outside this rollback scope.
-	if err := h.flow.Database.ApplyAdoptionAndConsume(c.Request.Context(), session, decision, user.ID); err != nil {
-		RespondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	ClearOAuthPendingSessionCookie(c, secureCookie)
-	ClearOAuthPendingBrowserCookie(c, secureCookie)
-
-	c.JSON(http.StatusOK, gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
-	})
+	h.CompleteLegacyOAuthRegistration(c, LegacyOAuthRegistrationOptions{Provider: "linuxdo"})
 }
 
 // BuildLinuxDoAuthorizeURL encodes client, redirect, state, and optional
@@ -571,48 +478,6 @@ func RedirectOAuthError(c *gin.Context, frontendCallback string, code string, me
 	}
 	if strings.TrimSpace(description) != "" {
 		fragment.Set("error_description", TruncateOAuthFragment(description))
-	}
-	RedirectOAuthFragment(c, frontendCallback, fragment)
-}
-
-// RedirectOAuthTokenPair builds a credential and local-return fragment for the
-// frontend callback. Nil token pairs omit credentials, and supplied credential
-// values pass through the shared byte truncation rule.
-//
-// Return paths are query-decoded at most twice to accept encoded callback
-// values. A changed decoded value is used only when the local-path sanitizer
-// accepts it; otherwise the original supplied text returns. Callers sanitize
-// that original path before invoking this helper. Selected redirect and
-// credential values are capped at the fragment limit, so oversized credential
-// text can be shortened before delivery.
-func RedirectOAuthTokenPair(c *gin.Context, frontendCallback string, tokenPair *identity.TokenPair, redirectTo string) {
-	fragment := url.Values{}
-	if tokenPair != nil {
-		fragment.Set("access_token", TruncateOAuthFragment(tokenPair.AccessToken))
-		fragment.Set("refresh_token", TruncateOAuthFragment(tokenPair.RefreshToken))
-		fragment.Set("expires_in", strconv.Itoa(tokenPair.ExpiresIn))
-		fragment.Set("token_type", "Bearer")
-	}
-	if redirect := strings.TrimSpace(redirectTo); redirect != "" {
-		originalRedirect := redirect
-		// Decode at most two query-encoding layers used by compatibility return
-		// values. Retain the caller original text when a changed decoded path fails
-		// the local-path check.
-		for range 2 {
-			decoded, err := url.QueryUnescape(redirect)
-			if err != nil || decoded == redirect {
-				break
-			}
-			redirect = decoded
-		}
-		if redirect != originalRedirect {
-			if sanitized := SanitizeFrontendRedirectPath(redirect); sanitized != "" {
-				redirect = sanitized
-			} else {
-				redirect = originalRedirect
-			}
-		}
-		fragment.Set("redirect", TruncateOAuthFragment(redirect))
 	}
 	RedirectOAuthFragment(c, frontendCallback, fragment)
 }
@@ -712,15 +577,15 @@ func TruncateOAuthFragment(value string) string {
 // accepted as the binding alias for provider start handlers.
 func NormalizeOAuthIntent(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", OauthIntentLogin:
-		return OauthIntentLogin
-	case "bind", OauthIntentBindCurrentUser:
-		return OauthIntentBindCurrentUser
+	case "", identity.OAuthIntentLogin:
+		return identity.OAuthIntentLogin
+	case "bind", identity.OAuthIntentBindCurrentUser:
+		return identity.OAuthIntentBindCurrentUser
 	default:
 		// Unknown labels cannot select authenticated binding. Continue as login so
 		// the provider flow still establishes an owner through its normal pending
 		// account checks.
-		return OauthIntentLogin
+		return identity.OAuthIntentLogin
 	}
 }
 

@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -12,15 +11,7 @@ import (
 
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
-
-// updateExtraSpyRepo records whether global Codex snapshot persistence reached
-// its storage callback.
-type updateExtraSpyRepo struct {
-	*openAI429SnapshotRepo      // embedded quota observation writer
-	updateExtraCalled      bool // snapshot write attempt observed
-}
 
 // openAI429SnapshotRepo captures provider limits, quota patches, and observed
 // plan writes for tests.
@@ -51,54 +42,6 @@ type rateLimit429ProviderRepoStub struct {
 	rateLimitCalls           int       // observed cooldown write count
 	lastRateLimitID          int64     // latest limited provider identifier
 	lastRateLimitReset       time.Time // latest provider cooldown deadline
-}
-
-// TestPersistOpenAI429PlanType_SkipsShadow supplies the same observed plan to a
-// shadow and ordinary OAuth record. Only the ordinary record must receive that
-// plan in its credentials.
-func TestPersistOpenAI429PlanType_SkipsShadow(t *testing.T) {
-	ctx := context.Background()
-	body := []byte(`{"error":{"type":"usage_limit_reached","plan_type":"pro"}}`)
-	parentID := int64(1)
-
-	t.Run("shadow_skipped", func(t *testing.T) {
-		repo := &openAI429SnapshotRepo{}
-		shadow := &providercore.Record{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{}, ParentProviderID: &parentID}
-		providercore.PersistOpenAIObservedPlan(ctx, repo, shadow, openai.ParseUsageLimitPlanType(body), slog.Info, slog.Warn)
-		require.Empty(t, shadow.Credentials, "影子不可被写入 plan_type 凭据")
-	})
-
-	t.Run("normal_provider_writes", func(t *testing.T) {
-		repo := &openAI429SnapshotRepo{}
-		normal := &providercore.Record{ID: 9, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{}}
-		providercore.PersistOpenAIObservedPlan(ctx, repo, normal, openai.ParseUsageLimitPlanType(body), slog.Info, slog.Warn)
-		require.Equal(t, "pro", normal.Credentials["plan_type"], "普通提供商应写入 plan_type(反向对照,证明 body 有效、写路径通)")
-	})
-}
-
-// TestPersistOpenAICodexSnapshot_SkipsShadow supplies global Codex headers to
-// shadow and ordinary records. Snapshot storage must skip the shadow while
-// reaching the ordinary record's Extra writer.
-func TestPersistOpenAICodexSnapshot_SkipsShadow(t *testing.T) {
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "50")
-	parentID := int64(1)
-
-	t.Run("shadow_skipped", func(t *testing.T) {
-		spy := &updateExtraSpyRepo{openAI429SnapshotRepo: &openAI429SnapshotRepo{}}
-		s := newOpenAI429Observer(spy)
-		shadow := &providercore.Record{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, ParentProviderID: &parentID}
-		s.PersistCodexSnapshot(context.Background(), shadow, headers)
-		require.False(t, spy.updateExtraCalled, "影子不应写 codex_* 头快照")
-	})
-
-	t.Run("normal_provider_writes", func(t *testing.T) {
-		spy := &updateExtraSpyRepo{openAI429SnapshotRepo: &openAI429SnapshotRepo{}}
-		s := newOpenAI429Observer(spy)
-		normal := &providercore.Record{ID: 9, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}
-		s.PersistCodexSnapshot(context.Background(), normal, headers)
-		require.True(t, spy.updateExtraCalled, "普通提供商应写 codex_* 头快照(反向对照)")
-	})
 }
 
 // TestHandle429_OpenAIPersistsCodexSnapshotImmediately supplies exhausted short
@@ -155,44 +98,6 @@ func TestHandle429_OpenAISyncsObservedPlanType(t *testing.T) {
 	require.Equal(t, provider.ID, repo.rateLimitedID)
 }
 
-// TestHandle429_SkipsSparkShadow compares a Spark shadow and ordinary OAuth
-// provider under exhausted global headers. The shadow must receive no provider
-// limit or Extra snapshot, while the ordinary record is limited.
-func TestHandle429_SkipsSparkShadow(t *testing.T) {
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "100")
-	headers.Set("x-codex-primary-reset-after-seconds", "604800")
-	headers.Set("x-codex-primary-window-minutes", "10080")
-	headers.Set("x-codex-secondary-used-percent", "100")
-	headers.Set("x-codex-secondary-reset-after-seconds", "18000")
-	headers.Set("x-codex-secondary-window-minutes", "300")
-
-	parentID := int64(900)
-	shadowRepo := &openAI429SnapshotRepo{}
-	shadowSvc := newOpenAI429Observer(shadowRepo)
-	shadow := &providercore.Record{
-		ID:               901,
-		Platform:         capability.PlatformOpenAI,
-		Type:             capability.ProviderTypeOAuth,
-		ParentProviderID: &parentID,
-		QuotaDimension:   providercore.QuotaDimensionSpark,
-	}
-
-	shadowSvc.Observe429(context.Background(), shadow, headers, nil)
-
-	require.Zero(t, shadowRepo.rateLimitedID, "spark shadow must not be SetRateLimited from /responses global 429")
-	require.Empty(t, shadowRepo.updatedExtra, "spark shadow must not get a codex snapshot from /responses 429")
-
-	// Ordinary OpenAI OAuth providers still use the global 429 window.
-	normalRepo := &openAI429SnapshotRepo{}
-	normalSvc := newOpenAI429Observer(normalRepo)
-	normal := &providercore.Record{ID: 902, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}
-
-	normalSvc.Observe429(context.Background(), normal, headers, nil)
-
-	require.Equal(t, normal.ID, normalRepo.rateLimitedID, "normal OpenAI OAuth provider should still be rate limited")
-}
-
 // TestHandle429_FallbackUsesDBSeconds supplies a 429 without reset data and a
 // twelve-second database setting. The observer must write one cooldown whose
 // deadline follows that configured interval.
@@ -204,7 +109,7 @@ func TestHandle429_FallbackUsesDBSeconds(t *testing.T) {
 	settingRepo.data[providercore.SettingKeyRateLimit429CooldownSettings] = string(data)
 
 	settingSvc := providercore.NewRuntimeSettings(settingRepo, errCooldownSettingMissing)
-	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, nil, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
+	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
 
 	provider := &providercore.Record{ID: 42, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}
 	before := time.Now()
@@ -227,7 +132,7 @@ func TestHandle429_FallbackDisabledSkipsLocalMark(t *testing.T) {
 	settingRepo.data[providercore.SettingKeyRateLimit429CooldownSettings] = string(data)
 
 	settingSvc := providercore.NewRuntimeSettings(settingRepo, errCooldownSettingMissing)
-	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, nil, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
+	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
 
 	provider := &providercore.Record{ID: 43, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}
 	svc.Observe429(context.Background(), provider, http.Header{}, []byte(`{"error":{"type":"rate_limit_error","message":"slow down"}}`))
@@ -246,7 +151,7 @@ func TestHandle429_AnthropicNoResetTimeUsesFallbackCooldown(t *testing.T) {
 	settingRepo.data[providercore.SettingKeyRateLimit429CooldownSettings] = string(data)
 
 	settingSvc := providercore.NewRuntimeSettings(settingRepo, errCooldownSettingMissing)
-	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, nil, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
+	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
 
 	provider := &providercore.Record{ID: 45, Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeOAuth}
 	before := time.Now()
@@ -269,7 +174,7 @@ func TestHandle429_AnthropicNoResetTimeFallbackDisabledSkipsMark(t *testing.T) {
 	settingRepo.data[providercore.SettingKeyRateLimit429CooldownSettings] = string(data)
 
 	settingSvc := providercore.NewRuntimeSettings(settingRepo, errCooldownSettingMissing)
-	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, nil, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
+	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, providercore.HealthOptions{RateLimit429Settings: settingSvc.GetRateLimit429CooldownSettings})}
 
 	provider := &providercore.Record{ID: 46, Platform: capability.PlatformAnthropic, Type: capability.ProviderTypeOAuth}
 	svc.Observe429(context.Background(), provider, http.Header{}, []byte(`{"error":{"type":"rate_limit_error","message":"Extra usage required"}}`))
@@ -282,7 +187,7 @@ func TestHandle429_AnthropicNoResetTimeFallbackDisabledSkipsMark(t *testing.T) {
 // provider cooldown ending five seconds after observation.
 func TestHandle429_FallbackUsesDefaultSecondsWhenSettingServiceMissing(t *testing.T) {
 	providerRepo := &rateLimit429ProviderRepoStub{}
-	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, nil, providercore.HealthOptions{})}
+	svc := &RateLimitObserver{Health: providercore.NewHealthService(providerRepo, providercore.HealthOptions{})}
 
 	provider := &providercore.Record{ID: 44, Platform: capability.PlatformGemini, Type: capability.ProviderTypeAPIKey}
 	before := time.Now()
@@ -292,12 +197,6 @@ func TestHandle429_FallbackUsesDefaultSecondsWhenSettingServiceMissing(t *testin
 	require.Equal(t, 1, providerRepo.rateLimitCalls)
 	require.Equal(t, int64(44), providerRepo.lastRateLimitID)
 	require.True(t, !providerRepo.lastRateLimitReset.Before(before.Add(5*time.Second)) && !providerRepo.lastRateLimitReset.After(after.Add(5*time.Second)))
-}
-
-// UpdateExtra records that the observer attempted a quota snapshot write.
-func (r *updateExtraSpyRepo) UpdateExtra(_ context.Context, _ int64, _ map[string]any) error {
-	r.updateExtraCalled = true
-	return nil
 }
 
 // SetRateLimited captures the provider ID targeted by the cooldown write.
@@ -327,7 +226,7 @@ func (r *openAI429SnapshotRepo) BulkUpdate(_ context.Context, ids []int64, updat
 // The same repository supplies health, session-window, and observed-plan
 // writes, allowing tests to inspect each captured observation effect.
 func newOpenAI429Observer(repo openAI429Store) *RateLimitObserver {
-	return &RateLimitObserver{Health: providercore.NewHealthService(repo, nil, providercore.HealthOptions{SessionWindows: repo}), Plans: repo}
+	return &RateLimitObserver{Health: providercore.NewHealthService(repo, providercore.HealthOptions{SessionWindows: repo}), Plans: repo}
 }
 
 // UpdateSessionWindow panics because these OpenAI-only fixtures expect no

@@ -3,21 +3,17 @@
 package apikey_test
 
 import (
-	"context"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
-	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
 
 // API Key reads combine credential rows with owner and routing relationships,
@@ -246,8 +242,8 @@ func (s *APIKeyRepoSuite) TestGetByKeyForAuth_PreservesSelectedGroupFields() {
 		SetName("g-auth-dispatch").
 		SetStatus(billing.StatusActive).
 		SetRateMultiplier(1).
-		SetSchedulerType(string(routing.GroupSchedulerTypeAdvanced)).
-		SetAdvancedSchedulerOverrides(routing.GroupAdvancedSchedulerOverrides{LBTopK: &lbTopK}).
+		SetSchedulerType(string(accessview.GroupSchedulerTypeAdvanced)).
+		SetAdvancedSchedulerOverrides(policy.GroupAdvancedSchedulerOverrides{LBTopK: &lbTopK}).
 		SetForceOpenaiFast(true).
 		SetAllowedProtocols([]protocol.ProtocolID{
 			protocol.ProtocolAnthropicMessages,
@@ -276,8 +272,8 @@ func (s *APIKeyRepoSuite) TestGetByKeyForAuth_PreservesSelectedGroupFields() {
 		protocol.ProtocolOpenAIResponses,
 		protocol.ProtocolOpenAIChatCompletions,
 	}, got.Group.AllowedProtocols)
-	s.Require().Equal("gpt-5.4", got.Group.DefaultMappedModel)
-	s.Require().Equal(routing.GroupSchedulerTypeAdvanced, got.Group.SchedulerType)
+	s.Require().Empty(got.Group.DefaultMappedModel)
+	s.Require().Equal(accessview.GroupSchedulerTypeAdvanced, got.Group.SchedulerType)
 	s.Require().NotNil(got.Group.AdvancedSchedulerOverrides.LBTopK)
 	s.Require().Equal(4, *got.Group.AdvancedSchedulerOverrides.LBTopK)
 	s.Require().True(got.Group.ForceOpenAIFast)
@@ -297,7 +293,7 @@ func (s *APIKeyRepoSuite) TestUpdate() {
 	s.Require().NoError(s.repo.Create(s.ctx, key))
 
 	key.Name = "Renamed"
-	key.Status = billing.StatusDisabled
+	key.Status = apikey.StatusAPIKeyDisabled
 	err := s.repo.Update(s.ctx, key, apikey.APIKeyUpdateFields{Name: true, Status: true})
 	s.Require().NoError(err, "Update")
 
@@ -306,7 +302,7 @@ func (s *APIKeyRepoSuite) TestUpdate() {
 	s.Require().Equal("sk-update", got.Key, "Update should not change key")
 	s.Require().Equal(user.ID, got.UserID, "Update should not change user_id")
 	s.Require().Equal("Renamed", got.Name)
-	s.Require().Equal(billing.StatusDisabled, got.Status)
+	s.Require().Equal(apikey.StatusAPIKeyDisabled, got.Status)
 }
 
 // TestUpdate_ClearGroupID sets a loaded key group to nil and selects GroupID in
@@ -549,7 +545,7 @@ func (s *APIKeyRepoSuite) TestCRUD_Search_ClearGroupID() {
 	s.Require().Equal(group.ID, got.Group.ID)
 
 	key.Name = "Renamed"
-	key.Status = billing.StatusDisabled
+	key.Status = apikey.StatusAPIKeyDisabled
 	key.GroupID = nil
 	s.Require().NoError(s.repo.Update(s.ctx, key, apikey.APIKeyUpdateFields{Name: true, Status: true, GroupID: true}), "Update")
 
@@ -558,7 +554,7 @@ func (s *APIKeyRepoSuite) TestCRUD_Search_ClearGroupID() {
 	s.Require().Equal("sk-test-1", got2.Key, "Update should not change key")
 	s.Require().Equal(user.ID, got2.UserID, "Update should not change user_id")
 	s.Require().Equal("Renamed", got2.Name)
-	s.Require().Equal(billing.StatusDisabled, got2.Status)
+	s.Require().Equal(apikey.StatusAPIKeyDisabled, got2.Status)
 	s.Require().Nil(got2.GroupID)
 
 	keys, page, err := s.repo.ListByUserID(s.ctx, user.ID, pagination.PaginationParams{Page: 1, PageSize: 10}, apikey.APIKeyListFilters{})
@@ -594,127 +590,6 @@ func (s *APIKeyRepoSuite) TestCRUD_Search_ClearGroupID() {
 	countAfter, err := s.repo.CountByGroupID(s.ctx, group.ID)
 	s.Require().NoError(err, "CountByGroupID after clear")
 	s.Require().Equal(int64(0), countAfter, "expected 0 keys in group after clear")
-}
-
-// TestIncrementQuotaUsed_Basic records successive usage increments on a newly
-// created key. Returned cumulative values are 1.5 after the first write and 4
-// after the second.
-func (s *APIKeyRepoSuite) TestIncrementQuotaUsed_Basic() {
-	user := s.mustCreateUser("incr-basic@test.com")
-	key := s.mustCreateApiKey(user.ID, "sk-incr-basic", "Incr", nil)
-
-	newQuota, err := s.usage.IncrementQuotaUsed(s.ctx, key.ID, 1.5)
-	s.Require().NoError(err, "IncrementQuotaUsed")
-	s.Require().Equal(1.5, newQuota, "第一次递增后应为 1.5")
-
-	newQuota, err = s.usage.IncrementQuotaUsed(s.ctx, key.ID, 2.5)
-	s.Require().NoError(err, "IncrementQuotaUsed second")
-	s.Require().Equal(4.0, newQuota, "第二次递增后应为 4.0")
-}
-
-// TestIncrementQuotaUsed_NotFound adds quota usage to an ID absent from the
-// suite fixture. The repository returns APIKeyNotFound for that attempted
-// increment operation.
-func (s *APIKeyRepoSuite) TestIncrementQuotaUsed_NotFound() {
-	_, err := s.usage.IncrementQuotaUsed(s.ctx, 999999, 1.0)
-	s.Require().ErrorIs(err, apikey.ErrAPIKeyNotFound, "不存在的 key 应返回 ErrAPIKeyNotFound")
-}
-
-// TestIncrementQuotaUsed_DeletedKey soft deletes a key before attempting a
-// usage increment. The repository returns APIKeyNotFound even though the
-// deleted storage row previously existed.
-func (s *APIKeyRepoSuite) TestIncrementQuotaUsed_DeletedKey() {
-	user := s.mustCreateUser("incr-deleted@test.com")
-	key := s.mustCreateApiKey(user.ID, "sk-incr-del", "Deleted", nil)
-
-	s.Require().NoError(s.repo.Delete(s.ctx, key.ID), "Delete")
-
-	_, err := s.usage.IncrementQuotaUsed(s.ctx, key.ID, 1.0)
-	s.Require().ErrorIs(err, apikey.ErrAPIKeyNotFound, "已删除的 key 应返回 ErrAPIKeyNotFound")
-}
-
-// TestIncrementQuotaUsedAndGetState starts with usage below a quota and adds an
-// amount exceeding it. Returned and reloaded states record 3.5 usage with
-// quota_exhausted status.
-func (s *APIKeyRepoSuite) TestIncrementQuotaUsedAndGetState() {
-	user := s.mustCreateUser("quota-state@test.com")
-	key := s.mustCreateApiKey(user.ID, "sk-quota-state", "QuotaState", nil)
-	key.Quota = 3
-	key.QuotaUsed = 1
-	s.Require().NoError(s.repo.Update(s.ctx, key, apikey.APIKeyUpdateFields{Quota: true, QuotaUsed: true}), "Update quota")
-
-	state, err := s.usage.IncrementQuotaUsedAndGetState(s.ctx, key.ID, 2.5)
-	s.Require().NoError(err, "IncrementQuotaUsedAndGetState")
-	s.Require().NotNil(state)
-	s.Require().Equal(3.5, state.QuotaUsed)
-	s.Require().Equal(3.0, state.Quota)
-	s.Require().Equal(apikey.StatusAPIKeyQuotaExhausted, state.Status)
-	s.Require().Equal(key.Key, state.Key)
-
-	got, err := s.repo.GetByID(s.ctx, key.ID)
-	s.Require().NoError(err, "GetByID")
-	s.Require().Equal(3.5, got.QuotaUsed)
-	s.Require().Equal(apikey.StatusAPIKeyQuotaExhausted, got.Status)
-}
-
-// TestIncrementQuotaUsed_Concurrent performs ten PostgreSQL usage increments
-// through committed rows shared by its workers. Every write succeeds and the
-// final usage equals their summed increments.
-func TestIncrementQuotaUsed_Concurrent(t *testing.T) {
-	integrationDB, client := keyDatabase(t)
-	repo := newKeyStoreFixture(client, integrationDB)
-	usage := billingpostgres.NewKeyUsageStore(client, integrationDB)
-	ctx := context.Background()
-
-	u, err := client.User.Create().
-		SetEmail("concurrent-incr-" + time.Now().Format(time.RFC3339Nano) + "@test.com").
-		SetPasswordHash("hash").
-		SetStatus(billing.StatusActive).
-		SetRole(identity.RoleUser).
-		Save(ctx)
-	require.NoError(t, err, "create user")
-
-	k := &apikey.APIKey{
-		UserID: u.ID,
-		Key:    "sk-concurrent-" + time.Now().Format(time.RFC3339Nano),
-		Name:   "Concurrent",
-		Status: billing.StatusActive,
-	}
-	require.NoError(t, repo.Create(ctx, k), "create api key")
-	// Remove the dependent key before its owner once test workers have joined;
-	// fixture cleanup discards deletion errors before the database itself is
-	// closed.
-	t.Cleanup(func() {
-		_ = client.APIKey.DeleteOneID(k.ID).Exec(ctx)
-		_ = client.User.DeleteOneID(u.ID).Exec(ctx)
-	})
-
-	// Ten writers provide a bounded concurrent accumulation case.
-	const goroutines = 10
-	// Each writer contributes one identical quota usage unit.
-	const increment = 1.0
-	// Each worker owns one error slot. Join all workers before reading those slots
-	// or final usage so neither assertion can observe an unfinished increment.
-	var wg sync.WaitGroup
-	errs := make([]error, goroutines)
-
-	for i := range goroutines {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			_, errs[idx] = usage.IncrementQuotaUsed(ctx, k.ID, increment)
-		}(i)
-	}
-	wg.Wait()
-
-	for i, e := range errs {
-		require.NoError(t, e, "goroutine %d failed", i)
-	}
-
-	got, err := repo.GetByID(ctx, k.ID)
-	require.NoError(t, err, "GetByID")
-	require.Equal(t, float64(goroutines)*increment, got.QuotaUsed,
-		"并发递增后总和应为 %v，实际为 %v", float64(goroutines)*increment, got.QuotaUsed)
 }
 
 // TestDeleteWithAudit_TombstonesWithoutRetainingCredential deletes an existing
@@ -777,5 +652,5 @@ func (s *APIKeyRepoSuite) TestDeleteWithAudit_RepeatIsIdempotent() {
 // storage record.
 func (s *APIKeyRepoSuite) TestDeleteWithAudit_NotFound() {
 	err := s.repo.DeleteWithAudit(s.ctx, 999999)
-	s.Require().ErrorIs(err, apikey.ErrAPIKeyNotFound)
+	s.Require().ErrorIs(err, billing.ErrAPIKeyNotFound)
 }

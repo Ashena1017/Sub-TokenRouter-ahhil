@@ -14,7 +14,6 @@ export type ProtocolID =
   | 'openai_embeddings'
   | 'openai_images_generations'
   | 'openai_images_edits'
-  | 'image_batches'
   | 'grok_videos_generations'
   | 'grok_videos_edits'
   | 'grok_videos_extensions'
@@ -23,13 +22,26 @@ export type ProtocolID =
   | 'grok_custom_voices'
   | 'grok_voice_realtime'
   | 'openai_responses_websocket'
-  | 'openai_live'
   | 'openai_responses_compact'
   | 'openai_alpha_search'
   | 'deepseek_search'
   | 'deepseek_fetch'
+  | 'deepseek_ocr'
+  | 'deepseek_tts'
+  | 'deepseek_asr'
   | 'grok_web_search'
   | 'grok_x_search'
   | 'qoder_chat'
-  | 'gemini_batch_generate_content'
-  | 'vertex_batch_prediction'
+
+// DEEPSEEK_TOOL_PROTOCOLS lists the five standalone DeepSeek tool protocol identifiers
+// shared by marketplace standalone tool cards and provider connection tests.
+export const DEEPSEEK_TOOL_PROTOCOLS = [
+  'deepseek_search',
+  'deepseek_fetch',
+  'deepseek_ocr',
+  'deepseek_tts',
+  'deepseek_asr',
+] as const satisfies readonly ProtocolID[]
+
+// DeepSeekToolProtocol identifies one standalone DeepSeek tool protocol.
+export type DeepSeekToolProtocol = (typeof DEEPSEEK_TOOL_PROTOCOLS)[number]

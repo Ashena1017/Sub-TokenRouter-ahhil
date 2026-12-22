@@ -62,32 +62,21 @@ export function fullPricing(): ModelPricingEntry {
 const t = (key: string) => key
 
 describe('共享价格卡', () => {
-  it('独立售价可往返保存，旧价卡默认关闭', () => {
-    const api = {
-      ...fullPricing(),
-      billing_mode: 'per_request' as const,
-      independent_pricing: true,
-      per_request_price: 0.065,
-      intervals: [],
-      time_pricing: null,
-      fast_multiplier: null,
-      ultrafast_multiplier: null,
-      max_reasoning_effort_multiplier: null,
-    }
-    const form = pricingEntryFromAPI(api)
-    expect(validatePricingForm([form], t)).toBeNull()
-    expect(pricingEntryToAPI(form)).toEqual(api)
-    expect(
-      pricingEntryFromAPI({ ...api, independent_pricing: undefined }).independent_pricing,
-    ).toBe(false)
-    expect(validatePricingForm([{ ...form, billing_mode: 'token' }], t)).toContain(
-      'independentPricingUnsupportedMode',
-    )
-    expect(validatePricingForm([{ ...form, per_request_price: 0 }], t)).toBeNull()
-    expect(validatePricingForm([{ ...form, per_request_price: null }], t)).toContain(
-      'independentPricingRequiresPrice',
-    )
+  // The administrator edits an existing image input amount. Clearing the field restores
+  // inheritance and entering zero survives both submission and reopening the card.
+  it('区分图片输入留空与显式零价', () => {
+    const form = pricingEntryFromAPI(fullPricing())
+    form.image_input_price = ''
+    expect(pricingEntryToAPI(form).image_input_price).toBeNull()
+    form.image_input_price = '0'
+    const saved = pricingEntryToAPI(form)
+    expect(saved.image_input_price).toBe(0)
+    expect(pricingEntryFromAPI(saved).image_input_price).toBe(0)
   })
+
+  // A complete API price card contains free amounts, interval prices, multipliers, and a
+  // schedule. Hydration and serialization retain these values while separating editable objects
+  // from their inputs.
   it('完整保留各类价格、倍率、区间和时区，并隔离输入对象', () => {
     const api = fullPricing()
     const form = pricingEntryFromAPI(api)

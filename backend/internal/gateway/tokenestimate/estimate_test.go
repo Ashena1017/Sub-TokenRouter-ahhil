@@ -178,7 +178,7 @@ func TestCountingPayloadAndResponsesBytes_LosslessProjectionAndExactParity(t *te
 
 	for _, tc := range rawSamples {
 		t.Run(tc.name, func(t *testing.T) {
-			gotIR, err := ResponsesBytes([]byte(tc.body))
+			gotIR, err := responsesBytesForTest([]byte(tc.body))
 			require.NoError(t, err)
 			require.Equal(t, tc.want, gotIR)
 
@@ -212,7 +212,7 @@ func TestCountingPayloadAndResponsesBytes_LosslessProjectionAndExactParity(t *te
 
 	t.Run("tolerates_invalid_utf8_and_rejects_duplicate_keys", func(t *testing.T) {
 		invalidUTF8 := append([]byte(`{"model":"gpt-5","input":"prefix `), 0xff, '"', '}')
-		cnt, err := ResponsesBytes(invalidUTF8)
+		cnt, err := responsesBytesForTest(invalidUTF8)
 		require.NoError(t, err)
 		require.Positive(t, cnt)
 
@@ -275,13 +275,13 @@ func TestAnthropicAndResponsesBytes_CorpusValidation(t *testing.T) {
 
 		for _, f := range allFixtures {
 			t.Run(f.Path, func(t *testing.T) {
-				gotIR, err := ResponsesBytes(f.Data)
+				gotIR, err := responsesBytesForTest(f.Data)
 				require.NoError(t, err)
 				require.GreaterOrEqual(t, gotIR, 0)
 
 				compactedInput, err := compactCountingRawValue(f.Data)
 				require.NoError(t, err)
-				gotIRCompacted, err := ResponsesBytes(compactedInput)
+				gotIRCompacted, err := responsesBytesForTest(compactedInput)
 				require.NoError(t, err)
 				require.Equal(t, gotIRCompacted, gotIR, "ResponsesBytes must be invariant to insignificant JSON whitespace on %s", f.Path)
 
@@ -384,9 +384,9 @@ func buildAnthropicCountingPayloadForTest(t *testing.T, body []byte) CountingPay
 		Route: convert.Route{
 			Client:   protocol.ProtocolAnthropicMessages,
 			Upstream: protocol.ProtocolOpenAIResponses,
-			Dialect: convert.Dialect{
+			Dialect: ir.Dialect{
 				Name:             "openai",
-				Tools:            convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch,
+				Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ToolNameMaxBytes: defaultCountingToolNameMaxBytes,
 				ReplayScheme:     ir.SchemeOpenAI,
 			},
@@ -469,4 +469,126 @@ func TestAnthropicEstimatesToolReferenceBlocks(t *testing.T) {
 	cntMixed, err := Anthropic(mixedRef)
 	require.NoError(t, err)
 	require.Greater(t, cntMixed, cntSingle)
+}
+
+// TestUnwrapGeminiCountTokensBody_UnwrapsEnvelopeAndRejectsInvalidInputs
+// exercises wrapped generateContentRequest objects, unwrapped contents objects,
+// 64-bit integer literals, duplicate keys, and non-object wrappers. Valid
+// inputs must strip top-level model members without rounding integers, while
+// malformed or duplicate-key payloads return an error.
+func TestUnwrapGeminiCountTokensBody_UnwrapsEnvelopeAndRejectsInvalidInputs(t *testing.T) {
+	wrapped := []byte(`{"generateContentRequest":{"model":"models/gemini-2.5-pro","contents":[{"role":"user","parts":[{"text":"hello"}]}],"tools":[{"functionDeclarations":[{"name":"fn","parameters":{"type":"object","properties":{"id":{"type":"integer","minimum":9007199254740993}}}}]}]}}`)
+	unwrapped, err := UnwrapGeminiCountTokensBody(wrapped)
+	require.NoError(t, err)
+	require.NotContains(t, string(unwrapped), `"model"`)
+	require.NotContains(t, string(unwrapped), `"generateContentRequest"`)
+	require.Contains(t, string(unwrapped), `"minimum":9007199254740993`)
+
+	direct := []byte(`{"model":"models/gemini-2.5-flash","contents":[{"role":"user","parts":[{"text":"direct"}]}]}`)
+	directUnwrapped, err := UnwrapGeminiCountTokensBody(direct)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"contents":[{"role":"user","parts":[{"text":"direct"}]}]}`, string(directUnwrapped))
+
+	for _, bad := range []string{
+		`[]`,
+		`{"generateContentRequest":"not-an-object"}`,
+		`{"contents":[],"contents":[]}`,
+		`{"generateContentRequest":{"contents":[],"contents":[]}}`,
+		`{"contents":[]} trailing`,
+	} {
+		_, err := UnwrapGeminiCountTokensBody([]byte(bad))
+		require.Error(t, err, "expected error for %s", bad)
+	}
+}
+
+// TestGemini_EstimatesWrappedAndDirectPayloads exercises local Gemini token
+// estimation across direct, generateContentRequest, and Protobuf
+// generate_content_request countTokens payloads. Wrapped and unwrapped shapes
+// must produce identical positive estimates, blank turns must clamp to at least
+// one token, and dual-case wrappers or missing models must return an error.
+func TestGemini_EstimatesWrappedAndDirectPayloads(t *testing.T) {
+	direct := []byte(`{
+		"systemInstruction": {"parts": [{"text": "You are concise."}]},
+		"contents": [{"role": "user", "parts": [{"text": "Count these Gemini tokens."}]}],
+		"tools": [{"functionDeclarations": [{"name": "lookup_weather", "description": "Look up weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]}]
+	}`)
+	wrapped := []byte(`{"generateContentRequest": {"model": "models/gemini-2.5-pro", "systemInstruction": {"parts": [{"text": "You are concise."}]}, "contents": [{"role": "user", "parts": [{"text": "Count these Gemini tokens."}]}], "tools": [{"functionDeclarations": [{"name": "lookup_weather", "description": "Look up weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]}]}}`)
+	snakeWrapped := []byte(`{"generate_content_request": {"model": "models/gemini-2.5-pro", "system_instruction": {"parts": [{"text": "You are concise."}]}, "contents": [{"role": "user", "parts": [{"text": "Count these Gemini tokens."}]}], "tools": [{"function_declarations": [{"name": "lookup_weather", "description": "Look up weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]}]}}`)
+
+	cntDirect, err := Gemini(direct, "gpt-5.4")
+	require.NoError(t, err)
+	require.Positive(t, cntDirect)
+
+	cntWrapped, err := Gemini(wrapped, "gpt-5.4")
+	require.NoError(t, err)
+	require.Equal(t, cntDirect, cntWrapped)
+
+	cntSnakeWrapped, err := Gemini(snakeWrapped, "gpt-5.4")
+	require.NoError(t, err)
+	require.Equal(t, cntDirect, cntSnakeWrapped)
+
+	_, err = Gemini([]byte(`{"generateContentRequest":{"contents":[{"role":"user","parts":[{"text":"a"}]}]},"generate_content_request":{"contents":[{"role":"user","parts":[{"text":"b"}]}]}}`), "gpt-5.4")
+	require.ErrorContains(t, err, "conflicting generateContentRequest and generate_content_request")
+
+	cntBlank, err := Gemini([]byte(`{"contents":[{"role":"user","parts":[{"text":"   "}]}]}`), "grok-4")
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, cntBlank, 1)
+
+	_, err = Gemini([]byte(`{"contents":[]}`), "grok-4")
+	require.Error(t, err)
+	_, err = Gemini(direct, "   ")
+	require.Error(t, err)
+	_, err = Gemini([]byte(`{`), "gpt-5.4")
+	require.Error(t, err)
+}
+
+// TestAudioContextDuration compares one and two minutes of 16 kHz PCM.
+// Local context counting must use ten tokens per second independently of admission pricing.
+func TestAudioContextDuration(t *testing.T) {
+	estimate := func(minutes int) int {
+		// Two bytes per sample expand to four base64 characters per three bytes.
+		data := strings.Repeat("A", minutes*16000*2*60/3*4)
+		n, err := responsesBytesForTest([]byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/pcm;base64,` + data + `","format":{"type":"audio/pcm","sample_rate":16000}}]}]}`))
+		require.NoError(t, err)
+		return n
+	}
+	require.Equal(t, 600, estimate(2)-estimate(1))
+}
+
+// TestAudioInToolResults compares one-second clips in user input and structured
+// tool output. The encoded samples must never be counted as tokenizer text,
+// and adjacent textual results must still contribute to the count.
+func TestAudioInToolResults(t *testing.T) {
+	// Mono PCM at 8000 Hz uses 16000 bytes per second.
+	data := strings.Repeat("abcd", 5333) + "AA=="
+	audio := `{"type":"input_audio","format":{"type":"audio/pcm","sample_rate":8000},"audio_url":"data:audio/pcm;base64,` + data + `"}`
+	userCount, err := responsesBytesForTest([]byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` + audio + `]}]}`))
+	require.NoError(t, err)
+	for _, kind := range []string{"function_call_output", "custom_tool_call_output"} {
+		count := func(parts string) int {
+			n, err := responsesBytesForTest([]byte(`{"model":"gpt-6.3-astra","input":[{"type":"` + kind + `","call_id":"call_one","output":[` + parts + `]}]}`))
+			require.NoError(t, err)
+			return n
+		}
+		one := count(audio)
+		// The call ID and item type have different framing from a user message.
+		// Allow that small variation while detecting tokenized base64 payloads.
+		require.InDelta(t, userCount, one, 8)
+		require.Equal(t, 10, count(audio+","+audio)-one)
+		require.Greater(t, count(audio+`,{"type":"input_text","text":"Includes narration."}`), one)
+
+		// Large inline image data URLs inside structured tool results must strip
+		// their base64 payload instead of tokenizing binary data as text.
+		smallImg := count(`{"type":"input_image","image_url":"data:image/png;base64,abcd"}`)
+		largeImg := count(`{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("abcd", 4096) + `"}`)
+		require.Equal(t, smallImg, largeImg)
+	}
+}
+
+func responsesBytesForTest(body []byte) (int, error) {
+	payload, err := ProjectCountingPayload(body)
+	if err != nil {
+		return 0, err
+	}
+	return EstimateCountingPayload(payload)
 }

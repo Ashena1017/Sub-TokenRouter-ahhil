@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
@@ -29,14 +29,7 @@ import (
 // separate communication predicate uses byte differences, a cyber marker and
 // recognized error prefixes as evidence; it infers prior delivery from those
 // observations rather than decoding the existing body.
-// Locally generated terminal output carries its failure phase separately from
-// upstream observations, so capturing that output cannot invent an upstream
-// HTTP rejection. Request cancellation ends presentation before another error
-// frame or provider failure can be inferred from the closed connection.
 
-// opsLocalForwardFailureKey identifies the origin of a synthesized forwarding
-// error. Ops capture uses its internal/network phase without replacing actual
-// upstream response evidence with the synthesized downstream status.
 const opsLocalForwardFailureKey = "ops_local_forward_failure"
 
 // IsAnthropicBetaBlockedError reports whether err carries a local Anthropic
@@ -139,7 +132,7 @@ func (h OpenAIErrorOutput) EnsureResponse(c *gin.Context, streamStarted bool, er
 	status := http.StatusBadGateway
 	code := ""
 	localPhase := "internal"
-	if warning, ok := forwardcore.WarningFromError(err); ok && gatewayprovider.IsOpenAICyberWarningPayload(warning.ResponseBody, warning.Message) {
+	if warning, ok := gatewayexecution.WarningFromError(err); ok && gatewayprovider.IsOpenAICyberWarningPayload(warning.ResponseBody, warning.Message) {
 		localPhase = ""
 		errType = "invalid_request_error"
 		message = gatewayprovider.ExtractOpenAICyberWarningMessage(warning.ResponseBody, warning.Message)
@@ -210,6 +203,9 @@ func OpenAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForwa
 	// keepalives alone provide no evidence that the returned error reached the client.
 	if HeartbeatAdjustedWrittenSize(c) == writerSizeBeforeForward {
 		return false
+	}
+	if c.Writer.Status() >= 400 && strings.HasPrefix(strings.ToLower(c.Writer.Header().Get("Content-Type")), "application/json") {
+		return true
 	}
 	if GetOpsCyberPolicy(c) != nil {
 		return true

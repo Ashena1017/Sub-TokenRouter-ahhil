@@ -24,6 +24,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	moderationadapter "github.com/TokenFlux/TokenRouter/internal/moderation/provider"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
@@ -44,9 +45,9 @@ type contentModerationTestProxyRepo struct {
 	// proxies and getByIDErr are configured before lookup begins. Atomic getCalls
 	// supports observation, while callers keep the map and pointed proxy values
 	// stable during concurrent reads.
-	proxies    map[int64]*Proxy // stable fixture proxy pointer map
-	getByIDErr error            // configured lookup failure result
-	getCalls   atomic.Int64     // atomic lookup invocation count
+	proxies    map[int64]*egress.Proxy // stable fixture proxy pointer map
+	getByIDErr error                   // configured lookup failure result
+	getCalls   atomic.Int64            // atomic lookup invocation count
 }
 
 // contentModerationRuntimeSettingRepo provides locked policy storage, read
@@ -131,9 +132,6 @@ type (
 	// User is the fixture name for moderation account snapshot values used in
 	// ordinary status and actor-attribution assertions.
 	User = UserSnapshot
-	// Proxy is the fixture name for stored egress proxy values resolved by the
-	// test adapter into moderation connection observations.
-	Proxy = egress.Proxy
 	// UserUpdateFields carries the selector passed by fixture SetStatus, while
 	// fixture Update replaces the complete supplied account value.
 	UserUpdateFields struct {
@@ -148,7 +146,7 @@ type (
 // goroutine; tests that observe refresh results provide their own gates or
 // polling instead of an application task owner.
 func testModerationRuntime() Runtime {
-	return Runtime{Audit: moderationadapter.NewAuditClient(), SnapshotMedia: moderationadapter.SnapshotMedia, Background: func(_ string, fn func()) bool {
+	return Runtime{Audit: moderationadapter.NewAuditClient(), SnapshotMediaWithProxy: moderationadapter.SnapshotMediaWithProxy, Background: func(_ string, fn func()) bool {
 		// Run the reload separately so the stale-snapshot Check can return while
 		// GetMultiple waits on the testcase gate; inline execution would block that
 		// release path.
@@ -171,7 +169,7 @@ func (s *ContentModerationService) buildTextLogForTest(input ContentModerationCh
 // and upstream classifiers plus an untracked background launcher. Construction
 // starts no workers; callers explicitly Start and Stop any runtime they choose
 // to launch.
-func newTestModeration(settings SettingRepository, repo ContentModerationRepository, hash ContentModerationHashCache, groups GroupRepository, users UserCommands, auth APIKeyAuthCacheInvalidator, email RiskSender) *ContentModerationService {
+func newTestModeration(settings settings.Repository, repo ContentModerationRepository, hash ContentModerationHashCache, groups GroupRepository, users UserCommands, auth APIKeyAuthCacheInvalidator, email RiskSender) *ContentModerationService {
 	return NewContentModerationService(settings, repo, hash, groups, users, auth, email, testModerationRuntime())
 }
 
@@ -193,8 +191,8 @@ func newExpandedModerationTestService(t *testing.T, baseURL string, recordNonHit
 	repo := &contentModerationTestRepo{}
 	service := newTestModeration(
 		&contentModerationTestSettingRepo{values: map[string]string{
-			SettingKeyRiskControlEnabled:      "true",
-			SettingKeyContentModerationConfig: string(rawCfg),
+			settings.SettingKeyRiskControlEnabled: "true",
+			SettingKeyContentModerationConfig:     string(rawCfg),
 		}},
 		repo,
 		&contentModerationTestHashCache{},
@@ -241,7 +239,7 @@ func decodeModerationTextInputs(t *testing.T, r *http.Request) []string {
 // GetByID records one lookup and returns a configured proxy pointer, injected
 // failure, or missing-proxy error. It ignores context, and returned proxy
 // storage remains shared with the stable fixture map.
-func (r *contentModerationTestProxyRepo) GetByID(ctx context.Context, id int64) (*Proxy, error) {
+func (r *contentModerationTestProxyRepo) GetByID(ctx context.Context, id int64) (*egress.Proxy, error) {
 	r.getCalls.Add(1)
 	if r.getByIDErr != nil {
 		return nil, r.getByIDErr
@@ -259,14 +257,14 @@ func moderationProxyIDPtr(v int64) *int64 { return &v }
 // Get returns a new Setting for a stored fixture value under its mutex. Missing
 // keys return ErrSettingNotFound, context is ignored, and this method does not
 // contribute to the GetValue read counter.
-func (r *contentModerationRuntimeSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
+func (r *contentModerationRuntimeSettingRepo) Get(_ context.Context, key string) (*settings.Setting, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	value, ok := r.values[key]
 	if !ok {
-		return nil, ErrSettingNotFound
+		return nil, settings.ErrSettingNotFound
 	}
-	return &Setting{Key: key, Value: value}, nil
+	return &settings.Setting{Key: key, Value: value}, nil
 }
 
 // GetValue records and returns an individual fixture setting read under its
@@ -278,7 +276,7 @@ func (r *contentModerationRuntimeSettingRepo) GetValue(_ context.Context, key st
 	r.getValueCalls++
 	value, ok := r.values[key]
 	if !ok {
-		return "", ErrSettingNotFound
+		return "", settings.ErrSettingNotFound
 	}
 	return value, nil
 }
@@ -443,11 +441,11 @@ func runtimeCacheTestInput(text string) ContentModerationCheckInput {
 // Get returns a new Setting value from the simple fixture map or
 // ErrSettingNotFound. It ignores context and has no synchronization; cases
 // serialize mutation or keep the map stable while readers run.
-func (r *contentModerationTestSettingRepo) Get(ctx context.Context, key string) (*Setting, error) {
+func (r *contentModerationTestSettingRepo) Get(ctx context.Context, key string) (*settings.Setting, error) {
 	if value, ok := r.values[key]; ok {
-		return &Setting{Key: key, Value: value}, nil
+		return &settings.Setting{Key: key, Value: value}, nil
 	}
-	return nil, ErrSettingNotFound
+	return nil, settings.ErrSettingNotFound
 }
 
 // GetValue reads one simple fixture string or returns ErrSettingNotFound.
@@ -457,7 +455,7 @@ func (r *contentModerationTestSettingRepo) GetValue(ctx context.Context, key str
 	if value, ok := r.values[key]; ok {
 		return value, nil
 	}
-	return "", ErrSettingNotFound
+	return "", settings.ErrSettingNotFound
 }
 
 // Set initializes and writes the simple fixture map, ignoring context and
@@ -853,8 +851,8 @@ func newContentModerationModelFilterTestService(t *testing.T, cfg *ContentModera
 	repo := &contentModerationTestRepo{}
 	svc := newTestModeration(
 		&contentModerationTestSettingRepo{values: map[string]string{
-			SettingKeyRiskControlEnabled:      "true",
-			SettingKeyContentModerationConfig: string(rawCfg),
+			settings.SettingKeyRiskControlEnabled: "true",
+			SettingKeyContentModerationConfig:     string(rawCfg),
 		}},
 		repo,
 		&contentModerationTestHashCache{},
@@ -938,8 +936,8 @@ func newCreativeNoMediaRetentionModerationService(t *testing.T) (*ContentModerat
 	hashCache := &contentModerationTestHashCache{}
 	svc := newTestModeration(
 		&contentModerationTestSettingRepo{values: map[string]string{
-			SettingKeyRiskControlEnabled:      "true",
-			SettingKeyContentModerationConfig: string(rawCfg),
+			settings.SettingKeyRiskControlEnabled: "true",
+			SettingKeyContentModerationConfig:     string(rawCfg),
 		}},
 		repo,
 		hashCache,
@@ -951,7 +949,7 @@ func newCreativeNoMediaRetentionModerationService(t *testing.T) (*ContentModerat
 	// Register stop after server cleanup so LIFO teardown joins accepted service
 	// work while its HTTP fixture remains available, then closes the server resource.
 	svc.Start()
-	t.Cleanup(func() { require.NoError(t, svc.Stop()) })
+	t.Cleanup(func() { require.NoError(t, svc.StopContext(context.Background())) })
 	return svc, repo, hashCache, imageDataURL
 }
 
@@ -973,10 +971,6 @@ func (r *contentModerationTestProxyRepo) Lookup(ctx context.Context, id int64, n
 	}
 	return ProxyInfo{URL: v.URL(), Name: v.Name, Status: v.Status, Address: fmt.Sprintf("%s://%s:%d", v.Protocol, v.Host, v.Port), Active: v.IsActive(), Expired: v.IsExpired(now)}, nil
 }
-
-// IsOpenAICyberWarningText delegates fixture recognition to the shared upstream
-// OpenAI warning-text classifier.
-func IsOpenAICyberWarningText(text string) bool { return openai.IsOpenAICyberWarningText(text) }
 
 // makeTestPNG returns encoded bytes for a transparent RGBA image with
 // caller-supplied positive dimensions. Encoding errors fail the testcase; the

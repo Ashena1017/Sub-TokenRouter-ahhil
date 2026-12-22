@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 )
 
 // TestMergeAnthropicBeta merges required tokens with repeated and
@@ -106,7 +108,7 @@ func TestStripBetaTokens(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := StripBetaTokens(tt.header, tt.tokens)
+			got := StripBetaTokensWithSet(tt.header, BuildBetaTokenSet(tt.tokens))
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -132,7 +134,7 @@ func TestMergeAnthropicBetaDropping_DroppedBetas(t *testing.T) {
 	required := []string{"oauth-2025-04-20", "interleaved-thinking-2025-05-14"}
 	incoming := "context-1m-2025-08-07,fast-mode-2026-02-01,foo-beta,oauth-2025-04-20"
 	// DroppedBetas is empty; beta policy supplies filtering rules.
-	drop := DroppedBetaSet()
+	drop := DefaultDroppedBetasSet
 
 	got := MergeAnthropicBetaDropping(required, incoming, drop)
 	require.Equal(t, "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-1m-2025-08-07,fast-mode-2026-02-01,foo-beta", got)
@@ -145,24 +147,24 @@ func TestMergeAnthropicBetaDropping_DroppedBetas(t *testing.T) {
 // client capability when the static drop set excludes no tokens.
 func TestMergeAnthropicBetaDropping_PreservesIncomingRedactThinking(t *testing.T) {
 	required := FullClaudeCodeMimicryBetas()
-	incoming := BetaRedactThinking
+	const redactThinkingBeta = "redact-thinking-2026-02-12"
 
-	got := MergeAnthropicBetaDropping(required, incoming, DroppedBetaSet())
+	got := MergeAnthropicBetaDropping(required, redactThinkingBeta, DefaultDroppedBetasSet)
 
-	require.Contains(t, got, BetaRedactThinking)
+	require.Contains(t, got, redactThinkingBeta)
 }
 
-// TestDroppedBetaSet compares the base copy with an extended caller-requested
-// set. The base size follows DroppedBetas, and adding Claude Code increases the
-// extended set by one token.
-func TestDroppedBetaSet(t *testing.T) {
+// TestMergeDropSets compares the default drop set with an extended
+// caller-requested set. The base size follows DroppedBetas, and adding Claude
+// Code increases the extended set by one token.
+func TestMergeDropSets(t *testing.T) {
 	// The base set reflects DroppedBetas.
-	base := DroppedBetaSet()
+	base := MergeDropSets(nil)
 	require.Len(t, base, len(DroppedBetas))
 
 	// Caller-supplied tokens extend the set.
-	extended := DroppedBetaSet(BetaClaudeCode)
-	require.Contains(t, extended, BetaClaudeCode)
+	extended := MergeDropSets(nil, wire.BetaClaudeCode)
+	require.Contains(t, extended, wire.BetaClaudeCode)
 	require.Len(t, extended, len(DroppedBetas)+1)
 }
 
@@ -240,10 +242,10 @@ func TestComputeFinalAnthropicBeta_OAuthMimic_NonHaiku_IncludesContextManagement
 	s := false
 	final, ok := ComputeFinalAnthropicBeta("oauth", true, "claude-sonnet-4-6", http.Header{}, []byte(`{}`), nil, s)
 	require.True(t, ok)
-	require.True(t, AnthropicBetaTokensContains(final, BetaContextManagement),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement),
 		"OAuth mimic non-haiku 必须注入完整 CC mimicry beta，含 context-management-2025-06-27")
-	require.True(t, AnthropicBetaTokensContains(final, BetaOAuth))
-	require.True(t, AnthropicBetaTokensContains(final, BetaClaudeCode))
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaOAuth))
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaClaudeCode))
 }
 
 // TestComputeFinalAnthropicBeta_OAuthMimic_Haiku_IncludesFullClaudeCodeBetas
@@ -285,7 +287,7 @@ func TestComputeFinalAnthropicBeta_OAuthTransparent_NonHaiku_PreservesClientCont
 	hdr.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20,context-management-2025-06-27")
 	final, ok := ComputeFinalAnthropicBeta("oauth", false, "claude-sonnet-4-6", hdr, []byte(`{}`), nil, s)
 	require.True(t, ok)
-	require.True(t, AnthropicBetaTokensContains(final, BetaContextManagement))
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement))
 }
 
 // TestComputeFinalAnthropicBeta_OAuthTransparent_Haiku_RealCCPreservesContextManagement
@@ -299,7 +301,7 @@ func TestComputeFinalAnthropicBeta_OAuthTransparent_Haiku_RealCCPreservesContext
 	hdr.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20,context-management-2025-06-27,interleaved-thinking-2025-05-14")
 	final, ok := ComputeFinalAnthropicBeta("oauth", false, "claude-haiku-4-5", hdr, []byte(`{}`), nil, s)
 	require.True(t, ok)
-	require.True(t, AnthropicBetaTokensContains(final, BetaContextManagement),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement),
 		"真 CC + haiku + 客户端带 context-management beta → 透传必须保留")
 }
 
@@ -336,8 +338,8 @@ func TestComputeFinalAnthropicBeta_APIKeyHaiku_StillUsesAPIKeyBetas(t *testing.T
 	final, ok := ComputeFinalAnthropicBeta("apikey", false, "claude-haiku-4-5", http.Header{}, body, nil, s)
 	require.True(t, ok)
 	require.Equal(t, APIKeyHaikuBetaHeader, final)
-	require.False(t, AnthropicBetaTokensContains(final, BetaOAuth))
-	require.False(t, AnthropicBetaTokensContains(final, BetaClaudeCode))
+	require.False(t, AnthropicBetaTokensContains(final, wire.BetaOAuth))
+	require.False(t, AnthropicBetaTokensContains(final, wire.BetaClaudeCode))
 }
 
 // TestComputeFinalCountTokensAnthropicBeta_OAuthMimic_AlwaysIncludesContextManagement
@@ -349,9 +351,9 @@ func TestComputeFinalCountTokensAnthropicBeta_OAuthMimic_AlwaysIncludesContextMa
 	s := false
 	final, ok := ComputeFinalCountTokensAnthropicBeta("oauth", true, "claude-haiku-4-5", http.Header{}, []byte(`{}`), nil, s)
 	require.True(t, ok)
-	require.True(t, AnthropicBetaTokensContains(final, BetaContextManagement),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement),
 		"count_tokens + mimic Haiku 必须保留 context-management beta")
-	require.True(t, AnthropicBetaTokensContains(final, BetaTokenCounting),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaTokenCounting),
 		"count_tokens 路径必须含 token-counting beta")
 }
 
@@ -369,9 +371,9 @@ func TestComputeFinalCountTokensAnthropicBeta_OAuthMimic_PreservesClientBeta(t *
 		"count_tokens mimic 不同于 messages mimic：原代码会保留客户端透传的 beta")
 	require.True(t, AnthropicBetaTokensContains(final, "context-1m-2025-08-07"),
 		"客户端透传的其他 beta token 同样需要保留")
-	require.True(t, AnthropicBetaTokensContains(final, BetaContextManagement),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement),
 		"同时 FullClaudeCodeMimicryBetas 不打折扣")
-	require.True(t, AnthropicBetaTokensContains(final, BetaTokenCounting),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaTokenCounting),
 		"同时补齐 token-counting beta")
 }
 
@@ -400,7 +402,7 @@ func TestComputeFinalCountTokensAnthropicBeta_OAuthTransparent_NoClientBetaInjec
 	require.True(t, ok)
 	require.Equal(t, CountTokensBetaHeader, final)
 	// The default count-token header omits context management.
-	require.False(t, AnthropicBetaTokensContains(final, BetaContextManagement))
+	require.False(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement))
 }
 
 // TestComputeFinalCountTokensAnthropicBeta_OAuthTransparent_AppendsBetaTokenCounting
@@ -413,8 +415,8 @@ func TestComputeFinalCountTokensAnthropicBeta_OAuthTransparent_AppendsBetaTokenC
 	hdr.Set("anthropic-beta", "oauth-2025-04-20,context-management-2025-06-27")
 	final, ok := ComputeFinalCountTokensAnthropicBeta("oauth", false, "claude-sonnet-4-6", hdr, []byte(`{}`), nil, s)
 	require.True(t, ok)
-	require.True(t, AnthropicBetaTokensContains(final, BetaTokenCounting),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaTokenCounting),
 		"客户端未带 token-counting beta 时必须补齐")
-	require.True(t, AnthropicBetaTokensContains(final, BetaContextManagement),
+	require.True(t, AnthropicBetaTokensContains(final, wire.BetaContextManagement),
 		"客户端带的 context-management beta 必须保留")
 }

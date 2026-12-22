@@ -19,6 +19,7 @@ import (
 	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	identitypostgres "github.com/TokenFlux/TokenRouter/internal/identity/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	teampostgres "github.com/TokenFlux/TokenRouter/internal/team/postgres"
 )
 
@@ -60,7 +61,7 @@ func TestMemberRemovalRollsBackKeyParticipant(t *testing.T) {
 	ctx := context.Background()
 	owner := mustCreateUser(t, integrationEntClient, &identity.User{Email: "test-owner-" + uuid.NewString() + "@example.com"})
 	member := mustCreateUser(t, integrationEntClient, &identity.User{Email: "test-member-" + uuid.NewString() + "@example.com"})
-	repo := teampostgres.NewTeamRepository(integrationDB, keypostgres.NewTeamKeys(integrationDB), billingpostgres.NewMemberUsageStore(integrationDB, nil))
+	repo := teampostgres.NewTeamRepositoryWithReports(integrationDB, keypostgres.NewTeamKeys(integrationDB), billingpostgres.NewMemberUsageStore(integrationDB, nil), timezone.NewCalendar(time.Local), nil)
 	current, err := repo.Create(ctx, "事务参与验证", owner.ID, 10)
 	require.NoError(t, err)
 	token := uuid.NewString()
@@ -72,9 +73,9 @@ func TestMemberRemovalRollsBackKeyParticipant(t *testing.T) {
 		SetKey("test-" + uuid.NewString()).SetName("参与者验证").SetStatus("active").Save(ctx)
 	require.NoError(t, err)
 	failure := errors.New("test key participant failed after write")
-	broken := teampostgres.NewTeamRepository(integrationDB,
+	broken := teampostgres.NewTeamRepositoryWithReports(integrationDB,
 		failingMemberKeys{TeamKeys: keypostgres.NewTeamKeys(integrationDB), err: failure},
-		billingpostgres.NewMemberUsageStore(integrationDB, nil))
+		billingpostgres.NewMemberUsageStore(integrationDB, nil), timezone.NewCalendar(time.Local), nil)
 	// Fail after the key participant writes so outside membership and key reads
 	// can detect a component that committed independently of the enclosing removal
 	// transaction.
@@ -108,13 +109,17 @@ func TestRedeemConcurrencyUsesOuterEntTransaction(t *testing.T) {
 	user, err := tx.Client().User.Create().SetEmail("test-concurrency-" + uuid.NewString() + "@example.com").
 		SetPasswordHash("hash").SetConcurrency(3).SetBalance(10).Save(ctx)
 	require.NoError(t, err)
-	participant := billingpostgres.RedeemInTx(tx, identitypostgres.NewConcurrencyStore(tx.Client()))
-	require.NoError(t, participant.ApplyConcurrency(ctx, user.ID, 7))
+	txCtx := dbent.NewTxContext(ctx, tx)
+	mutations := billingpostgres.NewRedeemMutations(tx.Client(), billingpostgres.RedeemWriters{
+		Balances:    billingpostgres.BalanceInTx(tx),
+		Concurrency: identitypostgres.NewConcurrencyStore(tx.Client()),
+	})
+	require.NoError(t, mutations.ApplyConcurrency(txCtx, user.ID, 7))
 	inside, err := tx.Client().User.Get(ctx, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, 10, inside.Concurrency)
 	require.Equal(t, 10.0, inside.Balance)
-	require.NoError(t, participant.ApplyConcurrency(ctx, user.ID, -12))
+	require.NoError(t, mutations.ApplyConcurrency(txCtx, user.ID, -12))
 	inside, err = tx.Client().User.Get(ctx, user.ID)
 	require.NoError(t, err)
 	require.Zero(t, inside.Concurrency, "负数兑换保持下限为零")

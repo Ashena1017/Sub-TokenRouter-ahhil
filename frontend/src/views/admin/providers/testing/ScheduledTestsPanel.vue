@@ -23,7 +23,7 @@
       <!-- Add Plan Form -->
       <Collapse :open="showAddForm" unmount-on-hide>
         <div
-          class="rounded-surface border border-primary-200 bg-primary-50/50 p-4 dark:border-primary-800 dark:bg-primary-900/20"
+          class="rounded-surface border border-black/8 bg-surface-subtle p-4 dark:border-dark-600"
         >
           <div class="mb-3 text-sm font-medium text-gray-700 dark:text-gray-300">
             {{ t('admin.scheduledTests.addPlan') }}
@@ -31,13 +31,21 @@
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
-                {{ t('admin.scheduledTests.model') }}
+                {{
+                  t(
+                    props.toolsOnly
+                      ? 'admin.scheduledTests.standaloneTool'
+                      : 'admin.scheduledTests.model',
+                  )
+                }}
               </label>
               <Select
+                v-if="!props.toolsOnly"
                 v-model="newPlan.model_id"
                 :options="modelOptions"
                 :placeholder="t('admin.scheduledTests.model')"
-                :searchable="modelOptions.length > 5"
+                creatable
+                searchable
               />
             </div>
             <div>
@@ -112,7 +120,11 @@
             </button>
             <button
               @click="handleCreate"
-              :disabled="!newPlan.model_id || !newPlan.cron_expression || creating"
+              :disabled="
+                (!props.toolsOnly && !newPlan.model_id.trim()) ||
+                !newPlan.cron_expression ||
+                creating
+              "
               class="btn btn-primary"
             >
               <Icon
@@ -133,22 +145,18 @@
       <ContentSkeleton v-if="loading" variant="list" :rows="3" class="py-4" />
 
       <!-- Empty State -->
-      <div
+      <EmptyState
         v-else-if="plans.length === 0"
-        class="rounded-surface border border-dashed border-gray-300 py-10 text-center dark:border-dark-600"
-      >
-        <Icon name="calendar" size="lg" class="mx-auto mb-2 text-gray-400" :stroke-width="1.5" />
-        <p class="text-sm text-gray-500 dark:text-gray-400">
-          {{ t('admin.scheduledTests.noPlans') }}
-        </p>
-      </div>
+        icon-name="calendar"
+        :title="t('admin.scheduledTests.noPlans')"
+      />
 
       <!-- Plans List -->
       <div v-else class="space-y-3">
         <div
           v-for="plan in plans"
           :key="plan.id"
-          class="rounded-surface border border-gray-200 bg-white transition dark:border-dark-600 dark:bg-dark-800"
+          class="rounded-surface border border-gray-200 bg-surface transition dark:border-dark-600"
         >
           <!-- Plan Header -->
           <div
@@ -160,7 +168,14 @@
               <!-- Model -->
               <div class="min-w-0">
                 <div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {{ plan.model_id }}
+                  {{
+                    plan.model_id ||
+                    t(
+                      props.toolsOnly
+                        ? 'admin.scheduledTests.standaloneTool'
+                        : 'admin.scheduledTests.selectModel',
+                    )
+                  }}
                 </div>
                 <div class="mt-0.5 font-mono text-xs text-gray-500 dark:text-gray-400">
                   {{ plan.cron_expression }}
@@ -170,6 +185,7 @@
               <!-- Enabled Toggle -->
               <div class="flex items-center gap-1.5" @click.stop>
                 <Toggle
+                  :disabled="!props.toolsOnly && !plan.model_id.trim()"
                   :model-value="plan.enabled"
                   @update:model-value="(val: boolean) => handleToggleEnabled(plan, val)"
                 />
@@ -210,7 +226,7 @@
               <div class="flex items-center gap-1" @click.stop>
                 <button
                   @click="startEdit(plan)"
-                  class="rounded-control p-1.5 text-gray-400 transition-colors hover:bg-primary-50 hover:text-primary-500 dark:hover:bg-primary-500/8"
+                  class="rounded-control p-1.5 text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                   :title="t('admin.scheduledTests.editPlan')"
                 >
                   <Icon name="edit" size="sm" :stroke-width="2" />
@@ -249,13 +265,21 @@
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
-                  {{ t('admin.scheduledTests.model') }}
+                  {{
+                    t(
+                      props.toolsOnly
+                        ? 'admin.scheduledTests.standaloneTool'
+                        : 'admin.scheduledTests.model',
+                    )
+                  }}
                 </label>
                 <Select
+                  v-if="!props.toolsOnly"
                   v-model="editForm.model_id"
                   :options="modelOptions"
                   :placeholder="t('admin.scheduledTests.model')"
-                  :searchable="modelOptions.length > 5"
+                  creatable
+                  searchable
                 />
               </div>
               <div>
@@ -324,7 +348,11 @@
               </button>
               <button
                 @click="handleEdit"
-                :disabled="!editForm.model_id || !editForm.cron_expression || updating"
+                :disabled="
+                  (!props.toolsOnly && !editForm.model_id.trim()) ||
+                  !editForm.cron_expression ||
+                  updating
+                "
                 class="btn btn-primary"
               >
                 <Icon
@@ -351,19 +379,19 @@
               <ContentSkeleton v-if="loadingResults" variant="list" :rows="3" class="py-4" />
 
               <!-- No Results -->
-              <div
+              <EmptyState
                 v-else-if="results.length === 0"
-                class="py-4 text-center text-xs text-gray-500 dark:text-gray-400"
-              >
-                {{ t('admin.scheduledTests.noResults') }}
-              </div>
+                compact
+                icon-name="inbox"
+                :title="t('admin.scheduledTests.noResults')"
+              />
 
               <!-- Results List -->
               <div v-else class="max-h-64 space-y-2 overflow-y-auto">
                 <div
                   v-for="result in results"
                   :key="result.id"
-                  class="rounded-surface border border-gray-100 bg-gray-50 p-3 dark:border-dark-700 dark:bg-dark-900"
+                  class="rounded-surface border border-gray-100 bg-surface-subtle p-3 dark:border-dark-700"
                 >
                   <div class="flex items-center justify-between">
                     <div class="flex items-center gap-2">
@@ -445,7 +473,7 @@
                     </div>
                     <Collapse :open="expandedResultIds.has(result.id)" unmount-on-hide>
                       <pre
-                        class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-compact bg-gray-100 p-2 text-xs text-gray-700 dark:bg-dark-800 dark:text-gray-300"
+                        class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-compact bg-surface-strong p-2 text-xs text-gray-700 dark:text-gray-300"
                         >{{ result.response_text }}</pre>
                     </Collapse>
                   </div>
@@ -478,12 +506,14 @@ import Collapse from '@/components/common/Collapse.vue'
 import { ref, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
-import Select, { type SelectOption } from '@/components/common/Select.vue'
+import Select from '@/components/common/Select.vue'
+import type { SelectOption } from '@/types/ui'
 import Input from '@/components/common/Input.vue'
 import Toggle from '@/components/common/Toggle.vue'
-import { Icon } from '@/components/icons'
+import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
@@ -510,6 +540,7 @@ const appStore = useAppStore()
 const props = defineProps<{
   show: boolean // parent-controlled panel visibility
   providerId: number | null // provider identifier or empty selection
+  toolsOnly?: boolean // Standalone tools need no inference model.
   modelOptions: SelectOption[] // available scheduled model choices
 }>()
 
@@ -607,7 +638,12 @@ const loadPlans = async () => {
  * reloading plans.
  */
 const handleCreate = async () => {
-  if (!props.providerId || !newPlan.model_id || !newPlan.cron_expression) return
+  if (
+    !props.providerId ||
+    (!props.toolsOnly && !newPlan.model_id.trim()) ||
+    !newPlan.cron_expression
+  )
+    return
   creating.value = true
   try {
     const maxResults = Number(newPlan.max_results) || 100
@@ -676,7 +712,12 @@ const cancelEdit = () => {
  * available for correction.
  */
 const handleEdit = async () => {
-  if (!editingPlanId.value || !editForm.model_id || !editForm.cron_expression) return
+  if (
+    !editingPlanId.value ||
+    (!props.toolsOnly && !editForm.model_id.trim()) ||
+    !editForm.cron_expression
+  )
+    return
   updating.value = true
   try {
     const updated = await adminAPI.scheduledTests.update(editingPlanId.value, {

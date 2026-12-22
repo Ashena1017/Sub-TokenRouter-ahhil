@@ -5,6 +5,8 @@
 
 export default {
   scheduledTests: {
+    selectModel: 'Paused · Select a model to resume',
+    standaloneTool: 'Standalone tool',
     title: 'Scheduled Tests',
     addPlan: 'Add Plan',
     editPlan: 'Edit Plan',

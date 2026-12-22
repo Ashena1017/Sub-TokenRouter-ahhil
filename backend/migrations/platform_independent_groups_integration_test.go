@@ -15,6 +15,7 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	infra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/testutil/postgrescontainer"
 	"github.com/TokenFlux/TokenRouter/migrations"
 )
 
@@ -25,7 +26,7 @@ import (
 // platform and the post-upgrade empty whitelist.
 func TestPlatformIndependentGroupsMigration(t *testing.T) {
 	ctx := context.Background()
-	pg, err := tcpostgres.Run(ctx, "postgres:18.1-alpine3.23", tcpostgres.WithDatabase("groups_migration"), tcpostgres.WithUsername("postgres"), tcpostgres.WithPassword("postgres"), tcpostgres.BasicWaitStrategies())
+	pg, err := tcpostgres.Run(ctx, postgrescontainer.DefaultImage, tcpostgres.WithDatabase("groups_migration"), tcpostgres.WithUsername("postgres"), tcpostgres.WithPassword("postgres"), tcpostgres.BasicWaitStrategies())
 	// Run may return a container alongside a startup error. Register cleanup
 	// before checking the error, and give termination its own deadline so test
 	// cancellation still allows Docker to remove the partially started instance.
@@ -166,4 +167,21 @@ func TestPlatformIndependentGroupsMigration(t *testing.T) {
 	// that array despite the legacy passthrough flag still stored on the provider.
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT credentials->'model_whitelist' FROM accounts WHERE id=7002`).Scan(&whitelist))
 	require.JSONEq(t, `[]`, whitelist)
+
+	t.Run("retire invalid request fallback", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, "UPDATE groups SET fallback_group_id_on_invalid_request = id WHERE id = 7001")
+		require.NoError(t, err)
+		data, err := migrations.FS.ReadFile("351_remove_group_invalid_request_fallback.sql")
+		require.NoError(t, err)
+		for range 2 {
+			_, err = db.ExecContext(ctx, string(data))
+			require.NoError(t, err)
+		}
+		var retired, kept bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT
+            EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='groups' AND column_name='fallback_group_id_on_invalid_request'),
+            EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='groups' AND column_name='fallback_group_id')`).Scan(&retired, &kept))
+		require.False(t, retired)
+		require.True(t, kept)
+	})
 }

@@ -71,21 +71,18 @@ type Compatible struct {
 	modelTransient     *provider.ModelTransientState  // provider-model transient blocks
 	proxyCircuit       *egress.ProxyStreamCircuit     // proxy stream-quarantine observations
 	proxyFailOpenLogAt atomic.Int64                   // warning time in Unix nanoseconds
-	responseState      session.OpenAIWSStateStore     // response affinity store
-	stickyMetrics      *schedulercore.StickyStats     // hash-migration observation counters
+	responseState      *session.OpenAIWSStateStore    // response affinity store
 	// pickerOnce publishes picker after its statistics are available. Selection,
 	// metrics, and diagnostics then reuse this picker for the lifetime of the compatible selector.
 	pickerOnce sync.Once    // picker publication barrier
 	picker     pickerEngine // shared advanced selector
 }
 
-// Gemini holds dependencies for slot-free Gemini and mixed-pool selection.
+// Gemini supports quota checks and metadata endpoints only.
 type Gemini struct {
-	options             Options                   // startup Gemini options
 	providerRepo        Providers                 // Gemini provider reads
 	groupRepo           Groups                    // admitted group reads
 	schedulerSnapshot   Snapshots                 // Gemini candidate snapshots
-	cache               schedulercore.StickyCache // Gemini session bindings
 	schedulerParameters *schedulercore.Parameters // effective Gemini settings
 	// advancedProviderStats uses injected feedback or an unsynchronized lazy
 	// allocation. Callers complete that optional first initialization before concurrent Gemini selection.
@@ -164,9 +161,6 @@ func NewCompatible(deps CompatibleDependencies, options Options) *Compatible {
 	if deps.ProxyCircuit == nil {
 		deps.ProxyCircuit = egress.NewProxyStreamCircuit(egress.DefaultProxyStreamCircuitSettings())
 	}
-	if deps.StickyStats == nil {
-		deps.StickyStats = &schedulercore.StickyStats{}
-	}
 	var groups func(context.Context, int64) (*routing.Group, error)
 	if deps.Groups != nil {
 		groups = deps.Groups.GetByID
@@ -193,20 +187,15 @@ func NewCompatible(deps CompatibleDependencies, options Options) *Compatible {
 		modelTransient: deps.ModelTransient,
 		proxyCircuit:   deps.ProxyCircuit,
 		responseState:  deps.Responses,
-		stickyMetrics:  deps.StickyStats,
 	}
 }
 
-// NewGemini binds supplied provider, group, cache, quota, feedback, and
-// parameter instances for Gemini selection. Options remain the caller's startup
-// values, and provider choice uses the shared slot-free Gemini scheduling core.
-func NewGemini(deps GeminiDependencies, options Options) *Gemini {
+// NewGemini binds quota and AI Studio metadata dependencies.
+func NewGemini(deps GeminiDependencies) *Gemini {
 	return &Gemini{
-		options:           options,
 		providerRepo:      deps.Providers,
 		groupRepo:         deps.Groups,
 		schedulerSnapshot: deps.Snapshot,
-		cache:             deps.Cache,
 
 		schedulerParameters:   deps.Parameters,
 		advancedProviderStats: deps.Feedback,

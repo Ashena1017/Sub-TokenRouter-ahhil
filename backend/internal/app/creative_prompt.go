@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
@@ -46,12 +46,14 @@ import (
 // Successful settlement triggers cache invalidation and idempotent usage
 // recording using a short context that survives client cancellation. Replayed
 // settlements repeat those completion actions to recover an interrupted response.
-func provideCreativePrompt(public *creative.Public, settings *creative.RuntimeSettings, redisClient *redis.Client, funds *billing.Funds, settlement *billingpostgres.SettlementStore, users *identitypostgres.UserStore, keys *keypostgres.KeyStore, groups *routing.GroupAdmin, providers *providerpostgres.ProviderStore, tests *provider.TestService, generic *selection.Generic, compatible *selection.Compatible, gemini *selection.Gemini, concurrency *scheduler.ConcurrencyService, auth apikey.APIKeyAuthCacheInvalidator, cfg *config.Config, attributes *routing.ModelAttributeService) *creative.PromptExpander {
-	probe := selection.NewProbe(tests, generic, compatible, gemini)
+// If the usage writer fails, the request ID identifies the missing record in
+// the warning log. The committed wallet charge still covers the expansion.
+func provideCreativePrompt(public *creative.Public, settings *creative.RuntimeSettings, redisClient *redis.Client, settlement *billingpostgres.SettlementStore, users *identitypostgres.UserStore, keys *keypostgres.KeyStore, groups *routing.GroupAdmin, providers *providerpostgres.ProviderStore, tests *provider.TestService, generic *selection.Generic, compatible *selection.Compatible, concurrency *scheduler.ConcurrencyService, auth apikey.APIKeyAuthCacheInvalidator, cfg *config.Config, attributes *routing.ModelAttributeService) *creative.PromptExpander {
+	probe := selection.NewProbe(tests, generic, compatible)
 	probe.Attributes = attributes
 	managed := apikey.ManagedKeys{Store: creativeManagedKeys{store: keys}, Prefix: cfg.APIKey.Prefix, ManagedBy: creative.CreativeManagedBy, NamePrefix: "creative-studio"}
 	return &creative.PromptExpander{
-		Store: creativeredis.NewPromptStore(redisClient), Funds: funds, Config: settings.GetCreativePromptConfig,
+		Store: creativeredis.NewPromptStore(redisClient), Funds: settlement, Config: settings.GetCreativePromptConfig,
 		Enabled: public.Enabled, MaxPromptChars: public.MaxPromptChars, HasSettlement: settlement.HasSettlement,
 		Admit: func(ctx context.Context, userID int64, config creative.PromptConfig, amount float64) (int64, func(), error) {
 			user, err := users.GetByID(ctx, userID)
@@ -59,7 +61,7 @@ func provideCreativePrompt(public *creative.Public, settings *creative.RuntimeSe
 				return 0, nil, err
 			}
 			if user == nil || user.Status != identity.StatusActive {
-				return 0, nil, identity.ErrUserNotFound
+				return 0, nil, billing.ErrUserNotFound
 			}
 			group, err := groups.GetGroup(ctx, config.GroupID)
 			if err != nil {
@@ -117,8 +119,8 @@ func provideCreativePrompt(public *creative.Public, settings *creative.RuntimeSe
 			if public.Moderation == nil || !public.Moderation.RequestModerationEnabled(ctx) {
 				return nil
 			}
-			body, _ := json.Marshal(map[string]any{"messages": []map[string]string{{"role": "user", "content": prompt}}})
-			decision, err := public.Moderation.Check(ctx, creative.ModerationInput{UserID: userID, BillingUserID: userID, GroupID: &config.GroupID, Model: config.Model, Endpoint: "/api/v1/creative/prompt/expand", Protocol: "openai_chat", Body: body, NoMediaRetention: true})
+
+			decision, err := public.Moderation.Check(ctx, creative.ModerationInput{UserID: userID, BillingUserID: userID, GroupID: &config.GroupID, Model: config.Model, Endpoint: "/api/v1/creative/prompt/expand", Protocol: "openai_chat", Prompt: prompt, NoMediaRetention: true})
 			if err != nil {
 				return errors.New("prompt moderation is unavailable")
 			}
@@ -135,7 +137,28 @@ func provideCreativePrompt(public *creative.Public, settings *creative.RuntimeSe
 			auth.InvalidateAuthCacheByUserID(durable, userID)
 			amount := record.Command.BillableAmountUSD
 			endpoint := "/api/v1/creative/prompt/expand"
-			public.Results.RecordUsage(durable, &usage.UsageLog{UserID: userID, BillingUserID: userID, APIKeyID: record.Command.APIKeyID, ProviderID: record.Generation.ProviderID, Platform: record.Generation.Platform, RequestID: record.Command.RequestID, BillingKey: record.Command.RequestID, Model: record.Command.Model, RequestedModel: record.Command.Model, UpstreamModel: &record.Generation.Model, GroupID: &record.GroupID, TotalCost: amount, ActualCost: amount, RateMultiplier: 1, InboundEndpoint: &endpoint, CreatedAt: time.Now(), RequestType: usage.RequestTypeSync})
+			err := public.Results.RecordUsage(durable, &usage.UsageLog{
+				UserID:          userID,
+				BillingUserID:   userID,
+				APIKeyID:        record.Command.APIKeyID,
+				ProviderID:      record.Generation.ProviderID,
+				Platform:        record.Generation.Platform,
+				RequestID:       record.Command.RequestID,
+				BillingKey:      record.Command.RequestID,
+				Model:           record.Command.Model,
+				RequestedModel:  record.Command.Model,
+				UpstreamModel:   &record.Generation.Model,
+				GroupID:         &record.GroupID,
+				TotalCost:       amount,
+				ActualCost:      amount,
+				RateMultiplier:  1,
+				InboundEndpoint: &endpoint,
+				CreatedAt:       time.Now(),
+				RequestType:     usage.RequestTypeSync,
+			})
+			if err != nil {
+				creativeObserve("creative.prompt_usage_write_failed", "request_id", record.Command.RequestID, "error", err)
+			}
 		},
 	}
 }
@@ -155,7 +178,7 @@ func selectCreativePromptTarget(ctx context.Context, group *routing.Group, model
 		if err := ctx.Err(); err != nil {
 			return routing.GroupProbeTarget{}, err
 		}
-		target, err := selectTarget(ctx, routing.GroupAvailabilityProbeDueGroup{GroupID: group.ID, Config: routing.GroupAvailabilityProbeConfig{Protocol: candidate}}, model)
+		target, err := selectTarget(ctx, routing.GroupAvailabilityProbeDueGroup{GroupID: group.ID, Config: accessview.GroupAvailabilityProbeConfig{Protocol: candidate}}, model)
 		if err == nil && target.ProviderID > 0 {
 			return target, nil
 		}

@@ -36,11 +36,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressprovider "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/execution"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/modeldisplay"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
@@ -49,18 +50,17 @@ import (
 	gatewaysession "github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	sessiontestkit "github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
-	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logevent"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	catalogtestkit "github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	protocolgemini "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -135,7 +135,7 @@ type handlerInMemoryLogSink struct {
 	// events retains copied event structs and outer Fields maps. Values
 	// within those maps remain shared, requiring stable caller input during
 	// later log assertions.
-	events []*logging.LogEvent
+	events []*logevent.LogEvent
 }
 
 // countHTTPContract records count route, funding and failover behavior around
@@ -266,7 +266,7 @@ type wsFixtureInputs struct {
 	// state optionally supplies shared Responses session state. Nil
 	// constructs state over cache, and callers keep supplied mutable stores
 	// valid until fixture connection cleanup completes.
-	state gatewaysession.OpenAIWSStateStore
+	state *gatewaysession.OpenAIWSStateStore
 
 	// readers supplies live Gateway setting callbacks and attribute
 	// readers. Tests keep its dependencies valid while constructed
@@ -319,8 +319,8 @@ type modelsBackendStub struct {
 // modelsCatalogStub counts configured fallback reads and rejects unexpected
 // embedded catalog operations.
 type modelsCatalogStub struct {
-	ModelsCatalog     // unconfigured fixture catalog operations
-	fallbacks     int // counted configured fallback reads
+	modeldisplay.Catalog     // unconfigured fixture catalog operations
+	fallbacks            int // counted configured fallback reads
 }
 
 // openAIStream403ProviderRepo counts persistent health marking during fixture
@@ -539,9 +539,9 @@ type responsesFixtureInputs struct {
 // openAITextEntryProbe records preparation phases while production HTTP parsing
 // and error output run.
 type openAITextEntryProbe struct {
-	openAITextHTTPBackend                // embedded production HTTP adapter
-	events                []string       // ordered text entry phases
-	key                   *apikey.APIKey // configured authenticated fixture Key
+	textHTTPBackend                // embedded production HTTP adapter
+	events          []string       // ordered text entry phases
+	key             *apikey.APIKey // configured authenticated fixture Key
 	// allowed, owned, image and canceled choose independent entry-check
 	// outcomes before no-attempt execution. Tests set these flags before
 	// invoking the handler and keep them stable through that request.
@@ -549,25 +549,12 @@ type openAITextEntryProbe struct {
 	// image selects image-model classification; canceled rejects user-slot
 	// admission.
 	allowed, owned, image, canceled bool
-	eligibility                     error // configured funding admission error
-	// rewrite replaces input whenever nonnil, including an empty slice. The
-	// fixture returns shared replacement bytes, so callers keep them stable
-	// while inspecting execution input.
-	rewrite  []byte
-	decision *moderation.Decision // configured shared moderation decision
+	eligibility                     error                // configured funding admission error
+	decision                        *moderation.Decision // configured shared moderation decision
 	// call captures prepared execution by value while retaining body,
 	// funding and other nested references. Tests inspect it before
 	// modifying the shared fixture input.
-	call *OpenAITextCall
-}
-
-// openAITextNoAttempt is the inactive ResponsePorts value returned by the
-// fixture Execution method. CanAttempt is its configured operation; direct loop
-// callers stop when it returns false before consulting the embedded methods.
-type openAITextNoAttempt struct {
-	// ResponsePorts stays unconfigured; CanAttempt ends a direct loop
-	// before another required operation can reach this nil interface.
-	textflow.ResponsePorts /* unconfigured attempt-loop methods */
+	call *execution.Request
 }
 
 // openAITextReadProbe counts attempted reads through its configured request
@@ -587,13 +574,19 @@ type opsErrorLogJob struct {
 	entry *ops.OpsInsertErrorLogInput
 }
 
+// opsErrorLogQueueHealth records serial submission counters for
+// captureOpsErrorQueue fixtures.
+type opsErrorLogQueueHealth struct {
+	Length, Enqueued, Dropped, Sanitized int64
+}
+
 // captureOpsErrorQueue prepares synchronous fixture inputs and counts
 // nonblocking channel submissions.
 type captureOpsErrorQueue struct {
 	// health changes during synchronous Enqueue and remains a plain value.
 	// Tests serialize those submissions with Health reads and inspect
 	// returned copies.
-	health ops.ErrorLogQueueHealth // serial submission health counters
+	health opsErrorLogQueueHealth // serial submission health counters
 }
 
 // searchHTTPStub records standalone-search phases and enforces completion
@@ -619,21 +612,20 @@ type openAIWSPolicyRepo struct {
 // prefaceBackend supplies entry rejection evidence while unexpected
 // scheduling/storage calls fail.
 type prefaceBackend struct {
-	key       *apikey.APIKey // configured authenticated fixture Key
-	events    []string       // ordered preface preparation phases
-	block     bool           // configured moderation blocking result
-	policyErr error          // configured reasoning policy error
+	key    *apikey.APIKey // configured authenticated fixture Key
+	events []string       // ordered preface preparation phases
+	block  bool           // configured moderation blocking result
 }
 
 // geminiPrefaceBackend shares preface observations while capturing prepared
 // Gemini execution input.
 type geminiPrefaceBackend struct {
-	GeminiNativeBackend                                          // unconfigured scheduling/storage fixture methods
-	base                *prefaceBackend                          // shared preface phase recorder
-	request             execution.Request                        // captured unified execution request
-	output              *MessagesOutput                          // captured Messages output pointer
-	bound               int64                                    // configured cached provider identity
-	onExecute           func(context.Context, execution.Request) // optional assertion hook run inside Execute
+	TextBackend                                          // unconfigured scheduling/storage fixture methods
+	base        *prefaceBackend                          // shared preface phase recorder
+	request     execution.Request                        // captured unified execution request
+	output      *TextOutput                              // captured Messages output pointer
+	bound       int64                                    // configured cached provider identity
+	onExecute   func(context.Context, execution.Request) // optional assertion hook run inside Execute
 }
 
 // unifiedRecordFunds reports successful settlement for usage tests through the
@@ -766,7 +758,7 @@ func stripKeepaliveComments(body string) string {
 // list, not arbitrary objects stored in copied any values. This distinction
 // lets log checks use concurrent emission without claiming a deep snapshot of
 // every field.
-func (s *handlerInMemoryLogSink) WriteLogEvent(event *logging.LogEvent) {
+func (s *handlerInMemoryLogSink) WriteLogEvent(event *logevent.LogEvent) {
 	if event == nil {
 		return
 	}
@@ -933,7 +925,7 @@ func (f *countHTTPContract) PlanCountRoute(_ context.Context, key *apikey.APIKey
 
 // TempUnscheduleRetryableError accepts fixture failover observations without
 // scheduling a cooldown.
-func (*countHTTPContract) TempUnscheduleRetryableError(context.Context, int64, *forwardcore.UpstreamFailoverError) {
+func (*countHTTPContract) TempUnscheduleRetryableError(context.Context, int64, *failover.UpstreamFailoverError) {
 }
 
 // Snapshot returns this fixture target identity on the Anthropic platform.
@@ -961,7 +953,7 @@ func (t countHTTPContractTarget) ForwardCountTokens(_ context.Context, c *gin.Co
 	// loop must exclude it, release its session and select another
 	// provider.
 	if t.id == 1 {
-		return &forwardcore.UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable}
+		return &failover.UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable}
 	}
 	c.JSON(http.StatusOK, gin.H{"input_tokens": 17})
 	return nil
@@ -1409,8 +1401,8 @@ func newWSFixture(v wsFixtureInputs) *wsExecutionFixture {
 
 // newUpstreamHealthForTest delegates fixture store, cache and settings to the
 // shared health constructor.
-func newUpstreamHealthForTest(store gatewayprovider.ExecutionProviderStore, _ *wsFixtureOptions, cache providercore.TempUnschedCache, options providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
-	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Cache: cache, Options: options, Readers: readers})
+func newUpstreamHealthForTest(store gatewayprovider.ExecutionProviderStore, _ *wsFixtureOptions, _ any, options providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
+	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Options: options, Readers: readers})
 }
 
 // setWSFixtureHealth replaces output, OpenAI and Grok health observer
@@ -1585,16 +1577,16 @@ func (p *modelsBackendStub) CapacityLimited(*gin.Context, error) { p.observation
 func (p *modelsBackendStub) SafeModelSegment(m string) bool { return m != "bad/model" }
 
 // GeminiList counts fallback use and returns the fixed fixture fallback model.
-func (p *modelsCatalogStub) GeminiList(bool) GeminiModelsList {
+func (p *modelsCatalogStub) GeminiList(bool) modeldisplay.GeminiModelsList {
 	p.fallbacks++
-	return GeminiModelsList{Models: []GeminiModel{{Name: "models/fallback"}}}
+	return modeldisplay.GeminiModelsList{Models: []modeldisplay.GeminiModel{{Name: "models/fallback"}}}
 }
 
 // GeminiModel counts fallback use and prefixes the supplied fixture name with
 // models/.
-func (p *modelsCatalogStub) GeminiModel(name string, _ bool) GeminiModel {
+func (p *modelsCatalogStub) GeminiModel(name string, _ bool) modeldisplay.GeminiModel {
 	p.fallbacks++
-	return GeminiModel{Name: "models/" + name}
+	return modeldisplay.GeminiModel{Name: "models/" + name}
 }
 
 // HasGeminiFallback recognizes the fixed known fixture model as fallback
@@ -1629,8 +1621,6 @@ func (r *agentIdentityForwardRepo) UpdateCredentials(_ context.Context, _ int64,
 // storage and credentials remain fixture dependencies. It creates default
 // credentials when absent and uses an offline attribute catalog.
 //
-// When provider storage is supplied, the selected credentials object receives a
-// live parent lookup callback, including an object supplied by the caller.
 // OpenAI and Grok output observers share runtime health state, while Codex
 // usage uses its own write throttle. Tests keep retained dependency data stable
 // and coordinate request completion before replacing these references.
@@ -1641,20 +1631,11 @@ func newAuxiliaryFixture(v auxiliaryFixtureInputs) *OpenAIAuxiliary {
 	if credentials == nil {
 		credentials = &providercore.OpenAIExecutionCredentials{}
 	}
-	// Install parent lookup on the selected credentials object before
-	// constructing requests; a supplied resolver remains shared and
-	// therefore exposes this fixture callback to its caller.
-	if v.store != nil {
-		credentials.Parent = func(ctx context.Context, id int64) (*providercore.Record, error) {
-			a, err := v.store.GetByID(ctx, id)
-			return gatewayprovider.ExecutionRecord(a), err
-		}
-	}
 	identity := gatewayprovider.NewExecutionAgentIdentity(&providercore.OpenAITaskCoordinator{}, v.store, nil, nil)
 	turns := &CodexTurnStateHeaders{Origins: gatewaysession.NewCodexTurnOrigins(time.Now), TTL: func() time.Duration { return time.Hour }}
 	readers := gatewaytestkit.RuntimeReaders(&fakeSettingRepo{})
 	readers.Attributes = &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: catalogtestkit.OfflineView}}
-	requests := &OpenAIRequests{Readers: readers, Options: OpenAIRequestOptions{URLPolicy: egress.OperatorURLPolicy{AllowInsecureHTTP: v.allowHTTP}}, Providers: v.store, Identity: identity, Credentials: credentials, Transport: v.transport, Profiles: v.profiles, Turns: turns, ClientPolicy: &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: gateway.DefaultOpenAICodexUserAgent, Profiles: v.profiles}, Failure: &UpstreamTransportFailure{Health: &provideradapter.TransportHealth{Runtime: blocks}}}
+	requests := &OpenAIRequests{Readers: readers, Options: OpenAIRequestOptions{URLPolicy: egress.OperatorURLPolicy{AllowInsecureHTTP: v.allowHTTP}}, Providers: v.store, Identity: identity, Credentials: credentials, Transport: v.transport, Profiles: v.profiles, Turns: turns, ClientPolicy: &provideradapter.OpenAIProbePolicy{Available: true, DefaultBrowserUserAgent: clientmeta.CodexBrowserUserAgent, Profiles: v.profiles}, Failure: &UpstreamTransportFailure{Health: &provideradapter.TransportHealth{Runtime: blocks}}}
 	grok := &provideradapter.GrokHealth{Store: v.store, Health: v.observer, Runtime: blocks, ModelTransient: models, NormalizeModel: func(value *providercore.Record, model string) string {
 		return (gatewayprovider.ModelPolicy{Record: value}).NormalizeOpenAI(model)
 	}}
@@ -2485,13 +2466,13 @@ func newHTTPReadersFixture(repo settings.Repository, _ *responsesFixtureOptions)
 // observer constructor. Optional fixture configuration replaces unauthorized,
 // overload and Kimi, Zhipu, and DeepSeek cooldown values in the supplied health
 // options; other option values stay supplied for that observer.
-func newHTTPHealthFixture(store gatewayprovider.ExecutionProviderStore, options *responsesFixtureOptions, cache providercore.TempUnschedCache, health providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
+func newHTTPHealthFixture(store gatewayprovider.ExecutionProviderStore, options *responsesFixtureOptions, _ any, health providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
 	if options != nil {
 		health.UnauthorizedCooldownMinutes = options.Health.UnauthorizedCooldownMinutes
 		health.OverloadMinutes = options.Health.OverloadMinutes
 		health.UsageMonitorIntervalMinutes = options.Health.UsageMonitorIntervalMinutes
 	}
-	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Cache: cache, Options: health, Readers: readers})
+	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Options: health, Readers: readers})
 }
 
 // httpFixtureRuntimeBlocked delegates runtime blocking checks with the
@@ -2671,24 +2652,6 @@ func (p *openAITextEntryProbe) StartCompact(*gin.Context, time.Duration) func() 
 	return func() { p.mark("keepalive-stop") }
 }
 
-// Reasoning records rewrite checking and returns configured replacement bytes
-// when nonnil. Otherwise it returns the supplied body with changed false;
-// replacement storage remains shared fixture input for subsequent entry-path
-// assertions.
-func (p *openAITextEntryProbe) Reasoning(_ *gin.Context, _ *apikey.APIKey, body []byte) ([]byte, bool, error) {
-	p.mark("reasoning")
-	if p.rewrite != nil {
-		return p.rewrite, true, nil
-	}
-	return body, false, nil
-}
-
-// MessageReasoning records the Messages reasoning phase in fixture call-order
-// evidence.
-func (p *openAITextEntryProbe) MessageReasoning(*gin.Context, *apikey.APIKey, []byte) {
-	p.mark("message-reasoning")
-}
-
 // ApplyUserPromptReplacementToBody records the requested format and returns
 // supplied fixture body bytes.
 func (p *openAITextEntryProbe) ApplyUserPromptReplacementToBody(_ context.Context, body []byte, format string) []byte {
@@ -2707,7 +2670,7 @@ func (p *openAITextEntryProbe) ValidateOwner(context.Context, int64, string, int
 // adapter.
 func (p *openAITextEntryProbe) SetOwner(c *gin.Context, u, k int64) {
 	p.mark("owner-set")
-	p.openAITextHTTPBackend.SetOwner(c, u, k)
+	p.textHTTPBackend.SetOwner(c, u, k)
 }
 
 // Moderate records fixture moderation order and returns the retained decision
@@ -2804,20 +2767,6 @@ func (p *openAITextEntryProbe) MessageProviderModel(_ context.Context, _ *apikey
 	return model
 }
 
-// Execution retains a copied HTTP call and returns inactive direct-loop ports.
-// Nested references stay shared, and callers stop after CanAttempt returns
-// false because the embedded operations are unconfigured. Handler construction
-// uses this probe's separate Execute method for unified execution.
-func (p *openAITextEntryProbe) Execution(_ *gin.Context, call OpenAITextCall) textflow.ResponsePorts {
-	p.mark("execution")
-	p.call = &call
-	return openAITextNoAttempt{}
-}
-
-// CanAttempt disables upstream selection after the fixture enters shared
-// execution.
-func (openAITextNoAttempt) CanAttempt() bool { return false }
-
 // Read counts attempted fixture reads and delegates to its configured reader.
 func (b *openAITextReadProbe) Read(p []byte) (int, error) { b.reads++; return b.Reader.Read(p) }
 
@@ -2829,7 +2778,7 @@ func (*openAITextReadProbe) Close() error { return nil }
 // preparation. The handler binds this probe's Execute callback, which captures
 // the prepared call and returns an empty execution result; tests can inspect
 // read/order behavior without a platform exchange.
-func newOpenAITextEntryProbe(t *testing.T, body string) (*openAITextEntryProbe, *OpenAITextHandler, *gin.Context, *httptest.ResponseRecorder, *openAITextReadProbe) {
+func newOpenAITextEntryProbe(t *testing.T, body string) (*openAITextEntryProbe, *TextHandler, *gin.Context, *httptest.ResponseRecorder, *openAITextReadProbe) {
 	t.Helper()
 	c, w := func() (*gin.Context, *httptest.ResponseRecorder) {
 		w := httptest.NewRecorder()
@@ -2840,8 +2789,8 @@ func newOpenAITextEntryProbe(t *testing.T, body string) (*openAITextEntryProbe, 
 	reader := &openAITextReadProbe{Reader: strings.NewReader(body)}
 	c.Request.Body = reader
 	c.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: 7, Concurrency: 2})
-	p := &openAITextEntryProbe{openAITextHTTPBackend: openAITextHTTPBackend{}, key: &apikey.APIKey{ID: 9, UserID: 7}, allowed: true, owned: true}
-	h := NewOpenAITextHandler(OpenAITextOptions{MaxBodyBytes: 1024 * 1024, MaxSwitches: 2}, p, p, p)
+	p := &openAITextEntryProbe{textHTTPBackend: textHTTPBackend{}, key: &apikey.APIKey{ID: 9, UserID: 7}, allowed: true, owned: true}
+	h := NewTextHandler(TextOptions{MaxBodyBytes: 1024 * 1024, MaxSwitches: 2}, p, p, p)
 	return p, h, c, w, reader
 }
 
@@ -2851,14 +2800,7 @@ func newOpenAITextEntryProbe(t *testing.T, body string) (*openAITextEntryProbe, 
 // before later fixture mutation.
 func (p *openAITextEntryProbe) Execute(_ context.Context, in execution.Request, _ upstreamcore.OutputSink) (execution.ExecutionResult, error) {
 	p.mark("execution")
-	proto := protocol.ProtocolOpenAIResponses
-	switch in.Text.Kind {
-	case execution.TextOpenAIChat:
-		proto = protocol.ProtocolOpenAIChatCompletions
-	case execution.TextOpenAIMessages:
-		proto = protocol.ProtocolAnthropicMessages
-	}
-	p.call = &OpenAITextCall{Protocol: proto, Key: in.Funding.Key, Subscription: in.Funding.Subscription, Body: in.Body, ForwardBody: in.AttemptBody, SessionHashBody: in.Text.SessionHashBody, Model: in.Model, ForwardModel: in.Text.ForwardModel, Stream: in.Stream, Mapping: in.Text.Mapping, SessionHash: in.SessionHash, SelectionContext: in.Text.SelectionContext, PreviousResponseID: in.Text.PreviousResponseID, ProviderLayerModel: in.Text.ProviderLayerModel, PromptCacheKey: in.Text.PromptCacheKey, NativeCompactionV2: in.Text.NativeCompactionV2, LegacyCompact: in.Text.LegacyCompact}
+	p.call = &in
 	return execution.ExecutionResult{}, nil
 }
 
@@ -2925,7 +2867,7 @@ func (q *captureOpsErrorQueue) Shutdown(context.Context) error { return nil }
 // Health returns current fixture health counters by value. Callers serialize
 // this read with Enqueue because its plain fields change during submission;
 // the returned copy can be inspected independently afterward.
-func (q *captureOpsErrorQueue) Health() ops.ErrorLogQueueHealth { return q.health }
+func (q *captureOpsErrorQueue) Health() opsErrorLogQueueHealth { return q.health }
 
 // opsAccessFixture supplies read-only Key and ingress-marker callbacks for Ops
 // tests. Effective loaded Key evidence wins before the fallback fixture Key;
@@ -3173,14 +3115,6 @@ func (p *prefaceBackend) ApplyUserPromptReplacementToBody(_ context.Context, b [
 	return b
 }
 
-// Reasoning records preface rewrite order and returns the supplied bytes
-// unchanged. It reports no rewrite and the configured policy error, allowing
-// rejection tests to stop before scheduling dependencies are needed.
-func (p *prefaceBackend) Reasoning(_ *gin.Context, _ *apikey.APIKey, b []byte) ([]byte, bool, error) {
-	p.events = append(p.events, "reasoning")
-	return b, false, p.policyErr
-}
-
 // PolicyDenied records local policy rejection order in the preface fixture.
 func (p *prefaceBackend) PolicyDenied(*gin.Context) { p.events = append(p.events, "denied") }
 
@@ -3189,12 +3123,6 @@ func (p *prefaceBackend) PolicyDenied(*gin.Context) { p.events = append(p.events
 func (p *prefaceBackend) Plan(_ context.Context, k *apikey.APIKey, m string) routing.RoutePlan {
 	p.events = append(p.events, "plan")
 	return routing.Plan(routing.PlanInput{RequestedModel: m, GroupID: k.GroupID, GroupMapping: routing.GroupMappingResult{Mapped: true, MappedModel: "mapped-model"}})
-}
-
-// BindPlan records route publication order without mutating fixture request
-// context.
-func (p *prefaceBackend) BindPlan(*gin.Context, routing.RoutePlan) {
-	p.events = append(p.events, "bind")
 }
 
 // ImageIntent records fixture image checking and reports no body conversion.
@@ -3292,21 +3220,13 @@ func (p *geminiPrefaceBackend) ObserveEndpoint(c *gin.Context, s bool) { p.base.
 
 // Moderate delegates preface input checking with the fixed Gemini protocol
 // spelling.
-func (p *geminiPrefaceBackend) Moderate(c *gin.Context, l *zap.Logger, k *apikey.APIKey, a authctx.AuthSubject, m string, b []byte) *moderation.Decision {
+func (p *geminiPrefaceBackend) Moderate(c *gin.Context, l *zap.Logger, k *apikey.APIKey, a authctx.AuthSubject, _ protocol.ProtocolID, m string, b []byte) *moderation.Decision {
 	return p.base.Moderate(c, l, k, a, "gemini", m, b)
 }
 
 // Plan delegates grouped route planning to the shared preface fixture.
 func (p *geminiPrefaceBackend) Plan(c context.Context, k *apikey.APIKey, m string) routing.RoutePlan {
 	return p.base.Plan(c, k, m)
-}
-
-// BindPlan records preface publication and attaches the supplied route to
-// request context. It requires a valid request, allowing subsequent Gemini
-// preparation to read the same route evidence inspected by the test.
-func (p *geminiPrefaceBackend) BindPlan(c *gin.Context, r routing.RoutePlan) {
-	p.base.BindPlan(c, r)
-	c.Request = c.Request.WithContext(requeststate.WithRoutePlan(c.Request.Context(), r))
 }
 
 // BindErrors delegates error-policy binding order to the shared preface
@@ -3321,7 +3241,7 @@ func (p *geminiPrefaceBackend) Eligibility(c context.Context, k *apikey.APIKey, 
 
 // Isolate accepts Gemini preface session isolation and returns successful
 // fixture acceptance.
-func (p *geminiPrefaceBackend) Isolate(context.Context, *apikey.APIKey, int64, string) error {
+func (p *geminiPrefaceBackend) Isolate(context.Context, *apikey.APIKey, int64, string, string) error {
 	return nil
 }
 
@@ -3339,39 +3259,12 @@ func (p *geminiPrefaceBackend) Prefetch(c *gin.Context, providerID, groupID int6
 	c.Request = c.Request.WithContext(requeststate.WithPrefetchedStickySession(c.Request.Context(), providerID, groupID))
 }
 
-// DigestChain returns the fixed digest spelling for Gemini preface fixture
-// input.
-func (p *geminiPrefaceBackend) DigestChain(*protocolgemini.GeminiRequest) string { return "digest" }
-
-// PrefixHash returns the fixed prefix identity for Gemini preface fixture
-// lookup.
-func (p *geminiPrefaceBackend) PrefixHash(int64, int64, string, string, string, string) string {
-	return "prefix"
-}
-
-// FindSession reports a fixed existing fixture session and its prior
-// provider/response evidence.
-func (p *geminiPrefaceBackend) FindSession(context.Context, int64, string, string) (string, int64, string, bool) {
-	return "session-id", 87, "previous", true
-}
-
-// DigestSessionKey returns the fixed digest-session fixture identity for
-// supplied input.
-func (p *geminiPrefaceBackend) DigestSessionKey(string, string) string { return "digest-session" }
-
-// BindSticky records fixture session publication and returns a successful bind
-// result.
-func (p *geminiPrefaceBackend) BindSticky(context.Context, *int64, string, int64) error {
-	p.base.events = append(p.base.events, "sticky")
-	return nil
-}
-
 // FailoverObservation accepts Gemini diagnostics without retaining fixture
 // failover observations.
 func (p *geminiPrefaceBackend) FailoverObservation(context.Context, string, map[string]any) {}
 
 // Execute retains the unified request, runs any configured onExecute assertion
-// hook against the incoming execution context, and requires a MessagesOutput
+// hook against the incoming execution context, and requires a TextOutput
 // fixture sink. Another sink returns an error naming its type before output
 // capture; accepted execution records entry in the base fixture.
 func (p *geminiPrefaceBackend) Execute(ctx context.Context, in execution.Request, out upstreamcore.OutputSink) (execution.ExecutionResult, error) {
@@ -3379,7 +3272,7 @@ func (p *geminiPrefaceBackend) Execute(ctx context.Context, in execution.Request
 	if p.onExecute != nil {
 		p.onExecute(ctx, in)
 	}
-	output, ok := out.(*MessagesOutput)
+	output, ok := out.(*TextOutput)
 	if !ok {
 		return execution.ExecutionResult{}, fmt.Errorf("unexpected Gemini output %T", out)
 	}
@@ -3391,7 +3284,7 @@ func (p *geminiPrefaceBackend) Execute(ctx context.Context, in execution.Request
 // textPricingFixture constructs offline pricing for one model with optional
 // group cards. The fixed gpt-5.6-luna token rates feed the shared resolver,
 // allowing fixture billing decisions to run without live catalog reads.
-func textPricingFixture(t *testing.T, cards ...routing.ModelPricingEntry) *admission.ModelPricing {
+func textPricingFixture(t *testing.T, cards ...pricing.ModelPricingEntry) *admission.ModelPricing {
 	t.Helper()
 	calculator := testkit.Calculator(nil, map[string]*pricing.ModelPricing{
 		"gpt-5.6-luna": {InputPricePerToken: 2e-7, OutputPricePerToken: 1.2e-6},
@@ -3444,4 +3337,11 @@ func runSSEKeepaliveTest(t *testing.T, p protocol.ProtocolID, ua string, stream 
 		req.Header.Set("User-Agent", ua)
 		engine.ServeHTTP(rec, req)
 	})
+}
+
+// imagePlan supplies the same admitted client model and route as MediaHandler.
+func imagePlan(ctx context.Context, parsed *upstreamcore.ImageRequest) context.Context {
+	ctx = requeststate.WithClientProtocol(ctx, parsed.Protocol())
+	ctx = requeststate.WithImageIntent(ctx, parsed.ImageIntent())
+	return requeststate.WithRoutePlan(ctx, routing.Plan(routing.PlanInput{RequestedModel: parsed.Model, GroupMapping: routing.GroupMappingResult{MappedModel: parsed.Model}, ClientProtocol: parsed.Protocol(), ImageIntent: parsed.ImageIntent()}))
 }

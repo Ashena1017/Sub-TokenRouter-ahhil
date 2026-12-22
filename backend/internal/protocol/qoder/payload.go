@@ -33,11 +33,10 @@ const (
 
 	// RequestError code constants classify client parameter or state rejections
 	// returned before any upstream Qoder network attempt begins.
-	CodeInvalidRequest            = "invalid_request"             // missing model or malformed client payload
-	CodeUnsupportedResponseState  = "unsupported_response_state"  // stateful store, previous_response_id, conversation, or item_reference
-	CodeMissingToolCall           = "missing_tool_call"           // tool output lacking a matching call in request history
-	CodeInvalidReasoningParameter = "invalid_reasoning_parameter" // explicit thinking disable on mandatory-reasoning model
-	CodeUnsupportedToolChoice     = "unsupported_tool_choice"     // undeclared allowed_tools entry or disallowed required tool call
+	CodeInvalidRequest           = "invalid_request"            // missing model or malformed client payload
+	CodeUnsupportedResponseState = "unsupported_response_state" // stateful store, previous_response_id, conversation, or item_reference
+	CodeMissingToolCall          = "missing_tool_call"          // tool output lacking a matching call in request history
+	CodeUnsupportedToolChoice    = "unsupported_tool_choice"    // undeclared allowed_tools entry or disallowed required tool call
 
 	// ToolChoice mode constants identify normalized Qoder tool selection policies
 	// before route-level capability filtering runs.
@@ -46,10 +45,9 @@ const (
 	ToolChoiceRequired = "required" // model must invoke at least one declared function
 	ToolChoiceFunction = "function" // model must invoke ToolChoice.FunctionName
 
-	// Vendor API error codes identify Qoder quota and model entitlement failures
-	// inside wrapped SSE status envelopes.
-	VendorCodeEntitlementDenied = "112" // account or plan lacks entitlement for target model
-	VendorCodeAgentLimit        = "115" // agent usage quota reached until reset timestamp
+	// VendorCodeAgentLimit identifies Qoder agent usage quota failures inside
+	// wrapped SSE status envelopes.
+	VendorCodeAgentLimit = "115" // agent usage quota reached until reset timestamp
 
 	// shanghaiOffsetSeconds specifies the fixed UTC+8 offset in seconds used when
 	// formatting Qoder agent-limit quota reset timestamps in Asia/Shanghai.
@@ -65,9 +63,9 @@ const (
 )
 
 var (
-	// claudeBillingCCHPattern matches five-hex cch checksums inside Anthropic
+	// ClaudeBillingCCHPattern matches five-hex cch checksums inside Anthropic
 	// billing headers so session fingerprinting ignores per-turn checksum churn.
-	claudeBillingCCHPattern = regexp.MustCompile(`(x-anthropic-billing-header:[^\n\r;]*?(?:;[^\n\r;]*?)*\bcch=)[0-9a-fA-F]{5}(;)`)
+	ClaudeBillingCCHPattern = regexp.MustCompile(`(x-anthropic-billing-header:[^\n\r;]*?(?:;[^\n\r;]*?)*\bcch=)[0-9a-fA-F]{5}(;)`)
 
 	// sensitiveErrorKeys holds the case-folded union of shared OAuth/credential keys
 	// and Qoder session or account keys masked during structured JSON error redaction.
@@ -102,8 +100,8 @@ var (
 	// keeping one-to-eight-digit decimal vendor error codes intact.
 	gocspSecretPattern  = regexp.MustCompile(`GOCSPX-[0-9A-Za-z_-]{24,}`)
 	aizaSecretPattern   = regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`)
-	bearerSecretPattern = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*bearer\s+|bearer\s+)([^\s"',;]+)`)
-	cookieSecretPattern = regexp.MustCompile(`(?i)\b(cookie|set-cookie)(\s*[:=]\s*)([^\r\n"]+)`)
+	BearerSecretPattern = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*bearer\s+|bearer\s+)([^\s"',;]+)`)
+	CookieSecretPattern = regexp.MustCompile(`(?i)\b(cookie|set-cookie)(\s*[:=]\s*)([^\r\n"]+)`)
 	jsonStringSecretPat = regexp.MustCompile(`(?i)("(` + nonCodeSensitiveKeyAlt + `)"\s*:\s*)"((?:\\.|[^"\\])*)"`)
 	jsonScalarSecretPat = regexp.MustCompile(`(?i)("(` + nonCodeSensitiveKeyAlt + `)"\s*:\s*)(-?[0-9]+(?:\.[0-9]+)?|true|false)`)
 	querySecretPattern  = regexp.MustCompile(`(?i)\b((?:` + nonCodeSensitiveKeyAlt + `))=([^&\s"',;]+)`)
@@ -477,7 +475,7 @@ func NormalizeBillingHeader(system string) string {
 	if !strings.Contains(system, "x-anthropic-billing-header") || !strings.Contains(system, "cch=") {
 		return system
 	}
-	return claudeBillingCCHPattern.ReplaceAllString(system, "${1}<cch>${2}")
+	return ClaudeBillingCCHPattern.ReplaceAllString(system, "${1}<cch>${2}")
 }
 
 // DeriveThinkingDirective resolves Qoder thinking intent from IR reasoning
@@ -553,21 +551,6 @@ func (e *RequestError) Error() string {
 	return "qoder request error"
 }
 
-// IsRequestError reports whether err or any error inside its unwrap chain is a
-// *RequestError indicating local client validation rejection. Nil errors return
-// false without allocating.
-func IsRequestError(err error) bool {
-	_, ok := errors.AsType[*RequestError](err)
-	return ok
-}
-
-// AsRequestError extracts the first *RequestError in err's unwrap chain when
-// present and reports true. Nil errors or error chains without a *RequestError
-// return (nil, false) without allocating.
-func AsRequestError(err error) (*RequestError, bool) {
-	return errors.AsType[*RequestError](err)
-}
-
 // Error formats e for diagnostics and retry logging, prioritizing agent-limit
 // quota resets formatted in Asia/Shanghai ahead of vendor code/message pairs
 // and HTTP status fallbacks. Nil receivers return an empty string.
@@ -601,13 +584,6 @@ func (e *APIError) IsAgentLimit() bool {
 	return e != nil && (e.Code == VendorCodeAgentLimit || e.AgentLimitResetTime > 0)
 }
 
-// IsEntitlementDenied reports whether e carries vendor code 112 indicating
-// model or plan entitlement denial. Nil receivers return false so retry logic
-// excludes entitlement rejections from token refresh attempts.
-func (e *APIError) IsEntitlementDenied() bool {
-	return e != nil && e.Code == VendorCodeEntitlementDenied
-}
-
 // AgentLimitResetAt converts a positive AgentLimitResetTime Unix-millisecond
 // value into a time.Time and reports true so callers can schedule quota cooldowns.
 // Nil receivers or nonpositive timestamps return (time.Time{}, false).
@@ -616,13 +592,6 @@ func (e *APIError) AgentLimitResetAt() (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.UnixMilli(e.AgentLimitResetTime), true
-}
-
-// AsAPIError extracts the first *APIError in err's unwrap chain when present
-// and reports true. Nil errors or error chains lacking an *APIError return
-// (nil, false) without allocating.
-func AsAPIError(err error) (*APIError, bool) {
-	return errors.AsType[*APIError](err)
 }
 
 // RedactErrorText trims diagnostic input and masks recognized OAuth, password,
@@ -795,8 +764,8 @@ func redactJSONValue(dec *jsontext.Decoder, enc *jsontext.Encoder, depth int) er
 func redactPlainErrorText(input string) string {
 	out := gocspSecretPattern.ReplaceAllString(input, "GOCSPX-***")
 	out = aizaSecretPattern.ReplaceAllString(out, "AIza***")
-	out = bearerSecretPattern.ReplaceAllString(out, "${1}***")
-	out = cookieSecretPattern.ReplaceAllString(out, "${1}${2}***")
+	out = BearerSecretPattern.ReplaceAllString(out, "${1}***")
+	out = CookieSecretPattern.ReplaceAllString(out, "${1}${2}***")
 	out = jsonStringSecretPat.ReplaceAllString(out, `${1}"***"`)
 	out = jsonScalarSecretPat.ReplaceAllString(out, `${1}"***"`)
 	out = querySecretPattern.ReplaceAllString(out, "${1}=***")

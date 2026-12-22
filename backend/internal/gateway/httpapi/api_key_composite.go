@@ -20,11 +20,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/modeltrace"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/systemone"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
@@ -65,12 +65,12 @@ type CompositeModelResponseWriter struct {
 // and client-model telemetry together, preserving the association between the
 // chosen group, its internal model, and the client's prefixed name. Callers stop
 // admission on error because parameter or body rewriting may already have occurred.
-// @project-doc docs/domains/composite_api_keys.md#group_selection
+// @project-doc docs/domains/api_key_routing.md#group_selection
 func ResolveCompositeAPIKeyRequest(c *gin.Context, apiKeyService *apikey.APIKeyService, apiKey *apikey.APIKey) (*apikey.APIKey, error) {
 	if apiKey == nil || !apiKey.IsComposite {
 		return apiKey, nil
 	}
-	if IsCompositeKeyUnsupportedEndpoint(c.Request.Method, c.Request.URL.Path, c.FullPath()) {
+	if IsCompositeKeyUnsupportedEndpoint(c.Request.Method, c.Request.URL.Path) {
 		return nil, apikey.ErrCompositeKeyUnsupported
 	}
 	if IsCompositeKeyNoModelEndpoint(c.Request.Method, c.Request.URL.Path) {
@@ -151,7 +151,7 @@ func (w *CompositeModelResponseWriter) Write(data []byte) (int, error) {
 	// The client's prefixed model can be longer than the internal model, so a
 	// length computed before metadata restoration cannot describe the emitted response.
 	w.Header().Del("Content-Length")
-	rewritten := ReplaceCompositeResponseModel(data, w.actualModel, w.clientModel)
+	rewritten := modeltrace.ReplaceModelMetadata(data, w.actualModel, w.clientModel)
 	_, err := w.ResponseWriter.Write(rewritten)
 	return len(data), err
 }
@@ -161,13 +161,6 @@ func (w *CompositeModelResponseWriter) Write(data []byte) (int, error) {
 // is returned to the response producer.
 func (w *CompositeModelResponseWriter) WriteString(value string) (int, error) {
 	return w.Write([]byte(value))
-}
-
-// ReplaceCompositeResponseModel restores known model-metadata byte patterns in data.
-// It delegates to modeltrace, which recognizes specific JSON field spellings and
-// spacing; callers supply a chunk containing each complete pattern they expect restored.
-func ReplaceCompositeResponseModel(data []byte, actualModel, clientModel string) []byte {
-	return modeltrace.ReplaceModelMetadata(data, actualModel, clientModel)
 }
 
 // GetCompositeModelFromContext returns the composite key's client and internal model names.
@@ -187,7 +180,7 @@ func IsCompositeKeyNoModelEndpoint(method, path string) bool {
 	if IsCompositeKeyModelListEndpoint(method, path) || IsAPIKeyUsageRequest(method, path) {
 		return true
 	}
-	return IsBatchImageBillingBypassRequest(method, path) || IsGrokVideoTaskRead(method, path)
+	return IsGrokVideoTaskRead(method, path)
 }
 
 // IsCompositeKeyModelListEndpoint identifies model lists that aggregate composite key mappings.
@@ -198,21 +191,11 @@ func IsCompositeKeyModelListEndpoint(method, path string) bool {
 		return false
 	}
 	switch strings.TrimSuffix(path, "/") {
-	case "/v1/models", "/models", "/v1beta/models", "/antigravity/models", "/antigravity/v1/models", "/antigravity/v1beta/models", "/v1/images/batches/models":
+	case "/v1/models", "/models", "/v1beta/models", "/antigravity/models", "/antigravity/v1/models", "/antigravity/v1beta/models":
 		return true
 	default:
 		return false
 	}
-}
-
-// IsCompositeKeyBillingBypassEndpoint identifies reads of existing data that bypass consumption checks.
-// Usage, batch management, and video task reads can operate after consumption
-// eligibility ends. Model lists still require key quota, balance, and subscription checks.
-func IsCompositeKeyBillingBypassEndpoint(method, path string) bool {
-	if IsAPIKeyUsageRequest(method, path) {
-		return true
-	}
-	return IsBatchImageBillingBypassRequest(method, path) || IsGrokVideoTaskRead(method, path)
 }
 
 // IsGrokVideoTaskRead identifies video queries authorized by task ownership rather than a request model.
@@ -228,21 +211,16 @@ func IsGrokVideoTaskRead(method, path string) bool {
 
 // IsCompositeKeyUnsupportedEndpoint identifies realtime or model-less tool
 // endpoints that cannot select a single composite group from a prefixed model.
-// Callers supply the matched route template as well as the request path so a
-// Codex sideband GET can be distinguished from ordinary requests sharing its prefix.
-func IsCompositeKeyUnsupportedEndpoint(method, path, routePath string) bool {
+func IsCompositeKeyUnsupportedEndpoint(method, path string) bool {
 	cleanPath := strings.TrimSuffix(path, "/")
-	if cleanPath == "/v1/live" || cleanPath == "/backend-api/codex/realtime/calls" ||
-		cleanPath == "/v1/tools/search" || cleanPath == "/tools/search" ||
-		cleanPath == "/v1/tools/fetch" || cleanPath == "/tools/fetch" {
+	if cleanPath == "/v1/tools/search" || cleanPath == "/tools/search" ||
+		cleanPath == "/v1/tools/fetch" || cleanPath == "/tools/fetch" ||
+		cleanPath == "/v1/tools/ocr" || cleanPath == "/tools/ocr" ||
+		cleanPath == "/v1/tools/tts" || cleanPath == "/tools/tts" ||
+		cleanPath == "/v1/tools/asr" || cleanPath == "/tools/asr" {
 		return true
 	}
-	// Codex Live sideband shares its prefix with ordinary HTTP endpoints. The
-	// matched route template identifies that connection before any model-based group selection.
-	if method == http.MethodGet && routePath == "/backend-api/codex/:call_id" {
-		return true
-	}
-	if method == http.MethodGet && (strings.HasPrefix(cleanPath, "/v1/live/") || cleanPath == "/v1/responses" || cleanPath == "/responses" || cleanPath == "/backend-api/codex/responses") {
+	if method == http.MethodGet && (cleanPath == EndpointResponses || cleanPath == "/responses" || cleanPath == "/backend-api/codex/responses" || IsRealtimeEndpoint(cleanPath)) {
 		return true
 	}
 	return false
@@ -254,17 +232,15 @@ func IsGeminiNativeModelEndpoint(path string) bool {
 }
 
 // CompositeGeminiModelFromParams extracts the prefixed model from Gemini URL parameters.
-// GET uses model; prefixed POST routes join prefix and model, while wildcard
-// routes split modelAction at its last colon. Missing model information returns
-// the composite-prefix-required error before a binding can be selected.
+// GET uses model, while wildcard routes parse modelAction with
+// ParseGeminiModelAction. Missing or malformed model information returns the
+// composite-prefix-required error before a binding can be selected.
 //
 // The result still carries the group prefix for APIKey.ResolveCompositeModel to
 // validate and split. Nested model-path segments remain in that string, while
 // the wildcard action suffix is excluded from group resolution. Callers update
 // Gin parameters separately after selecting the internal model.
 func CompositeGeminiModelFromParams(c *gin.Context) (string, error) {
-	// Route templates supply model, prefix/model, or modelAction parameters.
-	// Reduce them to one client model for binding resolution; the action suffix belongs to dispatch.
 	if c.Request.Method == http.MethodGet {
 		model := strings.TrimPrefix(strings.TrimSpace(c.Param("model")), "/")
 		if model == "" {
@@ -272,25 +248,17 @@ func CompositeGeminiModelFromParams(c *gin.Context) (string, error) {
 		}
 		return model, nil
 	}
-	if prefix := strings.TrimSpace(c.Param("prefix")); prefix != "" {
-		model := strings.TrimPrefix(strings.TrimSpace(c.Param("model")), "/")
-		if model == "" {
-			return "", apikey.ErrCompositeKeyPrefixRequired
-		}
-		return prefix + "/" + model, nil
-	}
-	modelAction := strings.TrimPrefix(strings.TrimSpace(c.Param("modelAction")), "/")
-	separator := strings.LastIndex(modelAction, ":")
-	if separator <= 0 {
+	model, _, err := ParseGeminiModelAction(strings.TrimPrefix(c.Param("modelAction"), "/"))
+	if err != nil {
 		return "", apikey.ErrCompositeKeyPrefixRequired
 	}
-	return modelAction[:separator], nil
+	return model, nil
 }
 
 // RewriteCompositeGeminiParams replaces Gin model values while retaining action suffixes.
-// modelAction keeps the suffix beginning at its last colon, including the
-// action name. Callers pass the selected internal model or the target of a
-// subsequent key alias, using the same parameter update for either stage.
+// modelAction preserves its original separator and action via
+// parseGeminiModelAction. Callers pass the selected internal model or the
+// target of a subsequent key alias, using the same parameter update for either stage.
 //
 // Replacement changes existing model and modelAction parameters, leaving other
 // parameters and the request URL as supplied by the client. Rebuilding the
@@ -302,11 +270,11 @@ func RewriteCompositeGeminiParams(c *gin.Context, actualModel string) {
 		case "model":
 			c.Params[i].Value = actualModel
 		case "modelAction":
-			// Model IDs may contain slashes, so retain the final action suffix while
-			// rebuilding the wildcard value expected by Gemini's downstream route parser.
+			// Model IDs may contain slashes, so preserve the original delimiter and
+			// final action suffix expected by Gemini's downstream route parser.
 			value := strings.TrimPrefix(c.Params[i].Value, "/")
-			if separator := strings.LastIndex(value, ":"); separator > 0 {
-				c.Params[i].Value = "/" + actualModel + value[separator:]
+			if _, sep, action, err := parseGeminiModelAction(value); err == nil {
+				c.Params[i].Value = "/" + actualModel + sep + action
 			}
 		}
 	}
@@ -344,7 +312,7 @@ func CompositeModelFromRequest(request *http.Request) (string, error) {
 		return "", err
 	}
 	trimmed := bytes.TrimPrefix(body, utf8ByteOrderMark)
-	if err := wirejson.ValidateRequestObject(trimmed); err != nil {
+	if err := requeststate.ValidateRequestObject(request.Context(), trimmed); err != nil {
 		return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", RequestBodyParseErrorMessage(err))
 	}
 	model := strings.TrimSpace(gjson.GetBytes(trimmed, "model").String())
@@ -415,7 +383,7 @@ func RewriteCompositeAdditionalModels(request *http.Request, apiKey *apikey.APIK
 	if err != nil {
 		return err
 	}
-	if err := wirejson.ValidateRequestObject(bytes.TrimPrefix(body, utf8ByteOrderMark)); err != nil {
+	if err := requeststate.ValidateRequestObject(request.Context(), bytes.TrimPrefix(body, utf8ByteOrderMark)); err != nil {
 		return infraerrors.BadRequest("INVALID_REQUEST_BODY", RequestBodyParseErrorMessage(err))
 	}
 	rewritten := body
@@ -642,7 +610,8 @@ func IsOpenAICompositeEndpoint(path string) bool {
 		strings.Contains(path, "/embeddings") || strings.Contains(path, "/images/") ||
 		strings.Contains(path, "/videos/") || strings.Contains(path, "/alpha/search") ||
 		strings.Contains(path, "/tools/search") || strings.Contains(path, "/tools/fetch") ||
-		strings.Contains(path, "/live") || strings.Contains(path, "/realtime/") ||
+		strings.Contains(path, "/tools/ocr") || strings.Contains(path, "/tools/tts") ||
+		strings.Contains(path, "/tools/asr") ||
 		strings.HasPrefix(path, "/backend-api/codex/")
 }
 

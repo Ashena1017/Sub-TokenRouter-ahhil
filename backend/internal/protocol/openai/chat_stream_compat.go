@@ -7,6 +7,8 @@ import (
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
 // chat_stream_compat.go repairs empty Chat tool-call identities and tracks
@@ -63,36 +65,18 @@ func IsOpenAIChatUsageOnlyStreamChunk(payload string) bool {
 	return choices.Exists() && choices.IsArray() && len(choices.Array()) == 0
 }
 
-// ExtractCCStreamUsage reads an object-shaped usage value from one Chat
-// payload. Missing or nonobject usage returns nil; an empty object returns a
-// present zero-count observation. Values follow OpenAIUsageFromGJSON coercion,
-// and callers decide whether the observation replaces earlier stream counts.
-func ExtractCCStreamUsage(payload string) *ForwardUsage {
-	usageResult := gjson.Get(payload, "usage")
-	if !usageResult.Exists() || !usageResult.IsObject() {
-		return nil
+// ReadChatUsage retains raw validity while preserving the Chat reader's
+// existing decision about whether to replace the held counters.
+func ReadChatUsage(payload string) (*ForwardUsage, protocol.UsageState) {
+	value := gjson.Get(payload, "usage")
+	if !value.Exists() {
+		return nil, protocol.UsageMissing
 	}
-	u, ok := OpenAIUsageFromGJSON(usageResult)
+	usage, ok := OpenAIUsageFromGJSON(value)
 	if !ok {
-		return nil
+		return nil, protocol.UsageInvalid
 	}
-	return &u
-}
-
-// ChatChunkStartsResponsesOutput reports content/reasoning pointer presence or
-// any tool-call records in a choice. Empty pointed-to text still qualifies,
-// and a nil chunk returns false; this signal identifies structural output for
-// Responses conversion.
-func ChatChunkStartsResponsesOutput(chunk *ChatCompletionsChunk) bool {
-	if chunk == nil {
-		return false
-	}
-	for _, choice := range chunk.Choices {
-		if choice.Delta.Content != nil || choice.Delta.ReasoningText() != nil || len(choice.Delta.ToolCalls) > 0 {
-			return true
-		}
-	}
-	return false
+	return &usage, protocol.InspectUsage(value)
 }
 
 // OpenAIChatCompletionServiceTierEventType returns response.completed for

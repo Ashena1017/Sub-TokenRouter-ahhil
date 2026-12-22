@@ -17,7 +17,11 @@
     </template>
     <SettingsNotice v-if="error" tone="error">
       <p>{{ error }}</p>
-      <button type="button" class="font-medium underline underline-offset-2" @click="load">
+      <button
+        type="button"
+        class="font-medium underline-offset-2 hover:underline focus-visible:underline"
+        @click="load"
+      >
         {{ t('admin.settings.responsesWS.retry') }}
       </button>
     </SettingsNotice>
@@ -49,10 +53,10 @@
           summary-class="flex w-full flex-wrap items-baseline gap-x-2 gap-y-1 rounded-compact text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
         >
           <template #summary>
-            <span class="text-sm font-semibold text-primary-900 dark:text-dark-50">{{
+            <span class="text-sm font-semibold text-ink">{{
               t('admin.settings.responsesWS.advanced')
             }}</span>
-            <span class="text-xs text-primary-900/80 dark:text-dark-300">{{
+            <span class="text-xs text-ink-secondary">{{
               t('admin.settings.responsesWS.advancedHint')
             }}</span>
           </template>
@@ -95,12 +99,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  getSettings,
-  updateSettings,
-  type ResponsesWSParameters,
-  type ResponsesWSOverrides,
-} from '@/api/admin/settings'
+import { getSettings, updateSettings } from '@/api/admin/settings'
+import type { ResponsesWSParameters, ResponsesWSOverrides } from '@/api/admin/settings.types'
 import { useSettingsSaveTarget } from '@/composables/useSettingsSaveRegistry'
 import { useDirtyTracker } from '@/composables/useDirtyTracker'
 import { extractApiErrorMessage } from '@/utils/apiError'

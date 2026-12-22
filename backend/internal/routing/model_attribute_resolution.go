@@ -9,6 +9,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
@@ -23,10 +24,9 @@ import (
 // A single mutex protects first profile reads and route-cache publication,
 // including the repository call and JSON copying. Read or copy failures remain
 // cached so later attempts cannot switch to a different configuration
-// mid-request. Cached resolutions use complete value-based target keys and
-// detached copies; a newly computed result can still retain its input target's
-// output-cap pointer. Renewing a session lets the next request or WebSocket
-// turn observe a new catalogue and profile.
+// mid-request. Read-only summaries borrow immutable values. Request encoders
+// get detached copies bound to the current provider. A new session observes
+// the next catalogue and profile revision.
 
 // modelAttributeContextKey identifies the request-local attribute session in
 // context values.
@@ -138,14 +138,13 @@ func (s *ModelAttributeService) view() modelrules.View {
 	return modelrules.View{}
 }
 
-// viewForContext reuses a context session's pinned View when that session
-// belongs to this service. Sessions from another service are ignored, and the
-// current View callback supplies a fresh view.
-func (s *ModelAttributeService) viewForContext(ctx context.Context) modelrules.View {
+// sessionFor reuses only this service's request snapshot. Standalone
+// administrative reads acquire a fresh snapshot for each invocation.
+func (s *ModelAttributeService) sessionFor(ctx context.Context) *ModelAttributeSession {
 	if session := ModelAttributesFromContext(ctx); session != nil && session.service == s {
-		return session.view
+		return session
 	}
-	return s.view()
+	return s.NewSession()
 }
 
 // NewSession pins the current catalogue View and allocates empty per-group
@@ -203,8 +202,14 @@ func CopyModelAttributes(target, source context.Context) context.Context {
 // Batch-read failures leave unprimed entries absent so subsequent Resolve calls
 // fall back to per-group loading and isolate a single corrupt profile.
 func (s *ModelAttributeSession) PrimeGroups(ctx context.Context, groupIDs []int64) {
+	// Optional prefetch: missing entries are retried independently on demand.
+	_ = s.loadGroups(ctx, groupIDs)
+}
+
+// loadGroups returns batch failures to callers that require a complete batch.
+func (s *ModelAttributeSession) loadGroups(ctx context.Context, groupIDs []int64) error {
 	if s == nil || s.service == nil || s.service.Repo == nil || len(groupIDs) == 0 {
-		return
+		return nil
 	}
 
 	s.mu.Lock()
@@ -225,86 +230,89 @@ func (s *ModelAttributeSession) PrimeGroups(ctx context.Context, groupIDs []int6
 		}
 	}
 	if len(missing) == 0 {
-		return
+		return nil
 	}
 
 	configs, err := s.service.Repo.ForGroups(ctx, missing)
 	if err != nil {
-		// Leave missing groups unpopulated when the batch query fails so Resolve
-		// retries each group individually and preserves per-group error isolation.
-		return
+		return err
 	}
-
 	for _, id := range missing {
-		group := attributeGroupResult{
-			resolutions: make(map[modelrules.TargetKey]modelrules.Resolution),
-		}
-		if raw := configs[id]; raw != nil {
-			// Detach each batch-loaded profile via JSON encoding so shared repository
-			// pointers cannot mutate cached rules or localization mid-request.
-			var body []byte
-			body, group.err = json.Marshal(raw)
-			if group.err == nil {
-				group.config = &ModelAttributeConfig{}
-				group.err = json.Unmarshal(body, group.config)
-			}
-		}
-		s.groups[id] = group
+		s.groups[id] = newAttributeGroup(configs[id], nil)
 	}
+	return nil
 }
 
-// Resolve returns attributes for a group and complete route using this
-// session's pinned catalogue. A missing session or service resolves through a
-// zero view, while a positive group ID can load its profile from the
-// repository.
-//
-// The mutex covers loading, JSON copying, and cache updates, so concurrent
-// attempts use one stored profile or failure. Load and copy errors become
-// MODEL_ATTRIBUTES_UNAVAILABLE and remain cached. Successful resolutions are
-// cached as detached clones, and cache hits return another clone. The first
-// computed result can retain target's output-cap pointer, so its caller
-// controls that input's mutation.
+// newAttributeGroup detaches profiles from the repository before a request
+// starts sharing them across qualification, display and forwarding.
+func newAttributeGroup(config *ModelAttributeConfig, err error) attributeGroupResult {
+	group := attributeGroupResult{err: err, resolutions: make(map[modelrules.TargetKey]modelrules.Resolution)}
+	if err != nil || config == nil {
+		return group
+	}
+	body, err := json.Marshal(config)
+	if err != nil {
+		group.err = err
+		return group
+	}
+	group.config = &ModelAttributeConfig{}
+	group.err = json.Unmarshal(body, group.config)
+	return group
+}
+
+// Resolve gives execution callers an isolated copy bound to the actual route.
+// Attributes may be shared across equivalent services, but pricing headers,
+// provider views and the raw address always come from this attempt.
 func (s *ModelAttributeSession) Resolve(ctx context.Context, groupID int64, target modelrules.Target) (modelrules.Resolution, error) {
+	result, err := s.readRoute(ctx, groupID, target, target.Key())
+	if err != nil {
+		return modelrules.Resolution{}, err
+	}
+	current := target.WithServiceIdentity()
+	current.AttributeModel = result.Target.AttributeModel
+	result.Target = current
+	return result.Clone(), nil
+}
+
+// readRoute returns immutable capability evidence. Callers must use their
+// own target for route identity. The full key also serves display deduplication
+// and tier pricing, so those callers can compute it once.
+func (s *ModelAttributeSession) readRoute(ctx context.Context, groupID int64, target modelrules.Target, key modelrules.TargetKey) (modelrules.Resolution, error) {
 	if s == nil || s.service == nil {
 		return (modelrules.View{}).Resolve(target, modelcatalog.Attributes{}), nil
 	}
-	// Serialize the first repository read with profile copying and route cache
-	// publication so simultaneous attempts cannot retain different inputs for one
-	// group.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	group, found := s.groups[groupID]
-	if !found {
-		group.resolutions = make(map[modelrules.TargetKey]modelrules.Resolution)
-		if groupID > 0 && s.service.Repo != nil {
-			group.config, group.err = s.service.Repo.ForGroup(ctx, groupID)
-			if group.err == nil && group.config != nil {
-				// Detach the repository profile through its JSON representation so later
-				// stored-value edits cannot alter this request's rules or localization.
-				var body []byte
-				body, group.err = json.Marshal(group.config)
-				if group.err == nil {
-					group.config = &ModelAttributeConfig{}
-					group.err = json.Unmarshal(body, group.config)
-				}
-			}
-		}
-		s.groups[groupID] = group
-	}
+	group := s.groupLocked(ctx, groupID)
 	if group.err != nil {
-		// The retained load or copy failed, so report configuration unavailability on
-		// every attempt instead of silently resolving against a different profile.
 		return modelrules.Resolution{}, apperror.ServiceUnavailable("MODEL_ATTRIBUTES_UNAVAILABLE", "model attribute configuration is unavailable")
 	}
-	key := target.Key()
-	if result, ok := group.resolutions[key]; ok {
-		return result.Clone(), nil
+	identity := key.ForAttributes()
+	if result, ok := group.resolutions[identity]; ok {
+		return result, nil
+	}
+	// The input cap belongs to the caller. Detach it before retaining the route.
+	if target.OllamaOutputCap != nil {
+		target.OllamaOutputCap = new(*target.OllamaOutputCap)
 	}
 	result := s.service.resolve(s.view, group.config, target, s.service.identityCandidates())
-	// Retain detached values before returning the computed result; caller edits to
-	// its attributes or input cap cannot modify a later cache-hit resolution.
-	group.resolutions[key] = result.Clone()
+	group.resolutions[identity] = result
 	return result, nil
+}
+
+// groupLocked pins the first profile or error for a group. Callers hold mu.
+func (s *ModelAttributeSession) groupLocked(ctx context.Context, groupID int64) attributeGroupResult {
+	if group, found := s.groups[groupID]; found {
+		return group
+	}
+	var config *ModelAttributeConfig
+	var err error
+	if groupID > 0 && s.service.Repo != nil {
+		config, err = s.service.Repo.ForGroup(ctx, groupID)
+	}
+	group := newAttributeGroup(config, err)
+	s.groups[groupID] = group
+	return group
 }
 
 // resolve detects the target's service identity and merges its matching active
@@ -365,7 +373,7 @@ func (s *ModelAttributeService) Preview(ctx context.Context, groupID int64, targ
 		}
 	}
 	result := make([]modelrules.Resolution, 0, len(targets))
-	view := s.viewForContext(ctx)
+	view := s.sessionFor(ctx).view
 	candidates := s.identityCandidates()
 	for _, target := range targets {
 		result = append(result, s.resolve(view, config, target, candidates))
@@ -422,6 +430,42 @@ func (s *ModelAttributeSession) Unavailable() bool {
 func (s *ModelAttributeService) identityCandidates() func(string) []string {
 	if s.Catalog.Candidates != nil {
 		return s.Catalog.Candidates()
+	}
+	return nil
+}
+
+// RequireImageOperation checks one resolved model for both discovery and
+// execution. An edit always needs at least one reference and every operation
+// needs an output, even when a catalogue query has no concrete request yet.
+// @project-doc docs/interfaces/protocol_capabilities.md#group_protocol_routes
+func RequireImageOperation(attributes modelcatalog.Attributes, source protocol.ProtocolID, intent protocol.ImageIntent) error {
+	if err := RequireImageOutput(attributes); err != nil {
+		return err
+	}
+	operation := "generate"
+	if intent.Mask {
+		operation = "inpaint"
+	} else if intent.Edit || source == protocol.ProtocolImagesEdits {
+		operation = "edit"
+	}
+	if operation != "generate" {
+		if inputs := attributes.InputModalities; inputs != nil && !slices.Contains(*inputs, "image") {
+			return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "the selected model does not accept image input")
+		}
+		intent.References = max(1, intent.References)
+	}
+	media := attributes.Media
+	if media == nil {
+		return nil
+	}
+	if media.ImageOperations != nil && !slices.Contains(media.ImageOperations, operation) {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "the selected model does not support the requested image operation")
+	}
+	if media.MaxReferenceImages != nil && intent.References > *media.MaxReferenceImages {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "the selected model does not support this many reference images")
+	}
+	if media.MaxOutputCount != nil && max(1, intent.Count) > *media.MaxOutputCount {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "the selected model does not support this many output images")
 	}
 	return nil
 }

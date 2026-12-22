@@ -7,15 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	schedulerpolicy "github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
 
 // gateway.go defines AI gateway forwarding, transport pooling, OpenAI Responses
-// WebSocket/Live, provider refresh/cooldown, scheduler scoring, and completion
+// WebSocket, provider refresh/cooldown, scheduler scoring, and completion
 // record-queue configuration types, normalizers, and read-only validators.
 // Upfront normalization trims response-header lists and Codex template paths
-// and defaults nonpositive Live session caps to one hour before validation
-// checks coupled pool, timeout, EWMA, and autoscaling bounds.
+// before validation checks coupled pool, timeout, EWMA, and autoscaling bounds.
 
 const (
 	// These policy strings select how completion work handles failed queue admission.
@@ -37,7 +37,7 @@ const (
 	ConnectionPoolIsolationProviderProxy = "provider_proxy"
 
 	// DefaultUpstreamResponseReadMaxBytes limits non-streaming upstream response bodies.
-	// The 128 MiB limit accommodates large base64-encoded image responses.
+	// The dedicated Images endpoints use the independent image limits.
 	// Override it with gateway.upstream_response_max_bytes.
 	DefaultUpstreamResponseReadMaxBytes int64 = 128 * 1024 * 1024
 
@@ -90,15 +90,16 @@ type GatewayConfig struct {
 }
 
 // GatewayResourcesConfig bounds HTTP concurrency and decoded body working sets.
-// Zero MaxConcurrent disables process admission; positive configurations require
-// every other limit to be positive so individual queues remain bounded.
+// Zero MaxConcurrent disables process admission. Legacy keys remain decodable
+// for installed configurations but do not affect validation or admission.
 type GatewayResourcesConfig struct {
 	MaxConcurrent   int   `yaml:"max_concurrent"`    // active gateway HTTP requests
 	MaxPerTenant    int   `yaml:"max_per_tenant"`    // active requests per user
 	WorkingSetBytes int64 `yaml:"working_set_bytes"` // body and conversion allowance
-	LargeConcurrent int   `yaml:"large_concurrent"`  // bodies above eight MiB
 	HugeConcurrent  int   `yaml:"huge_concurrent"`   // bodies above thirty-two MiB
-	ParseConcurrent int   `yaml:"parse_concurrent"`  // large JSON parsing concurrency
+
+	LegacyLargeConcurrent int `yaml:"large_concurrent,omitempty"` // ignored request-count setting
+	LegacyParseConcurrent int `yaml:"parse_concurrent,omitempty"` // ignored parser-count setting
 }
 
 // GatewayAnthropicConfig supplies Anthropic beta-header and user-message-queue process defaults.
@@ -139,8 +140,6 @@ type UserMessageQueueConfig struct {
 type GatewayFailoverConfig struct {
 	// Maximum provider switches after upstream errors.
 	MaxProviderSwitches int `yaml:"max_provider_switches"`
-	// Separate maximum provider switches for Gemini.
-	MaxProviderSwitchesGemini int `yaml:"max_provider_switches_gemini"`
 	// MessagesOn400 permits provider switching for the selected recoverable HTTP
 	// 400 cases interpreted by gateway error handling. It defaults false and does
 	// not classify every 400 response as retryable.
@@ -164,7 +163,9 @@ type GatewayGrokConfig struct {
 
 // GatewayImagesConfig sets image-specific streaming intervals and concurrent-request admission limits.
 type GatewayImagesConfig struct {
-	Concurrency ImageConcurrencyConfig `yaml:"concurrency"` // gateway images concurrency settings
+	MaxOutputBytes   int64                  `yaml:"max_output_bytes"`   // single decoded file
+	ResponseMaxBytes int64                  `yaml:"response_max_bytes"` // whole image document or retained event budget
+	Concurrency      ImageConcurrencyConfig `yaml:"concurrency"`        // gateway images concurrency settings
 	// NonstreamKeepaliveIntervalSeconds supplies keepalive seconds for nonstreaming
 	// image JSON responses. Zero disables that behavior, and the setting remains
 	// separate from image SSE keepalive timing.
@@ -201,7 +202,7 @@ type ImageConcurrencyConfig struct {
 	MaxWaitingRequests int `yaml:"max_waiting_requests"`
 }
 
-// GatewayOpenAIConfig groups OpenAI transport, timeout, Responses WebSocket, Live, and Codex settings.
+// GatewayOpenAIConfig groups OpenAI transport, timeout, Responses WebSocket, and Codex settings.
 type GatewayOpenAIConfig struct {
 	Codex CodexConfig `yaml:"codex"` // gateway openai codex settings
 	// CompactModel supplies the global model for explicit compact requests
@@ -218,7 +219,6 @@ type GatewayOpenAIConfig struct {
 	// high-effort first-output override seconds
 	HighEffortFirstOutputTimeoutSeconds int                      `yaml:"high_effort_first_output_timeout_seconds"`
 	HTTP2                               GatewayOpenAIHTTP2Config `yaml:"http2"` // gateway openai http2 settings
-	Live                                GatewayLiveConfig        `yaml:"live"`  // gateway openai live settings
 	// PassthroughAllowTimeoutHeaders permits client timeout headers in
 	// OpenAI passthrough mode.
 	// Disabled by default so headers such as x-stainless-timeout do not
@@ -271,15 +271,6 @@ type GatewayOpenAIHTTP2Config struct {
 	FallbackWindowSeconds int `yaml:"fallback_window_seconds"`
 	// HTTP/1.1 recovery lifetime seconds
 	FallbackTTLSeconds int `yaml:"fallback_ttl_seconds"`
-}
-
-// GatewayLiveConfig supplies the hard session duration used by Frameless Live
-// forwarding.
-type GatewayLiveConfig struct {
-	// MaxSessionDurationSeconds supplies the Live session cap in seconds. Validate
-	// replaces a nonpositive value with one hour before application construction
-	// passes it to Live forwarding.
-	MaxSessionDurationSeconds int `yaml:"max_session_duration_seconds"`
 }
 
 // GatewayOpenAIProxyStreamCircuitConfig configures bounded, process-local
@@ -599,9 +590,6 @@ type SchedulingConfig struct {
 	StickyProviderWait         ProviderWaitConfig       `yaml:"sticky_provider_wait"` // scheduling sticky provider wait settings
 }
 
-// GatewayAdvancedSchedulerScoreWeights weights provider scores in the advanced scheduler.
-type GatewayAdvancedSchedulerScoreWeights = schedulerpolicy.ConfigScoreWeights
-
 // GatewayAdvancedSchedulerConfig supplies cross-platform candidate scoring and
 // affinity-escape defaults.
 type GatewayAdvancedSchedulerConfig struct {
@@ -609,7 +597,7 @@ type GatewayAdvancedSchedulerConfig struct {
 	// selection.
 	LBTopK int `yaml:"lb_top_k"`
 	// ScoreWeights weights candidate scores in the advanced scheduler.
-	ScoreWeights GatewayAdvancedSchedulerScoreWeights `yaml:"score_weights"`
+	ScoreWeights schedulerpolicy.ConfigScoreWeights `yaml:"score_weights"`
 	// EWMAErrorRateAlpha and EWMATTFTAlpha weight the latest error or first-token
 	// latency observation against retained history. Startup requires finite
 	// coefficients in (0,1], and larger coefficients give recent observations more
@@ -667,12 +655,8 @@ type SchedulingLoadBatchConfig struct {
 	Enabled bool `yaml:"enabled"`
 }
 
-// SessionAffinityConfig controls session and response affinity expiry and Redis hash-format compatibility.
+// SessionAffinityConfig controls session and response affinity expiry.
 type SessionAffinityConfig struct {
-	// legacy session affinity write switch
-	DualWriteLegacyHash bool `yaml:"dual_write_legacy_hash"`
-	// legacy session affinity read switch
-	ReadLegacyHash bool `yaml:"read_legacy_hash"`
 	// response-ID affinity retention seconds
 	ResponseIDTTLSeconds int `yaml:"response_id_ttl_seconds"`
 	// session affinity retention seconds
@@ -789,15 +773,11 @@ func (c *UserMessageQueueConfig) WaitTimeout() time.Duration {
 	return time.Duration(c.WaitTimeoutMs) * time.Millisecond
 }
 
-// normalizeGateway trims response-header lists and Codex template path text and
-// supplies the one-hour default when Live session duration is nonpositive.
+// normalizeGateway trims response-header lists and Codex template path text.
 func (c *Config) normalizeGateway() {
 	c.Gateway.ResponseHeaders.AdditionalAllowed = normalizeStringSlice(c.Gateway.ResponseHeaders.AdditionalAllowed)
 	c.Gateway.ResponseHeaders.ForceRemove = normalizeStringSlice(c.Gateway.ResponseHeaders.ForceRemove)
 	c.Gateway.OpenAI.Codex.ForcedInstructionsTemplateFile = strings.TrimSpace(c.Gateway.OpenAI.Codex.ForcedInstructionsTemplateFile)
-	if c.Gateway.OpenAI.Live.MaxSessionDurationSeconds <= 0 {
-		c.Gateway.OpenAI.Live.MaxSessionDurationSeconds = 3600
-	}
 }
 
 // validateGatewayEarlyEnums checks Anthropic user-message-queue mode and
@@ -839,8 +819,7 @@ func (c *Config) validateGeminiOAuthPair() error {
 func (c *Config) validateGateway() error {
 	r := c.Gateway.Resources
 	if r.MaxConcurrent < 0 || (r.MaxConcurrent > 0 && (r.MaxPerTenant <= 0 || r.MaxPerTenant > r.MaxConcurrent ||
-		r.WorkingSetBytes < 3*(32<<20) || r.LargeConcurrent <= 0 || r.LargeConcurrent > r.MaxConcurrent ||
-		r.HugeConcurrent <= 0 || r.HugeConcurrent > r.LargeConcurrent || r.ParseConcurrent <= 0 || r.ParseConcurrent > r.LargeConcurrent)) {
+		r.WorkingSetBytes < 3*(32<<20) || r.HugeConcurrent <= 0 || r.HugeConcurrent > r.MaxConcurrent)) {
 		return fmt.Errorf("gateway.resources requires positive, ordered concurrency limits and at least 96 MiB of working-set capacity")
 	}
 	for _, userID := range c.Gateway.CodexClientNotificationUserIDs {
@@ -896,6 +875,17 @@ func (c *Config) validateGateway() error {
 			return fmt.Errorf("gateway.transport.connection_pool_isolation must be one of: %s/%s/%s",
 				ConnectionPoolIsolationProxy, ConnectionPoolIsolationProvider, ConnectionPoolIsolationProviderProxy)
 		}
+	}
+	images := c.Gateway.Images
+	if images.MaxOutputBytes <= 0 || images.MaxOutputBytes > 512<<20 {
+		return fmt.Errorf("gateway.images.max_output_bytes must fit a positive Redis string of at most 512 MiB")
+	}
+	if images.ResponseMaxBytes <= 0 || images.ResponseMaxBytes >= int64(math.MaxInt) {
+		return fmt.Errorf("gateway.images.response_max_bytes must be positive with space for overflow detection")
+	}
+	minimum := (images.MaxOutputBytes+2)/3*4 + protocol.ImageEnvelopeBytes
+	if images.ResponseMaxBytes < minimum {
+		return fmt.Errorf("gateway.images.response_max_bytes must be at least %d for the configured Base64 output and metadata", minimum)
 	}
 	if c.Gateway.Images.Concurrency.MaxConcurrentRequests < 0 {
 		return fmt.Errorf("gateway.images.concurrency.max_concurrent_requests must be non-negative")

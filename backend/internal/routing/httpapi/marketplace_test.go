@@ -13,6 +13,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/httpapi/dto"
 )
 
@@ -62,9 +63,9 @@ func (marketplaceHTTPGroups) ListActive(context.Context) ([]routing.Group, error
 // GetGroupCapacityByIDs counts a capacity read and returns the fixture
 // group's zero summary. The requested IDs are ignored so the test isolates
 // whether the HTTP capacity option initiates a read.
-func (s *marketplaceHTTPCapacity) GetGroupCapacityByIDs(context.Context, []int64) (map[int64]routing.GroupCapacitySummary, error) {
+func (s *marketplaceHTTPCapacity) GetGroupCapacityByIDs(context.Context, []int64) (map[int64]accessview.GroupCapacitySummary, error) {
 	s.calls++
-	return map[int64]routing.GroupCapacitySummary{1: {}}, nil
+	return map[int64]accessview.GroupCapacitySummary{1: {}}, nil
 }
 
 // TestMarketplaceCapacityQuery serves default, enabled, disabled, and
@@ -217,7 +218,7 @@ func (marketplaceMetricsHTTPGroups) ListActive(context.Context) ([]routing.Group
 		{
 			ID:                  1,
 			ActiveProviderCount: 1,
-			RoutingPolicy: routing.GroupRoutingPolicy{
+			RoutingPolicy: accessview.GroupRoutingPolicy{
 				FeaturesConfig: map[string]any{
 					routing.FeatureKeyMarketplaceRuntimeMetrics: map[string]any{
 						"ttft": true,
@@ -230,7 +231,7 @@ func (marketplaceMetricsHTTPGroups) ListActive(context.Context) ([]routing.Group
 			ID:                  2,
 			ActiveProviderCount: 1,
 			IsExclusive:         true,
-			RoutingPolicy: routing.GroupRoutingPolicy{
+			RoutingPolicy: accessview.GroupRoutingPolicy{
 				FeaturesConfig: map[string]any{
 					routing.FeatureKeyMarketplaceRuntimeMetrics: map[string]any{
 						"cache_hit_rate": true,
@@ -250,7 +251,7 @@ func (marketplaceMetricsHTTPReader) GetGroupModelMetrics(context.Context, routin
 	dur := 2100.0
 	return &routing.MarketplaceRuntimeMetricsSnapshot{
 		Summary: routing.MarketplaceRuntimeMetricsSummary{
-			SampleCount:     4,
+			SampleCount: 4, TTFTSampleCount: 4, TPSSampleCount: 2, DurationSampleCount: 4, TotalInputTokens: 8489,
 			AvgTTFTMs:       &ttft,
 			AvgTPS:          &tps,
 			AvgCacheHitRate: &hit,
@@ -258,11 +259,14 @@ func (marketplaceMetricsHTTPReader) GetGroupModelMetrics(context.Context, routin
 		},
 		Points: []routing.MarketplaceRuntimeMetricsPoint{
 			{
-				Bucket:          "2026-12-07 10:00",
-				AvgTTFTMs:       &ttft,
-				AvgTPS:          &tps,
-				AvgCacheHitRate: &hit,
-				AvgDurationMs:   &dur,
+				Bucket: "2026-12-07 10:00",
+				MarketplaceRuntimeMetricsSummary: routing.MarketplaceRuntimeMetricsSummary{
+					SampleCount: 4, TTFTSampleCount: 4, TPSSampleCount: 2, DurationSampleCount: 4, TotalInputTokens: 8489,
+					AvgTTFTMs:       &ttft,
+					AvgTPS:          &tps,
+					AvgCacheHitRate: &hit,
+					AvgDurationMs:   &dur,
+				},
 			},
 		},
 	}, nil
@@ -332,7 +336,12 @@ func TestMarketplaceRuntimeMetricsHTTP(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 			require.True(t, body.Data.LowSample)
-			require.NotContains(t, rec.Body.String(), `"sample_count"`)
+			require.Len(t, body.Data.Points, 1)
+			require.Equal(t, body.Data.EnabledMetrics, body.Data.Points[0].LowSampleMetrics)
+			require.Equal(t, body.Data.EnabledMetrics, body.Data.Summary.LowSampleMetrics)
+			for _, hidden := range []string{"sample_count", "input_tokens", "min_samples", "min_input_tokens"} {
+				require.NotContains(t, rec.Body.String(), hidden)
+			}
 			if tc.name == "public enabled group" {
 				require.Equal(t, []string{"ttft", "tps"}, body.Data.EnabledMetrics)
 				require.NotNil(t, body.Data.Summary.AvgTTFTMs)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
 // exchange.go coordinates one client-to-upstream protocol conversion attempt,
@@ -32,18 +33,22 @@ import (
 type Route struct {
 	Client   protocol.ProtocolID // client ingress wire protocol
 	Upstream protocol.ProtocolID // target upstream wire protocol
-	Dialect  Dialect             // upstream endpoint capabilities and parameter rules
+	Dialect  ir.Dialect          // upstream endpoint capabilities and parameter rules
 }
 
-// Options configures client model echoing, deterministic runtime callbacks,
-// stateful CallMemory bindings, WebSocket inherited tool maps, and upstream
-// tool-name reverse mapping for NewExchange.
+// Options configures client model echoing, optional out-of-band client stream
+// overrides, deterministic runtime callbacks, stateful CallMemory bindings,
+// WebSocket inherited tool maps, and upstream tool-name reverse mapping for NewExchange.
 type Options struct {
-	Route       Route      // client protocol, upstream protocol, and target dialect
-	ClientModel string     // model name presented back to the client; empty uses request model
-	Runtime     Runtime    // wall-clock and response-side ID callbacks
-	Calls       CallMemory // optional stateful upstream call identity memory
-	Tools       *ToolMap   // optional inherited tool map from an earlier WS turn
+	Route       Route  // client protocol, upstream protocol, and target dialect
+	ClientModel string // model name presented back to the client; empty uses request model
+	// ClientStream overrides the decoded client request's Stream boolean when
+	// non-nil so URL-dispatched protocols such as gemini_generate_content supply
+	// stream intent without mutating raw client JSON bytes.
+	ClientStream *bool
+	Runtime      ir.Runtime // wall-clock and response-side ID callbacks
+	Calls        CallMemory // optional stateful upstream call identity memory
+	Tools        *ToolMap   // optional inherited tool map from an earlier WS turn
 	// MapUpstreamToolName optionally rewrites decoded upstream non-hosted tool
 	// call names back to the lowered declaration spelling before ToolMap
 	// restoration runs. Nil or empty return values leave the decoded name intact.
@@ -66,7 +71,7 @@ type Exchange struct {
 	clientCodec         clientCodec         // registered client codec for response/stream encoding
 	upCodec             upstreamCodec       // registered upstream codec for request/response handling
 	clientModel         string              // model name echoed to the client
-	runtime             Runtime             // response-side clock and ID callbacks
+	runtime             ir.Runtime          // response-side clock and ID callbacks
 	calls               CallMemory          // optional upstream tool-call binding memory
 	inheritedMap        *ToolMap            // cloned inherited ToolMap from Options.Tools
 	mapUpstreamToolName func(string) string // optional pre-raise upstream tool-name reverse mapper
@@ -171,11 +176,6 @@ func (e *ReencodeEditor) SetMessageParts(msgIndex int, parts []ir.Part, sources 
 	msg.Parts = parts
 }
 
-// NeedsConversion reports whether route requires cross-protocol IR conversion.
-func NeedsConversion(route Route) bool {
-	return route.Client != route.Upstream
-}
-
 // NewExchange decodes and validates clientBody for one upstream conversion
 // attempt configured by opts. Cursor requests arriving on Chat Completions
 // without "messages" but with top-level "input" decode through OpenAI Responses
@@ -224,12 +224,24 @@ func NewExchange(clientBody []byte, opts Options) (*Exchange, error) {
 	if cursorChatInput {
 		applyCursorChatControls(decoded, cursorControls)
 	}
+	return newDecodedExchange(decoded, opts, cCodec, uCodec, cursorChatInput)
+}
+
+// newDecodedExchange validates a freshly decoded request and binds its response view.
+func newDecodedExchange(decoded *ir.Request, opts Options, cCodec clientCodec, uCodec upstreamCodec, cursorChatInput bool) (*Exchange, error) {
 	if err := ir.Validate(decoded); err != nil {
 		return nil, err
 	}
+	if opts.ClientStream != nil {
+		decoded.Stream = *opts.ClientStream
+	}
 
+	infoModel := decoded.Model
+	if infoModel == "" {
+		infoModel = opts.ClientModel
+	}
 	info := RequestInfo{
-		Model:        decoded.Model,
+		Model:        infoModel,
 		Stream:       decoded.Stream,
 		IncludeUsage: decoded.IncludeUsage != nil && *decoded.IncludeUsage,
 	}
@@ -289,35 +301,21 @@ func (x *Exchange) UpstreamRequest() ([]byte, error) {
 	return bytes.Clone(x.upstreamBytes), nil
 }
 
-// ReencodeUpstream prepares a fresh clone of x's decoded client request through
-// carrier unpacking, marker stripping, tool lowering, token selection, and
-// dialect adjustments, then invokes mutate before encoding deterministic
-// upstream wire JSON bytes. Returning changed == false from mutate short-circuits
-// without running target request encoding and returns (nil, false, nil).
+// ReencodeUpstreamLosses prepares a fresh clone of x's decoded client request
+// through carrier unpacking, marker stripping, tool lowering, token selection,
+// and dialect adjustments, invokes mutate before encoding deterministic
+// upstream wire JSON bytes, and returns the remapped original-coordinate
+// request ir.Loss slice combining pre-mutation pipeline losses, recovery losses
+// recorded on edit, and post-mutation encoder losses. Returning changed == false
+// from mutate short-circuits without running target request encoding.
 //
 // x's cached UpstreamRequest bytes, lowered ToolMap, and recorded Losses remain
 // untouched so response, stream, and buffer converters on x continue restoring
 // client tool identities and sealing continuity carriers after a retry succeeds.
-// Nil receivers, nil mutate callbacks, or pipeline and encoder failures return
-// an error alongside changed == false.
-func (x *Exchange) ReencodeUpstream(mutate func(req *ir.Request, dialect *Dialect) (bool, error)) ([]byte, bool, error) {
-	if mutate == nil {
-		return nil, false, errors.New("convert: nil ReencodeUpstream mutate callback")
-	}
-	encoded, _, changed, err := x.ReencodeUpstreamLosses(func(req *ir.Request, dialect *Dialect, _ *ReencodeEditor) (bool, error) {
-		return mutate(req, dialect)
-	})
-	return encoded, changed, err
-}
-
-// ReencodeUpstreamLosses runs the detached request transformation and mutation
-// pipeline identically to ReencodeUpstream and also returns the remapped
-// original-coordinate request ir.Loss slice combining pre-mutation pipeline
-// losses, recovery losses recorded on edit, and post-mutation encoder losses.
 // Callers mutating message part slices should update them through
 // edit.SetMessageParts after calling edit.RecordPartLoss so post-mutation
 // encoder losses remap to their original client part indices.
-func (x *Exchange) ReencodeUpstreamLosses(mutate func(req *ir.Request, dialect *Dialect, edit *ReencodeEditor) (bool, error)) ([]byte, []ir.Loss, bool, error) {
+func (x *Exchange) ReencodeUpstreamLosses(mutate func(req *ir.Request, dialect *ir.Dialect, edit *ReencodeEditor) (bool, error)) ([]byte, []ir.Loss, bool, error) {
 	if x == nil {
 		return nil, nil, false, errors.New("convert: nil Exchange")
 	}
@@ -330,6 +328,12 @@ func (x *Exchange) ReencodeUpstreamLosses(mutate func(req *ir.Request, dialect *
 	}
 
 	work := x.origReq.Clone()
+	if work.Model == "" && x.clientModel != "" && x.route.Client != x.route.Upstream {
+		// URL-dispatched protocols such as gemini_generate_content omit top-level
+		// "model" in request JSON; populate work.Model on cross-protocol copies so
+		// target encoders receive a valid model without mutating origReq.
+		work.Model = x.clientModel
+	}
 	coords := newSourceCoords(work)
 	var pipelineLosses []ir.Loss
 	carrierLosses, recalledSlots := openCarriers(work, coords, x.route, x.calls)
@@ -493,15 +497,6 @@ func (x *Exchange) LossCounts() map[string]int {
 	return counts
 }
 
-// ToolMap returns an independent deep copy of the lowered ToolMap constructed
-// during request preparation on x, or nil when no client tool lowering occurred.
-// Invoking ToolMap triggers lazy request preparation before cloning state so
-// WebSocket sessions can persist the returned value safely across turns.
-func (x *Exchange) ToolMap() *ToolMap {
-	x.ensureUpstreamPrepared()
-	return x.toolMap.Clone()
-}
-
 // Info returns pre-stripping Model, Stream, IncludeUsage, and Effort metadata
 // captured immediately after decoding the client request.
 func (x *Exchange) Info() RequestInfo {
@@ -564,6 +559,11 @@ func (x *Exchange) Buffer() *Buffer {
 func (x *Exchange) ensureUpstreamPrepared() {
 	x.reqOnce.Do(func() {
 		work := x.origReq.Clone()
+		if work.Model == "" && x.clientModel != "" && x.route.Client != x.route.Upstream {
+			// Populate work.Model from out-of-band ClientModel on cross-protocol
+			// conversions whose client wire body carries no top-level model field.
+			work.Model = x.clientModel
+		}
 		coords := newSourceCoords(work)
 
 		var pipelineLosses []ir.Loss
@@ -618,8 +618,8 @@ func (x *Exchange) appendLosses(extra []ir.Loss) {
 }
 
 // clientView constructs the ClientView passed to response and stream encoders.
-func (x *Exchange) clientView() ClientView {
-	return ClientView{
+func (x *Exchange) clientView() ir.ClientView {
+	return ir.ClientView{
 		Model:   x.clientModel,
 		Request: x.origReq,
 		Runtime: x.runtime,
@@ -666,7 +666,7 @@ func isResponsesShapedChatBody(body []byte) bool {
 // JSON objects fall back to returning clientBody untouched so DecodeRequest
 // surfaces its standard syntax or duplicate-key error.
 func extractAndStripCursorChatControls(clientBody []byte) ([]byte, cursorChatControls, error) {
-	members, err := parseOrderedObject(clientBody)
+	members, err := wirejson.ParseOrderedObject(clientBody)
 	if err != nil {
 		return clientBody, cursorChatControls{}, nil
 	}
@@ -674,27 +674,27 @@ func extractAndStripCursorChatControls(clientBody []byte) ([]byte, cursorChatCon
 	var out cursorChatControls
 	changed := false
 
-	if rawSO, ok := findRawMember(members, "stream_options"); ok {
+	if rawSO, ok := members.Find("stream_options"); ok {
 		trimmedSO := bytes.TrimSpace(rawSO)
 		switch {
 		case bytes.Equal(trimmedSO, []byte("null")):
-			members = deleteRawMember(members, "stream_options")
+			members = members.Delete("stream_options")
 			changed = true
 		case len(trimmedSO) > 0 && trimmedSO[0] == '{':
-			if soMembers, soErr := parseOrderedObject(trimmedSO); soErr == nil {
+			if soMembers, soErr := wirejson.ParseOrderedObject(trimmedSO); soErr == nil {
 				if inc := readMemberBoolPtr(soMembers, "include_usage"); inc != nil {
 					out.includeUsage = inc
 				}
-				if _, hasInc := findRawMember(soMembers, "include_usage"); hasInc {
-					soMembers = deleteRawMember(soMembers, "include_usage")
+				if _, hasInc := soMembers.Find("include_usage"); hasInc {
+					soMembers = soMembers.Delete("include_usage")
 					if len(soMembers) == 0 {
-						members = deleteRawMember(members, "stream_options")
+						members = members.Delete("stream_options")
 					} else {
-						rebuiltSO, encErr := encodeOrderedObject(soMembers)
+						rebuiltSO, encErr := soMembers.Encode()
 						if encErr != nil {
 							return nil, cursorChatControls{}, encErr
 						}
-						members = setRawMember(members, "stream_options", rebuiltSO)
+						members = members.Set("stream_options", rebuiltSO)
 					}
 					changed = true
 				}
@@ -702,11 +702,11 @@ func extractAndStripCursorChatControls(clientBody []byte) ([]byte, cursorChatCon
 		}
 	}
 
-	if rawEff, ok := findRawMember(members, "reasoning_effort"); ok {
+	if rawEff, ok := members.Find("reasoning_effort"); ok {
 		trimmedEff := bytes.TrimSpace(rawEff)
 		switch {
 		case bytes.Equal(trimmedEff, []byte("null")):
-			members = deleteRawMember(members, "reasoning_effort")
+			members = members.Delete("reasoning_effort")
 			changed = true
 		case len(trimmedEff) > 0 && trimmedEff[0] == '"':
 			var effStr string
@@ -718,25 +718,25 @@ func extractAndStripCursorChatControls(clientBody []byte) ([]byte, cursorChatCon
 				effStr = norm
 			}
 			out.reasoningEffort = effStr
-			members = deleteRawMember(members, "reasoning_effort")
+			members = members.Delete("reasoning_effort")
 			changed = true
 		}
 	}
 
-	if rawStop, ok := findRawMember(members, "stop"); ok {
+	if rawStop, ok := members.Find("stop"); ok {
 		stops, stopErr := parseCursorChatStop(rawStop)
 		if stopErr != nil {
 			return nil, cursorChatControls{}, stopErr
 		}
 		out.stop = stops
-		members = deleteRawMember(members, "stop")
+		members = members.Delete("stop")
 		changed = true
 	}
 
 	if !changed {
 		return clientBody, out, nil
 	}
-	rebuilt, err := encodeOrderedObject(members)
+	rebuilt, err := members.Encode()
 	if err != nil {
 		return nil, cursorChatControls{}, err
 	}

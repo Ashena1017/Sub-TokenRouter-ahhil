@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // auth_service.go orchestrates registration, password login, CAPTCHA checks,
@@ -84,7 +86,7 @@ type DefaultSubscriptionAssigner interface {
 	// and returns the resulting entitlement plus its queued/pending flag. Signup
 	// callers ignore successful return details and diagnose errors according to
 	// their optional-step handling.
-	AssignOrExtendSubscription(ctx context.Context, input *AssignSubscriptionInput) (*UserSubscription, bool, error)
+	AssignOrExtendSubscription(ctx context.Context, input *billing.AssignSubscriptionInput) (*billing.UserSubscription, bool, error)
 }
 
 // AuthSignupGrantPlan contains the amounts and plan selections observed for
@@ -95,7 +97,7 @@ type AuthSignupGrantPlan struct {
 	// Subscriptions retains the selected plan slice from settings resolution.
 	// Callers keep it stable through account creation and subsequent assignment
 	// of those choices.
-	Subscriptions []DefaultSubscriptionSetting
+	Subscriptions []billing.DefaultSubscriptionSetting
 }
 
 // SendVerifyCodeResult supplies the frontend delay shown after accepting a
@@ -113,7 +115,7 @@ type AuthRegistrationArtifacts struct {
 	// InvitationRedeemCode holds the preflight record when policy requires an
 	// invitation. Creation performs conditional use later; callers keep this
 	// observation stable through that write.
-	InvitationRedeemCode *RedeemCode
+	InvitationRedeemCode *billing.RedeemCode
 	// EnforceEmailDomainQuota requests creation-time domain policy and capacity
 	// rechecking. Local registration and pending email creation enable it, while
 	// verified-email automatic login uses strict suffix policy.
@@ -204,7 +206,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		RPMLimit:     defaultRPMLimit,
 		Status:       StatusActive,
 	}
-	if err := s.AuthCreateRegisteredUser(ctx, user, artifacts); err != nil {
+	if err := s.Storage.AuthCreateRegisteredUser(ctx, user, artifacts); err != nil {
 		// Creation repeats guarded occupancy/domain/invitation admission after
 		// earlier reads, preserving their specific rejection identities when
 		// another request or current policy changed the outcome.
@@ -252,45 +254,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	return token, user, nil
 }
 
-// SendVerifyCode sends a registration mailbox challenge synchronously after
-// current registration, reserved-address, occupancy and domain quota checks.
-// Missing mail service is a configuration error; selected locale/site text
-// goes to delivery and its failures remain errors before any account
-// creation.
-func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale ...string) error {
-	if s.Settings == nil || !s.Settings.IsRegistrationEnabled(ctx) {
-		return ErrRegDisabled
-	}
-
-	if IsReservedEmail(email) {
-		return ErrEmailReserved
-	}
-
-	existsEmail, err := s.AuthRegistrationEmailExists(ctx, email)
-	if err != nil {
-		s.Observer.Printf("service.auth", "[Auth] Database error checking email exists: %v", err)
-		return ErrServiceUnavailable
-	}
-	if existsEmail {
-		return ErrEmailExists
-	}
-	if err := s.AuthValidateRegistrationEmailQuota(ctx, email); err != nil {
-		return err
-	}
-
-	if s.Email == nil {
-		return errors.New("email service not configured")
-	}
-
-	siteName := "TokenRouter"
-	if s.Settings != nil {
-		siteName = s.Settings.GetSiteName(ctx)
-	}
-
-	return s.Email.SendVerifyCode(ctx, email, siteName, FirstEmailLocale(locale))
-}
-
-// SendVerifyCodeAsync queues a registration challenge after the same current
+// SendVerifyCodeAsync queues a registration challenge after current
 // policy/occupancy/domain preflight. Missing queue returns a configuration
 // error and enqueue failure is wrapped; success returns a fixed sixty-second
 // display countdown, while actual code preparation/delivery happens later in
@@ -325,7 +289,7 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 		return nil, errors.New("email queue service not configured")
 	}
 
-	siteName := "TokenRouter"
+	siteName := settings.DefaultSiteName
 	if s.Settings != nil {
 		siteName = s.Settings.GetSiteName(ctx)
 	}
@@ -490,28 +454,6 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	)
 }
 
-// IsTurnstileEnabled reports the configured Turnstile service's runtime
-// enablement when present. A missing verifier returns false; generic/action
-// CAPTCHA admission additionally checks current provider conflicts and the
-// dependencies needed for the selected proof.
-func (s *AuthService) IsTurnstileEnabled(ctx context.Context) bool {
-	if s.Turnstile == nil {
-		return false
-	}
-	return s.Turnstile.IsEnabled(ctx)
-}
-
-// IsRegistrationEnabled reports the current ordinary-registration switch from
-// assembled settings. Missing settings returns false, allowing entry points
-// to reject creation before user writes; provider-specific bypass selection
-// belongs to its separate predicate.
-func (s *AuthService) IsRegistrationEnabled(ctx context.Context) bool {
-	if s.Settings == nil {
-		return false // Missing settings disable registration.
-	}
-	return s.Settings.IsRegistrationEnabled(ctx)
-}
-
 // IsEmailVerifyEnabled reports whether ordinary registration requests a local
 // mailbox challenge. Missing settings returns false; pending OAuth email
 // completion and verified email binding request their own proof independently
@@ -531,7 +473,7 @@ func (s *AuthService) IsEmailVerifyEnabled(ctx context.Context) bool {
 func (s *AuthService) Login(ctx context.Context, email, password string) (string, *User, error) {
 	user, err := s.Users.GetByEmail(ctx, email)
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
+		if errors.Is(err, billing.ErrUserNotFound) {
 			return "", nil, ErrInvalidCredentials
 		}
 		// A failed account read supplies no credentials to check; diagnose that
@@ -583,14 +525,6 @@ func (s *AuthService) AuthCanBypassRegistrationDisabledForOAuth(ctx context.Cont
 	return cfg.CorpRestrictionPolicy == "internal_only"
 }
 
-// LoginOrRegisterOAuthWithTokenPair delegates OAuth email-based login or
-// creation without a promotion code. The caller supplies verified provider
-// context; current registration/invitation policy controls missing accounts,
-// and signupSource selects grant defaults and the DingTalk exception.
-func (s *AuthService) LoginOrRegisterOAuthWithTokenPair(ctx context.Context, email, username, invitationCode, affiliateCode, signupSource string) (*TokenPair, *User, error) {
-	return s.AuthLoginOrRegisterOAuthWithTokenPair(ctx, email, username, invitationCode, affiliateCode, "", signupSource)
-}
-
 // LoginOrRegisterOAuthWithTokenPairAndPromoCode delegates OAuth email-based
 // login or creation with promotion text. Promotion applies after this generic
 // path actually creates an account; existing accounts and uniqueness-conflict
@@ -635,7 +569,7 @@ func (s *AuthService) AuthLoginOrRegisterOAuthWithTokenPair(ctx context.Context,
 	user, err := s.Users.GetByEmail(ctx, email)
 	created := false
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
+		if errors.Is(err, billing.ErrUserNotFound) {
 			if s.Settings == nil || (!s.Settings.IsRegistrationEnabled(ctx) && !s.AuthCanBypassRegistrationDisabledForOAuth(ctx, signupSource)) {
 				return nil, nil, ErrRegDisabled
 			}
@@ -678,14 +612,14 @@ func (s *AuthService) AuthLoginOrRegisterOAuthWithTokenPair(ctx context.Context,
 				Status:       StatusActive,
 				SignupSource: signupSource,
 			}
-			if err := s.AuthCreateRegisteredUser(ctx, newUser, artifacts); err != nil {
+			if err := s.Storage.AuthCreateRegisteredUser(ctx, newUser, artifacts); err != nil {
 				// A create conflict can follow an earlier missing-account read; reload
 				// the winner while leaving created false so this path skips
 				// successful-creation signup effects.
 				if errors.Is(err, ErrEmailExists) {
 					user, err = s.Users.GetByEmail(ctx, email)
 					if err != nil {
-						if errors.Is(err, ErrUserNotFound) {
+						if errors.Is(err, billing.ErrUserNotFound) {
 							return nil, nil, ErrEmailExists
 						}
 						s.Observer.Printf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
@@ -781,13 +715,13 @@ func (s *AuthService) AuthApplyOAuthSignupPromoCode(ctx context.Context, user *U
 // account ID skips work; every plan receives the supplied notes and account
 // identifier in its own storage helper call.
 //
-// AuthRunFailOpenDBStep can use a savepoint inside an existing PostgreSQL
+// Storage.AuthRunFailOpenDBStep can use a savepoint inside an existing PostgreSQL
 // transaction to handle an optional failed assignment. Returned assignment or
 // savepoint errors are diagnosed and iteration continues. Successful earlier
 // plans can remain applied when a later request fails, and the enclosing
 // transaction still owns eventual commit or rollback; this helper returns no
 // aggregate grant result.
-func (s *AuthService) AuthAssignSubscriptions(ctx context.Context, userID int64, items []DefaultSubscriptionSetting, notes string) {
+func (s *AuthService) AuthAssignSubscriptions(ctx context.Context, userID int64, items []billing.DefaultSubscriptionSetting, notes string) {
 	if s.Settings == nil || s.DefaultSubscriptions == nil || userID <= 0 {
 		return
 	}
@@ -795,8 +729,8 @@ func (s *AuthService) AuthAssignSubscriptions(ctx context.Context, userID int64,
 	// failures and continue, while completed earlier plans and the surrounding
 	// transaction keep their own outcomes.
 	for _, item := range items {
-		err := s.AuthRunFailOpenDBStep(ctx, "auth_default_subscription", func(stepCtx context.Context) error {
-			_, _, err := s.DefaultSubscriptions.AssignOrExtendSubscription(stepCtx, &AssignSubscriptionInput{
+		err := s.Storage.AuthRunFailOpenDBStep(ctx, "auth_default_subscription", func(stepCtx context.Context) error {
+			_, _, err := s.DefaultSubscriptions.AssignOrExtendSubscription(stepCtx, &billing.AssignSubscriptionInput{
 				UserID: userID,
 				PlanID: item.PlanID,
 				Notes:  notes,
@@ -826,7 +760,7 @@ func (s *AuthService) AuthResolveRegistrationArtifacts(ctx context.Context, invi
 			s.Observer.Printf("service.auth", "[Auth] Invalid invitation code: %s, error: %v", invitationCode, err)
 			return nil, ErrInvitationCodeInvalid
 		}
-		if redeemCode.Type != RedeemTypeInvitation || !redeemCode.CanUse() {
+		if redeemCode.Type != billing.RedeemTypeInvitation || !redeemCode.CanUse() {
 			s.Observer.Printf("service.auth", "[Auth] Invitation code invalid: type=%s, status=%s", redeemCode.Type, redeemCode.Status)
 			return nil, ErrInvitationCodeInvalid
 		}
@@ -853,7 +787,7 @@ func (s *AuthService) AuthBindRegistrationAffiliate(ctx context.Context, userID 
 	// Initialize affiliate profile before binding an inviter; a failed optional
 	// profile step is diagnosed and skips binding without changing the
 	// created-account result.
-	if err := s.AuthRunFailOpenDBStep(ctx, "auth_affiliate_profile", func(stepCtx context.Context) error {
+	if err := s.Storage.AuthRunFailOpenDBStep(ctx, "auth_affiliate_profile", func(stepCtx context.Context) error {
 		err := s.Affiliate.EnsureUserAffiliate(stepCtx, userID)
 		return err
 	}); err != nil {
@@ -861,7 +795,7 @@ func (s *AuthService) AuthBindRegistrationAffiliate(ctx context.Context, userID 
 		return
 	}
 	if code := strings.TrimSpace(affiliateCode); code != "" {
-		if err := s.AuthRunFailOpenDBStep(ctx, "auth_affiliate_bind_inviter", func(stepCtx context.Context) error {
+		if err := s.Storage.AuthRunFailOpenDBStep(ctx, "auth_affiliate_bind_inviter", func(stepCtx context.Context) error {
 			return s.Affiliate.BindInviterByCode(stepCtx, userID, code)
 		}); err != nil {
 			// The profile step already returned successfully; diagnose inviter-binding
@@ -966,10 +900,10 @@ func (s *AuthService) AuthPostAuthUserBootstrap(ctx context.Context, user *User,
 	// Request source recording before optional login timestamps; its void
 	// storage helper can diagnose failure while the following timestamp request
 	// still runs.
-	s.AuthUpdateUserSignupSource(ctx, user.ID, signupSource)
+	s.Storage.AuthUpdateUserSignupSource(ctx, user.ID, signupSource)
 
 	if touchLogin {
-		s.AuthTouchUserLogin(ctx, user.ID)
+		s.Storage.AuthTouchUserLogin(ctx, user.ID)
 	}
 }
 
@@ -979,22 +913,19 @@ func (s *AuthService) AuthPostAuthUserBootstrap(ctx context.Context, user *User,
 // login-backfill source is skipped, while compatible existing source can
 // select an unrecorded grant.
 //
-// A returned grant failure is diagnosed after backfill. Storage can also
-// return nil identity on skipped or failed backfill, and PostgreSQL
-// eligibility reads identity.Metadata before its later nil guard. This
-// wrapper passes that result through unchanged, so unsuccessful backfill can
-// panic instead of becoming a skipped grant; callers cannot infer failure
-// isolation from its initial account checks.
+// A returned grant failure is diagnosed after backfill. Missing storage or a
+// nil identity returned by skipped or failed backfill declines grant
+// eligibility without failing the completed login.
 func (s *AuthService) AuthBackfillEmailIdentityOnSuccessfulLogin(ctx context.Context, user *User) {
-	if s == nil || user == nil || user.ID <= 0 {
+	if s == nil || s.Storage == nil || user == nil || user.ID <= 0 {
 		return
 	}
-	identity, created := s.AuthEnsureEmailAuthIdentity(ctx, user, "auth_service_login_backfill")
-	if s.AuthShouldApplyEmailFirstBindDefaults(ctx, user.ID, identity, created) {
+	identity, created := s.Storage.AuthEnsureEmailAuthIdentity(ctx, user, "auth_service_login_backfill")
+	if s.Storage.AuthShouldApplyEmailFirstBindDefaults(ctx, user.ID, identity, created) {
 		// An eligible stored identity selects idempotent grants; a returned grant
 		// failure is diagnostic after login proof and does not undo completed
 		// backfill.
-		if err := s.ApplyProviderDefaultSettingsOnFirstBind(ctx, user.ID, "email"); err != nil {
+		if err := s.Storage.ApplyProviderDefaultSettingsOnFirstBind(ctx, user.ID, "email"); err != nil {
 			s.Observer.Printf("service.auth", "[Auth] Failed to apply email first bind defaults: user_id=%d err=%v", user.ID, err)
 		}
 	}
@@ -1198,7 +1129,7 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 func (s *AuthService) AuthPreparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
 	user, err := s.Users.GetByEmail(ctx, email)
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
+		if errors.Is(err, billing.ErrUserNotFound) {
 			// An absent account cannot receive reset mail; return the silent
 			// preparation result while recording the observation, keeping mailbox
 			// enumeration out of the public response.
@@ -1217,7 +1148,7 @@ func (s *AuthService) AuthPreparePasswordReset(ctx context.Context, email, front
 		return "", "", false
 	}
 
-	siteName := "TokenRouter"
+	siteName := settings.DefaultSiteName
 	if s.Settings != nil {
 		siteName = s.Settings.GetSiteName(ctx)
 	}
@@ -1293,7 +1224,7 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 
 	user, err := s.Users.GetByEmail(ctx, email)
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
+		if errors.Is(err, billing.ErrUserNotFound) {
 			return ErrInvalidResetToken // Token was valid but user was deleted
 		}
 		s.Observer.Printf("service.auth", "[Auth] Database error getting user for password reset: %v", err)

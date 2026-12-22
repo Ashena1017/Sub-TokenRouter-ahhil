@@ -15,6 +15,7 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // grok_test_execution.go executes Grok text and image probes and publishes
@@ -82,11 +83,7 @@ type GrokProviderTest struct {
 }
 
 // Execute runs a Grok text or image probe with the selected group and credentials.
-// It accepts prompt and test type as the first two optional arguments, maps the
-// test name, and defaults missing text identity through the platform resolver.
-// OAuth requires Tokens; API-key input requires a nonblank saved key.
-// Empty explicit image input defaults before provider mapping; empty text input
-// defaults afterward. Each model is mapped once and that final identity selects
+// OAuth requires Tokens. Each explicitly selected model is mapped once for
 // its group attributes and outgoing request. Automatic probes prefer declared
 // image output, and explicit text keeps its selected route. Attribute errors
 // stop before credential acquisition or transport.
@@ -111,18 +108,7 @@ func (s *GrokProviderTest) Execute(c *TestRun, value *providercore.Record, model
 		return (TestStreamOutput{}).Error(c, "HTTP upstream not configured")
 	}
 
-	testModelID := strings.TrimSpace(modelID)
-	requestedType, explicitType := providercore.ProviderTestTypeFromArgs(testTypes...)
-	if testModelID == "" && explicitType && requestedType == providercore.ProviderTestTypeImage {
-		testModelID = "grok-imagine-image"
-	}
-	// Image defaults participate in provider mapping, while a blank text request
-	// selects its platform default afterward. Resolve each supplied alias once so
-	// capability lookup and dispatch cannot follow different mapping hops.
-	if mapped := strings.TrimSpace(mappedTestModel(value, testModelID)); mapped != "" {
-		testModelID = mapped
-	}
-	testModelID = xai.ResolveDefaultTextModel(testModelID, xai.DefaultResponsesModel)
+	testModelID := mappedTestModel(value, strings.TrimSpace(modelID))
 	testType, capabilityErr := resolveProbeType(ctx, s.Attributes, value, c.GroupID, testModelID, "openai_responses", testTypes...)
 	if capabilityErr != nil {
 		return (TestStreamOutput{}).Error(c, capabilityErr.Error())
@@ -227,7 +213,7 @@ func (s *GrokProviderTest) Execute(c *TestRun, value *providercore.Record, model
 		} else if providercore.IsSuccessfulGrokRateLimitRecovery(value, snapshot) {
 			providercore.ClearGrokRateLimitAfterRecovery(ctx, s.Store, value, slog.Warn)
 		}
-	} else if s.Store != nil && providercore.IsSuccessfulGrokRateLimitRecovery(value, &xai.QuotaSnapshot{StatusCode: resp.StatusCode}) {
+	} else if s.Store != nil && providercore.IsSuccessfulGrokRateLimitRecovery(value, &usageview.QuotaSnapshot{StatusCode: resp.StatusCode}) {
 		providercore.ClearGrokRateLimitAfterRecovery(ctx, s.Store, value, slog.Warn)
 	}
 

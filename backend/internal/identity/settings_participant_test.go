@@ -25,7 +25,7 @@ func TestSettingsParticipantRegistrationInterval(t *testing.T) {
 		expected map[string]string // expected prepared persistence values
 		invalid  bool              // expected preparation rejection
 	}{
-		{input: `{"registration_enabled":true}`, expected: map[string]string{SettingKeyRegistrationEnabled: "true"}},
+		{input: `{"registration_enabled":true}`, expected: map[string]string{settings.SettingKeyRegistrationEnabled: "true"}},
 		{input: `{"registration_ip_interval_hours":6}`, expected: map[string]string{SettingKeyRegistrationIPIntervalHours: "6"}},
 		{input: `{"registration_ip_interval_days":30,"registration_ip_interval_hours":0}`, expected: map[string]string{SettingKeyRegistrationIPIntervalDays: "30", SettingKeyRegistrationIPIntervalHours: "0"}},
 		{input: `{"registration_ip_interval_days":0,"registration_ip_interval_hours":0}`, expected: map[string]string{SettingKeyRegistrationIPIntervalDays: "0", SettingKeyRegistrationIPIntervalHours: "0"}},

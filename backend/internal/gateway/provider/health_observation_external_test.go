@@ -17,6 +17,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewayhealth "github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -25,6 +26,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 	settingstestkit "github.com/TokenFlux/TokenRouter/internal/settings/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 const (
@@ -207,7 +209,7 @@ func TestHandle403_OtherPlatformWithKimiConcurrencyMessageUsesNormalPolicy(t *te
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 405, Platform: capability.PlatformZhipu, Type: capability.ProviderTypeAPIKey}}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 1, repo.SetErrorCalls, "Zhipu must use the normal permanent-error policy")
@@ -229,7 +231,7 @@ func TestHandle403_KimiConcurrencyLimitAlwaysUsesTemporaryCooldown(t *testing.T)
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 403, Platform: capability.PlatformKimi, Type: capability.ProviderTypeAPIKey}}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable, "the request must still fail over to another provider")
 	require.Equal(t, 0, repo.SetErrorCalls)
@@ -255,7 +257,7 @@ func TestHandle403_KimiConcurrencyLimitRepositoryFailureKeepsRuntimeBlock(t *tes
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 406, Platform: capability.PlatformKimi, Type: capability.ProviderTypeAPIKey}}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable, "the current request must fail over even when persistence fails")
 	require.Equal(t, 1, repo.TempCalls, "the temporary cooldown should still be persisted when possible")
@@ -281,7 +283,7 @@ func TestHandle403_KimiNearMatchRetainsNormalPermanentErrorPolicy(t *testing.T) 
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 404, Platform: capability.PlatformKimi, Type: capability.ProviderTypeAPIKey}}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please contact support."}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"You've reached your concurrent request limit. Please contact support."}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 1, repo.SetErrorCalls, "non-exact 403 must retain existing permission/auth protection")
@@ -336,7 +338,7 @@ func TestCheckErrorPolicy_401_DBFallback_Escalates(t *testing.T) {
 			},
 		}
 
-		result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
+		result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayhealth.FromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
 		require.Equal(t, providercore.ErrorPolicyNone, result, "gemini 401 with DB fallback showing previous 401 should escalate")
 	})
 
@@ -370,7 +372,7 @@ func TestCheckErrorPolicy_401_DBFallback_Escalates(t *testing.T) {
 			},
 		}
 
-		result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
+		result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayhealth.FromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
 		require.Equal(t, providercore.ErrorPolicyTempUnscheduled, result, "antigravity 401 skips escalation, stays temp-unscheduled")
 	})
 }
@@ -409,7 +411,7 @@ func TestCheckErrorPolicy_401_DBFallback_NoDBRecord_FirstHit(t *testing.T) {
 		},
 	}
 
-	result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
+	result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayhealth.FromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
 	require.Equal(t, providercore.ErrorPolicyTempUnscheduled, result, "401 first hit with no DB record should temp-unschedule")
 }
 
@@ -442,7 +444,7 @@ func TestCheckErrorPolicy_401_DBFallback_DBError_FirstHit(t *testing.T) {
 		},
 	}
 
-	result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
+	result := svc.CheckErrorPolicy(context.Background(), gatewayprovider.ExecutionRecord(provider), gatewayhealth.FromContext(context.Background(), http.StatusUnauthorized, nil, []byte(`unauthorized`), nil))
 	require.Equal(t, providercore.ErrorPolicyTempUnscheduled, result, "401 first hit with DB not found should temp-unschedule")
 }
 
@@ -475,7 +477,7 @@ func TestRateLimitService_HandleUpstreamError_OpenAIOAuth403UsesTempUnschedulabl
 	}
 
 	before := time.Now()
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary forbidden"}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary forbidden"}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 0, repo.SetErrorCalls)
@@ -507,7 +509,7 @@ func TestRateLimitService_HandleUpstreamError_OpenAIOAuth403DisabledUsesSetError
 		},
 	}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary forbidden"}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary forbidden"}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 1, repo.SetErrorCalls)
@@ -530,7 +532,7 @@ func TestRateLimitService_HandleUpstreamError_OpenAIOAuth403WithoutCounterUsesSe
 		},
 	}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary forbidden"}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary forbidden"}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 1, repo.SetErrorCalls)
@@ -553,7 +555,7 @@ func TestRateLimitService_HandleUpstreamError_NonOpenAIOAuth403UsesSetError(t *t
 		},
 	}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"forbidden"}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"forbidden"}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 1, repo.SetErrorCalls)
@@ -592,7 +594,7 @@ func newOpenAI403TestHarness(t *testing.T, providerID int64, counts ...int64) *o
 // handle observes an HTTP 403 body on the harness provider and returns
 // StopScheduling.
 func (h *openAI403TestHarness) handle(body string) bool {
-	return gatewayprovider.ApplyExecutionHealth(context.Background(), h.svc, h.provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(body), nil)).StopScheduling
+	return gatewayprovider.ApplyExecutionHealth(context.Background(), h.svc, h.provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(body), nil)).StopScheduling
 }
 
 // requireNoProviderPenalty checks that error writes, temporary pause, runtime
@@ -725,7 +727,7 @@ func TestHandleUpstreamError_HTML403OnOtherPlatformsUnchanged(t *testing.T) {
 
 			provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 506, Platform: platform, Type: capability.ProviderTypeAPIKey}}
 
-			shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(openAI403HTMLBody), nil)).StopScheduling
+			shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(openAI403HTMLBody), nil)).StopScheduling
 
 			require.True(t, shouldDisable)
 			require.Equal(t, 1, repo.SetErrorCalls, "其他平台保持原有 SetError 行为")
@@ -753,7 +755,7 @@ func TestRateLimitService_HandleUpstreamError_OpenAI403FirstHitTempUnschedulable
 		},
 	}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary edge rejection"}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"temporary edge rejection"}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 0, repo.SetErrorCalls)
@@ -783,7 +785,7 @@ func TestRateLimitService_HandleUpstreamError_OpenAI403ThresholdDisables(t *test
 		},
 	}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"workspace forbidden by policy"}}`), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), service, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte(`{"error":{"message":"workspace forbidden by policy"}}`), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.Equal(t, 1, repo.SetErrorCalls)
@@ -866,7 +868,7 @@ func TestHandleUpstreamError_AnthropicWindowLimitPreemptsTempUnschedRule(t *test
 		},
 	}
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusTooManyRequests, headers, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your provider's rate limit. Please try again later."}}`), nil))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusTooManyRequests, headers, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your provider's rate limit. Please try again later."}}`), nil))
 
 	require.Zero(t, repo.tempUnschedCalls, "官方 Anthropic 窗口限流不应被本地临时不可调度规则缩短")
 	require.Equal(t, 1, repo.rateLimitCalls)
@@ -934,7 +936,7 @@ func TestHandleUpstreamError_Anthropic7dOiOnlyMarksModelRateLimit(t *testing.T) 
 		},
 	}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusTooManyRequests, headers, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your provider's rate limit. Please try again later."}}`), []string{"claude-fable-5"})).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusTooManyRequests, headers, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your provider's rate limit. Please try again later."}}`), []string{"claude-fable-5"})).StopScheduling
 
 	require.False(t, shouldDisable)
 	require.Zero(t, repo.rateLimitCalls, "7d_oi (Fable-only) window must not mark the whole provider rate limited")
@@ -969,7 +971,7 @@ func TestHandleUpstreamError_Anthropic5hWindowStillWinsOver7dOi(t *testing.T) {
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 42, Type: capability.ProviderTypeOAuth, Platform: capability.PlatformAnthropic}}
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusTooManyRequests, headers, nil, []string{"claude-fable-5"}))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusTooManyRequests, headers, nil, []string{"claude-fable-5"}))
 
 	require.Equal(t, 1, repo.rateLimitCalls, "exhausted 5h window must still rate limit the provider")
 	require.Equal(t, reset5h, repo.lastRateLimitReset)
@@ -994,7 +996,7 @@ func TestHandleUpstreamError_AnthropicProviderWindowStillWinsOver7dOi(t *testing
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 42, Type: capability.ProviderTypeOAuth, Platform: capability.PlatformAnthropic}}
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusTooManyRequests, headers, nil, []string{"claude-fable-5"}))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusTooManyRequests, headers, nil, []string{"claude-fable-5"}))
 
 	require.Equal(t, 1, repo.rateLimitCalls, "exhausted 7d window must still rate limit the provider")
 	require.Equal(t, resetOI, repo.lastRateLimitReset)
@@ -1026,7 +1028,7 @@ func TestHandleUpstreamError_Anthropic429Without7dOiKeepsLegacyBehavior(t *testi
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 42, Type: capability.ProviderTypeOAuth, Platform: capability.PlatformAnthropic}}
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusTooManyRequests, headers, nil, []string{"claude-fable-5"}))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusTooManyRequests, headers, nil, []string{"claude-fable-5"}))
 
 	require.Zero(t, repo.modelRateLimitCalls, "no 7d_oi signal → no model rate limit")
 	require.Equal(t, 1, repo.rateLimitCalls)
@@ -1038,13 +1040,13 @@ func TestHandleUpstreamError_Anthropic429Without7dOiKeepsLegacyBehavior(t *testi
 // cache, settings, and health options. A supplied config replaces
 // unauthorized, overload, and usage-monitor interval options before gatewaytestkit
 // creates the shared components.
-func newUpstreamHealthForTest(store gatewayprovider.ExecutionProviderStore, cfg *config.Config, cache providercore.TempUnschedCache, options providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
+func newUpstreamHealthForTest(store gatewayprovider.ExecutionProviderStore, cfg *config.Config, _ any, options providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
 	if cfg != nil {
 		options.UnauthorizedCooldownMinutes = cfg.Provider.Cooldown.OAuth401Minutes
 		options.OverloadMinutes = cfg.Provider.Cooldown.OverloadMinutes
 		options.UsageMonitorIntervalMinutes = cfg.Provider.UsageMonitor.IntervalMinutes
 	}
-	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Cache: cache, Options: options, Readers: readers})
+	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Options: options, Readers: readers})
 }
 
 // newExecutionReadersFixture binds runtime readers after wrapping a nonnil
@@ -1067,11 +1069,11 @@ func TestRateLimitService_TempUnschedulableContextPreservesModelForPoolDependenc
 
 	provider := gatewaytestkit.ModelNotFoundProvider()
 	provider.Record.Credentials["pool_mode"] = true
-	ctx := requeststate.WithHealthModel(context.Background(), []string{"gpt-5.4"})
+	ctx := requeststate.WithExecutionHints(context.Background(), requeststate.ExecutionHints{HealthModel: "gpt-5.4"})
 
 	// With no model argument, pool health observation uses the contextual
 	// canonical model for cooldown scope.
-	observation := gatewayprovider.HealthObservationFromContext(ctx, http.StatusNotFound, http.Header{},
+	observation := gatewayhealth.FromContext(ctx, http.StatusNotFound, http.Header{},
 		[]byte(`{"error":{"message":"endpoint not found"}}`), nil)
 	handled := gatewayprovider.ApplyExecutionHealth(ctx, svc, provider, observation).StopScheduling
 
@@ -1095,7 +1097,7 @@ func TestRateLimitService_ModelTempUnschedulableIsolatesSchedulerByModel(t *test
 		"upstream-a": "upstream-b",
 	}
 
-	handled := gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusNotFound, http.Header{}, []byte(`{"error":{"message":"endpoint not found"}}`), []string{"upstream-a"})).StopScheduling
+	handled := gatewayprovider.ApplyExecutionHealth(context.Background(), svc, provider, gatewayhealth.FromContext(context.Background(), http.StatusNotFound, http.Header{}, []byte(`{"error":{"message":"endpoint not found"}}`), []string{"upstream-a"})).StopScheduling
 
 	require.True(t, handled)
 	require.Len(t, repo.ModelRateLimitCalls, 1)
@@ -1161,19 +1163,9 @@ func newTeamLinkedProvider(id int64, teamID string) gatewayprovider.ExecutionPro
 }
 
 // newTeamLinkedFixture creates trigger, matching teammates, another team, API
-// Key, shadow, and errored records for fanout. Fresh credential maps let each
+// Key and errored records for fanout. Fresh credential maps let each
 // scenario modify provider classification before calling health.
 func newTeamLinkedFixture() []gatewayprovider.ExecutionProvider {
-	parentID := int64(1)
-	shadow := gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 5,
-			Platform:         capability.PlatformOpenAI,
-			Type:             capability.ProviderTypeOAuth,
-			Status:           billing.StatusActive,
-			ParentProviderID: &parentID,
-		},
-	}
 	apikey := newTeamLinkedProvider(4, "team-A")
 	apikey.Record.Type = capability.ProviderTypeAPIKey
 	erroredSibling := newTeamLinkedProvider(7, "team-A")
@@ -1183,7 +1175,6 @@ func newTeamLinkedFixture() []gatewayprovider.ExecutionProvider {
 		newTeamLinkedProvider(2, "team-A"),
 		newTeamLinkedProvider(3, "team-B"),
 		apikey,
-		shadow,
 		newTeamLinkedProvider(6, "team-A"),
 		erroredSibling,
 	}
@@ -1211,7 +1202,7 @@ func TestTeamLinkedError_FanoutMarksSameTeamProviders(t *testing.T) {
 	rl, blocker := newTeamLinkedTestService(repo)
 	trigger := newTeamLinkedProvider(1, "team-A")
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &trigger, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &trigger, gatewayhealth.FromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	// Fan-out marks teammates 2 and 6 first; ordinary 402 handling then marks trigger 1.
@@ -1235,7 +1226,7 @@ func TestTeamLinkedError_GenericPaymentErrorDoesNotFanout(t *testing.T) {
 	rl, _ := newTeamLinkedTestService(repo)
 	trigger := newTeamLinkedProvider(1, "team-A")
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &trigger, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(`{"error":{"message":"insufficient balance"}}`), nil))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &trigger, gatewayhealth.FromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(`{"error":{"message":"insufficient balance"}}`), nil))
 
 	require.Equal(t, []int64{1}, repo.setErrorIDs)
 	require.Contains(t, repo.setErrorMsgs[1], "Payment required (402)")
@@ -1252,8 +1243,8 @@ func TestTeamLinkedError_DedupWithinTTL(t *testing.T) {
 	first := newTeamLinkedProvider(1, "team-A")
 	second := newTeamLinkedProvider(2, "team-A")
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &first, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil))
-	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &second, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &first, gatewayhealth.FromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &second, gatewayhealth.FromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil))
 
 	// Deduplication suppresses repeated fan-out; ordinary 402 handling still marks trigger 2.
 	require.Equal(t, []int64{2, 6, 1, 2}, repo.setErrorIDs)
@@ -1269,7 +1260,7 @@ func TestTeamLinkedError_APIKeyTriggerDoesNotFanout(t *testing.T) {
 	trigger := newTeamLinkedProvider(4, "team-A")
 	trigger.Record.Type = capability.ProviderTypeAPIKey
 
-	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &trigger, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil))
+	gatewayprovider.ApplyExecutionHealth(context.Background(), rl, &trigger, gatewayhealth.FromContext(context.Background(), http.StatusPaymentRequired, http.Header{}, []byte(teamLinkedDeactivatedBody), nil))
 
 	require.Equal(t, []int64{4}, repo.setErrorIDs)
 	require.Zero(t, repo.listCalls)
@@ -1308,10 +1299,10 @@ func TestRateLimitService_ApplyProviderSchedulingThreshold_SetsTempUnschedulable
 	require.Equal(t, 1, providerRepo.TempCalls)
 	require.NotNil(t, provider.Record.TempUnschedulableUntil)
 	require.WithinDuration(t, until, *provider.Record.TempUnschedulableUntil, time.Second)
-	require.True(t, providercore.IsProviderSchedulingThresholdReason(providerRepo.LastTempReason))
 
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(providerRepo.LastTempReason), &payload))
+	require.Equal(t, providercore.ProviderSchedulingThresholdReasonSource, payload["source"])
 	require.Equal(t, capability.PlatformOpenAI, payload["platform"])
 	require.Equal(t, "7d", payload["window"])
 	require.Equal(t, float64(80), payload["threshold_percent"])
@@ -1413,7 +1404,9 @@ func TestRateLimitService_ApplyProviderSchedulingThreshold_FableOnlyLimitsFableM
 	require.Equal(t, 1, providerRepo.modelCalls)
 	require.Equal(t, providercore.AnthropicFableRateLimitKey, providerRepo.lastModelScope)
 	require.WithinDuration(t, until, providerRepo.lastModelReset, time.Second)
-	require.True(t, providercore.IsProviderSchedulingThresholdReason(providerRepo.lastModelReason))
+	var modelPayload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(providerRepo.lastModelReason), &modelPayload))
+	require.Equal(t, providercore.ProviderSchedulingThresholdReasonSource, modelPayload["source"])
 	require.False(t, gatewayprovider.ExecutionModelPolicy(provider).Schedulable(context.Background(), "claude-fable-5"))
 	require.False(t, gatewayprovider.ExecutionModelPolicy(provider).Schedulable(context.Background(), "claude-fable-5[1m]"))
 	require.True(t, gatewayprovider.ExecutionModelPolicy(provider).Schedulable(context.Background(), "claude-opus-4-8"))
@@ -1729,7 +1722,7 @@ func TestHandleGrokProviderUpstreamErrorPoolModeSkipsDefaultLocalState(t *testin
 
 			if tt.statusCode == http.StatusTooManyRequests {
 				require.Equal(t, 1, repo.updateCalls)
-				stored, ok := provider.Record.Extra[grokQuotaSnapshotExtraKey].(*grok.QuotaSnapshot)
+				stored, ok := provider.Record.Extra[grokQuotaSnapshotExtraKey].(*usageview.QuotaSnapshot)
 				require.True(t, ok)
 				require.NotNil(t, stored.RetryAfterSeconds)
 				require.Equal(t, 60, *stored.RetryAfterSeconds)
@@ -1757,7 +1750,7 @@ func TestUpdateGrokUsageSnapshotPoolModeExhaustedSuccessIsObservationOnly(t *tes
 	require.Equal(t, 1, repo.updateCalls)
 	require.Zero(t, repo.rateLimitedCalls)
 	require.False(t, svc.Runtime.Blocked(provider.Record.ID, func() string { return providercore.RefreshCredentialIdentity(provider.View()) }))
-	stored, ok := provider.Record.Extra[grokQuotaSnapshotExtraKey].(*grok.QuotaSnapshot)
+	stored, ok := provider.Record.Extra[grokQuotaSnapshotExtraKey].(*usageview.QuotaSnapshot)
 	require.True(t, ok)
 	require.NotNil(t, stored.Requests)
 	require.NotNil(t, stored.Requests.Remaining)
@@ -2112,7 +2105,7 @@ func TestHandleGrokProviderUpstreamError429UsesFallbackReset(t *testing.T) {
 func TestGrokRateLimitResetAtForProviderEscalatesRepeated429s(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	retryAfter := 45
-	snapshot := &grok.QuotaSnapshot{
+	snapshot := &usageview.QuotaSnapshot{
 		StatusCode:        http.StatusTooManyRequests,
 		RetryAfterSeconds: &retryAfter,
 		UpdatedAt:         now.Format(time.RFC3339),
@@ -2170,7 +2163,7 @@ func TestGrokRateLimitResetAtForProviderPreservesAuthoritativeAndQuietRecovery(t
 			RateLimitResetAt: &previousReset,
 		},
 	}
-	snapshot := &grok.QuotaSnapshot{
+	snapshot := &usageview.QuotaSnapshot{
 		StatusCode:        http.StatusTooManyRequests,
 		RetryAfterSeconds: &retryAfter,
 		UpdatedAt:         now.Format(time.RFC3339),
@@ -2182,7 +2175,7 @@ func TestGrokRateLimitResetAtForProviderPreservesAuthoritativeAndQuietRecovery(t
 
 	authoritativeReset := now.Add(2 * time.Hour)
 	remaining := int64(0)
-	snapshot.Requests = &grok.QuotaWindow{Remaining: &remaining, ResetUnix: grokInt64PtrForTest(authoritativeReset.Unix())}
+	snapshot.Requests = &usageview.QuotaWindow{Remaining: &remaining, ResetUnix: grokInt64PtrForTest(authoritativeReset.Unix())}
 	recentReset := now.Add(-time.Second)
 	recentLimited := recentReset.Add(-grokRateLimitSustainedCooldown)
 	provider.Record.RateLimitResetAt = &recentReset
@@ -2211,7 +2204,7 @@ func TestGrokRateLimitResetAtForProviderLeavesAPIKey429PolicyUnchanged(t *testin
 			RateLimitResetAt: &previousReset,
 		},
 	}
-	snapshot := &grok.QuotaSnapshot{
+	snapshot := &usageview.QuotaSnapshot{
 		StatusCode:        http.StatusTooManyRequests,
 		RetryAfterSeconds: &retryAfter,
 		UpdatedAt:         now.Format(time.RFC3339),
@@ -2230,11 +2223,11 @@ func TestGrokRateLimitResetAtUsesFutureWindowAfterRetryAfterExpires(t *testing.T
 	observedAt := now.Add(-2 * time.Minute)
 	windowReset := now.Add(15 * time.Minute)
 	retryAfter := 30
-	snapshot := &grok.QuotaSnapshot{
+	snapshot := &usageview.QuotaSnapshot{
 		StatusCode:        http.StatusTooManyRequests,
 		UpdatedAt:         observedAt.Format(time.RFC3339),
 		RetryAfterSeconds: &retryAfter,
-		Requests: &grok.QuotaWindow{
+		Requests: &usageview.QuotaWindow{
 			Limit:     grokInt64PtrForTest(10),
 			Remaining: grokInt64PtrForTest(0),
 			ResetUnix: grokInt64PtrForTest(windowReset.Unix()),
@@ -2288,18 +2281,18 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessBypassesThrottleAndSetsRateLimit
 	now := time.Now()
 
 	// Consume the ordinary snapshot write allowance first.
-	svc.StoreSnapshot(context.Background(), provider.View(), &grok.QuotaSnapshot{
+	svc.StoreSnapshot(context.Background(), provider.View(), &usageview.QuotaSnapshot{
 		StatusCode: http.StatusOK,
-		Requests: &grok.QuotaWindow{
+		Requests: &usageview.QuotaWindow{
 			Limit:     grokInt64PtrForTest(10),
 			Remaining: grokInt64PtrForTest(9),
 		},
 		UpdatedAt: now.UTC().Format(time.RFC3339),
 	}, true, "")
 	resetAt := now.Add(30 * time.Minute).Truncate(time.Second)
-	svc.StoreSnapshot(context.Background(), provider.View(), &grok.QuotaSnapshot{
+	svc.StoreSnapshot(context.Background(), provider.View(), &usageview.QuotaSnapshot{
 		StatusCode: http.StatusOK,
-		Requests: &grok.QuotaWindow{
+		Requests: &usageview.QuotaWindow{
 			Limit:     grokInt64PtrForTest(10),
 			Remaining: grokInt64PtrForTest(0),
 			ResetUnix: grokInt64PtrForTest(resetAt.Unix()),
@@ -2324,9 +2317,9 @@ func TestUpdateGrokUsageSnapshotAvailableSuccessDoesNotSetRateLimited(t *testing
 	svc := newGrokHealthForTest(repo, nil)
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 66, Platform: capability.PlatformGrok, Type: capability.ProviderTypeOAuth}}
 
-	svc.StoreSnapshot(context.Background(), provider.View(), &grok.QuotaSnapshot{
+	svc.StoreSnapshot(context.Background(), provider.View(), &usageview.QuotaSnapshot{
 		StatusCode: http.StatusOK,
-		Requests: &grok.QuotaWindow{
+		Requests: &usageview.QuotaWindow{
 			Limit:     grokInt64PtrForTest(10),
 			Remaining: grokInt64PtrForTest(1),
 		},
@@ -2424,9 +2417,9 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessWithoutResetUsesFallback(t *test
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 67, Platform: capability.PlatformGrok, Type: capability.ProviderTypeOAuth}}
 	before := time.Now()
 
-	svc.StoreSnapshot(context.Background(), provider.View(), &grok.QuotaSnapshot{
+	svc.StoreSnapshot(context.Background(), provider.View(), &usageview.QuotaSnapshot{
 		StatusCode: http.StatusOK,
-		Tokens: &grok.QuotaWindow{
+		Tokens: &usageview.QuotaWindow{
 			Limit:     grokInt64PtrForTest(2_000_000),
 			Remaining: grokInt64PtrForTest(0),
 		},
@@ -2435,7 +2428,7 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessWithoutResetUsesFallback(t *test
 
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, before.Add(grokRateLimitFallbackCooldown), repo.lastRateLimitResetAt, time.Second)
-	stored, ok := repo.updates[provider.Record.ID][grokQuotaSnapshotExtraKey].(*grok.QuotaSnapshot)
+	stored, ok := repo.updates[provider.Record.ID][grokQuotaSnapshotExtraKey].(*usageview.QuotaSnapshot)
 	require.True(t, ok)
 	require.NotNil(t, stored.Tokens.ResetUnix)
 	paused, _ := providercore.GrokQuotaWindowAutoPause("tokens", stored.Tokens, before.Add(time.Second))

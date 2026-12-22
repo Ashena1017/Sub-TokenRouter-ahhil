@@ -9,9 +9,8 @@ import { i18n, getLocale } from '@/i18n'
  *
  * Local form values carry calendar components without a timezone. Parsing validates
  * those components before constructing a local Date, checks calendar overflow
- * afterward, and returns whole Unix seconds. Reasoning-effort mapping separately
- * compares normalized values and their display labels so missing historical values
- * remain readable alongside requested and forwarded settings.
+ * afterward, and returns whole Unix seconds. Reasoning-effort helpers normalize and
+ * compare reasoning settings and format display labels across separator variants.
  *
  * The formatting approach references the CRS project's format.js implementation.
  */
@@ -274,27 +273,6 @@ export function parseDateTimeLocalInput(value: string): number | null {
 }
 
 /**
- * getBrowserTimeZone reads the browser's resolved IANA timezone identifier. An empty
- * resolved timezone or an exception from Intl returns UTC, providing callers a nonempty
- * label for local-time context.
- */
-export function getBrowserTimeZone(): string {
-  try {
-    /**
-     * Some Intl environments return an empty timezone identifier; UTC provides a usable
-     * label when browser timezone information is unavailable.
-     */
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    /**
-     * Intl access can fail in the current environment; return UTC so timezone labeling
-     * remains available to the date controls.
-     */
-    return 'UTC'
-  }
-}
-
-/**
  * formatReasoningEffort turns known reasoning settings into usage labels after trimming
  * and normalizing separators. Empty, none, and minimal values display a dash; unknown
  * nonempty values retain their spelling with the first letter uppercased.
@@ -354,31 +332,6 @@ export function reasoningEffortValuesEqual(
 }
 
 /**
- * formatReasoningEffortMapping renders requested and forwarded settings as one label or
- * an arrow-separated pair. Each side first receives formatReasoningEffort's
- * missing-value and compatibility handling; a missing side displays the other side's
- * label.
- *
- * Comparison uses normalized raw values so separator variants such as x-high and xhigh
- * collapse to one forwarded label. When both formatted labels are absent the result is
- * a dash. Two remaining different values retain their requested-to-forwarded order for
- * usage exports.
- */
-export function formatReasoningEffortMapping(
-  requested: string | null | undefined,
-  forwarded: string | null | undefined,
-): string {
-  const requestedLabel = formatReasoningEffort(requested)
-  const forwardedLabel = formatReasoningEffort(forwarded)
-  if (requestedLabel === '-' && forwardedLabel === '-') return '-'
-  if (requestedLabel === '-' || reasoningEffortValuesEqual(requested, forwarded)) {
-    return forwardedLabel === '-' ? requestedLabel : forwardedLabel
-  }
-  if (forwardedLabel === '-') return requestedLabel
-  return `${requestedLabel} → ${forwardedLabel}`
-}
-
-/**
  * formatTime renders local hours, minutes, and seconds in the application locale using
  * a 24-hour clock. It delegates date validation to formatDate, which returns empty text
  * for missing or invalid dates.
@@ -411,6 +364,57 @@ export function formatTokensK(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
   if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`
   return Math.round(tokens).toString()
+}
+
+/**
+ * formatCacheTokens renders cache token counts with uppercase K or M and one
+ * fractional digit (reusing formatTokensK), formatting values below one thousand
+ * in the active application locale.
+ */
+export function formatCacheTokens(tokens: number): string {
+  if (tokens >= 1000) return formatTokensK(tokens)
+  return formatNumberLocaleString(tokens)
+}
+
+/**
+ * formatMultiplier renders a multiplier with up to four fractional digits and at
+ * least two for values at or above 0.0001. Smaller values use two significant
+ * digits through toPrecision, including negative inputs.
+ */
+export function formatMultiplier(val: number): string {
+  if (val < 0.0001) return val.toPrecision(2)
+  return val.toFixed(4).replace(/(\.\d{2}\d*?)0+$/, '$1')
+}
+
+/**
+ * formatCompactTokenCount formats token counts using lowercase k and m suffixes
+ * in the browser locale. Scaled values below one hundred keep at most one
+ * decimal; larger scaled values and unscaled counts round to integers.
+ */
+export function formatCompactTokenCount(value: number): string {
+  const compact = (divided: number): string =>
+    new Intl.NumberFormat(undefined, {
+      maximumFractionDigits: divided >= 100 ? 0 : 1,
+    }).format(divided)
+  if (value >= 1_000_000) {
+    return `${compact(value / 1_000_000)}m`
+  }
+  if (value >= 1_000) {
+    return `${compact(value / 1_000)}k`
+  }
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
+}
+
+/**
+ * formatCompactTokenRange renders token bounds with lowercase compact units.
+ * Nullish upper bounds produce a plus suffix; numeric bounds, including zero,
+ * produce a hyphen-separated lower-to-upper interval using the supplied order.
+ */
+export function formatCompactTokenRange(minTokens: number, maxTokens?: number | null): string {
+  if (typeof maxTokens !== 'number') {
+    return `${formatCompactTokenCount(minTokens)}+`
+  }
+  return `${formatCompactTokenCount(minTokens)}-${formatCompactTokenCount(maxTokens)}`
 }
 
 /**
@@ -508,4 +512,18 @@ export function formatCountdownWithSuffix(
   const countdown = formatCountdown(targetDate)
   if (!countdown) return null
   return i18n.global.t('common.time.countdown.withSuffix', { time: countdown })
+}
+
+export function formatReasoningEffortMapping(
+  requested: string | null | undefined,
+  forwarded: string | null | undefined,
+): string {
+  const requestedLabel = formatReasoningEffort(requested)
+  const forwardedLabel = formatReasoningEffort(forwarded)
+  if (requestedLabel === '-' && forwardedLabel === '-') return '-'
+  if (requestedLabel === '-' || reasoningEffortValuesEqual(requested, forwarded)) {
+    return forwardedLabel === '-' ? requestedLabel : forwardedLabel
+  }
+  if (forwardedLabel === '-') return requestedLabel
+  return `${requestedLabel} → ${forwardedLabel}`
 }

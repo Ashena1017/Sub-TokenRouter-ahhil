@@ -15,6 +15,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
 
@@ -52,7 +53,7 @@ func (Group) Mixin() []ent.Mixin {
 func (Group) Fields() []ent.Field {
 	return []ent.Field{
 		// Localized group display copy.
-		field.JSON("localization", routing.GroupLocalization{}).Optional().SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
+		field.JSON("localization", accessview.GroupLocalization{}).Optional().SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
 		// name identifies the business group. Migration 016 creates a unique
 		// index for undeleted names, allowing a later group to reuse a name
 		// after the earlier group has been soft-deleted.
@@ -95,7 +96,7 @@ func (Group) Fields() []ent.Field {
 		// only when the selected mode uses the advanced scheduler.
 		field.String("scheduler_type").
 			MaxLen(16).
-			Default("basic").
+			Default(string(accessview.GroupSchedulerTypeBasic)).
 			Comment("Group scheduler type: basic or advanced"),
 		// advanced_scheduler_overrides stores sparse advanced parameters. Missing
 		// fields inherit gateway settings, while present false or zero values
@@ -110,18 +111,12 @@ func (Group) Fields() []ent.Field {
 			Default("").
 			Comment("Brand displayed in the model marketplace"),
 
-		// allow_image_generation and allow_batch_image_generation are persisted
-		// compatibility mirrors. NormalizeGroupProtocolPolicy derives them from
-		// allowed_protocols so existing task and pricing consumers observe the
-		// configured image and batch entry points.
-		// Derived image-entry permission.
+		// allow_image_generation is a persisted compatibility mirror derived by
+		// NormalizeGroupProtocolPolicy from allowed_protocols so existing task and
+		// pricing consumers observe the configured image entry points.
 		field.Bool("allow_image_generation").
 			Default(false).
 			Comment("Allows image generation in this group"),
-		// Derived batch-entry permission.
-		field.Bool("allow_batch_image_generation").
-			Default(false).
-			Comment("Allows batch image generation in this group"),
 
 		// routing_policy stores group model mappings, allowlists, and feature
 		// settings as JSON. Runtime interpretation uses the group policy rules;
@@ -129,14 +124,19 @@ func (Group) Fields() []ent.Field {
 		// request-permission and mapping choices.
 		field.JSON("routing_policy", json.RawMessage{}).Optional().Comment("Model and feature policy for this group"),
 
-		// claude_code_only and fallback_group_id govern restricted-client access.
-		// ResolveClientGroup follows the configured fallback for a rejected client,
-		// and the entry point rechecks the target group permissions and funding
-		// before executing the request.
+		// claude_code_only, claude_code_allowed_clients, and fallback_group_id
+		// govern restricted-client access. ResolveClientGroup follows the configured
+		// fallback for a rejected client, and the entry point rechecks the target
+		// group permissions and funding before executing the request.
 		// Claude Code client restriction.
 		field.Bool("claude_code_only").
 			Default(false).
 			Comment("Restricts access to Claude Code clients"),
+		// Permitted official Claude Code client surfaces when restriction is active.
+		field.JSON("claude_code_allowed_clients", []protocol.ClaudeCodeClientType{}).
+			Default(protocol.AllClaudeCodeClientTypes()).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("Allowed official Claude Code client surfaces when claude_code_only is enabled"),
 		// fallback_group_id stores the restricted-client target as a scalar ID.
 		// This schema defines no Ent fallback edge, and several source groups
 		// can reference the same target.
@@ -144,14 +144,6 @@ func (Group) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Comment("Fallback group ID for non-Claude Code requests"),
-		// fallback_group_id_on_invalid_request names a target for qualified
-		// upstream request failures. Text attempt handlers reauthorize the target
-		// and resolve its funding before switching groups, subject to their
-		// failure and response-state eligibility checks.
-		field.Int64("fallback_group_id_on_invalid_request").
-			Optional().
-			Nillable().
-			Comment("Fallback group ID for invalid requests"),
 		// unavailable_fallback_group_id names the administrator-selected target
 		// for a key that enables unavailable-group fallback. Key resolution
 		// revalidates the target group and stops when no usable target is configured.
@@ -220,18 +212,14 @@ func (Group) Fields() []ent.Field {
 		// from Images entry permissions. The inherit default defers to provider
 		// and global policy; enabled, disabled, and block select the other
 		// supported handling modes.
-		field.String("responses_image_policy").Default("inherit"),
-		// allow_live mirrors the Live entry in allowed_protocols.
-		// NormalizeGroupProtocolPolicy writes this compatibility value alongside
-		// the other derived protocol permissions before repository persistence.
-		field.Bool("allow_live").
-			Default(false).
-			Comment("Allows Live access through this OpenAI group"),
+		field.String("responses_image_policy").Default(capability.ResponsesImagePolicyInherit),
+		// Empty inherits the runtime image model and never freezes a release default.
+		field.String("default_image_model").Default(""),
 		// openai_fast_policy selects follow_request, force_priority, force_ultrafast,
 		// or force_off. EffectiveOpenAIFastPolicy prefers a nonempty named choice
 		// and consults force_openai_fast only when that choice is missing.
 		field.String("openai_fast_policy").
-			Default("follow_request").
+			Default(routing.GroupOpenAIFastPolicyFollowRequest).
 			Comment("Group acceleration policy: follow_request/force_priority/force_ultrafast/force_off"),
 		// openai_fast_allowed_tiers and openai_fast_disallowed_action restrict
 		// priority and ultrafast tiers on OpenAI routes without affecting
@@ -239,27 +227,44 @@ func (Group) Fields() []ent.Field {
 		// disallowed ultrafast requests to priority.
 		// Permitted accelerated tier set.
 		field.JSON("openai_fast_allowed_tiers", []string{}).
-			Default([]string{"priority"}).
+			Default([]string{routing.GroupOpenAIFastTierPriority}).
 			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
 			Comment("Allowed OpenAI accelerated tiers: priority, ultrafast"),
 		// Disallowed accelerated tier action.
 		field.String("openai_fast_disallowed_action").
 			MaxLen(20).
-			Default("downgrade").
+			Default(routing.GroupOpenAIFastDisallowedActionDowngrade).
 			Comment("Action for disallowed OpenAI accelerated tiers: block/downgrade/filter"),
-		// anthropic_fast_policy and anthropic_context_1m_policy control group-level
-		// Anthropic Fast Mode and 1M Context beta handling on Messages routes.
-		// Stored defaults filter Fast Mode and pass through 1M Context headers.
+		// anthropic_fast_policy, anthropic_context_1m_policy, and the Anthropic
+		// cache fields control group-level Anthropic feature and prompt-cache
+		// handling on Messages routes. Stored defaults filter Fast Mode, pass
+		// through 1M Context headers and client cache breakpoints, use explicit
+		// block breakpoints when enabled, and follow request cache TTLs.
 		// Group Anthropic Fast Mode policy.
 		field.String("anthropic_fast_policy").
 			MaxLen(20).
-			Default("filter").
+			Default(routing.GroupAnthropicFastPolicyFilter).
 			Comment("Group Anthropic Fast Mode policy: follow_request/force_fast/filter/block"),
 		// Group Anthropic 1M Context policy.
 		field.String("anthropic_context_1m_policy").
 			MaxLen(20).
-			Default("pass").
+			Default(routing.GroupAnthropicContext1MPolicyPass).
 			Comment("Group Anthropic 1M Context beta policy: pass/filter/block"),
+		// Group Anthropic prompt cache breakpoint policy.
+		field.String("anthropic_cache_breakpoint_policy").
+			MaxLen(24).
+			Default(routing.GroupAnthropicCacheBreakpointPolicyPassthrough).
+			Comment("Group Anthropic cache breakpoint policy: passthrough/converted_only/inject_if_missing/rewrite"),
+		// Group Anthropic prompt cache breakpoint injection mode.
+		field.String("anthropic_cache_breakpoint_mode").
+			MaxLen(16).
+			Default(routing.GroupAnthropicCacheBreakpointModeExplicit).
+			Comment("Group Anthropic cache breakpoint mode: explicit/top_level"),
+		// Group Anthropic prompt cache TTL override policy.
+		field.String("anthropic_cache_ttl_policy").
+			MaxLen(20).
+			Default(routing.GroupAnthropicCacheTTLPolicyFollowRequest).
+			Comment("Group Anthropic cache TTL policy: follow_request/5m/1h"),
 		// Legacy Fast forcing flag.
 		field.Bool("force_openai_fast").
 			Default(false).
@@ -304,6 +309,12 @@ func (Group) Fields() []ent.Field {
 			Default(0).
 			Comment("Per-user RPM limit in this group; zero disables the group limit. The user-wide limit still applies"),
 
+		// Persistent mode has an independent admission switch. Existing and new
+		// groups accept it unless an administrator explicitly disables it.
+		field.Bool("openai_persistent_enabled").
+			Default(true).
+			Comment("Allow persistent reasoning on OpenAI Responses requests"),
+
 		// max_reasoning_effort and max_reasoning_effort_over_limit govern effort
 		// capping after reasoning_effort_mappings. An empty maximum imposes no cap;
 		// downgrade rewrites an excessive client choice and deny rejects it.
@@ -315,13 +326,13 @@ func (Group) Fields() []ent.Field {
 		// Excess-effort handling mode.
 		field.String("max_reasoning_effort_over_limit").
 			MaxLen(20).
-			Default("downgrade").
+			Default(routing.ReasoningEffortOverLimitDowngrade).
 			Comment("Over-limit action: downgrade lowers reasoning effort; deny rejects the request"),
 		// reasoning_effort_mappings rewrites client-supplied effort for matching
 		// model rules before the maximum is applied. Exact, prefix, and suffix
 		// model conditions scope each stored mapping.
-		field.JSON("reasoning_effort_mappings", []routing.ReasoningEffortMapping{}).
-			Default([]routing.ReasoningEffortMapping{}).
+		field.JSON("reasoning_effort_mappings", []accessview.ReasoningEffortMapping{}).
+			Default([]accessview.ReasoningEffortMapping{}).
 			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
 			Comment("OpenAI reasoning effort mappings by exact model, prefix, or suffix; applied before the maximum"),
 

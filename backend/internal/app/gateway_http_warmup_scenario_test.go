@@ -21,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -58,7 +59,6 @@ func newTestGatewayHandler(t *testing.T, group *routing.Group, providers []*gate
 		nil, // sessionLimitCache
 		nil, // windowCostCache
 		nil, // rpmCache
-		nil, // digestStore
 		nil, // settingService
 		nil, // tlsFPProfileService
 		nil, // pricingConfigService
@@ -66,7 +66,7 @@ func newTestGatewayHandler(t *testing.T, group *routing.Group, providers []*gate
 		responseHeaderFilterForTest(nil),
 	)
 	// Bind a completion recorder directly for the warmup scenario.
-	gwSvc.Recorder = newHTTPCompletionFixture(nil, nil, nil, nil, nil, nil, nil, false)
+	gwSvc.Recorder = newHTTPCompletionFixture(nil, nil, nil, nil, nil, nil, nil)
 
 	cfg := &config.Config{}
 	billingCacheSvc := newBillingEligibilityFixture(cfg)
@@ -79,7 +79,7 @@ func newTestGatewayHandler(t *testing.T, group *routing.Group, providers []*gate
 	)
 	concurrencyHelper := gatewayhttp.NewConcurrencyHelper(concurrencySvc, gatewayhttp.SSEPingFormatClaude, 0)
 
-	h := newMessageEndpointsFixture(gwSvc, messages, newFundingAdmissionFixture(billingCacheSvc, cfg), concurrencyHelper, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 1, MaxGeminiSwitches: 1}, newExecutionAvailabilityForTest(nil,
+	h := newMessageEndpointsFixture(gwSvc, messages, newFundingAdmissionFixture(billingCacheSvc, cfg), concurrencyHelper, gatewayhttp.TextOptions{MaxBodyBytes: textOptions(nil).MaxBodyBytes, MaxSwitches: 1}, newExecutionAvailabilityForTest(nil,
 
 		nil, nil), gwSvcChoices,
 	)
@@ -101,9 +101,10 @@ func TestGatewayHandlerMessages_InterceptWarmup_AntigravityProvider_MixedSchedul
 	providerID := int64(1001)
 
 	group := &routing.Group{
-		ID:       groupID,
-		Hydrated: true,
-		Status:   billing.StatusActive,
+		AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages},
+		ID:               groupID,
+		Hydrated:         true,
+		Status:           billing.StatusActive,
 	}
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -191,9 +192,10 @@ func TestGatewayHandlerMessages_InterceptWarmup_AntigravityProvider_ForcePlatfor
 	providerID := int64(1002)
 
 	group := &routing.Group{
-		ID:       groupID,
-		Hydrated: true,
-		Status:   billing.StatusActive,
+		AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages},
+		ID:               groupID,
+		Hydrated:         true,
+		Status:           billing.StatusActive,
 	}
 
 	provider := &gatewayprovider.ExecutionProvider{

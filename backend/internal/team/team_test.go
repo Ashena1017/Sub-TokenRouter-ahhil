@@ -9,10 +9,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/notification"
 	"github.com/TokenFlux/TokenRouter/internal/notification/smtp"
 	mailtest "github.com/TokenFlux/TokenRouter/internal/notification/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/site"
 )
 
@@ -288,9 +290,9 @@ func TestTeamServiceUsageReportsRejectBeforeQuery(t *testing.T) {
 	}{
 		{name: "disabled precedes lookup", disabled: true, lookupError: lookupError, wantError: ErrTeamFeatureDisabled},
 		{name: "lookup error precedes context validation", lookupError: lookupError, wantError: lookupError},
-		{name: "missing context", wantError: ErrTeamMembershipRequired},
-		{name: "missing team", teamContext: &TeamContext{Membership: &TeamMembership{}}, wantError: ErrTeamMembershipRequired},
-		{name: "missing membership precedes suspension", teamContext: &TeamContext{Team: &Team{Status: TeamStatusSuspended}}, wantError: ErrTeamMembershipRequired},
+		{name: "missing context", wantError: billing.ErrTeamMembershipRequired},
+		{name: "missing team", teamContext: &TeamContext{Membership: &TeamMembership{}}, wantError: billing.ErrTeamMembershipRequired},
+		{name: "missing membership precedes suspension", teamContext: &TeamContext{Team: &Team{Status: TeamStatusSuspended}}, wantError: billing.ErrTeamMembershipRequired},
 		{name: "suspended owner", teamContext: suspendedOwner, wantError: ErrTeamSuspended},
 		{name: "suspended member", teamContext: suspendedMember, wantError: ErrTeamSuspended},
 		{name: "lookup error precedes suspension", teamContext: suspendedMember, lookupError: lookupError, wantError: lookupError},
@@ -416,18 +418,6 @@ func TestTeamServiceAdminUsageKeepsMemberFilter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, repo.usageQuery.ActorUserID)
 	require.Equal(t, targetUserID, *repo.usageQuery.ActorUserID)
-}
-
-// TestTeamServiceAdminUpdatesName requests an administrator rename with
-// surrounding spaces. The recorded repository value contains the trimmed
-// Unicode team name and the operation returns success.
-func TestTeamServiceAdminUpdatesName(t *testing.T) {
-	repo := &fakeTeamRepository{teamContext: teamServiceTestContext(1, TeamRoleOwner)}
-	svc := NewTeamService(repo, nil, nil, nil, nil, nil, nil)
-
-	err := svc.AdminUpdateName(context.Background(), 11, "  新团队名称  ")
-	require.NoError(t, err)
-	require.Equal(t, "新团队名称", repo.name)
 }
 
 // TestTeamServiceAdminUpdateValidatesBeforeWriting combines a usable name
@@ -567,7 +557,7 @@ func TestTeamServiceInvitationEmailUsesCustomNotificationTemplate(t *testing.T) 
 	settingRepo := mailtest.NewMemorySettings()
 	smtpServer := mailtest.StartSMTPServer(t)
 	require.NoError(t, settingRepo.SetMultiple(ctx, smtpServer.Settings()))
-	require.NoError(t, settingRepo.Set(ctx, site.SettingKeyFrontendURL, "https://database.example"))
+	require.NoError(t, settingRepo.Set(ctx, settings.SettingKeyFrontendURL, "https://database.example"))
 
 	emailService := notification.NewMailer(settingRepo, smtp.New())
 	notificationService := notification.NewNotificationEmailService(settingRepo, emailService)

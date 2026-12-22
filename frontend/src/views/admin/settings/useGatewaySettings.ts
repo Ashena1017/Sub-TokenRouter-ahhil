@@ -1,10 +1,10 @@
 import { ref, reactive, computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adminAPI } from '@/api'
+import { adminAPI } from '@/api/admin'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from './settingsFormHelpers'
 import type { UserPromptReplacementConfig } from '@/api/admin/settings.types'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import type { SettingsForm } from './settingsState'
 import type { SettingsSnapshotKey } from './settingsPersistence'
 import {
@@ -64,9 +64,12 @@ export type GatewaySettingsForm = Pick<
   | 'advanced_scheduler_weight_ttft'
   | 'allow_user_view_error_requests'
   | 'antigravity_user_agent_version'
+  | 'chat_cost_guard_enabled'
+  | 'chat_cost_guard_estimate_multiplier'
+  | 'chat_cost_guard_max_request_cost'
+  | 'chat_cost_guard_overdraft_tolerance'
   | 'claude_oauth_system_prompt'
   | 'claude_oauth_system_prompt_blocks'
-  | 'enable_anthropic_cache_ttl_1h_injection'
   | 'enable_claude_oauth_system_prompt_injection'
   | 'enable_client_dateline_normalization'
   | 'enable_fingerprint_unification'
@@ -79,7 +82,6 @@ export type GatewaySettingsForm = Pick<
   | 'openai_codex_user_agent'
   | 'openai_provider_quota_auto_pause'
   | 'provider_scheduling_thresholds'
-  | 'rewrite_message_cache_control'
   | 'ttft_mode'
   | 'user_prompt_replacement_config'
 >
@@ -380,12 +382,13 @@ export function useGatewaySettings(
     })
   }
 
-  // Each scheduler field binds an override key to its translated label and server
-  // effective placeholder for blank inputs.
+  // Each override pairs a translated label and scoring explanation with the
+  // server's effective value, shown as a placeholder while the input is blank.
   const advancedSchedulerWeightFields = computed<
     Array<{
       key: AdvancedSchedulerOverrideKey // Editable scheduler override field.
       label: string // Translated control display label.
+      hint: string // Effect on provider selection.
       placeholder: string // Formatted effective scheduler default.
     }>
   >(() => {
@@ -393,11 +396,13 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_lb_top_k',
         label: t('admin.settings.scheduling.topKLabel'),
+        hint: t('admin.settings.scheduling.topKHint'),
         placeholder: advancedSchedulerPlaceholder('advanced_scheduler_effective_lb_top_k', '7'),
       },
       {
         key: 'advanced_scheduler_weight_priority',
         label: t('admin.settings.scheduling.priorityWeight'),
+        hint: t('admin.settings.scheduling.priorityWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_priority',
           '1',
@@ -406,11 +411,13 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_weight_load',
         label: t('admin.settings.scheduling.loadWeight'),
+        hint: t('admin.settings.scheduling.loadWeightHint'),
         placeholder: advancedSchedulerPlaceholder('advanced_scheduler_effective_weight_load', '1'),
       },
       {
         key: 'advanced_scheduler_weight_queue',
         label: t('admin.settings.scheduling.queueWeight'),
+        hint: t('admin.settings.scheduling.queueWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_queue',
           '0.7',
@@ -419,6 +426,7 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_weight_error_rate',
         label: t('admin.settings.scheduling.errorRateWeight'),
+        hint: t('admin.settings.scheduling.errorRateWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_error_rate',
           '0.8',
@@ -427,6 +435,7 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_weight_ttft',
         label: t('admin.settings.scheduling.ttftWeight'),
+        hint: t('admin.settings.scheduling.ttftWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_ttft',
           '0.5',
@@ -435,11 +444,13 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_weight_reset',
         label: t('admin.settings.scheduling.resetWeight'),
+        hint: t('admin.settings.scheduling.resetWeightHint'),
         placeholder: advancedSchedulerPlaceholder('advanced_scheduler_effective_weight_reset', '0'),
       },
       {
         key: 'advanced_scheduler_weight_quota_headroom',
         label: t('admin.settings.scheduling.quotaHeadroomWeight'),
+        hint: t('admin.settings.scheduling.quotaHeadroomWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_quota_headroom',
           '0',
@@ -448,6 +459,7 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_weight_previous_response',
         label: t('admin.settings.scheduling.previousResponseWeight'),
+        hint: t('admin.settings.scheduling.previousResponseWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_previous_response',
           '5',
@@ -456,6 +468,7 @@ export function useGatewaySettings(
       {
         key: 'advanced_scheduler_weight_session_sticky',
         label: t('admin.settings.scheduling.sessionStickyWeight'),
+        hint: t('admin.settings.scheduling.sessionStickyWeightHint'),
         placeholder: advancedSchedulerPlaceholder(
           'advanced_scheduler_effective_weight_session_sticky',
           '3',

@@ -7,9 +7,9 @@
 // session_handler.go for password and session operations, and
 // admin_user_handler.go for administrator account queries and updates.
 //
-// The routes_*.go group registers endpoint families. auth_endpoints.go and
-// authentication.go describe and dispatch their shared authentication
-// operations. Provider OAuth files, oauth_start.go, google_one_tap.go, and
+// The routes_*.go group registers endpoint families. authentication.go groups
+// the child handlers shared across authentication and session route
+// registration. Provider OAuth files, oauth_start.go, google_one_tap.go, and
 // pending_handler.go handle external proof and browser continuations.
 //
 // Session handling, session_binding.go, logout_cookies.go, and
@@ -18,8 +18,6 @@
 // apply credential and backend access checks. Passkey and TOTP handlers
 // implement strong-authentication HTTP operations.
 //
-// User and administrator handlers, user_attribute_handler.go, and
-// admin_key_settings.go serve profiles, attributes, and management-key
-// configuration. ports.go names the caller interfaces used by authentication
-// middleware.
+// User and administrator handlers serve profiles and attributes. ports.go
+// names the caller interfaces used by authentication middleware.
 package httpapi

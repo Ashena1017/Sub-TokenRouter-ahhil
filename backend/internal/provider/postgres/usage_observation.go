@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"time"
 
+	dbent "github.com/TokenFlux/TokenRouter/ent"
+	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 )
 
 // usage_observation.go conditionally persists usage and privacy observations
 // against the identity captured before the remote request. Their SQL
-// predicates compare platform, provider type, status, credentials, proxy,
-// shadow parent, and quota dimension; clearing health additionally compares
-// all recorded rate-limit and overload windows.
+// predicates compare platform, provider type, status, credentials and proxy.
+// Clearing health also compares all recorded rate-limit and overload windows.
 //
 // Extra changes delegate to the JSONB patch transaction and turn a version
 // conflict into an unapplied result. Rate-limit changes write health through
@@ -38,10 +39,15 @@ func usageObservationPredicate(v provider.UsageObservationVersion, offset int, h
 	if err != nil {
 		return "", nil, err
 	}
-	values := []any{v.Platform, v.Type, v.Status, string(payload), v.ProxyID, v.ParentProviderID, v.QuotaDimension}
-	condition := fmt.Sprintf("platform=$%d AND type=$%d AND status=$%d AND credentials=$%d::jsonb AND proxy_id IS NOT DISTINCT FROM $%d AND parent_provider_id IS NOT DISTINCT FROM $%d AND quota_dimension=$%d", offset, offset+1, offset+2, offset+3, offset+4, offset+5, offset+6)
+	values := []any{v.Platform, v.Type, v.Status, string(payload), v.ProxyID}
+	condition := fmt.Sprintf("platform=$%d AND type=$%d AND status=$%d AND credentials=$%d::jsonb AND proxy_id IS NOT DISTINCT FROM $%d", offset, offset+1, offset+2, offset+3, offset+4)
+	if v.Version > 0 {
+		condition += fmt.Sprintf(" AND version=$%d", offset+len(values))
+		values = append(values, v.Version)
+	}
 	if health {
-		condition += fmt.Sprintf(" AND rate_limited_at IS NOT DISTINCT FROM $%d AND rate_limit_reset_at IS NOT DISTINCT FROM $%d AND overload_until IS NOT DISTINCT FROM $%d", offset+7, offset+8, offset+9)
+		base := offset + len(values)
+		condition += fmt.Sprintf(" AND rate_limited_at IS NOT DISTINCT FROM $%d AND rate_limit_reset_at IS NOT DISTINCT FROM $%d AND overload_until IS NOT DISTINCT FROM $%d", base, base+1, base+2)
 		values = append(values, v.RateLimitedAt, v.RateLimitResetAt, v.OverloadUntil)
 	}
 	return condition, values, nil
@@ -88,10 +94,10 @@ func (r *ProviderStore) ClearUsageRateLimitIfUnchanged(ctx context.Context, v pr
 // callback's delivery outcome.
 func (r *ProviderStore) updateUsageRateLimit(ctx context.Context, v provider.UsageObservationVersion, reset *time.Time) (bool, error) {
 	now := r.options.Now()
-	set := "rate_limited_at=NULL,rate_limit_reset_at=NULL,overload_until=NULL,updated_at=$2"
+	set := "rate_limited_at=NULL,rate_limit_reset_at=NULL,overload_until=NULL,version=version+1,updated_at=$2"
 	args := []any{v.ID, now}
 	if reset != nil {
-		set = "rate_limited_at=$2,rate_limit_reset_at=$3,updated_at=$2"
+		set = "rate_limited_at=$2,rate_limit_reset_at=$3,version=version+1,updated_at=$2"
 		args = append(args, *reset)
 	}
 	where, values, err := usageObservationPredicate(v, len(args)+1, reset == nil)
@@ -99,27 +105,9 @@ func (r *ProviderStore) updateUsageRateLimit(ctx context.Context, v provider.Usa
 		return false, err
 	}
 	args = append(args, values...)
-	// Identity predicates keep a remote result attached to the provider that produced
-	// it; recovery additionally compares limit windows so a newer cooldown can win.
-	result, err := r.sql.ExecContext(ctx, "UPDATE providers SET "+set+" WHERE id=$1 AND deleted_at IS NULL AND "+where, args...)
-	if err != nil {
-		return false, err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if rows == 0 {
-		return false, nil
-	}
-	// Observe this event failure separately from the matched health statement;
-	// the return value describes that match while an outer owner resolves
-	// transaction completion.
-	if err := r.enqueue(ctx, r.sql, ProviderChanged, &v.ID, nil, nil); err != nil {
-		r.observe("[SchedulerOutbox] enqueue usage rate limit failed: provider=%d err=%v", v.ID, err)
-	}
-	r.afterChange(ctx, v.ID)
-	return true, nil
+	return r.runStateUpdateWithOutbox(ctx, v.ID, stateSyncAfterCommit, func(txCtx context.Context, _ *dbent.Client, exec postgresinfra.Executor) (bool, error) {
+		return execAffectsRow(txCtx, exec, "UPDATE providers SET "+set+" WHERE id=$1 AND deleted_at IS NULL AND "+where, args...)
+	})
 }
 
 // UpdatePrivacyModeIfUnchanged writes privacy_mode through the

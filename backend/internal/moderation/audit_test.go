@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/moderation/contract"
 )
 
 // TestSplitContentModerationTextKeepsOverlapAndTail supplies text longer than
@@ -133,7 +136,7 @@ func TestContentModerationCallRoutesThroughProxy(t *testing.T) {
 		t.Fatalf("parse proxy port: %v", err)
 	}
 
-	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*Proxy{
+	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*egress.Proxy{
 		7: {ID: 7, Name: "audit-proxy", Protocol: "http", Host: host, Port: port, Status: StatusActive},
 	}}
 	svc := newTestModeration(nil, nil, nil, nil, nil, nil, nil)
@@ -194,7 +197,7 @@ func TestContentModerationProxyResolveFailureDoesNotFallBackToDirect(t *testing.
 // five times inside the ordinary cache lifetime. It checks a single fixture
 // repository lookup, without dialing that proxy endpoint.
 func TestContentModerationProxyURLResolutionCached(t *testing.T) {
-	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*Proxy{
+	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*egress.Proxy{
 		3: {ID: 3, Name: "p", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: StatusActive},
 	}}
 	svc := newTestModeration(nil, nil, nil, nil, nil, nil, nil)
@@ -244,10 +247,11 @@ func TestContentModerationTestAPIKeysProxySemantics(t *testing.T) {
 	settingRepo := &contentModerationTestSettingRepo{values: map[string]string{
 		SettingKeyContentModerationConfig: string(rawCfg),
 	}}
-	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*Proxy{
+	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*egress.Proxy{
 		7: {ID: 7, Name: "audit-proxy", Protocol: "http", Host: host, Port: port, Status: StatusActive},
 	}}
 	svc := newTestModeration(settingRepo, nil, nil, nil, nil, nil, nil)
+	svc.SetURLPolicy(egress.OperatorURLPolicy{AllowInsecureHTTP: true, AllowPrivateHosts: true})
 	svc.Start()
 	svc.SetProxyRepository(proxyRepo)
 
@@ -440,6 +444,7 @@ func TestContentModerationTestAPIKeys_400DoesNotFreezeAPIKey(t *testing.T) {
 		nil,
 		nil,
 	)
+	svc.SetURLPolicy(egress.OperatorURLPolicy{AllowInsecureHTTP: true, AllowPrivateHosts: true})
 	svc.Start()
 	result, err := svc.TestAPIKeys(context.Background(), TestContentModerationAPIKeysInput{
 		APIKeys: []string{"sk-test"},
@@ -453,4 +458,126 @@ func TestContentModerationTestAPIKeys_400DoesNotFreezeAPIKey(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, result.Items[0].LastHTTPStatus)
 	require.Zero(t, result.Items[0].FailureCount)
 	require.Nil(t, result.Items[0].FrozenUntil)
+}
+
+// TestContentModerationTestAPIKeysRejectsExfiltratingSavedKeys ensures
+// TestAPIKeys never sends saved production credentials to a different BaseURL
+// when input.APIKeys is omitted.
+func TestContentModerationTestAPIKeysRejectsExfiltratingSavedKeys(t *testing.T) {
+	var hits atomic.Int64
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer attacker.Close()
+
+	savedCfg := defaultContentModerationConfig()
+	savedCfg.BaseURL = "https://api.openai.com"
+	savedCfg.APIKeys = []string{"sk-prod-secret"}
+	rawCfg, err := json.Marshal(savedCfg)
+	require.NoError(t, err)
+
+	svc := newTestModeration(&contentModerationTestSettingRepo{values: map[string]string{
+		SettingKeyContentModerationConfig: string(rawCfg),
+	}}, nil, nil, nil, nil, nil, nil)
+	svc.SetURLPolicy(egress.OperatorURLPolicy{AllowInsecureHTTP: true, AllowPrivateHosts: true})
+
+	_, err = svc.TestAPIKeys(context.Background(), TestContentModerationAPIKeysInput{
+		BaseURL: attacker.URL,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "Explicit API keys are required")
+	require.Zero(t, hits.Load())
+}
+
+// TestContentModerationTestAPIKeysDoesNotPolluteKeyHealth verifies temporary
+// probes (explicit keys or temporary BaseURL/ProxyID/Model overrides) report
+// their result without mutating shared keyHealth.
+func TestContentModerationTestAPIKeysDoesNotPolluteKeyHealth(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	}))
+	defer failing.Close()
+
+	savedCfg := defaultContentModerationConfig()
+	savedCfg.BaseURL = failing.URL
+	savedCfg.APIKeys = []string{"sk-prod"}
+	rawCfg, err := json.Marshal(savedCfg)
+	require.NoError(t, err)
+
+	svc := newTestModeration(&contentModerationTestSettingRepo{values: map[string]string{
+		SettingKeyContentModerationConfig: string(rawCfg),
+	}}, nil, nil, nil, nil, nil, nil)
+	svc.SetURLPolicy(egress.OperatorURLPolicy{AllowInsecureHTTP: true, AllowPrivateHosts: true})
+
+	// Explicit key probe must not insert or mutate keyHealth.
+	res, err := svc.TestAPIKeys(context.Background(), TestContentModerationAPIKeysInput{
+		APIKeys: []string{"sk-ephemeral"},
+		BaseURL: failing.URL,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	require.Equal(t, "frozen", res.Items[0].Status)
+	require.Equal(t, http.StatusInternalServerError, res.Items[0].LastHTTPStatus)
+	require.Equal(t, "unknown", svc.apiKeyStatusForHash(0, moderationAPIKeyHash("sk-ephemeral"), "****", false, 100, "").Status)
+
+	// Saved key probe with temporary model override must not freeze sk-prod.
+	res, err = svc.TestAPIKeys(context.Background(), TestContentModerationAPIKeysInput{
+		Model: "other-model",
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	require.Equal(t, "frozen", res.Items[0].Status)
+	require.False(t, svc.isAPIKeyFrozen("sk-prod", time.Now()))
+	require.Equal(t, "unknown", svc.apiKeyStatusForHash(0, moderationAPIKeyHash("sk-prod"), "****", true, 100, "").Status)
+}
+
+// TestContentModerationURLPolicyAndInvalidProxy verifies OperatorURLPolicy
+// enforcement in UpdateConfig/TestAPIKeys and fail-closed rejection of
+// inactive, expired, and empty-URL proxies.
+func TestContentModerationURLPolicyAndInvalidProxy(t *testing.T) {
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour)
+	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*egress.Proxy{
+		1: {ID: 1, Name: "disabled", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: StatusDisabled},
+		2: {ID: 2, Name: "expired", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: StatusActive, ExpiresAt: &past},
+	}}
+	svc := newTestModeration(&contentModerationTestSettingRepo{values: map[string]string{}}, nil, nil, nil, nil, nil, nil)
+	svc.SetProxyRepository(proxyRepo)
+
+	// Default zero policy requires HTTPS and blocks private literal hosts.
+	for _, bad := range []string{"http://api.openai.com", "https://127.0.0.1", "https://169.254.169.254", "https://localhost", "ftp://api.openai.com"} {
+		_, err := svc.UpdateConfig(ctx, UpdateContentModerationConfigInput{BaseURL: &bad})
+		require.Error(t, err, bad)
+		_, err = svc.TestAPIKeys(ctx, TestContentModerationAPIKeysInput{BaseURL: bad, APIKeys: []string{"sk-x"}})
+		require.Error(t, err, bad)
+	}
+
+	// Enabled allowlist rejects unlisted HTTPS hosts.
+	svc.SetURLPolicy(egress.OperatorURLPolicy{Enabled: true, UpstreamHosts: []string{"api.openai.com"}})
+	unlisted := "https://evil.example.com"
+	_, err := svc.UpdateConfig(ctx, UpdateContentModerationConfigInput{BaseURL: &unlisted})
+	require.Error(t, err)
+
+	// Inactive and expired proxies are rejected by both resolve and UpdateConfig.
+	for _, id := range []int64{1, 2} {
+		_, err := svc.resolveModerationProxyURL(ctx, id)
+		require.Error(t, err, id)
+		_, err = svc.UpdateConfig(ctx, UpdateContentModerationConfigInput{ProxyID: moderationProxyIDPtr(id)})
+		require.Error(t, err, id)
+	}
+
+	// snapshotMedia fails closed when cfg.ProxyID resolves to an inactive proxy.
+	cfg := defaultContentModerationConfig()
+	cfg.ProxyID = moderationProxyIDPtr(1)
+	snapped := svc.snapshotMedia(ctx, cfg, []contract.ContentModerationMedia{{OriginalRef: "https://example.com/a.png"}})
+	require.Len(t, snapped, 1)
+	require.Equal(t, "error", snapped[0].SnapshotStatus)
+	require.Contains(t, snapped[0].SnapshotError, "unavailable")
+
+	// Runtime without SnapshotMediaWithProxy fails closed when ProxyID is set.
+	svc.runtime.SnapshotMediaWithProxy = nil
+	snapped = svc.snapshotMedia(ctx, cfg, []contract.ContentModerationMedia{{OriginalRef: "https://example.com/a.png"}})
+	require.Equal(t, "error", snapped[0].SnapshotStatus)
 }

@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaycredentials "github.com/TokenFlux/TokenRouter/internal/gateway/provider/credentials"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 )
@@ -43,13 +43,13 @@ func provideGrokCredentialRecovery(store *providerpostgres.ProviderStore, tokens
 // dependencies. HasGrokTokenSource records whether tokens is present; the
 // request-credential runtime uses that flag when resolving Grok execution
 // credentials.
-func provideRequestCredentials(source *provider.OpenAIExecutionCredentials, tokens *provider.GrokTokenSource, recovery *provider.GrokCredentialRecovery, blocks *provider.RuntimeBlockState) *gatewayadapter.RequestCredentials {
-	return &gatewayadapter.RequestCredentials{Source: source, HasGrokTokenSource: tokens != nil, Recovery: recovery, Runtime: blocks}
+func provideRequestCredentials(source *provider.OpenAIExecutionCredentials, tokens *provider.GrokTokenSource, recovery *provider.GrokCredentialRecovery, blocks *provider.RuntimeBlockState) *gatewaycredentials.Resolver {
+	return &gatewaycredentials.Resolver{Source: source, HasGrokTokenSource: tokens != nil, Recovery: recovery, Runtime: blocks}
 }
 
 // provideRequestCredentialExecutor wraps request credential resolution for HTTP
 // execution consumers.
-func provideRequestCredentialExecutor(runtime *gatewayadapter.RequestCredentials) *gatewayhttp.RequestCredentialExecutor {
+func provideRequestCredentialExecutor(runtime *gatewaycredentials.Resolver) *gatewayhttp.RequestCredentialExecutor {
 	return &gatewayhttp.RequestCredentialExecutor{Runtime: runtime}
 }
 
@@ -58,7 +58,7 @@ func provideRequestCredentialExecutor(runtime *gatewayadapter.RequestCredentials
 // conditions fail and receives the proxy-invalid reason for its additional
 // missing-proxy check.
 func (s grokCredentialStateWriter) SetGrokCredentialErrorIfMatch(ctx context.Context, id int64, snapshot provider.CredentialMutationSnapshot, reason string) (bool, error) {
-	return s.store.SetGrokCredentialErrorIfMatch(ctx, id, snapshot, reason, string(forward.GrokCredentialReasonProxyInvalid))
+	return s.store.SetGrokCredentialErrorIfMatch(ctx, id, snapshot, reason, string(failover.GrokCredentialReasonProxyInvalid))
 }
 
 // SetGrokCredentialTempUnschedulableIfMatch delegates temporary containment for

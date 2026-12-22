@@ -17,7 +17,8 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -30,18 +31,10 @@ import (
 // openai_request_builders_test.go verifies authenticated Responses headers and image-worker request construction.
 //
 // Outgoing Responses requests derive authentication and session identity from
-// the selected OAuth credential, including shadow-provider sources. Builder
+// the selected OAuth credential. Builder
 // tests inspect headers and payloads at construction time, covering staged
 // fingerprints, Compact routing, caller identity repair, and trusted OpenCode
 // conversation forwarding.
-
-// codexProviderIdentityRepoStub supplies one execution provider for shadow
-// identity lookup.
-type codexProviderIdentityRepoStub struct {
-	gatewayprovider.ExecutionProviderStore // unused embedded repository methods
-
-	provider *gatewayprovider.ExecutionProvider // returned shadow identity source
-}
 
 // TestOpenAIAgentIdentityPassthroughKeepsSessionAndPromptCacheHeaders compares
 // Agent Assertion and OAuth passthrough requests. It checks authentication
@@ -55,7 +48,7 @@ func TestOpenAIAgentIdentityPassthroughKeepsSessionAndPromptCacheHeaders(t *test
 			Platform: capability.PlatformOpenAI,
 			Type:     capability.ProviderTypeOAuth,
 			Credentials: map[string]any{
-				"auth_mode":          providercore.OpenAIAuthModeAgentIdentity,
+				"auth_mode":          capability.OpenAIAuthModeAgentIdentity,
 				"agent_runtime_id":   key.RuntimeID,
 				"agent_private_key":  privateKey,
 				"task_id":            key.TaskID,
@@ -119,7 +112,7 @@ func TestOpenAIAgentIdentityErrorRedactionDoesNotLeakCredentialValues(t *testing
 			Platform: capability.PlatformOpenAI,
 			Type:     capability.ProviderTypeOAuth,
 			Credentials: map[string]any{
-				"auth_mode":         providercore.OpenAIAuthModeAgentIdentity,
+				"auth_mode":         capability.OpenAIAuthModeAgentIdentity,
 				"agent_runtime_id":  key.RuntimeID,
 				"agent_private_key": privateKey,
 				"task_id":           key.TaskID,
@@ -148,7 +141,7 @@ func TestOpenAIAuthenticationHeadersPreserveOAuthPATAndAPIKeyBearerModes(t *test
 		token    string                             // supplied runtime bearer token
 	}{
 		{name: "oauth", provider: &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}}, token: "oauth-runtime-token"},
-		{name: "personal access token", provider: &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{"auth_mode": providercore.OpenAIAuthModePersonalAccessToken}}}, token: "pat-runtime-token"},
+		{name: "personal access token", provider: &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{"auth_mode": capability.OpenAIAuthModePersonalAccessToken}}}, token: "pat-runtime-token"},
 		{name: "api key", provider: &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey}}, token: "api-key-runtime-token"},
 	}
 	for _, tt := range tests {
@@ -250,53 +243,6 @@ func TestBuildUpstreamRequestOpenAIPassthrough_OffModeKeepsIsolatedSession(t *te
 	assert.NotEmpty(t, req.Header.Get("session_id"))
 	assert.NotEqual(t, openai.ResolveConvergedSessionID(testCodexFingerprintSeed), req.Header.Get("session_id"), "off 模式不得收敛 session_id")
 	assert.Empty(t, req.Header.Get("x-codex-window-id"))
-}
-
-// GetByID returns the fixed execution provider for shadow-source identity
-// resolution. The fixture ignores the requested ID and retains pointer
-// identity. Callers read the supplied provider as the shared fixture value.
-func (s *codexProviderIdentityRepoStub) GetByID(_ context.Context, _ int64) (*gatewayprovider.ExecutionProvider, error) {
-	return s.provider, nil
-}
-
-// TestCodexProviderIdentitySourceResolvesShadowAndOverwritesFailoverContext
-// prepares a shadow provider followed by a different OAuth provider. It checks
-// parent identity selection, parent-scoped session construction, and
-// replacement of the previously bound HTTP identity source.
-func TestCodexProviderIdentitySourceResolvesShadowAndOverwritesFailoverContext(t *testing.T) {
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-
-	parentID := int64(11)
-	parent := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: parentID, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{
-		"chatgpt_account_id": "team-provider",
-		"chatgpt_user_id":    "user-1",
-	}}}
-	shadow := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 111, ParentProviderID: &parentID, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}}
-	service := newResponsesFixture(responsesFixtureInputs{providers: &codexProviderIdentityRepoStub{provider: parent}})
-
-	resolved, err := PrepareCodexIdentity(context.Background(), c, service.Requests.Providers, shadow)
-	require.NoError(t, err)
-	require.Same(t, parent.View(), resolved)
-	require.Same(t, parent.View(), CodexIdentityRecord(c, shadow.View()))
-
-	req, err := service.Requests.Build(
-		context.Background(), c, shadow,
-		[]byte(`{"model":"gpt-5.6-codex","stream":true,"prompt_cache_key":"client-session"}`),
-		"token", true, "client-session", true,
-	)
-	require.NoError(t, err)
-	require.Equal(t, openai.IsolateOpenAIUpstreamSessionID(0, provideradapter.CodexIdentityNamespace(parent.View()), "client-session"), req.Header.Get("session_id"))
-
-	next := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 19, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{
-		"chatgpt_account_id": "other-provider",
-		"chatgpt_user_id":    "user-2",
-	}}}
-	resolved, err = PrepareCodexIdentity(context.Background(), c, service.Requests.Providers, next)
-	require.NoError(t, err)
-	require.Same(t, next.View(), resolved)
-	require.Same(t, next.View(), CodexIdentityRecord(c, shadow.View()))
 }
 
 // TestBuildUpstreamRequestNamespacesCodexIdentityByOAuthProvider builds
@@ -478,7 +424,7 @@ func TestOpenAIBuildUpstreamRequestOpenAIPassthroughPreservesCompactPath(t *test
 	require.NoError(t, err)
 	require.Equal(t, ChatgptCodexURL+"/compact", req.URL.String())
 	require.Equal(t, "application/json", req.Header.Get("Accept"))
-	require.Equal(t, openai.CodexCLIVersion, req.Header.Get("Version"))
+	require.Equal(t, clientmeta.CodexCLIVersion, req.Header.Get("Version"))
 	require.Empty(t, req.Header.Get("OpenAI-Beta"), "Codex OAuth HTTP must not synthesize the legacy responses beta header")
 	require.NotEmpty(t, req.Header.Get("Session_Id"))
 	require.Equal(t, upstreamcore.HTTPUpstreamProfileOpenAI, upstreamcore.HTTPUpstreamProfileFromContext(req.Context()))
@@ -540,7 +486,7 @@ func TestOpenAIBuildUpstreamRequestCompactForcesJSONAcceptForOAuth(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, ChatgptCodexURL+"/compact", req.URL.String())
 	require.Equal(t, "application/json", req.Header.Get("Accept"))
-	require.Equal(t, openai.CodexCLIVersion, req.Header.Get("Version"))
+	require.Equal(t, clientmeta.CodexCLIVersion, req.Header.Get("Version"))
 	require.Empty(t, req.Header.Get("OpenAI-Beta"), "Codex OAuth HTTP must not synthesize the legacy responses beta header")
 	require.NotEmpty(t, req.Header.Get("Session_Id"))
 	require.Equal(t, upstreamcore.HTTPUpstreamProfileOpenAI, upstreamcore.HTTPUpstreamProfileFromContext(req.Context()))
@@ -619,8 +565,8 @@ func TestOpenAIBuildUpstreamRequestOAuthOfficialClientOriginatorCompatibility(t 
 			wantOriginator: "codex-tui",
 			wantUA:         "codex-tui/0.140.2 (Mac OS X 14.0; arm64) iTerm (codex-tui; 0.140.2)",
 		},
-		{name: "official originator without ua falls back to default identity", originator: "codex_vscode", wantOriginator: openai.CodexDefaultOriginator, wantUA: openai.CodexCLIUserAgent},
-		{name: "third-party ua masked to default identity", userAgent: "luna/1.2.0", wantOriginator: openai.CodexDefaultOriginator, wantUA: openai.CodexCLIUserAgent},
+		{name: "official originator without ua falls back to default identity", originator: "codex_vscode", wantOriginator: clientmeta.CodexDefaultOriginator, wantUA: clientmeta.CodexCLIUserAgent},
+		{name: "third-party ua masked to default identity", userAgent: "luna/1.2.0", wantOriginator: clientmeta.CodexDefaultOriginator, wantUA: clientmeta.CodexCLIUserAgent},
 	}
 
 	for _, tt := range tests {
@@ -643,7 +589,7 @@ func TestOpenAIBuildUpstreamRequestOAuthOfficialClientOriginatorCompatibility(t 
 				},
 			}
 
-			isCodexCLI := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
+			isCodexCLI := clientmeta.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
 			req, err := svc.Requests.Build(c.Request.Context(), c, provider, []byte(`{"model":"gpt-5"}`), "token", false, "", isCodexCLI)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantOriginator, req.Header.Get("originator"))
@@ -723,7 +669,7 @@ func TestOpenAIBuildUpstreamRequestRouterEmptyUAUsesProviderFallback(t *testing.
 // request.
 func TestOpenAIBuildUpstreamRequestOpenAIPassthroughForwardsResponsesLiteHeader(t *testing.T) {
 	c, _ := newOpenAIImageGenerationControlTestContext(true, "codex_cli_rs/0.98.0")
-	c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+	c.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 
 	svc := newOpenAIImageGenerationControlTestService(&auxiliaryHTTPRecorder{})
 	req, err := svc.Requests.BuildPassthrough(
@@ -735,7 +681,7 @@ func TestOpenAIBuildUpstreamRequestOpenAIPassthroughForwardsResponsesLiteHeader(
 	)
 
 	require.NoError(t, err)
-	require.Equal(t, "true", req.Header.Get(media.ResponsesLiteHeader))
+	require.Equal(t, "true", req.Header.Get(gatewayimage.ResponsesLiteHeader))
 }
 
 // TestOpenCodeSessionForwardedByResponsesBuildersAfterProviderOverride
@@ -828,7 +774,7 @@ func TestOpenCodeSessionIsNotForwardedToOtherUpstreams(t *testing.T) {
 func TestOpenCodeResponsesRetainsPersistenceFields(t *testing.T) {
 	svc := openCodeSessionTestService()
 	value := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
-		ID: 7, Platform: providercore.PlatformOpenCode, Type: providercore.ProviderTypeAPIKey,
+		ID: 7, Platform: capability.PlatformOpenCode, Type: capability.ProviderTypeAPIKey,
 		Credentials: map[string]any{"api_key": "  fixture-key\n"},
 	}}
 	body := []byte(`{"model":"gpt-5","input":"hello","store":true,"previous_response_id":"resp_previous"}`)
@@ -869,4 +815,75 @@ func TestBuildImageResponsesUsesWorkerIdentity(t *testing.T) {
 	body, err := io.ReadAll(req.Body)
 	require.NoError(t, err)
 	require.Equal(t, int64(9), gjson.GetBytes(body, "tools.0.frame_count").Int())
+}
+
+// TestOpenAIRequests_DeepSeekResponsesUserSwitch builds ordinary and
+// passthrough Responses requests against default-enabled and explicitly
+// disabled DeepSeek API Key targets. Enabled targets must write the scoped
+// acting-user digest into top-level user while disabled targets retain the
+// caller's original payload.
+func TestOpenAIRequests_DeepSeekResponsesUserSwitch(t *testing.T) {
+	hashKey := apikey.DeriveHeaderIdentityHashKey("builders-deepseek-user-id-secret")
+	groupID := int64(33)
+	access := apikey.NewTaskAccessSnapshot(64, 703, &groupID, hashKey)
+	authCtx := apikey.WithAccessSnapshot(t.Context(), access)
+	wantDigest := access.ScopedIdentityHash(3729, "user", 64)
+	require.Len(t, wantDigest, 32)
+
+	svc := newResponsesFixture(responsesFixtureInputs{options: protocolHTTPOptions()})
+	rawBody := []byte(`{"model":"deepseek-flash","input":"hello"}`)
+
+	for _, passthrough := range []bool{false, true} {
+		name := "ordinary"
+		if passthrough {
+			name = "passthrough"
+		}
+		t.Run(name, func(t *testing.T) {
+			dsEnabled := adaptiveProtocolTestProvider(capability.PlatformDeepseek, nil)
+			dsEnabled.Record.ID = 3729
+			c := adaptiveProtocolTestContext("/v1/responses", rawBody)
+
+			var req *http.Request
+			var err error
+			if passthrough {
+				req, err = svc.Requests.BuildPassthrough(authCtx, c, dsEnabled, rawBody, "ds-token")
+			} else {
+				req, err = svc.Requests.Build(authCtx, c, dsEnabled, rawBody, "ds-token", false, "", false)
+			}
+			require.NoError(t, err)
+			out, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, wantDigest, gjson.GetBytes(out, "user").String())
+
+			dsDisabled := adaptiveProtocolTestProvider(capability.PlatformDeepseek, nil)
+			dsDisabled.Record.ID = 3729
+			dsDisabled.Record.Extra = map[string]any{providercore.DeepSeekUserIDEnabledExtraKey: false}
+
+			if passthrough {
+				req, err = svc.Requests.BuildPassthrough(authCtx, c, dsDisabled, rawBody, "ds-token")
+			} else {
+				req, err = svc.Requests.Build(authCtx, c, dsDisabled, rawBody, "ds-token", false, "", false)
+			}
+			require.NoError(t, err)
+			out, err = io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.False(t, gjson.GetBytes(out, "user").Exists())
+		})
+	}
+}
+
+// TestCodexAttemptIdentityFollowsFailover verifies a new provider replaces
+// the staged identity without inheriting fingerprints from a failed attempt.
+func TestCodexAttemptIdentityFollowsFailover(t *testing.T) {
+	c := newFingerprintStageTestContext(t)
+	first := newFingerprintExecutionProvider(2201, nil)
+	next := newFingerprintExecutionProvider(2202, nil)
+	PrepareCodexIdentity(c, first)
+	ids := &openai.FingerprintIDs{ProviderID: first.Record.ID}
+	StageCodexFingerprintIDs(c, ids)
+	require.Same(t, first.View(), CodexIdentityRecord(c, nil))
+	require.Same(t, ids, StagedCodexFingerprintIDs(c, first.View()))
+	PrepareCodexIdentity(c, next)
+	require.Same(t, next.View(), CodexIdentityRecord(c, first.View()))
+	require.Nil(t, StagedCodexFingerprintIDs(c, next.View()))
 }

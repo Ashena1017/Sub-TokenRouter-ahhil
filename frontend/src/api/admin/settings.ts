@@ -1,7 +1,6 @@
 import { createCachedRequest } from '../readCache'
 import { apiClient } from '../client'
 import type {
-  AdminApiKeyStatus,
   CreativeModelCandidate,
   CreativeWorkerStatus,
   EmailTemplateDetail,
@@ -31,8 +30,6 @@ import type {
  * view directory, keeping this module limited to HTTP transport and array-shape
  * response guards.
  */
-
-export type * from './settings.types'
 
 /**
  * getSettings shares complete system settings reads for thirty seconds within the
@@ -166,39 +163,6 @@ export async function previewEmailTemplate(
     '/admin/settings/email-template-preview',
     request,
   )
-  return data
-}
-
-/**
- * getAdminApiKey retrieves admin API key status and returns the server result.
- */
-export async function getAdminApiKey(): Promise<AdminApiKeyStatus> {
-  const { data } = await apiClient.get<AdminApiKeyStatus>('/admin/settings/admin-api-key')
-  return data
-}
-
-/**
- * regenerateAdminApiKey submits regenerate admin api key and returns the server
- * response data.
- */
-export async function regenerateAdminApiKey(): Promise<{
-  key: string // Returned administrator API secret.
-}> {
-  const { data } = await apiClient.post<{
-    key: string // Returned administrator API secret.
-  }>('/admin/settings/admin-api-key/regenerate')
-  return data
-}
-
-/**
- * deleteAdminApiKey deletes admin API key and returns the server result.
- */
-export async function deleteAdminApiKey(): Promise<{
-  message: string // Server-provided result message.
-}> {
-  const { data } = await apiClient.delete<{
-    message: string // Server-provided result message.
-  }>('/admin/settings/admin-api-key')
   return data
 }
 
@@ -446,9 +410,6 @@ export const settingsAPI = {
   updateEmailTemplate,
   restoreOfficialEmailTemplate,
   previewEmailTemplate,
-  getAdminApiKey,
-  regenerateAdminApiKey,
-  deleteAdminApiKey,
   getOverloadCooldownSettings,
   updateOverloadCooldownSettings,
   getOpenAI403CooldownSettings,

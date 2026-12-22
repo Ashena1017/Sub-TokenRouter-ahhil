@@ -37,9 +37,434 @@
         "image"
       ],
       "context": 65536,
-      "output_limit": 32768
+      "output_limit": 32768,
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
     },
     "verified_at": "2026-11-18"
+  },
+  "google/gemini-3-pro-image-preview": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "display_name": "Nano Banana Pro Preview",
+      "reasoning": true,
+      "attachment": true,
+      "temperature": true,
+      "tool_call": false,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text",
+        "image"
+      ],
+      "context": 65536,
+      "output_limit": 32768,
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-3.1-flash-image-preview": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text",
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "512",
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-2.0-flash-exp-image-generation": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text",
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 1
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-2.5-flash-image": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 3
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-3-pro-image": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-3.1-flash-image": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "512",
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-3.1-flash-lite-image": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-nano-banana-2.1": {
+    "provider": "google",
+    "source_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-11-18"
+  },
+  "google/gemini-nano-banana-3": {
+    "provider": "google",
+    "input_cost_per_token": 1.5e-06,
+    "output_cost_per_token": 7.5e-06,
+    "output_cost_per_image_token": 3e-05,
+    "image_prices": {
+      "1K": 0.0336,
+      "2K": 0.0504,
+      "4K": 0.1134,
+      "8K": 0.3402
+    },
+    "mode": "chat",
+    "source_url": "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-3",
+    "attributes": {
+      "display_name": "Nano Banana 3",
+      "context": 131072,
+      "output_limit": 65536,
+      "input_modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "output_modalities": [
+        "text",
+        "image"
+      ],
+      "reasoning": true,
+      "default_reasoning_effort": "medium",
+      "reasoning_options": [
+        {
+          "type": "effort",
+          "values": [
+            "minimal",
+            "medium",
+            "high"
+          ]
+        }
+      ],
+      "tool_call": false,
+      "structured_output": false,
+      "temperature": true,
+      "top_p": true,
+      "attachment": true,
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K",
+          "4K",
+          "8K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "background_options": [
+          "auto",
+          "opaque",
+          "transparent"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-12-10"
   },
   "openai/gpt-image-1": {
     "provider": "openai",
@@ -51,7 +476,45 @@
       ],
       "output_modalities": [
         "image"
-      ]
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536"
+        ],
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": true,
+        "input_fidelities": [
+          "low",
+          "high"
+        ]
+      }
     },
     "source_url": "https://developers.openai.com/api/docs/models/gpt-image-1",
     "verified_at": "2026-11-18"
@@ -96,12 +559,13 @@
     "provider": "gemini",
     "output_cost_per_token": 3e-06,
     "image_prices": {
+      "512": 0.045,
       "1K": 0.067,
       "2K": 0.101,
       "4K": 0.151
     },
     "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-    "verified_at": "2026-10-01"
+    "verified_at": "2026-12-08"
   },
   "gemini-3.1-flash-lite-image": {
     "provider": "gemini",
@@ -111,6 +575,97 @@
     },
     "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
     "verified_at": "2026-10-01"
+  },
+  "gemini-nano-banana-2.1": {
+    "provider": "gemini",
+    "image_prices": {
+      "1K": 0.0336,
+      "2K": 0.0504,
+      "4K": 0.1134
+    },
+    "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+    "verified_at": "2026-12-08"
+  },
+  "gemini-nano-banana-3": {
+    "provider": "google",
+    "input_cost_per_token": 1.5e-06,
+    "output_cost_per_token": 7.5e-06,
+    "output_cost_per_image_token": 3e-05,
+    "image_prices": {
+      "1K": 0.0336,
+      "2K": 0.0504,
+      "4K": 0.1134,
+      "8K": 0.3402
+    },
+    "mode": "chat",
+    "source_url": "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-3",
+    "attributes": {
+      "display_name": "Nano Banana 3",
+      "context": 131072,
+      "output_limit": 65536,
+      "input_modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "output_modalities": [
+        "text",
+        "image"
+      ],
+      "reasoning": true,
+      "default_reasoning_effort": "medium",
+      "reasoning_options": [
+        {
+          "type": "effort",
+          "values": [
+            "minimal",
+            "medium",
+            "high"
+          ]
+        }
+      ],
+      "tool_call": false,
+      "structured_output": false,
+      "temperature": true,
+      "top_p": true,
+      "attachment": true,
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K",
+          "4K",
+          "8K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "background_options": [
+          "auto",
+          "opaque",
+          "transparent"
+        ],
+        "max_reference_images": 14
+      }
+    },
+    "verified_at": "2026-12-10"
   },
   "gpt-image-1": {
     "provider": "openai",
@@ -129,7 +684,45 @@
       ],
       "output_modalities": [
         "image"
-      ]
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536"
+        ],
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": true,
+        "input_fidelities": [
+          "low",
+          "high"
+        ]
+      }
     }
   },
   "gpt-image-1-mini": {
@@ -140,7 +733,48 @@
     "input_cost_per_image_token": 2.5e-06,
     "output_cost_per_image_token": 8e-06,
     "source_url": "https://developers.openai.com/api/docs/models/gpt-image-1-mini",
-    "verified_at": "2026-10-01"
+    "verified_at": "2026-10-01",
+    "attributes": {
+      "display_name": "GPT-Image-1 Mini",
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536"
+        ],
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": true,
+        "input_fidelities": [
+          "low",
+          "high"
+        ]
+      }
+    }
   },
   "gpt-image-1.5": {
     "provider": "openai",
@@ -151,7 +785,355 @@
     "output_cost_per_image_token": 3.2e-05,
     "output_cost_per_token": 1e-05,
     "source_url": "https://developers.openai.com/api/docs/models/gpt-image-1.5",
-    "verified_at": "2026-10-01"
+    "verified_at": "2026-10-01",
+    "attributes": {
+      "display_name": "GPT-Image-1.5",
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536"
+        ],
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": true,
+        "input_fidelities": [
+          "low",
+          "high"
+        ]
+      }
+    }
+  },
+  "openai/chatgpt-image-latest": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/chatgpt-image-latest",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "ChatGPT Image Latest",
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536"
+        ],
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": true,
+        "input_fidelities": [
+          "low",
+          "high"
+        ]
+      }
+    }
+  },
+  "openai/dall-e-2": {
+    "provider": "openai",
+    "mode": "image_generation",
+    "output_cost_per_image": 0.02,
+    "source_url": "https://developers.openai.com/api/docs/models/dall-e-2",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "DALL-E 2",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "256x256",
+          "512x512",
+          "1024x1024"
+        ],
+        "complexities": [],
+        "output_formats": [
+          "png"
+        ],
+        "output_compression": false,
+        "max_reference_images": 1,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/dall-e-3": {
+    "provider": "openai",
+    "mode": "image_generation",
+    "output_cost_per_image": 0.04,
+    "image_prices": {
+      "1K": 0.04,
+      "2K": 0.08
+    },
+    "source_url": "https://developers.openai.com/api/docs/models/dall-e-3",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "DALL-E 3",
+      "input_modalities": [
+        "text"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate"
+        ],
+        "image_size_mode": "pixel_presets",
+        "image_sizes": [
+          "1024x1024",
+          "1792x1024",
+          "1024x1792"
+        ],
+        "qualities": [
+          "standard",
+          "hd"
+        ],
+        "complexities": [],
+        "styles": [
+          "vivid",
+          "natural"
+        ],
+        "output_formats": [
+          "png"
+        ],
+        "output_compression": false,
+        "max_reference_images": 0,
+        "max_output_count": 1,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "GPT Image 2",
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2.5-flare": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.5-flare",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2.5-sunburst": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
   },
   "grok-imagine-image": {
     "provider": "xai",
@@ -161,15 +1143,226 @@
       "2K": 0.02
     },
     "source_url": "https://docs.x.ai/developers/pricing",
-    "verified_at": "2026-10-01"
+    "verified_at": "2026-10-01",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "max_reference_images": 3
+      }
+    }
   },
   "grok-imagine-image-quality": {
     "provider": "xai",
     "mode": "image_generation",
-    "image_prices": {
-      "1K": 0.05,
-      "2K": 0.07
-    },
+    "image_price_reference": {"model": "xai/grok-imagine-image-2.0", "quality": "low"},
+    "source_url": "https://docs.grok.com/developers/migration/imagine-image-quality-nov-2",
+    "verified_at": "2026-12-15",
+    "attributes": {
+      "display_name": "Grok Imagine Image Quality",
+      "reasoning": false,
+      "attachment": true,
+      "temperature": false,
+      "tool_call": false,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "context": 16000,
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "max_reference_images": 3
+      }
+    }
+  },
+  "xai/grok-imagine": {
+    "provider": "xai",
+    "source_url": "https://docs.x.ai/developers/model-capabilities/images/generation",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "max_reference_images": 3
+      }
+    }
+  },
+  "xai/grok-imagine-edit": {
+    "provider": "xai",
+    "source_url": "https://docs.x.ai/developers/model-capabilities/images/generation",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "max_reference_images": 3
+      }
+    }
+  },
+  "xai/grok-imagine-image-pro": {
+    "provider": "xai",
+    "source_url": "https://docs.x.ai/developers/model-capabilities/images/generation",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "max_reference_images": 3
+      }
+    }
+  },
+  "xai/grok-imagine-image-quality": {
+    "provider": "xai",
     "source_url": "https://docs.x.ai/developers/pricing",
     "verified_at": "2026-11-18",
     "attributes": {
@@ -185,7 +1378,80 @@
       "output_modalities": [
         "image"
       ],
-      "context": 16000
+      "context": 16000,
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "max_reference_images": 3
+      }
+    }
+  },
+  "xai/grok-imagine-image-2.0": {
+    "provider": "xai",
+    "source_url": "https://docs.grok.com/developers/models/grok-imagine-image-2.0",
+    "verified_at": "2026-12-15",
+    "attributes": {
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit"
+        ],
+        "image_size_mode": "resolution_and_aspect",
+        "image_sizes": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "2:1",
+          "1:2",
+          "19.5:9",
+          "9:19.5",
+          "20:9",
+          "9:20",
+          "21:9",
+          "5:2",
+          "auto"
+        ],
+        "qualities": [
+          "auto",
+          "low",
+          "medium"
+        ],
+        "max_reference_images": 3
+      }
     }
   },
   "grok-imagine-video": {
@@ -196,7 +1462,21 @@
       "720p": 0.07
     },
     "source_url": "https://docs.x.ai/developers/pricing",
-    "verified_at": "2026-10-01"
+    "verified_at": "2026-10-01",
+    "attributes": {
+      "media": {
+        "video_operations": [
+          "generate",
+          "edit",
+          "extend"
+        ],
+        "video_parameters": [
+          "resolution",
+          "duration",
+          "aspect_ratio"
+        ]
+      }
+    }
   },
   "grok-imagine-video-1.5": {
     "provider": "xai",
@@ -207,7 +1487,84 @@
       "1080p": 0.25
     },
     "source_url": "https://docs.x.ai/developers/pricing",
-    "verified_at": "2026-10-01"
+    "verified_at": "2026-10-01",
+    "attributes": {
+      "media": {
+        "video_operations": [
+          "generate",
+          "edit",
+          "extend"
+        ],
+        "video_parameters": [
+          "resolution",
+          "duration",
+          "aspect_ratio"
+        ]
+      }
+    }
+  },
+  "xai/grok-imagine-video-1.5-lite": {
+    "provider": "xai",
+    "source_url": "https://docs.x.ai/developers/model-capabilities/videos/generation",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "media": {
+        "video_operations": [
+          "generate",
+          "edit",
+          "extend"
+        ],
+        "video_parameters": [
+          "resolution",
+          "duration",
+          "aspect_ratio"
+        ]
+      }
+    }
+  },
+  "xai/grok-imagine-video-1.5-preview": {
+    "provider": "xai",
+    "source_url": "https://docs.x.ai/developers/model-capabilities/videos/generation",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "output_modalities": [
+        "video"
+      ],
+      "media": {
+        "video_operations": [
+          "generate",
+          "edit",
+          "extend"
+        ],
+        "video_parameters": [
+          "resolution",
+          "duration",
+          "aspect_ratio"
+        ]
+      }
+    }
+  },
+  "xai/grok-imagine-video-2": {
+    "provider": "xai",
+    "source_url": "https://docs.x.ai/developers/model-capabilities/videos/generation",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "output_modalities": [
+        "video"
+      ],
+      "media": {
+        "video_operations": [
+          "generate",
+          "edit",
+          "extend"
+        ],
+        "video_parameters": [
+          "resolution",
+          "duration",
+          "aspect_ratio"
+        ]
+      }
+    }
   },
   "_billing_defaults": {
     "web_search_price_per_call": 0.01,
@@ -215,14 +1572,20 @@
     "audio_stt_price_per_hour": 0.1,
     "deepseek_search_price_per_1k": 0.75,
     "deepseek_fetch_price_per_1k": 0.75,
+    "deepseek_ocr_price_per_1k_pages": 0.225,
+    "deepseek_tts_price_per_10k_chars": 0.45,
+    "deepseek_asr_price_per_hour": 0.116,
     "sources": {
       "web_search_price_per_call": "https://developers.openai.com/api/docs/pricing",
       "audio_tts_price_per_million_chars": "https://docs.x.ai/developers/pricing",
       "audio_stt_price_per_hour": "https://docs.x.ai/developers/pricing",
       "deepseek_search_price_per_1k": "https://api-docs.deepseek.com/quick_start/pricing/",
-      "deepseek_fetch_price_per_1k": "https://api-docs.deepseek.com/quick_start/pricing/"
+      "deepseek_fetch_price_per_1k": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "deepseek_ocr_price_per_1k_pages": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "deepseek_tts_price_per_10k_chars": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "deepseek_asr_price_per_hour": "https://api-docs.deepseek.com/quick_start/pricing/"
     },
-    "verified_at": "2026-12-02"
+    "verified_at": "2026-12-03"
   },
   "jev-latest": {
     "provider": "typesafe",
@@ -281,6 +1644,157 @@
       "attachment": false
     }
   },
+  "gpt-image-2.5": {
+    "provider": "openai",
+    "mode": "image_generation",
+    "input_cost_per_token": 5e-06,
+    "cache_read_input_token_cost": 1.25e-06,
+    "input_cost_per_image_token": 8e-06,
+    "cache_read_input_image_token_cost": 2e-06,
+    "output_cost_per_image_token": 3e-05,
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.5",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "GPT Image 2.5",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "gpt-image-2.6": {
+    "provider": "openai",
+    "mode": "image_generation",
+    "input_cost_per_token": 5e-06,
+    "cache_read_input_token_cost": 1.25e-06,
+    "input_cost_per_image_token": 8e-06,
+    "cache_read_input_image_token_cost": 2e-06,
+    "output_cost_per_image_token": 3e-05,
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.6",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "GPT Image 2.6",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "complexities": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
   "gpt-image-2.6-sunburst": {
     "provider": "openai",
     "mode": "image_generation",
@@ -299,7 +1813,65 @@
       ],
       "output_modalities": [
         "image"
-      ]
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "complexities": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
     }
   },
   "gpt-image-2.6-flare": {
@@ -320,7 +1892,350 @@
       ],
       "output_modalities": [
         "image"
-      ]
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "complexities": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2.5": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.5",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "GPT Image 2.5",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high"
+        ],
+        "complexities": [],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2.6": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.6",
+    "verified_at": "2026-11-18",
+    "attributes": {
+      "display_name": "GPT Image 2.6",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "complexities": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2.6-sunburst": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst",
+    "verified_at": "2026-11-08",
+    "attributes": {
+      "display_name": "GPT Image 2.6 Sunburst",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "complexities": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
+    }
+  },
+  "openai/gpt-image-2.6-flare": {
+    "provider": "openai",
+    "source_url": "https://developers.openai.com/api/docs/models/gpt-image-2.6-flare",
+    "verified_at": "2026-11-08",
+    "attributes": {
+      "display_name": "GPT Image 2.6 Flare",
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "media": {
+        "image_operations": [
+          "generate",
+          "edit",
+          "inpaint"
+        ],
+        "image_size_mode": "custom_dimensions",
+        "image_sizes": [
+          "auto",
+          "1024x1024",
+          "1536x1024",
+          "1024x1536",
+          "2048x2048",
+          "2048x1152",
+          "1152x2048",
+          "3840x2160",
+          "2160x3840"
+        ],
+        "custom_size": {
+          "allow_auto": true,
+          "step": 16,
+          "min_width": 480,
+          "max_width": 3840,
+          "min_height": 480,
+          "max_height": 3840,
+          "min_pixels": 655360,
+          "max_pixels": 8294400,
+          "max_aspect_ratio": 3
+        },
+        "qualities": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "complexities": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "background_options": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "output_formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "output_compression": true,
+        "max_reference_images": 16,
+        "input_fidelity": false,
+        "input_fidelities": []
+      }
     }
   }
 }

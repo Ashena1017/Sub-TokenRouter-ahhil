@@ -6,10 +6,10 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
-	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	routingpostgres "github.com/TokenFlux/TokenRouter/internal/routing/postgres"
@@ -43,7 +43,6 @@ type schedulerSharedState struct {
 	Feedback   *scheduler.RuntimeStats    // provider execution feedback
 	Settings   *scheduler.SettingsRuntime // effective runtime settings
 	Parameters *scheduler.Parameters      // group parameter resolver
-	Sticky     *scheduler.StickyStats     // affinity compatibility counters
 }
 
 // provideSchedulerCache constructs the provider snapshot cache with optional
@@ -74,7 +73,7 @@ func provideSchedulerSnapshot(cache scheduler.SnapshotCache, outbox scheduler.Sc
 	}
 	return scheduler.NewSnapshotService(cache, outbox, schedulerProviderSource{ProviderStore: providers}, schedulerGroupSource{GroupStore: groups}, options,
 		scheduler.SnapshotBindings{
-			ProviderNotFound: provider.ErrProviderNotFound, GroupNotFound: routing.ErrGroupNotFound, Diagnostics: scheduler.Diagnostics{
+			ProviderNotFound: billing.ErrProviderNotFound, GroupNotFound: routing.ErrGroupNotFound, Diagnostics: scheduler.Diagnostics{
 				Logf: logging.LegacyPrintf,
 
 				Event: logging.Event,
@@ -181,7 +180,7 @@ func provideSchedulerSharedState(cfg *config.Config, source settings.Repository)
 	state := &schedulerSharedState{Feedback: scheduler.NewRuntimeStats(time.Now), Settings: scheduler.NewSettingsRuntime(scheduler.Diagnostics{
 		Logf: logging.LegacyPrintf, Event: logging.Event,
 	},
-	), Sticky: &scheduler.StickyStats{}}
+	)}
 	state.Parameters = scheduler.NewParameters(state.Settings, source, schedulerParameterDefaults(cfg))
 	return state
 }

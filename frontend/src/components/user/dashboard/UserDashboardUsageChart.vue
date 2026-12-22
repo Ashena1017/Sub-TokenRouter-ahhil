@@ -17,8 +17,8 @@
         class="metric-card card flex min-w-0 flex-col gap-1 overflow-hidden p-4 text-left transition-colors duration-fast sm:gap-3"
         :class="
           metric === item.key
-            ? 'border-primary-600 dark:border-primary-500/70'
-            : 'hover:border-black/20 dark:hover:border-dark-500'
+            ? 'border-black/[0.22] dark:border-dark-400/80'
+            : 'hover:bg-surface-hover'
         "
         @click="selectMetric(item.key)"
       >
@@ -74,7 +74,7 @@
             class="metric-sparkline h-8 w-20 shrink-0"
             :class="
               metric === item.key
-                ? 'text-primary-600 dark:text-primary-500'
+                ? 'text-gray-900 dark:text-dark-100'
                 : 'text-gray-400 dark:text-dark-500'
             "
             :values="item.series"
@@ -340,7 +340,7 @@ const granularityHint = computed(() =>
 const deltaToneClasses = {
   up: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
   down: 'bg-red-500/10 text-red-600 dark:text-red-400',
-  flat: 'bg-gray-100 text-gray-500 dark:bg-dark-800 dark:text-dark-300',
+  flat: 'bg-surface-subtle text-gray-500 dark:text-dark-300',
 }
 
 const deltaIcons: Record<keyof typeof deltaToneClasses, IconName> = {

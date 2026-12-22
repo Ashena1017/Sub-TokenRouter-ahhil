@@ -2,9 +2,7 @@ package anthropic
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -12,6 +10,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/internal/responsebody"
 )
 
 // usage_client.go fetches Claude OAuth usage through the configured HTTP or
@@ -22,15 +21,8 @@ import (
 // thirty-second timeout. Resolved-address validation applies to that ordinary
 // path when private hosts are disallowed.
 
-// Usage query defaults supply NewUsageClient's OAuth endpoint and the
-// User-Agent selected for queries with no nonempty fingerprint.UserAgent.
-const (
-	defaultClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
-
-	// defaultUsageUserAgent supplies the query identity when a fingerprint omits
-	// UserAgent; this value is independent of the initialized CLI request defaults.
-	defaultUsageUserAgent = "claude-code/2.1.7"
-)
+// defaultClaudeUsageURL is the OAuth usage endpoint.
+const defaultClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
 
 // UsageClient queries Claude OAuth usage through a selected HTTP transport.
 // UsageURL, AllowPrivateHosts, and DoTLS select its endpoint and transport;
@@ -99,7 +91,7 @@ func (s *UsageClient) FetchUsageWithOptions(ctx context.Context, opts *UsageFetc
 	// Use a nonempty provider UA for the usage query's HTTP identity, with
 	// the query-specific default selected when the fingerprint supplies no usable
 	// value.
-	userAgent := defaultUsageUserAgent
+	userAgent := "claude-code/" + CLIVersion()
 	if opts.Fingerprint != nil && opts.Fingerprint.UserAgent != "" {
 		userAgent = opts.Fingerprint.UserAgent
 	}
@@ -141,15 +133,14 @@ func (s *UsageClient) FetchUsageWithOptions(ctx context.Context, opts *UsageFetc
 
 	if resp.StatusCode != http.StatusOK {
 		// Status classification remains available even if reading the error body
-		// fails; use whatever bytes were obtained for the upstream-error message
-		// before closing the response.
-		body, _ := io.ReadAll(resp.Body)
-		msg := fmt.Sprintf("API returned status %d: %s", resp.StatusCode, string(body))
+		// fails; capture a bounded, redacted, and truncated prefix before closing.
+		body := responsebody.ReadErrorBody(resp.Body, responsebody.DefaultErrorBodyMaxBytes)
+		msg := fmt.Sprintf("API returned status %d: %s", resp.StatusCode, body)
 		return nil, infraerrors.InternalServer("UPSTREAM_ERROR", msg)
 	}
 
 	var usageResp wire.ClaudeUsageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&usageResp); err != nil {
+	if err := responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &usageResp); err != nil {
 		return nil, fmt.Errorf("decode response failed: %w", err)
 	}
 

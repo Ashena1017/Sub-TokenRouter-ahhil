@@ -18,10 +18,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/googleforward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messageforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/generatecontent"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/searchtools"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
@@ -29,6 +29,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -106,7 +107,7 @@ func TestTextPricingCompactModel(t *testing.T) {
 				c.Request = httptest.NewRequest(http.MethodPost, path, nil).WithContext(ctx)
 				c.Set("gateway_effective_key", key)
 				target := gatewayadapter.NewExecutionProvider(&provider.Record{
-					ID: 1, Platform: provider.PlatformOpenAI, Type: "apikey",
+					ID: 1, Platform: capability.PlatformOpenAI, Type: "apikey",
 					Extra:       map[string]any{"openai_passthrough": passthrough},
 					Credentials: map[string]any{"api_key": "test-key", provider.UpstreamProtocolsKey: []string{"openai_responses", "openai_responses_compact"}},
 				})
@@ -114,7 +115,7 @@ func TestTextPricingCompactModel(t *testing.T) {
 					target.Record.Credentials["compact_model_mapping"] = map[string]any{tc.requested: tc.providerCompact}
 				}
 				body := []byte(fmt.Sprintf(`{"model":%q,"input":"compact this"}`, tc.requested))
-				result, err := executor.Responses(ctx, c, target, body)
+				result, err := executor.Exchange(ctx, c, target, TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: body})
 				if tc.rejected {
 					require.ErrorIs(t, err, admission.ErrModelPricingRejected)
 					require.Nil(t, result)
@@ -148,7 +149,7 @@ func TestTextPricingResolvesResponsesChatRoute(t *testing.T) {
 			ctx := requeststate.WithClientProtocol(context.Background(), protocol.ProtocolOpenAIResponses)
 			ctx = requeststate.WithRoutePlan(ctx, routing.Plan(routing.PlanInput{Group: group, ClientProtocol: protocol.ProtocolOpenAIResponses, RequestedModel: "codex-auto-review", GroupMapping: mapping}))
 			target := gatewayadapter.NewExecutionProvider(&provider.Record{
-				ID: 1, Platform: provider.PlatformOpenAI, Type: "apikey",
+				ID: 1, Platform: capability.PlatformOpenAI, Type: "apikey",
 				Extra:       map[string]any{"openai_passthrough": passthrough},
 				Credentials: map[string]any{"api_key": "test-key", provider.UpstreamProtocolsKey: []string{"openai_chat_completions"}, "model_mapping": map[string]any{"codex-auto-review": "gpt-5.6-luna"}},
 			})
@@ -157,7 +158,7 @@ func TestTextPricingResolvesResponsesChatRoute(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
 			c.Set("gateway_effective_key", key)
-			result, err := executor.Responses(ctx, c, target, []byte(`{"model":"codex-auto-review","input":"review"}`))
+			result, err := executor.Exchange(ctx, c, target, TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: []byte(`{"model":"codex-auto-review","input":"review"}`)})
 			require.NoError(t, err)
 			require.NotNil(t, transport.lastReq)
 			require.Equal(t, "/v1/chat/completions", transport.lastReq.URL.Path)
@@ -175,11 +176,11 @@ func TestTextPricingRouteErrorPreservesCause(t *testing.T) {
 	group := &routing.Group{ID: 100, ProtocolFallbacks: map[protocol.ProtocolID][]protocol.ProtocolID{protocol.ProtocolOpenAIResponses: {}}}
 	ctx := requeststate.WithClientProtocol(context.Background(), protocol.ProtocolOpenAIResponses)
 	ctx = requeststate.WithRoutePlan(ctx, routing.Plan(routing.PlanInput{Group: group, ClientProtocol: protocol.ProtocolOpenAIResponses, RequestedModel: "codex-auto-review"}))
-	target := gatewayadapter.NewExecutionProvider(&provider.Record{ID: 1, Platform: provider.PlatformOpenAI, Type: "apikey", Credentials: map[string]any{provider.UpstreamProtocolsKey: []string{"openai_chat_completions"}}})
+	target := gatewayadapter.NewExecutionProvider(&provider.Record{ID: 1, Platform: capability.PlatformOpenAI, Type: "apikey", Credentials: map[string]any{provider.UpstreamProtocolsKey: []string{"openai_chat_completions"}}})
 	executor := &UnifiedTextExecutor{Pricing: textPricingFixture(t)}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
-	_, err := executor.Responses(ctx, c, target, []byte(`{"model":"codex-auto-review","input":"review"}`))
+	_, err := executor.Exchange(ctx, c, target, TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: []byte(`{"model":"codex-auto-review","input":"review"}`)})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, admission.ErrModelPricingRejected)
 	require.Contains(t, err.Error(), "no enabled route")
@@ -210,9 +211,9 @@ func TestUnifiedTextDispatchUsesSelectedProvider(t *testing.T) {
 			executor := &UnifiedTextExecutor{}
 			switch tt.platform {
 			case "anthropic":
-				executor.Anthropic = NewMessagesExecutor(messageforward.NewRuntime(messageforward.Dependencies{Search: searchtools.NewEmulator(unifiedSearchSource{}, nil, nil, nil, nil, nil), Credentials: &provider.MessageCredentialSource{}, Transport: transport, Deferred: &provider.DeferredService{}}, messageforward.Options{Configured: true, ResponseReadLimit: 1 << 20}), nil)
+				executor.Anthropic = NewMessagesExecutor(messages.NewRuntime(messages.Dependencies{Search: searchtools.NewEmulator(unifiedSearchSource{}, nil, nil, nil, nil, nil), Credentials: &provider.MessageCredentialSource{}, Transport: transport, Deferred: &provider.DeferredService{}}, messages.Options{Configured: true, ResponseReadLimit: 1 << 20}), nil)
 			case "gemini", "opencode":
-				executor.Gemini = &GeminiExecutor{Runtime: &googleforward.Gemini{Transport: transport, Options: googleforward.Options{Configured: true, ResponseReadLimit: 1 << 20}}}
+				executor.Gemini = &GeminiExecutor{Runtime: &generatecontent.Gemini{Transport: transport, Options: generatecontent.Options{Configured: true, ResponseReadLimit: 1 << 20}}}
 			case "openai":
 				executor.OpenAI = newResponsesFixture(responsesFixtureInputs{transport: transport})
 			}
@@ -226,12 +227,12 @@ func TestUnifiedTextDispatchUsesSelectedProvider(t *testing.T) {
 				c.Request.Header.Set("User-Agent", "fixture-agent/1")
 				c.Request.Header.Set("Session-Id", "fixture-conversation")
 			}
-			var result *forward.OpenAIResult
+			var result *gatewayexecution.Observation
 			var err error
 			if tt.platform == "openai" {
-				result, err = executor.Responses(context.Background(), c, target, []byte(`{"model":"`+tt.model+`","input":"hello"}`))
+				result, err = executor.Exchange(context.Background(), c, target, TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: []byte(`{"model":"` + tt.model + `","input":"hello"}`)})
 			} else {
-				result, err = executor.Messages(ctx, c, target, []byte(`{"model":"`+tt.model+`","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`), "", tt.model)
+				result, err = executor.Exchange(ctx, c, target, TextExchange{Source: protocol.ProtocolAnthropicMessages, Body: []byte(`{"model":"` + tt.model + `","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`), CacheKey: "", MappedModel: tt.model})
 			}
 			require.NoError(t, err)
 			if tt.platform == "opencode" {
@@ -240,7 +241,7 @@ func TestUnifiedTextDispatchUsesSelectedProvider(t *testing.T) {
 				require.Empty(t, transport.lastReq.Header.Get("x-goog-api-key"))
 				require.Equal(t, "fixture-agent/1", transport.lastReq.Header.Get("User-Agent"))
 				require.Equal(t, "fixture-conversation", transport.lastReq.Header.Get("X-OpenCode-Session"))
-				require.Equal(t, EndpointGeminiModels, GetUpstreamEndpoint(c, provider.PlatformOpenCode))
+				require.Equal(t, EndpointGeminiModels, GetUpstreamEndpoint(c, capability.PlatformOpenCode))
 			}
 			require.NotNil(t, result)
 			require.Contains(t, transport.lastReq.URL.Path, tt.path)
@@ -285,8 +286,8 @@ func (unifiedRecordModels) Candidates(model string, _ ...string) []string { retu
 // interpretation subtracting cache counts.
 func TestUnifiedNativeUsageSurvivesCaptureAndRecord(t *testing.T) {
 	tier := "priority"
-	native := &forward.MessagesResult{RequestID: "native-usage", Model: "claude-sonnet-4-5", UpstreamModel: "claude-sonnet-4-5", Usage: protocol.TokenUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 30, CacheCreationInputTokens: 12, CacheCreation5mTokens: 5, CacheCreation1hTokens: 7, Speed: "fast"}, Stream: true, ClientDisconnect: true, ServiceTier: &tier, Duration: time.Second}
-	result := nativeTextResult(native, "/v1/messages")
+	native := &gatewayexecution.NativeResult{RequestID: "native-usage", Model: "claude-sonnet-4-5", UpstreamModel: "claude-sonnet-4-5", Usage: protocol.TokenUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 30, CacheCreationInputTokens: 12, CacheCreation5mTokens: 5, CacheCreation1hTokens: 7, Speed: "fast"}, Stream: true, ClientDisconnect: true, ServiceTier: &tier, Duration: time.Second}
+	result := NativeTextResult(native, "/v1/messages")
 	require.NotNil(t, result.NativeUsage)
 	require.Equal(t, native.Usage, *result.NativeUsage)
 	require.True(t, result.ClientDisconnect)
@@ -294,7 +295,7 @@ func TestUnifiedNativeUsageSurvivesCaptureAndRecord(t *testing.T) {
 	require.Equal(t, 7, result.NativeUsage.CacheCreation1hTokens)
 	user := &identity.User{ID: 1}
 	input := gatewayadapter.CaptureOpenAI(context.Background(), &gatewayadapter.OpenAICapture{Result: result, APIKey: &apikey.APIKey{ID: 2, User: user}, User: user, Provider: &provider.Record{ID: 3, Platform: "anthropic", Type: "apikey"}})
-	require.True(t, input.Result.NativeUsage)
+	require.Equal(t, protocol.InputDisjoint, input.Result.Accounting)
 	require.Equal(t, 5, input.Result.Usage.CacheCreation5mTokens)
 	require.Equal(t, 7, input.Result.Usage.CacheCreation1hTokens)
 	require.Equal(t, "fast", input.Result.Usage.Speed)
@@ -302,7 +303,7 @@ func TestUnifiedNativeUsageSurvivesCaptureAndRecord(t *testing.T) {
 	require.Equal(t, 100, input.Result.Usage.InputTokens)
 	logs := &unifiedRecordWriter{}
 	recorder := completion.NewRecorder(completion.Dependencies{Calculator: billing.NewCalculator(nil, billing.CalculatorOptions{}), Funds: unifiedRecordFunds{}, Logs: logs, Effects: unifiedRecordEffects{}, Models: unifiedRecordModels{}}, completion.RecorderOptions{DefaultMultiplier: 1})
-	require.NoError(t, recorder.Record(context.Background(), input, true))
+	require.NoError(t, recorder.Record(context.Background(), input))
 	require.Len(t, logs.rows, 1)
 	row := logs.rows[0]
 	require.Equal(t, 100, row.InputTokens, "统一OpenAI外壳不能扣减原生缓存桶")
@@ -314,8 +315,8 @@ func TestUnifiedNativeUsageSurvivesCaptureAndRecord(t *testing.T) {
 	require.Equal(t, "priority", *row.ServiceTier)
 
 	// When interpreted as OpenAI total input, the same value includes cache tokens that billing subtracts.
-	input.Result.NativeUsage = false
-	require.NoError(t, recorder.Record(context.Background(), input, true))
+	input.Result.Accounting = protocol.InputInclusive
+	require.NoError(t, recorder.Record(context.Background(), input))
 	require.Len(t, logs.rows, 2)
 	require.Equal(t, 58, logs.rows[1].InputTokens)
 }
@@ -354,8 +355,8 @@ func TestUnifiedTextExecutorPrepareRefreshesEffortMappingAfterGroupDowngrade(t *
 
 	target := gatewayadapter.NewExecutionProvider(&provider.Record{
 		ID:       99,
-		Platform: provider.PlatformAnthropic,
-		Type:     provider.ProviderTypeAPIKey,
+		Platform: capability.PlatformAnthropic,
+		Type:     capability.ProviderTypeAPIKey,
 		Credentials: map[string]any{
 			"api_key": "agy-key",
 			provider.EffortModelMappingCredentialKey: map[string]any{
@@ -369,7 +370,9 @@ func TestUnifiedTextExecutorPrepareRefreshesEffortMappingAfterGroupDowngrade(t *
 	})
 
 	exec := &UnifiedTextExecutor{}
-	routed, updatedBody, err := exec.prepare(c, target, body, protocol.ProtocolAnthropicMessages)
+	_, updatedBody, err := bindTextRoute(c, group, plan, protocol.ProtocolAnthropicMessages, body)
+	require.NoError(t, err)
+	routed, err := exec.prepare(c, target, updatedBody, protocol.ProtocolAnthropicMessages)
 	require.NoError(t, err)
 	require.Equal(t, "high", gjson.GetBytes(updatedBody, "output_config.effort").String())
 	require.Equal(t, "high", requeststate.RoutingReasoningEffortFromContext(c.Request.Context()))
@@ -386,11 +389,8 @@ func TestUnifiedTextExecutorPrepareRefreshesEffortMappingAfterGroupDowngrade(t *
 	require.False(t, gjson.GetBytes(stripped, "output_config").Exists())
 }
 
-// TestUnifiedTextExecutorRestoresContextEffortAfterFailedAttempt runs a failed
-// Anthropic attempt whose group policy downgraded max to high, then prepares a
-// follow-up Gemini attempt on the same gin.Context. Restoring the baseline
-// context on failure must keep the second attempt mapped under max rather than
-// inheriting Anthropic's downgraded high effort.
+// TestUnifiedTextExecutorRestoresContextEffortAfterFailedAttempt ensures
+// cross-platform retries retain the admitted level and original client effort.
 func TestUnifiedTextExecutorRestoresContextEffortAfterFailedAttempt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
@@ -416,29 +416,29 @@ func TestUnifiedTextExecutorRestoresContextEffortAfterFailedAttempt(t *testing.T
 	c.Request = req.WithContext(baseCtx)
 	c.Set("gateway_effective_key", &apikey.APIKey{ID: 6, GroupID: &group.ID, Group: group})
 
-	// Anthropic attempt triggers max->high downgrade during prepare, then fails
-	// when no route is enabled for the chosen client protocol.
+	_, admitted, err := bindTextRoute(c, group, plan, protocol.ProtocolAnthropicMessages, body)
+	require.NoError(t, err)
 	failingAnthropic := gatewayadapter.NewExecutionProvider(&provider.Record{
 		ID:       101,
-		Platform: provider.PlatformAnthropic,
-		Type:     provider.ProviderTypeAPIKey,
+		Platform: capability.PlatformAnthropic,
+		Type:     capability.ProviderTypeAPIKey,
 		Credentials: map[string]any{
 			"api_key":            "k",
 			"upstream_protocols": []string{},
 		},
 	})
 	exec := &UnifiedTextExecutor{}
-	_, err := exec.Messages(c.Request.Context(), c, failingAnthropic, body, "", "claude-opus-5-5")
+	_, err = exec.Exchange(c.Request.Context(), c, failingAnthropic, TextExchange{Source: protocol.ProtocolAnthropicMessages, Body: admitted, CacheKey: "", MappedModel: "claude-opus-5-5"})
 	require.Error(t, err)
-	require.Equal(t, "max", requeststate.RoutingReasoningEffortFromContext(c.Request.Context()))
+	require.Equal(t, "high", requeststate.RoutingReasoningEffortFromContext(c.Request.Context()))
 	require.NotNil(t, requeststate.RequestedReasoningEffortFromContext(c.Request.Context()))
 	require.Equal(t, "max", *requeststate.RequestedReasoningEffortFromContext(c.Request.Context()))
 
-	// Follow-up Gemini candidate must still resolve max -> claude-opus-5-5-max.
+	// The Gemini candidate must use the same admitted high effort.
 	geminiTarget := gatewayadapter.NewExecutionProvider(&provider.Record{
 		ID:       102,
-		Platform: provider.PlatformGemini,
-		Type:     provider.ProviderTypeAPIKey,
+		Platform: capability.PlatformGemini,
+		Type:     capability.ProviderTypeAPIKey,
 		Credentials: map[string]any{
 			"api_key": "g",
 			provider.EffortModelMappingCredentialKey: map[string]any{
@@ -449,11 +449,11 @@ func TestUnifiedTextExecutorRestoresContextEffortAfterFailedAttempt(t *testing.T
 			},
 		},
 	})
-	routed, _, err := exec.prepare(c, geminiTarget, body, protocol.ProtocolAnthropicMessages)
+	routed, err := exec.prepare(c, geminiTarget, admitted, protocol.ProtocolAnthropicMessages)
 	require.NoError(t, err)
 	cand, planned := routed.Route.Candidate()
 	require.True(t, planned)
-	require.Equal(t, "claude-opus-5-5-max", cand.Models.ProviderMappedModel)
+	require.Equal(t, "claude-opus-5-5-high", cand.Models.ProviderMappedModel)
 }
 
 // Do reads and records req's body bytes alongside cloned request headers, then
@@ -518,10 +518,10 @@ func TestUnifiedTextDispatchOpenCodeGeminiIRConversionAndSignatureRetry(t *testi
 				},
 			}
 
-			geminiRuntime := &googleforward.Gemini{
+			geminiRuntime := &generatecontent.Gemini{
 				Attributes: newAuxiliaryFixture(auxiliaryFixtureInputs{}).Requests.Readers.Attributes,
 				Transport:  transport,
-				Options: googleforward.Options{
+				Options: generatecontent.Options{
 					Configured:        true,
 					ResponseReadLimit: 1 << 20,
 				},
@@ -534,8 +534,8 @@ func TestUnifiedTextDispatchOpenCodeGeminiIRConversionAndSignatureRetry(t *testi
 				return gatewayadapter.NewExecutionProvider(&provider.Record{
 					ID:          88,
 					Name:        "opencode-gemini",
-					Platform:    provider.PlatformOpenCode,
-					Type:        provider.ProviderTypeAPIKey,
+					Platform:    capability.PlatformOpenCode,
+					Type:        capability.ProviderTypeAPIKey,
 					Concurrency: 2,
 					Credentials: map[string]any{
 						"api_key": "oc-secret",
@@ -570,11 +570,11 @@ func TestUnifiedTextDispatchOpenCodeGeminiIRConversionAndSignatureRetry(t *testi
 			var err error
 			switch clientCase.proto {
 			case protocol.ProtocolAnthropicMessages:
-				_, err = executor.Messages(ctx1, c1, makeTarget(), []byte(turn1Body), "", model)
+				_, err = executor.Exchange(ctx1, c1, makeTarget(), TextExchange{Source: protocol.ProtocolAnthropicMessages, Body: []byte(turn1Body), CacheKey: "", MappedModel: model})
 			case protocol.ProtocolOpenAIResponses:
-				_, err = executor.Responses(ctx1, c1, makeTarget(), []byte(turn1Body))
+				_, err = executor.Exchange(ctx1, c1, makeTarget(), TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: []byte(turn1Body)})
 			default:
-				_, err = executor.Chat(ctx1, c1, makeTarget(), []byte(turn1Body), "", model)
+				_, err = executor.Exchange(ctx1, c1, makeTarget(), TextExchange{Source: protocol.ProtocolOpenAIChatCompletions, Body: []byte(turn1Body), CacheKey: "", MappedModel: model})
 			}
 			require.NoError(t, err)
 			require.Len(t, transport.requests, 1)
@@ -614,14 +614,14 @@ func TestUnifiedTextDispatchOpenCodeGeminiIRConversionAndSignatureRetry(t *testi
 				turn2Body = fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"check status"},{"role":"assistant","tool_calls":[{"type":"function","id":%q,"function":{"name":"lookup","arguments":"{\"q\":\"status\"}"}}]},{"role":"tool","tool_call_id":%q,"content":"green"}]}`, model, clientCallID, clientCallID)
 			}
 
-			var res2 *forward.OpenAIResult
+			var res2 *gatewayexecution.Observation
 			switch clientCase.proto {
 			case protocol.ProtocolAnthropicMessages:
-				res2, err = executor.Messages(ctx2, c2, makeTarget(), []byte(turn2Body), "", model)
+				res2, err = executor.Exchange(ctx2, c2, makeTarget(), TextExchange{Source: protocol.ProtocolAnthropicMessages, Body: []byte(turn2Body), CacheKey: "", MappedModel: model})
 			case protocol.ProtocolOpenAIResponses:
-				res2, err = executor.Responses(ctx2, c2, makeTarget(), []byte(turn2Body))
+				res2, err = executor.Exchange(ctx2, c2, makeTarget(), TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: []byte(turn2Body)})
 			default:
-				res2, err = executor.Chat(ctx2, c2, makeTarget(), []byte(turn2Body), "", model)
+				res2, err = executor.Exchange(ctx2, c2, makeTarget(), TextExchange{Source: protocol.ProtocolOpenAIChatCompletions, Body: []byte(turn2Body), CacheKey: "", MappedModel: model})
 			}
 			require.NoError(t, err)
 			require.NotNil(t, res2)

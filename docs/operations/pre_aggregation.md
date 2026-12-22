@@ -24,7 +24,7 @@
 ```
 
 - `usage.interval_seconds` 范围 30 到 3600 秒。
-- 部署配置定义不可被运行时设置绕过的硬上限（修改后需重启）：`dashboard_aggregation`（含 `enabled`、`interval_seconds`、`lookback_seconds`、`backfill_enabled`、`backfill_max_days` 与 `retention`）和 `ops.enabled` / `ops.aggregation.enabled`。另外数据库开关 `ops_monitoring_enabled` 关闭也会阻止 Ops 聚合。
+- 部署硬上限（需重启）：`dashboard_aggregation`（`enabled`、`{interval,lookback}_seconds`、`backfill_{enabled,max_days}`、`retention`）与 `ops.{enabled,aggregation.enabled}`；`ops_monitoring_enabled` 关亦停 Ops 聚合。
 - 管理接口位于 `/api/v1/admin/settings`：
   - `GET /pre-aggregation`：返回规范化设置、部署能力及 `usage_status`、`ops_status`。
   - `PUT /pre-aggregation`：完整替换 Usage 与 Ops 运行时设置（不局部合并）。
@@ -39,13 +39,15 @@
 | `usage_analytics_hourly` | UTC 小时粒度的多维汇总明细 |
 | `usage_analytics_daily` | 从小时表滚动重建的 UTC 日桶 |
 | `usage_group_model_metrics_hourly` | 按 `(bucket_start, group_id, model)` 汇总的模型广场运行指标小时表（仅统计已完成用户请求的 Token、TTFT、TPS 与总耗时加权中间量） |
-| `usage_analytics_aggregation_state` | 单行状态：实时水位、连续覆盖起点、原始数据起点、模型运行指标覆盖与回填游标、自动/手工回填游标及最近结果 |
+| `usage_analytics_aggregation_state` | 单行状态：实时水位、连续覆盖起点、原始数据起点、性能趋势覆盖起点、模型运行指标覆盖与回填游标、自动/手工回填游标及最近结果 |
+
+旧版双写边界：实时聚合、删除重算与周期清理仍在独立事务中同步维护 `usage_dashboard_{hourly,daily}{,_users}` 与 `usage_dashboard_aggregation_watermark`。单侧失败可能造成新旧套件短暂不一致，重算任务与定时任务共用同一分布式单例锁。
 
 维度与口径约定：
 
 - 聚合维度包含用户、计费用户、团队、API Key、分组、内部请求模型（已去复合前缀并经 Key 重定向，列名沿用 `requested_model`）、请求类型、流式标记、计费类型、计费模式、平台快照、入站端点与请求来源（用户/系统）。系统归属在多维桶用零标记；原始客户端模型、上游提供商、request ID、上游模型等未入表维度须走原始表。
 - 平台归属读取写入时的 `usage_logs.platform` 快照（未选定提供商为 `unknown`），后续提供商或分组调整不改历史归属。管理员仪表盘业务请求数、Token 和时延仅统计用户请求，提供商成本包含系统开销。
-- 实时推进与加锁：实时任务按周期运行并用 `lookback_seconds` 重算水位附近小时以吸收迟到记录；触及已闭合 UTC 日时同步重建日表。并发控制优先用 Redis 任务锁，不可用时回退 PostgreSQL advisory lock，叠加进程内原子标记防重入。
+- 实时推进与加锁：实时任务按周期运行并用 `lookback_seconds` 重算水位附近小时以吸收迟到记录；触及已闭合 UTC 日时同步重建日表。并发控制优先用 Redis 任务锁，不可用时回退 PostgreSQL advisory lock，叠加进程内原子标记防重入；删除重算同样持有该锁。
 
 <a id="usage_state_ownership"></a>
 ### 历史回填与状态所有权
@@ -58,12 +60,14 @@
 
 手工回填使用独立目标与游标，共用同一任务锁与预算。状态行按字段所有权隔离：手工请求只改目标与游标，实时任务只改水位与结果，后台推进/清除手工游标时做 CAS 校验，避免覆盖新提交的手工请求（聚合 SQL 执行期间不持行锁）。
 
-关键状态字段：`phase`（`disabled`/`idle`/`live`/`backfill`/`error`/`unavailable`）、`live_watermark`、`lag_seconds`、`coverage_start`、`source_oldest_at` 及 `last_*`。仅看 `phase=idle` 不能证明目标时间范围已完整覆盖。
+状态字段：`phase`（`disabled`/`idle`/`live`/`backfill`/`error`/`unavailable`）、`live_watermark`、`lag_seconds`、`coverage_start`、`source_oldest_at` 与 `last_*`；`phase=idle` 不代表目标范围已覆盖。
+
+管理员性能趋势的 `performance_coverage_start` 既是连续覆盖起点，也是下一个待补算小时的排他终点。首次实时聚合成功时从本次扫描起点所在 UTC 小时初始化，连续新建的历史小时可同步扩展覆盖。补算已存在的小时只更新首包／首字和 TPS 的和及样本数，提交后才推进独立进度。清理重算和实时聚合在同一事务内重建这些字段。
 
 ## 运维聚合
 
-- 表与粒度：`ops_metrics_hourly` 按全局、平台、平台+分组保存成功数、错误分类、Token、耗时和首 Token 延迟，无流量小时写入全局零值桶以区分「无流量」和「未聚合」；`ops_metrics_daily` 由小时表滚动生成（长窗口查询目前仍以小时表为主）。
-- 调度节奏：小时任务每 10 分钟重算减去 5 分钟安全延迟后的最近稳定 UTC 小时；日任务每小时生成最近闭合 UTC 日，不自动大范围回填更早历史。任务锁同样优先 Redis、回退 PG advisory lock，结果写入 `ops_job_heartbeats`。
+- 表与粒度：`ops_metrics_hourly` 按全局、平台、平台+分组保存成功数、错误分类、Token、耗时和首 Token 延迟，无流量小时写入全局零值桶以区分「无流量」和「未聚合」；`ops_metrics_daily` 已停止写入（无业务读取，暂保留物理表供清理与兼容）。
+- 调度节奏：小时任务每 10 分钟重算减去 5 分钟安全延迟后的最近稳定 UTC 小时，不自动大范围回填更早历史。任务锁同样优先 Redis、回退 PG advisory lock，结果写入 `ops_job_heartbeats`。
 - 状态 phase 为 `disabled`/`pending`/`idle`/`error`/`unavailable`；查询能否走聚合按目标小时逐桶检查覆盖。
 
 <a id="query_routing_and_fallback"></a>
@@ -79,7 +83,10 @@
 
 管理端使用记录列表传入 `exact_total=true`，按当前筛选条件计算精确总数，供分页控件计算总页数和跳页范围。省略该参数或传入 `false` 时，无用户、API Key、提供商或团队范围的查询采用快速分页：多读取一条记录判断是否还有下一页。存在下一页时，返回的 `total` 是当前页末尾加一的下界，不能作为任意跳页的上限。精确计数读取原始记录，较大的时间范围会增加查询开销。
 
-团队总览和成员趋势由 app 将统一用量读取器交给团队仓储，使用现有 `team_id`、`user_id` 和 `api_key_id` 聚合维度。成员权限先由团队用例限制，查询再应用成员和 Key 筛选。累计范围从筛选条件下实际留存的最早记录开始，没有原始记录时返回零值。小时桶和原始首尾共同生成本地日期的统计；半小时、四十五分钟等时区会切开 UTC 小时桶，因此这些范围读取原始记录。聚合关闭、覆盖不足或查询失败时也按现有规则回退。总览在一次扫描中生成合计和每日行，成员趋势从每日行获取历史成员，并补充没有用量的当前成员。
+团队总览和成员趋势由 app 将统一用量读取器交给团队仓储，使用现有 `team_id`、`user_id` 和 `api_key_id` 聚合维度。成员权限先由团队用例限制，查询再应用成员和 Key 筛选。累计范围从筛选条件下实际留存的最早记录开始，没有原始记录时返回零值。小时桶和原始首尾共同生成本地日期的统计；半小时、四十五分钟等时区会切开 UTC 小时桶，因此这些范围读取原始记录。聚合关闭、覆盖不足或查询失败时也按现有规则回退。
+
+总览在一次扫描中生成合计和每日行，成员趋势从每日行获取历史成员，并补充没有用量的当前成员。
+
 所有查询区间采用半开区间 `[start, end)`，确保日表、小时表与原始表边界不重叠。
 
 ### Usage 组合查询
@@ -89,11 +96,13 @@
 1. `coverage_start` 之前的头部：读 `usage_logs`。
 2. 连续覆盖内的完整 UTC 日：读 `usage_analytics_daily`。
 3. 聚合区间两端不足一整天的部分：读 `usage_analytics_hourly`。
-4. 从 `floorUTC(min(end, live_watermark))`（即 `min(end, live_watermark).UTC().Truncate(time.Hour)`）到 `end` 的尾部：读 `usage_logs`。`end` 晚于水位时覆盖当前活跃小时或水位落后的未聚合窗口，`end` 不晚于水位时补齐历史查询末尾不足 1 小时的片段。
+4. `min(end, live_watermark)` 向下取整至 UTC 整点到 `end` 的尾部：读 `usage_logs`（`end` 晚于水位时覆盖当前活跃或未聚合窗口，不晚于水位时补齐末尾不足 1 小时片段）。
 
 趋势查询先组合 UTC 桶，再按配置时区重新分桶，因此可处理非 UTC 时区和夏令时切换。实时 RPM 和 TPM 始终读取原始记录，因此不受聚合延迟的影响。
 
-管理员仪表盘的 `PerformanceMetricsCard` 使用 dashboard snapshot 的 `stats.rpm` 和 `stats.tpm`。指标按最近 60 秒的半开区间 `[查询时刻 - 60 秒, 查询时刻)` 统计：RPM 为请求数，TPM 为输入与输出 Token 之和，不含缓存创建和缓存读取 Token，也不包含未来时间的记录。快照指定正数 `user_id` 时，指标按实际调用者的 `usage_logs.user_id` 筛选；未指定用户时统计全站。团队 Owner 的筛选只统计本人发起的请求，团队其他成员的请求按各自的调用者归属。其他图表条件不改变快照的一分钟指标。组合快照按用户 ID 隔离缓存，用户指标写入当前响应副本；全站统计缓存和快照中的其他统计字段继续保存全站数据。
+管理员仪表盘的 `PerformanceMetricsCard` 使用 dashboard snapshot 的 `stats.rpm` 和 `stats.tpm`。指标按最近 60 秒的半开区间 `[查询时刻 - 60 秒, 查询时刻)` 统计：RPM 为请求数，TPM 为输入与输出 Token 之和，不含缓存创建和缓存读取 Token，也不包含未来时间的记录。
+
+快照指定正数 `user_id` 时，指标按实际调用者的 `usage_logs.user_id` 筛选；未指定用户时统计全站。团队 Owner 的筛选只统计本人发起的请求，团队其他成员的请求按各自的调用者归属。其他图表条件不改变快照的一分钟指标。组合快照按用户 ID 隔离缓存，用户指标写入当前响应副本；全站统计缓存和快照中的其他统计字段继续保存全站数据。
 
 管理员使用记录在“总 Token”和“总消费”之间展示“性能指标（最近 1 分钟）”，从使用记录统计响应读取 `average_rpm` 和 `average_tpm`。两项指标单独统计 `[查询时刻 - 60 秒, 查询时刻)`：RPM 为匹配请求数，TPM 为匹配的输入与输出 Token 总数，不含缓存创建和缓存读取 Token。用户、Key、提供商、分组、团队、模型、请求类别及计费条件等非日期筛选与合计一致，查询从这个不足一小时的原始记录范围取数。
 
@@ -102,10 +111,14 @@
 切换或清空任意统计筛选会清除先前的性能指标，并使尚未完成的旧统计请求失效；相同筛选刷新失败时保留最近一次成功值。页面的图表快照只读取趋势和分组，请求 ID 查询隐藏图表时跳过该快照。合计与一分钟指标的缓存规则见[聚合与查询](observability_and_data_lifecycle.md#usage_query_contracts)。用户和公开 API Key 仪表盘继续使用各自的五分钟均值。
 具体场景与边界：
 
-- 时区与趋势重分桶：普通 Usage 趋势（含总览趋势、Top API Key 与 Top 用户趋势）合并 `usage_analytics_hourly` 与原始首尾后，按 `occurred_at` 转换到目标时区分组。团队报表（团队总览与成员按日序列）在区间内遇到半小时或 45 分钟等非整点 UTC 偏移时，因本地午夜会切开 UTC 小时桶，直接读 `usage_logs`。
-- 当日首桶与实时指标：当日首个完整 UTC 小时桶尚未被水位闭合时（含刚跨过该桶整点，但 `live_watermark` 已进入今日且落后 `end` 不超过 15 分钟的正常延迟窗口），用户仪表盘、批量 Key/用户今日费用与管理端分组今日费用按 `[todayStart, end)` 读 `usage_logs`，累计、昨日与 30 天总额继续走聚合表。水位尚未进入今日或落后超过 15 分钟时，这些入口整单回退原始查询。最近 5 分钟 RPM/TPM 始终读 `usage_logs`。
+- 时区与趋势重分桶：普通 Usage 趋势（总览、Top API Key、Top 用户）合并小时表与原始首尾后按 `occurred_at` 转目标时区分组。团队总览与成员按日序列遇到半小时或 45 分钟等非整点 UTC 偏移时，因本地午夜切开 UTC 小时桶，直接读 `usage_logs`。
+- 当日首桶与实时指标：当日首桶未闭合但 `live_watermark` 已入今日且落后 `end` 不超 15 分钟时，仪表盘、批量 Key/用户与分组今日费用按 `[todayStart, end)` 读 `usage_logs`，累计、昨日与 30 天总额仍走聚合表。
+- 水位落后回退与近实时窗口：`live_watermark` 尚未进入今日或落后超过 15 分钟时，上述今日费用入口整单回退原始表；最近 5 分钟 RPM/TPM 始终读 `usage_logs`。
 - 复用入口：团队总览/成员趋势、公开 `/usage` 累计与今日摘要、管理端分组费用汇总、管理员用户消费排行与 Top 趋势均复用组合源。用户排行按 `billing_user_id` 汇总（团队 Key 归付款主体 Team Owner，缺失回退 `user_id`）再关联 `users` 取最新用户名/邮箱，不把身份字段固化进聚合表。
+- [管理员性能趋势](../interfaces/http_api.md#usage_export_tasks_api)按查询时区合并 UTC 小时与原始首尾。按实际保留的小时范围修正覆盖起点。总耗时使用普通覆盖，首包／首字和 TPS 仅使用同时满足普通与性能覆盖的完整小时。性能尚未覆盖的旧小时从明细补算这两项，避免重复累计总耗时。先累加各自的和与样本数，再求均值。非整点时区直接读取明细。
+- 模型广场运行指标：按 `model_metrics_coverage_start` 与 `live_watermark` 读 `usage_group_model_metrics_hourly`，并以独立 2 秒预算补查未覆盖首尾原始表（首段缺口超 24 小时跳过扫描待后台回填；本地 2 秒超时且调用方未取消时记录限频告警并降级返回已加载聚合结果）。
 - 直接走 raw（非故障）：聚合关闭、覆盖不足 1 完整小时、按提供商/request ID/非请求模型筛选、目标统计无聚合实现。聚合 SQL 报错时透明重试完整 raw 查询（同操作告警限每分钟 1 次），不混加部分聚合与 raw 结果。
+- 旧表读取边界：`GetDashboardStats` 与 `GetDashboardPublicStats` 在 Usage 聚合开启时直接读取 `usage_dashboard_daily`/`usage_dashboard_hourly`（按本地整点对齐小时桶），不校验 `usage_analytics_*` 水位或拼接原始尾部；全局无筛选趋势仅在多维聚合不可用时回退旧表，带 `request_id` 的查询强制走原始表。
 
 ### Ops 查询路由
 
@@ -144,4 +157,4 @@ Raw 概览的耗时分位数查询使用 2 秒预算，峰值速率查询使用 
 
 新增聚合维度必须同步更新表唯一键、小时/日 UPSERT、查询构造器、覆盖测试、清理/备份表组和迁移，避免静默回退 raw 或错误合并数据。
 
-相关文档：[可观测性与数据生命周期](observability_and_data_lifecycle.md)、[路由与结算](../domains/routing_and_billing.md)、[配置](../interfaces/configuration.md)、[部署与数据库迁移](deployment_and_migrations.md)、[运维目录](index.md)。
+相关文档：[可观测性](observability_and_data_lifecycle.md)、[路由结算](../domains/routing_and_billing.md)、[配置](../interfaces/configuration.md)、[迁移](deployment_and_migrations.md)、[目录](index.md)。

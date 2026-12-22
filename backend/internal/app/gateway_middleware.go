@@ -39,15 +39,11 @@ func provideGatewayRouteMiddleware(
 	opsService *ops.OpsService,
 	cfg *config.Config,
 	queue *ops.ErrorLogQueue,
-	clients *messageHTTPBindings,
+	clientFallback gatewayhttp.ClientGroupFallbackResolver,
 	attributes *routing.ModelAttributeService,
 	settings *gateway.RuntimeSettings,
 	archive *requestcapture.Archive,
 ) gatewayhttp.RouteMiddleware {
-	var clientFallback gatewayhttp.ClientGroupFallbackResolver
-	if clients != nil {
-		clientFallback = clients.bindings.ClientGroupFallback
-	}
 	var ttftMode func(context.Context) string
 	if settings != nil {
 		ttftMode = settings.GetTTFTMode
@@ -55,9 +51,10 @@ func provideGatewayRouteMiddleware(
 	resources := cfg.Gateway.Resources
 	return gatewayhttp.RouteMiddleware{
 		Resources: gatewayhttp.NewRequestResources(gatewayhttp.RequestResourceOptions{
-			MaxConcurrent: resources.MaxConcurrent, MaxPerTenant: resources.MaxPerTenant,
-			WorkingSetBytes: resources.WorkingSetBytes, LargeConcurrent: resources.LargeConcurrent,
-			HugeConcurrent: resources.HugeConcurrent, ParseConcurrent: resources.ParseConcurrent,
+			MaxConcurrent:   resources.MaxConcurrent,
+			MaxPerTenant:    resources.MaxPerTenant,
+			WorkingSetBytes: resources.WorkingSetBytes,
+			HugeConcurrent:  resources.HugeConcurrent,
 		}),
 		RequestCapture: func(c *gin.Context) {
 			if archive != nil && settings.IsRequestCaptureEnabled() {

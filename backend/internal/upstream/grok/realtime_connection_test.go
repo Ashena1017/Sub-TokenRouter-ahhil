@@ -3,6 +3,7 @@ package grok
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -187,11 +188,10 @@ func TestRealtimeNativeLocalWebSocket(t *testing.T) {
 	require.EqualValues(t, 1, released.Load())
 }
 
-// TestRealtimeNativeDialFailureAndProbeError injects an HTTP 403 dial failure
-// with an activity release callback. DialRealtime must retain status and error
-// identity while releasing activity; ProbeRealtime must expose the original
-// error and release its own registration.
-func TestRealtimeNativeDialFailureAndProbeError(t *testing.T) {
+// TestRealtimeNativeDialFailure injects an HTTP 403 dial failure with an
+// activity release callback. DialRealtime must retain status and error
+// identity while releasing activity.
+func TestRealtimeNativeDialFailure(t *testing.T) {
 	sentinel := errors.New("fixture unavailable")
 	var released atomic.Int64
 	options := RealtimeDialOptions{
@@ -205,7 +205,25 @@ func TestRealtimeNativeDialFailureAndProbeError(t *testing.T) {
 	require.Equal(t, 403, failure.StatusCode)
 	require.ErrorIs(t, err, sentinel)
 	require.EqualValues(t, 1, released.Load())
-	err = ProbeRealtime(context.Background(), options)
-	require.Same(t, sentinel, err)
-	require.EqualValues(t, 2, released.Load())
+}
+
+// TestRealtimeDialOptionsRedactsCredentialsInFormatting formats populated dial
+// options with standard value, field-expanded, and Go-syntax verbs. None of the
+// rendered strings may expose the bearer credential or upstream base URL.
+func TestRealtimeDialOptionsRedactsCredentialsInFormatting(t *testing.T) {
+	options := RealtimeDialOptions{
+		BaseURL: "https://secret-voice.invalid/v1/realtime",
+		Model:   "grok-voice",
+		Token:   "xai-secret-bearer-token",
+	}
+	for _, rendered := range []string{
+		options.String(),
+		fmt.Sprintf("%+v", options),
+		fmt.Sprintf("%#v", options),
+		fmt.Sprintf("%#v", &options),
+	} {
+		require.Equal(t, "grok realtime dial options", rendered)
+		require.NotContains(t, rendered, options.Token)
+		require.NotContains(t, rendered, options.BaseURL)
+	}
 }

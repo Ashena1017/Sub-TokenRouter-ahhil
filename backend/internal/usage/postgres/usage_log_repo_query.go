@@ -18,6 +18,7 @@ import (
 	sqlutil "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -38,11 +39,7 @@ import (
 // usageLogSelectColumns defines the positional raw-row read shape; scanUsageLog
 // consumes the same order, and financial BillingKey is currently outside this
 // shape.
-const usageLogSelectColumns = "id, user_id, billing_user_id, team_id, api_key_id, provider_id, request_id, model, requested_model, upstream_model, group_id, subscription_id, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, cache_creation_30m_tokens, cache_creation_12h_tokens, image_output_tokens, image_output_cost, image_input_tokens, image_input_cost, input_cost, output_cost, cache_creation_cost, cache_read_cost, total_cost, actual_cost, subscription_amount_usd, balance_amount_usd, billing_allocations, rate_multiplier, provider_rate_multiplier, billing_type, request_type, stream, openai_ws_mode, duration_ms, timings, user_agent, ip_address, image_count, image_frame_count, image_cache_read_tokens, image_size, image_input_size, image_output_size, image_size_source, image_size_breakdown, video_count, video_resolution, video_duration_seconds, service_tier, reasoning_effort, inbound_endpoint, upstream_endpoint, cache_ttl_overridden, long_context_billing_applied, pricing_config_id, model_mapping_chain, billing_tier, billing_mode, provider_stats_cost, upstream_request_id, session_id, created_at, requested_reasoning_effort, native_compaction_v2, platform, upstream_response_model, upstream_model_mismatch, request_source, system_usage, cache_write_anomaly, protocol_conversion"
-
-// UsageLogFilters carries the usage module's selectors for authorized record
-// listings.
-type UsageLogFilters = usage.UsageLogFilters
+const usageLogSelectColumns = "id, user_id, billing_user_id, team_id, api_key_id, provider_id, request_id, model, requested_model, upstream_model, group_id, subscription_id, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, cache_creation_30m_tokens, cache_creation_12h_tokens, image_output_tokens, image_output_cost, image_input_tokens, image_input_cost, input_cost, output_cost, cache_creation_cost, cache_read_cost, total_cost, actual_cost, subscription_amount_usd, balance_amount_usd, billing_allocations, rate_multiplier, provider_rate_multiplier, billing_type, request_type, stream, openai_ws_mode, duration_ms, timings, user_agent, ip_address, image_count, image_frame_count, image_cache_read_tokens, image_size, image_input_size, image_output_size, image_size_source, image_size_breakdown, video_count, video_resolution, video_duration_seconds, service_tier, reasoning_effort, inbound_endpoint, upstream_endpoint, cache_ttl_overridden, long_context_billing_applied, pricing_config_id, model_mapping_chain, billing_tier, billing_mode, provider_stats_cost, upstream_request_id, session_id, created_at, requested_reasoning_effort, native_compaction_v2, platform, upstream_response_model, upstream_model_mismatch, request_source, system_usage, cache_write_anomaly, image_pricing, protocol_conversion"
 
 // usageLogIDs holds unique relation identifiers for batched current-display
 // hydration.
@@ -171,7 +168,7 @@ func (r *Store) Delete(ctx context.Context, id int64) error {
 // is set and otherwise probe for another page. Offset requests count when ExactTotal
 // or a user/key/provider/team selector is set. Hydration shares associations among rows
 // carrying their IDs, so consumers treat those pointers as read-only.
-func (r *Store) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters UsageLogFilters) ([]usage.UsageLog, *pagination.PaginationResult, error) {
+func (r *Store) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usage.UsageLogFilters) ([]usage.UsageLog, *pagination.PaginationResult, error) {
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)
 
@@ -255,13 +252,13 @@ func (r *Store) ListWithFilters(ctx context.Context, params pagination.Paginatio
 // and ID tie-break as the final ordering, so equal timestamps remain traversable.
 // Page retains its ordinal meaning for progress totals, while the SQL query omits
 // OFFSET and uses the cursor to choose the first eligible row.
-func (r *Store) listUsageLogsAfter(ctx context.Context, source string, conditions []string, args []any, params pagination.PaginationParams, filters UsageLogFilters) ([]usage.UsageLog, *pagination.PaginationResult, error) {
+func (r *Store) listUsageLogsAfter(ctx context.Context, source string, conditions []string, args []any, params pagination.PaginationParams, filters usage.UsageLogFilters) ([]usage.UsageLog, *pagination.PaginationResult, error) {
 	var total int64
 	limit := params.Limit()
 	if filters.ExactTotal {
 		// Count before adding the seek predicate so navigation describes the complete
 		// authorized selection rather than only records following this boundary.
-		if err := scanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM "+source+" "+buildWhere(conditions), args, &total); err != nil {
+		if err := sqlutil.ScanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM "+source+" "+buildWhere(conditions), args, &total); err != nil {
 			return nil, nil, err
 		}
 	} else {
@@ -295,7 +292,7 @@ func (r *Store) listUsageLogsAfter(ctx context.Context, source string, condition
 			logs = logs[:params.Limit()]
 		}
 	}
-	return logs, paginationResultFromTotal(total, params), nil
+	return logs, pagination.ResultFromTotal(total, params), nil
 }
 
 // usageRequestIDCondition returns request-lookup SQL for a trusted column prefix
@@ -370,7 +367,7 @@ func (r *Store) buildUsageLogScopeSource(ctx context.Context, args []any, userID
 // shouldUseFastUsageLogTotal reports whether the broad listing can use
 // approximate pagination. ExactTotal and any nonzero user, key, provider, or
 // team selector require counts; other filters alone retain the fast path.
-func shouldUseFastUsageLogTotal(filters UsageLogFilters) bool {
+func shouldUseFastUsageLogTotal(filters usage.UsageLogFilters) bool {
 	if filters.ExactTotal {
 		return false
 	}
@@ -394,7 +391,7 @@ func (r *Store) listUsageLogsWithPagination(ctx context.Context, whereClause str
 func (r *Store) listUsageLogsWithPaginationFrom(ctx context.Context, source, whereClause string, args []any, params pagination.PaginationParams) ([]usage.UsageLog, *pagination.PaginationResult, error) {
 	countQuery := "SELECT COUNT(*) FROM " + source + " " + whereClause
 	var total int64
-	if err := scanSingleRow(ctx, r.sql, countQuery, args, &total); err != nil {
+	if err := sqlutil.ScanSingleRow(ctx, r.sql, countQuery, args, &total); err != nil {
 		return nil, nil, err
 	}
 
@@ -406,7 +403,7 @@ func (r *Store) listUsageLogsWithPaginationFrom(ctx context.Context, source, whe
 	if err != nil {
 		return nil, nil, err
 	}
-	return logs, paginationResultFromTotal(total, params), nil
+	return logs, pagination.ResultFromTotal(total, params), nil
 }
 
 // listUsageLogsWithFastPaginationFrom returns a bounded page and an approximate
@@ -444,7 +441,7 @@ func (r *Store) listUsageLogsWithFastPaginationFrom(ctx context.Context, source,
 		total = int64(offset) + int64(limit) + 1
 	}
 
-	return logs, paginationResultFromTotal(total, params), nil
+	return logs, pagination.ResultFromTotal(total, params), nil
 }
 
 // usageLogOrderBy returns sorting SQL from allowed pagination columns and
@@ -666,8 +663,8 @@ func (r *Store) loadProviders(ctx context.Context, ids []int64) (map[int64]*usag
 // Empty input yields an empty map; retained mutable values follow
 // groupEntityToService's sharing rules, so association consumers treat them as
 // read-only.
-func (r *Store) loadGroups(ctx context.Context, ids []int64) (map[int64]*usage.GroupView, error) {
-	out := make(map[int64]*usage.GroupView)
+func (r *Store) loadGroups(ctx context.Context, ids []int64) (map[int64]*accessview.GroupConfig, error) {
+	out := make(map[int64]*accessview.GroupConfig)
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -794,6 +791,7 @@ func scanUsageLog(scanner interface {
 		requestSource             string
 		systemJSON                []byte
 		anomalyJSON               []byte
+		imagePricingJSON          []byte
 		conversionJSON            []byte
 	)
 
@@ -874,6 +872,7 @@ func scanUsageLog(scanner interface {
 		&requestSource,
 		&systemJSON,
 		&anomalyJSON,
+		&imagePricingJSON,
 		&conversionJSON,
 	); err != nil {
 		return nil, err
@@ -931,6 +930,11 @@ func scanUsageLog(scanner interface {
 			return nil, fmt.Errorf("decode system usage: %w", err)
 		}
 	}
+	if len(imagePricingJSON) > 0 {
+		if err := json.Unmarshal(imagePricingJSON, &log.ImageUsage); err != nil {
+			log.ImageUsage = nil
+		}
+	}
 	if len(anomalyJSON) > 0 && string(anomalyJSON) != "null" {
 		// Optional administrator cache-write diagnostics discard malformed JSON so a
 		// readable analytical row still reaches user and administrator listings.
@@ -941,7 +945,7 @@ func scanUsageLog(scanner interface {
 	if len(conversionJSON) > 0 && string(conversionJSON) != "null" {
 		// Discard malformed or unrecognized conversion diagnostics rather than
 		// failing usage listings over optional administrator metadata.
-		var decoded usage.ProtocolConversion
+		var decoded telemetry.ProtocolConversion
 		if err := json.Unmarshal(conversionJSON, &decoded); err == nil {
 			log.ProtocolConversion = telemetry.NormalizeProtocolConversion(&decoded)
 		}
@@ -1060,11 +1064,6 @@ func scanUsageLog(scanner interface {
 
 	return log, nil
 }
-
-// nullInt64 converts an optional integer pointer through infra's nullable
-// representation. Nil becomes an invalid SQL value, while a present zero stays
-// valid for consumers that distinguish absence from zero.
-func nullInt64(v *int64) sql.NullInt64 { return sqlutil.NullableInt64(v) }
 
 // nullInt converts an optional int to a nullable SQL int64. Nil produces an
 // invalid value, while a present zero remains valid and can represent an

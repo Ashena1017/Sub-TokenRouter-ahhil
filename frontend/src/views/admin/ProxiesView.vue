@@ -59,13 +59,13 @@
                 <div
                   v-if="showMoreActionsDropdown"
                   :inert="!showMoreActionsDropdown || undefined"
-                  class="absolute top-full z-modal-nested mt-2 rounded-control border border-gray-200 bg-white p-1 shadow-xl dark:border-dark-600 dark:bg-dark-900"
+                  class="dropdown top-full z-modal-nested mt-2"
                   :style="moreActionsPanelStyle"
                   @click.stop
                 >
                   <button
                     type="button"
-                    class="dropdown-item-sm rounded-control disabled:cursor-not-allowed disabled:opacity-50"
+                    class="dropdown-item-sm disabled:cursor-not-allowed disabled:opacity-50"
                     :disabled="batchTesting || loading"
                     @click="
                       showMoreActionsDropdown = false;
@@ -77,7 +77,7 @@
                   </button>
                   <button
                     type="button"
-                    class="dropdown-item-sm rounded-control disabled:cursor-not-allowed disabled:opacity-50"
+                    class="dropdown-item-sm disabled:cursor-not-allowed disabled:opacity-50"
                     :disabled="batchQualityChecking || loading"
                     @click="
                       showMoreActionsDropdown = false;
@@ -93,7 +93,7 @@
                   </button>
                   <button
                     type="button"
-                    class="dropdown-item-sm rounded-control"
+                    class="dropdown-item-sm"
                     @click="
                       showMoreActionsDropdown = false;
                       showImportData = true;
@@ -104,7 +104,7 @@
                   </button>
                   <button
                     type="button"
-                    class="dropdown-item-sm rounded-control"
+                    class="dropdown-item-sm"
                     @click="
                       showMoreActionsDropdown = false;
                       showExportDataDialog = true;
@@ -155,7 +155,7 @@
             <template #header-select>
               <input
                 type="checkbox"
-                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300"
                 :checked="allVisibleSelected"
                 @click.stop
                 @change="toggleSelectAllVisible($event)"
@@ -165,7 +165,7 @@
             <template #cell-select="{ row }">
               <input
                 type="checkbox"
-                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300"
                 :checked="selectedProxyIds.has(row.id)"
                 @click.stop
                 @change="toggleSelectRow(row.id, $event)"
@@ -179,7 +179,8 @@
             <template #cell-protocol="{ value }">
               <span
                 v-if="value"
-                :class="['badge', value.startsWith('socks5') ? 'badge-primary' : 'badge-gray']"
+                class="badge ring-1 ring-inset"
+                :class="protocolBadgeClasses[value as ProxyProtocol]"
               >
                 {{ value.toUpperCase() }}
               </span>
@@ -192,7 +193,7 @@
                 <div class="relative">
                   <button
                     type="button"
-                    class="rounded-compact p-0.5 text-gray-400 hover:text-primary-600 dark:hover:text-primary-400"
+                    class="rounded-compact p-0.5 text-gray-400 transition-colors hover:text-gray-900 dark:hover:text-white"
                     :title="t('admin.proxies.copyProxyUrl')"
                     @click.stop="copyProxyUrl(row)"
                     @contextmenu.prevent="toggleCopyMenu(row.id)"
@@ -209,7 +210,7 @@
                       <button
                         v-for="fmt in getCopyFormats(row)"
                         :key="fmt.label"
-                        class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-dark-800"
+                        class="flex w-full items-center gap-2 rounded-compact px-2.5 py-1.5 text-left text-xs hover:bg-surface-hover"
                         @click.stop="copyFormat(fmt.value)"
                       >
                         <span class="truncate font-mono text-gray-600 dark:text-gray-300">{{
@@ -273,14 +274,14 @@
               <button
                 v-if="(value || 0) > 0"
                 type="button"
-                class="inline-flex items-center rounded-compact bg-gray-100 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-gray-200 dark:bg-dark-700 dark:text-primary-300 dark:hover:bg-dark-600"
+                class="inline-flex items-center rounded-compact bg-surface-subtle px-2 py-0.5 text-xs font-medium text-gray-700 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-dark-200 dark:hover:text-white"
                 @click="openProvidersModal(row)"
               >
                 {{ t('admin.groups.providersCount', { count: value || 0 }) }}
               </button>
               <span
                 v-else
-                class="inline-flex items-center rounded-compact bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
+                class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
               >
                 {{ t('admin.groups.providersCount', { count: 0 }) }}
               </span>
@@ -373,7 +374,7 @@
                 <button
                   @click="handleQualityCheck(row)"
                   :disabled="qualityCheckingProxyIds.has(row.id)"
-                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-primary-50 hover:text-primary-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-primary-500/8 dark:hover:text-primary-500"
+                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:enabled:hover:text-white"
                 >
                   <Icon
                     name="loader"
@@ -387,7 +388,7 @@
                 </button>
                 <button
                   @click="handleEdit(row)"
-                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 >
                   <Icon name="edit" size="sm" />
                   <span class="text-xs">{{ t('common.edit') }}</span>
@@ -441,7 +442,7 @@
           :class="[
             '-mb-px border-b-2 px-4 py-2 text-sm font-medium transition-colors',
             createMode === 'standard'
-              ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+              ? 'border-primary-500 text-primary-700 dark:text-primary-400'
               : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300',
           ]"
         >
@@ -454,7 +455,7 @@
           :class="[
             '-mb-px border-b-2 px-4 py-2 text-sm font-medium transition-colors',
             createMode === 'batch'
-              ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+              ? 'border-primary-500 text-primary-700 dark:text-primary-400'
               : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300',
           ]"
         >
@@ -594,17 +595,14 @@
         </div>
 
         <!-- Parse Result -->
-        <div
-          v-if="batchParseResult.total > 0"
-          class="rounded-control bg-gray-50 p-4 dark:bg-dark-700"
-        >
+        <div v-if="batchParseResult.total > 0" class="rounded-control bg-surface-subtle p-4">
           <div class="flex items-center gap-4 text-sm">
             <div class="flex items-center gap-1.5">
               <Icon
                 name="checkCircle"
                 size="sm"
                 :stroke-width="2"
-                class="text-primary-500"
+                class="text-emerald-500"
                 :animate-on-hover="false"
               />
               <span class="text-gray-700 dark:text-gray-300">
@@ -872,11 +870,13 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import { isAbortError } from '@/utils/abortError'
 import type {
   Proxy,
   ProxyProviderSummary,
   ProxyProtocol,
   ProxyQualityCheckResult,
+  ProxyStatus,
 } from '@/api/admin/proxies.types'
 import type { Column } from '@/components/common/table/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -899,13 +899,8 @@ import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { useClipboard } from '@/composables/useClipboard'
 import { useSwipeSelect } from '@/composables/useSwipeSelect'
 import { useTableSelection } from '@/composables/useTableSelection'
-import {
-  useStepUp,
-  isStepUpBlocked,
-  isStepUpCancelled,
-  stepUpBlockReason,
-} from '@/composables/useStepUp'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useStepUp, isStepUpBlocked, isStepUpCancelled } from '@/composables/useStepUp'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { formatDateTime } from '@/utils/format'
 import { countryCodeToFlagEmoji } from '@/utils/countryFlag'
@@ -958,6 +953,17 @@ const columns = computed<Column[]>(() => [
   { key: 'status', label: t('admin.proxies.columns.status'), sortable: true },
   { key: 'actions', label: t('admin.proxies.columns.actions'), sortable: false },
 ])
+
+// Inset outlines preserve the height of adjacent badges across all four transports.
+const protocolBadgeClasses: Record<ProxyProtocol, string> = {
+  http: 'bg-blue-50 text-blue-700 ring-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:ring-blue-400/30',
+  https:
+    'bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-400/30',
+  socks5:
+    'bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-400/30',
+  socks5h:
+    'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/30',
+}
 
 // Protocol and status filter choices include unrestricted values, while form selector options
 // restrict the values administrators may persist.
@@ -1024,7 +1030,7 @@ const { panelStyle: moreActionsPanelStyle } = useAnchoredPanel(
 // pagination stores the current page, page size, and server totals used by the table controls.
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: getPersistedPageSize(), // requested row count
+  page_size: normalizeTablePageSize(), // requested row count
   total: 0, // matching record count
   pages: 0, // matching page count
 })
@@ -1167,7 +1173,7 @@ const editForm = reactive({
   // Only a dirty password is submitted; blank edited text sends null and the
   // current backend retains the saved secret.
   password: '', // authentication password draft
-  status: 'active' as 'active' | 'inactive' | 'expired', // configured activation status
+  status: 'active' as ProxyStatus, // configured activation status
   // A populated date is converted from browser milliseconds to Unix seconds; blank
   // input sends null to clear expiry.
   expires_at: '' as string, // date input text
@@ -1197,16 +1203,6 @@ const backupProxyOptions = (excludeId?: number) =>
 // previous selection.
 let abortController: AbortController | null = null
 
-// isAbortError recognizes browser and HTTP-client cancellation errors by their marker fields.
-const isAbortError = (error: unknown) => {
-  if (!error || typeof error !== 'object') return false
-  const maybeError = error as {
-    name?: string // transport exception name
-    code?: string // HTTP-client error code
-  }
-  return maybeError.name === 'AbortError' || maybeError.code === 'ERR_CANCELED'
-}
-
 // toggleSelectRow forwards the checkbox state into the table selection store.
 const toggleSelectRow = (id: number, event: Event) => {
   const target = event.target as HTMLInputElement
@@ -1226,7 +1222,7 @@ const toggleSelectAllVisible = (event: Event) => {
 // buildProxyQueryFilters constructs current proxy filters and ordering for API requests.
 const buildProxyQueryFilters = () => ({
   protocol: filters.protocol || undefined, // optional transport filter
-  status: (filters.status || undefined) as 'active' | 'inactive' | 'expired' | undefined, // optional activation filter
+  status: (filters.status || undefined) as ProxyStatus | undefined, // optional activation filter
   search: searchQuery.value || undefined, // optional text query
   sort_by: sortState.sort_by, // server sorting field
   sort_order: sortState.sort_order, // server sorting direction
@@ -2071,11 +2067,7 @@ const handleExportData = async () => {
       // Canceling step-up verification is a user dismissal, so leave error notifications
       // unchanged and let finally close the export confirmation.
     } else if (isStepUpBlocked(error)) {
-      appStore.showError(
-        stepUpBlockReason(error) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
-          ? t('stepUp.adminApiKeyForbidden')
-          : t('stepUp.notEnabled'),
-      )
+      appStore.showError(t('stepUp.notEnabled'))
     } else {
       appStore.showError(error?.message || t('admin.proxies.dataExportFailed'))
     }

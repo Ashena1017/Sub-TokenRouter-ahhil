@@ -15,6 +15,7 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
 
 // group_duplicate_test.go verifies copied group configuration, retry identity,
@@ -86,9 +87,8 @@ func cloneGroupForDuplicateTest(group *routing.Group) *routing.Group {
 	}
 	cloned := *group
 	cloned.FallbackGroupID = routing.CloneGroupValuePointer(group.FallbackGroupID)
-	cloned.FallbackGroupIDOnInvalidRequest = routing.CloneGroupValuePointer(group.FallbackGroupIDOnInvalidRequest)
 	cloned.UnavailableFallbackGroupID = routing.CloneGroupValuePointer(group.UnavailableFallbackGroupID)
-	cloned.AdvancedSchedulerOverrides = accessview.CloneGroupAdvancedSchedulerOverrides(group.AdvancedSchedulerOverrides)
+	cloned.AdvancedSchedulerOverrides = policy.CloneGroupAdvancedSchedulerOverrides(group.AdvancedSchedulerOverrides)
 	cloned.ModelRouting = routing.CloneGroupModelRouting(group.ModelRouting)
 	cloned.SupportedModelScopes = append([]string(nil), group.SupportedModelScopes...)
 	cloned.AllowedProtocols = routing.CloneGroupClientProtocols(group.AllowedProtocols)
@@ -182,56 +182,54 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 		ID:            41,
 		Name:          "高级订阅",
 		Description:   "configuration",
-		SchedulerType: routing.GroupSchedulerTypeAdvanced,
-		AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+		SchedulerType: accessview.GroupSchedulerTypeAdvanced,
+		AdvancedSchedulerOverrides: policy.GroupAdvancedSchedulerOverrides{
 			StickyWeightedEnabled: groupDuplicateTestPointer(true),
 			LBTopK:                groupDuplicateTestPointer(3),
 			WeightPriority:        groupDuplicateTestPointer(4.5),
 		},
-		RoutingPolicy: routing.GroupRoutingPolicy{
+		RoutingPolicy: accessview.GroupRoutingPolicy{
 			Enabled: true,
 			FeaturesConfig: map[string]any{
+				"codex_model_catalog":              false,
 				"hide_marketplace_max_discount":    true,
 				"hide_marketplace_rate_multiplier": false,
 			},
 		},
-		DisplayBrand:                    "OpenAI",
-		RateMultiplier:                  1.75,
-		IdentityDiscountExempt:          true,
-		IsExclusive:                     true,
-		Status:                          billing.StatusActive,
-		Hydrated:                        true,
-		SessionIsolationEnabled:         true,
-		AllowImageGeneration:            true,
-		AllowBatchImageGeneration:       true,
-		ClaudeCodeOnly:                  true,
-		FallbackGroupID:                 groupDuplicateTestPointer(int64(7)),
-		FallbackGroupIDOnInvalidRequest: groupDuplicateTestPointer(int64(8)),
-		UnavailableFallbackGroupID:      groupDuplicateTestPointer(int64(9)),
-		ModelRouting:                    map[string][]int64{"gpt-*": {13, 17}},
-		ModelRoutingEnabled:             true,
-		MCPXMLInject:                    true,
-		SupportedModelScopes:            []string{"claude", "gemini_text"},
-		SortOrder:                       9,
+		DisplayBrand:               "OpenAI",
+		RateMultiplier:             1.75,
+		IsExclusive:                true,
+		Status:                     billing.StatusActive,
+		Hydrated:                   true,
+		SessionIsolationEnabled:    true,
+		AllowImageGeneration:       true,
+		ClaudeCodeOnly:             true,
+		FallbackGroupID:            groupDuplicateTestPointer(int64(7)),
+		UnavailableFallbackGroupID: groupDuplicateTestPointer(int64(9)),
+		ModelRouting:               map[string][]int64{"gpt-*": {13, 17}},
+		ModelRoutingEnabled:        true,
+		MCPXMLInject:               true,
+		SupportedModelScopes:       []string{"claude", "gemini_text"},
+		SortOrder:                  9,
 		AllowedProtocols: []protocol.ProtocolID{
 			protocol.ProtocolAnthropicMessages,
 			protocol.ProtocolOpenAIResponses,
 			protocol.ProtocolOpenAIChatCompletions,
 		},
-		AllowMessagesDispatch:       true,
-		AllowLive:                   true,
 		ForceOpenAIFast:             true,
 		OpenAIFastAllowedTiers:      []string{routing.GroupOpenAIFastTierPriority},
 		OpenAIFastDisallowedAction:  routing.GroupOpenAIFastDisallowedActionDowngrade,
 		RequireOAuthOnly:            true,
 		RequirePrivacySet:           true,
 		DefaultMappedModel:          "gpt-5.4",
-		ModelsListConfig:            routing.GroupModelsListConfig{Enabled: true, Models: []string{"gpt-5.4", "gpt-5-mini"}},
-		AvailabilityProbeConfig:     routing.GroupAvailabilityProbeConfig{Enabled: true, ModelID: "gpt-5.4", Prompt: "ping", TimeoutSeconds: 15, Protocol: protocol.ProtocolOpenAIResponses},
+		ModelsListConfig:            accessview.GroupModelsListConfig{Enabled: true, Models: []string{"gpt-5.4", "gpt-5-mini"}},
+		AvailabilityProbeConfig:     accessview.GroupAvailabilityProbeConfig{Enabled: true, ModelID: "gpt-5.4", Prompt: "ping", TimeoutSeconds: 15, Protocol: protocol.ProtocolOpenAIResponses},
 		RPMLimit:                    99,
+		DefaultImageModel:           "configured-image",
+		OpenAIPersistentDisabled:    true,
 		MaxReasoningEffort:          "medium",
 		MaxReasoningEffortOverLimit: routing.ReasoningEffortOverLimitDeny,
-		ReasoningEffortMappings:     []routing.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
+		ReasoningEffortMappings:     []accessview.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
 		CreatedAt:                   createdAt,
 		UpdatedAt:                   createdAt,
 		ProviderCount:               12,
@@ -254,7 +252,7 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 	require.Equal(t, routing.DuplicateGroupInactiveStatus, duplicate.Status)
 	require.True(t, duplicate.Hydrated, "the duplicate response is reloaded with derived counts")
 	require.Equal(t, source.Description, duplicate.Description)
-	require.Equal(t, routing.GroupSchedulerTypeAdvanced, duplicate.SchedulerType)
+	require.Equal(t, accessview.GroupSchedulerTypeAdvanced, duplicate.SchedulerType)
 	require.Equal(t, 3, *duplicate.AdvancedSchedulerOverrides.LBTopK)
 	require.NotSame(t, source.AdvancedSchedulerOverrides.LBTopK, duplicate.AdvancedSchedulerOverrides.LBTopK)
 	require.Equal(t, source.DisplayBrand, duplicate.DisplayBrand)
@@ -262,6 +260,7 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 	require.Equal(t, source.IdentityDiscountExempt, duplicate.IdentityDiscountExempt)
 	require.Equal(t, source.RateMultiplier, duplicate.RateMultiplier)
 	require.Equal(t, source.RoutingPolicy, duplicate.RoutingPolicy)
+	require.False(t, duplicate.RoutingPolicy.FeaturesConfig.CodexModelCatalogEnabled())
 	require.Equal(t, source.ForceOpenAIFast, duplicate.ForceOpenAIFast)
 	require.Equal(t, source.OpenAIFastAllowedTiers, duplicate.OpenAIFastAllowedTiers)
 	require.Equal(t, source.OpenAIFastDisallowedAction, duplicate.OpenAIFastDisallowedAction)
@@ -272,6 +271,8 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 	require.Equal(t, source.ModelsListConfig, duplicate.ModelsListConfig)
 	require.Equal(t, source.AvailabilityProbeConfig, duplicate.AvailabilityProbeConfig)
 	require.Equal(t, source.RPMLimit, duplicate.RPMLimit)
+	require.True(t, duplicate.OpenAIPersistentDisabled)
+	require.Equal(t, "configured-image", duplicate.DefaultImageModel)
 	require.Equal(t, source.MaxReasoningEffort, duplicate.MaxReasoningEffort)
 	require.Equal(t, source.MaxReasoningEffortOverLimit, duplicate.MaxReasoningEffortOverLimit)
 	require.Equal(t, source.ReasoningEffortMappings, duplicate.ReasoningEffortMappings)

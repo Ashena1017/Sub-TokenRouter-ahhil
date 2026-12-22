@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import TableSkeletonBody from '@/components/common/TableSkeletonBody.vue'
+import Icon from '@/components/icons/Icon.vue'
 
 // BackupRecordsTable.vue keeps backup history headers in place before records
 // are available. Its owner renders record actions through the default slot.
@@ -21,7 +22,7 @@ const { t } = useI18n()
     <table class="w-full min-w-[800px] text-sm" :aria-busy="state === 'loading'">
       <thead>
         <tr
-          class="border-b border-gray-200 text-left text-xs tracking-wide text-gray-500 dark:border-dark-700 dark:text-dark-400"
+          class="border-b border-black/6 text-left text-xs tracking-wide text-gray-500 dark:border-dark-700 dark:text-dark-400"
         >
           <th class="py-2 pr-4">ID</th>
           <th class="py-2 pr-4">{{ t('admin.backup.columns.status') }}</th>
@@ -44,10 +45,20 @@ const { t } = useI18n()
       <tbody v-else>
         <slot v-if="state === 'ready'" />
         <tr v-else>
-          <td colspan="10" class="py-6 text-center text-sm text-gray-500 dark:text-dark-400">
-            <span role="status">{{
-              t(state === 'failed' ? 'admin.backup.recordsUnavailable' : 'admin.backup.empty')
-            }}</span>
+          <td colspan="10" class="py-6 text-center">
+            <div
+              class="flex flex-col items-center justify-center gap-2 text-sm text-gray-500 dark:text-dark-400"
+              role="status"
+            >
+              <Icon
+                :name="state === 'failed' ? 'exclamationCircle' : 'inbox'"
+                size="lg"
+                class="empty-state-icon"
+              />
+              <span>{{
+                t(state === 'failed' ? 'admin.backup.recordsUnavailable' : 'admin.backup.empty')
+              }}</span>
+            </div>
           </td>
         </tr>
       </tbody>

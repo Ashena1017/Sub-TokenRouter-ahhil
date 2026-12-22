@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	pricingprovider "github.com/TokenFlux/TokenRouter/internal/billing/provider"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/qodermodel"
@@ -151,7 +151,7 @@ func TestResolveRequestableModels_UsesConfiguredPricingBasis(t *testing.T) {
 				BillingModelSource: test.billingSource,
 				RestrictModels:     true,
 				ModelMapping:       map[string]string{"client-alias": "group-model"},
-				ModelPricing: []routing.ModelPricingEntry{{
+				ModelPricing: []pricing.ModelPricingEntry{{
 					Models:     []string{test.pricingModel},
 					InputPrice: &inputPrice,
 				}},
@@ -190,7 +190,7 @@ func TestResolveRequestableModels_WildcardsMatchConcreteCandidateOnly(t *testing
 		BillingModelSource: routing.BillingModelSourceGroupMapped,
 		RestrictModels:     true,
 		ModelMapping:       map[string]string{"client-*": "group-model"},
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:     []string{"group-*"},
 			InputPrice: &price,
 		}},
@@ -339,7 +339,7 @@ func TestResolveRequestableModels_UpstreamUsesBedrockRegionalModel(t *testing.T)
 		BillingModelSource: routing.BillingModelSourceUpstream,
 		RestrictModels:     true,
 		ModelMapping:       map[string]string{"claude-sonnet-4-5": "claude-sonnet-4-5"},
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:     []string{upstreamModel},
 			InputPrice: &price,
 		}},
@@ -464,7 +464,7 @@ func TestResolveRequestableModels_OpenAIUsesActualForwardedModel(t *testing.T) {
 				BillingModelSource: routing.BillingModelSourceUpstream,
 				RestrictModels:     true,
 				ModelMapping:       map[string]string{"client-alias": tt.pricingConfigModel},
-				ModelPricing: []routing.ModelPricingEntry{{
+				ModelPricing: []pricing.ModelPricingEntry{{
 					Models:     []string{tt.pricingModel},
 					InputPrice: &price,
 				}},
@@ -474,7 +474,9 @@ func TestResolveRequestableModels_OpenAIUsesActualForwardedModel(t *testing.T) {
 			snapshots, err := svc.Read(context.Background(), &tt.groupID)
 			require.NoError(t, err)
 			require.True(t, snapshots[0].Rules.Supports(context.Background(), tt.pricingConfigModel), "提供商模型范围应接受最终规范模型")
-			require.Equal(t, []string{tt.pricingModel}, snapshots[0].Rules.UpstreamModels(context.Background(), tt.pricingConfigModel), "目录应使用实际转发模型")
+			variants := snapshots[0].Rules.UpstreamVariants(t.Context(), tt.pricingConfigModel)
+			require.Len(t, variants, 1)
+			require.Equal(t, tt.pricingModel, variants[0].ID, "目录应使用实际转发模型")
 			result := svc.ResolveRequestableModels(context.Background(), &tt.groupID, capability.PlatformOpenAI)
 			model, ok := requestableModelByID(result.Models, "client-alias")
 			require.True(t, ok)
@@ -514,7 +516,7 @@ func TestResolveRequestableModelsUsesUnifiedPriceSpace(t *testing.T) {
 		Status:             billing.StatusActive,
 		BillingModelSource: routing.BillingModelSourceRequested,
 		RestrictModels:     true,
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:     []string{"same-model"},
 			InputPrice: &price,
 		}},
@@ -544,7 +546,7 @@ func TestResolveRequestableModels_QoderRequiresEffectivePricing(t *testing.T) {
 		Status:             billing.StatusActive,
 		BillingModelSource: routing.BillingModelSourceRequested,
 		RestrictModels:     true,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"qoder-model"}},
 			{Models: []string{"qoder-*"}, InputPrice: &effectivePrice},
 		},
@@ -616,7 +618,7 @@ func TestResolveRequestableModels_PricingConfigQueryFailureKeepsProviderCandidat
 		ReadGroup: func(context.Context, int64) (*routing.Group, error) { return nil, nil },
 		Warn:      slog.Warn,
 		Now: time.
-			Now, LoadLocation: pricingprovider.
+			Now, LoadLocation: pricing.
 			LoadPricingLocation,
 	},
 	), nil)
@@ -637,7 +639,7 @@ func TestResolveRequestableModels_PricingConfigQueryFailureKeepsEmptyProviderPoo
 	}, nil, routing.PricingConfigOptions{
 		Warn: slog.Warn,
 		Now: time.
-			Now, LoadLocation: pricingprovider.
+			Now, LoadLocation: pricing.
 			LoadPricingLocation,
 	},
 	), nil)
@@ -661,7 +663,7 @@ func TestModelMarketplaceUsesResolvedGroupMappedPricingModel(t *testing.T) {
 		BillingModelSource: routing.BillingModelSourceGroupMapped,
 		RestrictModels:     true,
 		ModelMapping:       map[string]string{"client-alias": "group-model"},
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:      []string{"group-model"},
 			InputPrice:  &inputPrice,
 			OutputPrice: &outputPrice,
@@ -705,7 +707,7 @@ func TestModelMarketplaceKeepsAmbiguousUpstreamModelUnpriced(t *testing.T) {
 		Status:             billing.StatusActive,
 		BillingModelSource: routing.BillingModelSourceUpstream,
 		ModelMapping:       map[string]string{"client-alias": "group-model"},
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"upstream-a"}, InputPrice: &price},
 			{Models: []string{"upstream-b"}, InputPrice: &price},
 		},
@@ -743,7 +745,7 @@ func TestModelMarketplaceQoderUsesResolvedRequestedPricingModelWithoutRemapping(
 		Status:             billing.StatusActive,
 		BillingModelSource: routing.BillingModelSourceRequested,
 		ModelMapping:       map[string]string{"client-model": "group-model"},
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			Models:     []string{"group-model"},
 			InputPrice: &groupMappedPrice,
 		}},
@@ -752,7 +754,7 @@ func TestModelMarketplaceQoderUsesResolvedRequestedPricingModelWithoutRemapping(
 	billingService := billingtestkit.Calculator(nil, nil)
 	marketplace := newCatalogueMarketplace(nil, newCatalogueFixture(nil, pricingConfigService, cataloguePriceResolver(pricingConfigService, billingService)), billingService)
 
-	pricing := marketplace.RequestableModelPricing(context.Background(), &routing.Group{ID: groupID, RateMultiplier: 1}, routing.MarketplaceModelDef{ID: "client-model", PricingModel: "client-model"})
+	pricing := marketplace.RequestableModelPricing(context.Background(), &routing.Group{ID: groupID, RateMultiplier: 1}, routing.RequestableModel{ID: "client-model", PricingModel: "client-model"})
 
 	require.Equal(t, "unpriced", pricing.PriceStatus)
 	require.Equal(t, "unknown", pricing.PricingMode)

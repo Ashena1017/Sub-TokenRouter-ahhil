@@ -2,6 +2,7 @@ package selection
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	pricingprovider "github.com/TokenFlux/TokenRouter/internal/billing/provider"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -61,7 +62,7 @@ func TestCheckGroupModelRestriction_NilGroupID(t *testing.T) {
 	t.Parallel()
 	svc := newGenericSelectionForTest(GenericDependencies{
 		Reads:  Reads{},
-		Shared: Shared{GroupPolicies: routingtestkit.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricingprovider.LoadPricingLocation})},
+		Shared: Shared{GroupPolicies: routingtestkit.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricing.LoadPricingLocation})},
 	}, nil)
 
 	require.False(t, svc.checkGroupModelRestriction(context.Background(), nil, "claude-sonnet-4"))
@@ -85,7 +86,7 @@ func TestCheckGroupModelRestriction_EmptyModel(t *testing.T) {
 	t.Parallel()
 	svc := newGenericSelectionForTest(GenericDependencies{
 		Reads:  Reads{},
-		Shared: Shared{GroupPolicies: routingtestkit.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricingprovider.LoadPricingLocation})},
+		Shared: Shared{GroupPolicies: routingtestkit.NewPricingConfigService(nil, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricing.LoadPricingLocation})},
 	}, nil)
 
 	gid := int64(10)
@@ -104,7 +105,7 @@ func TestCheckGroupModelRestriction_GroupMapped_Restricted(t *testing.T) {
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceGroupMapped,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-opus-4-6"}},
 		},
 		ModelMapping: map[string]string{"claude-sonnet-4-5": "claude-sonnet-4-6"},
@@ -129,7 +130,7 @@ func TestCheckGroupModelRestriction_GroupMapped_Allowed(t *testing.T) {
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceGroupMapped,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-sonnet-4-6"}},
 		},
 		ModelMapping: map[string]string{"claude-sonnet-4-5": "claude-sonnet-4-6"},
@@ -155,9 +156,9 @@ func TestCheckGroupModelRestriction_QoderGroupMappedBasisAllowsConfiguredRouteKe
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceGroupMapped,
-		ModelPricing: []routing.ModelPricingEntry{
-			{Models: []string{"qmodel"}, BillingMode: routing.BillingModeToken},
-			{Models: []string{"qwen3.7-plus"}, BillingMode: routing.BillingModeToken, InputPrice: &price},
+		ModelPricing: []pricing.ModelPricingEntry{
+			{Models: []string{"qmodel"}, BillingMode: pricing.BillingModeToken},
+			{Models: []string{"qwen3.7-plus"}, BillingMode: pricing.BillingModeToken, InputPrice: &price},
 		},
 		ModelMapping: map[string]string{"qwen3.7-plus": "qmodel"},
 	}
@@ -182,7 +183,7 @@ func TestCheckGroupModelRestriction_Requested_Restricted(t *testing.T) {
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceRequested,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-sonnet-4-6"}},
 		},
 	}
@@ -205,7 +206,7 @@ func TestCheckGroupModelRestriction_Requested_Allowed(t *testing.T) {
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceRequested,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-sonnet-4-5"}},
 		},
 	}
@@ -229,7 +230,7 @@ func TestCheckGroupModelRestriction_Upstream_SkipsPreCheck(t *testing.T) {
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceUpstream,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-opus-4-6"}},
 		},
 	}
@@ -251,7 +252,7 @@ func TestCheckGroupModelRestriction_RestrictModelsDisabled(t *testing.T) {
 		Status:         billing.StatusActive,
 		GroupIDs:       []int64{10},
 		RestrictModels: false, // Model restrictions are disabled.
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-opus-4-6"}},
 		},
 	}
@@ -290,7 +291,7 @@ func TestIsUpstreamModelRestrictedByGroup_Restricted(t *testing.T) {
 		Status:         billing.StatusActive,
 		GroupIDs:       []int64{10},
 		RestrictModels: true,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-opus-4-6"}},
 		},
 	}
@@ -314,7 +315,7 @@ func TestIsUpstreamModelRestrictedByGroup_Allowed(t *testing.T) {
 		Status:         billing.StatusActive,
 		GroupIDs:       []int64{10},
 		RestrictModels: true,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-sonnet-4-6"}},
 		},
 	}
@@ -339,8 +340,8 @@ func TestIsUpstreamModelRestrictedByGroup_AppliesGroupMappingBeforeProviderMappi
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceUpstream,
-		ModelPricing: []routing.ModelPricingEntry{
-			{Models: []string{"ultimate"}, BillingMode: routing.BillingModeToken, InputPrice: &price},
+		ModelPricing: []pricing.ModelPricingEntry{
+			{Models: []string{"ultimate"}, BillingMode: pricing.BillingModeToken, InputPrice: &price},
 		},
 		ModelMapping: map[string]string{"my-qoder": "qmodel"},
 	}
@@ -373,9 +374,9 @@ func TestIsUpstreamModelRestrictedByGroup_QoderUpstreamBasisAllowsConfiguredUpst
 		GroupIDs:           []int64{10},
 		RestrictModels:     true,
 		BillingModelSource: routing.BillingModelSourceUpstream,
-		ModelPricing: []routing.ModelPricingEntry{
-			{Models: []string{"qmodel"}, BillingMode: routing.BillingModeToken},
-			{Models: []string{"qwen3.7-plus"}, BillingMode: routing.BillingModeToken, InputPrice: &price},
+		ModelPricing: []pricing.ModelPricingEntry{
+			{Models: []string{"qmodel"}, BillingMode: pricing.BillingModeToken},
+			{Models: []string{"qwen3.7-plus"}, BillingMode: pricing.BillingModeToken, InputPrice: &price},
 		},
 		ModelMapping: map[string]string{"qwen3.7-plus": "qmodel"},
 	}
@@ -399,7 +400,7 @@ func TestIsUpstreamModelRestrictedByGroup_UnsupportedModel(t *testing.T) {
 		Status:         billing.StatusActive,
 		GroupIDs:       []int64{10},
 		RestrictModels: true,
-		ModelPricing: []routing.ModelPricingEntry{
+		ModelPricing: []pricing.ModelPricingEntry{
 			{Models: []string{"claude-opus-4-6"}},
 		},
 	}
@@ -410,4 +411,25 @@ func TestIsUpstreamModelRestrictedByGroup_UnsupportedModel(t *testing.T) {
 
 	require.True(t, svc.isUpstreamModelRestrictedByGroup(context.Background(), 10, provider, "totally-unknown-model"),
 		"未命中提供商映射的模型继续接受分组模型限制")
+}
+
+// TestNeedsUpstreamGroupRestrictionFailCloseOnPolicyError verifies that both
+// Generic and Compatible selectors return true (fail-close) when group policy
+// loading returns an error, so upstream allowlist checks are never skipped.
+func TestNeedsUpstreamGroupRestrictionFailCloseOnPolicyError(t *testing.T) {
+	t.Parallel()
+	repo := &routingtestkit.PricingConfigRepositoryStub{
+		ListAllFn: func(_ context.Context) ([]routingtestkit.Configuration, error) {
+			return nil, errors.New("policy store unavailable")
+		},
+	}
+	policies := routingtestkit.NewConfigServiceFixture(repo)
+	genericSvc := newGenericSelectionForTest(GenericDependencies{Shared: Shared{GroupPolicies: policies}}, nil)
+	compatSvc := newCompatibleSelectionForTest(CompatibleDependencies{Shared: Shared{GroupPolicies: policies}}, nil)
+
+	gid := int64(42)
+	require.True(t, genericSvc.needsUpstreamGroupRestrictionCheck(context.Background(), &gid))
+	require.True(t, compatSvc.NeedsUpstreamGroupRestriction(context.Background(), &gid))
+	require.False(t, genericSvc.needsUpstreamGroupRestrictionCheck(context.Background(), nil))
+	require.False(t, compatSvc.NeedsUpstreamGroupRestriction(context.Background(), nil))
 }

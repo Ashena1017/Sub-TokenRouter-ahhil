@@ -15,7 +15,7 @@ import (
 	"github.com/tidwall/sjson"
 
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/googleforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/generatecontent"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -48,8 +48,8 @@ const googleErrorWrittenKey = "google_final_error_written"
 
 // GeminiOutput holds the current HTTP request and fixed output options.
 type GeminiOutput struct {
-	GoogleOutput                       // synchronous request output
-	Options      googleforward.Options // fixed error presentation settings
+	GoogleOutput                         // synchronous request output
+	Options      generatecontent.Options // fixed error presentation settings
 }
 
 // GeminiCustomCodeSkippedError records the rejected upstream status, request
@@ -546,7 +546,7 @@ func writeGoogleErrorBody(c *gin.Context, status int, body []byte) {
 	}
 	value := gjson.GetBytes(body, "error")
 	if !json.Valid(body) || !value.IsObject() {
-		body, _ = json.Marshal(gin.H{"error": gin.H{"code": status, "message": message, "status": HTTPStatusToGoogleStatus(status)}})
+		body, _ = json.Marshal(gin.H{"error": gin.H{"code": status, "message": message, "status": httpx.HTTPStatusToGoogleStatus(status)}})
 	}
 	// Complete the native error envelope without discarding provider details.
 	// Sanitized messages prevent upstream query credentials from entering client errors.
@@ -557,7 +557,7 @@ func writeGoogleErrorBody(c *gin.Context, status int, body []byte) {
 	}
 	body, _ = sjson.SetBytes(body, "error.code", code)
 	if name := gjson.GetBytes(body, "error.status"); name.Type != gjson.String || name.String() == "" {
-		body, _ = sjson.SetBytes(body, "error.status", HTTPStatusToGoogleStatus(code))
+		body, _ = sjson.SetBytes(body, "error.status", httpx.HTTPStatusToGoogleStatus(code))
 	}
 	var compact bytes.Buffer
 	_ = json.Compact(&compact, body)
@@ -568,10 +568,6 @@ func writeGoogleErrorBody(c *gin.Context, status int, body []byte) {
 		_ = c.Error(err)
 	}
 }
-
-// HTTPStatusToGoogleStatus returns the shared Google status name for an HTTP
-// status.
-func HTTPStatusToGoogleStatus(status int) string { return httpx.HTTPStatusToGoogleStatus(status) }
 
 // CommittedSSE reports whether downstream HTTP 200 text/event-stream headers
 // have already been committed on s.Context, including by waiting heartbeats.
@@ -584,6 +580,12 @@ func (s *GeminiOutput) CommittedSSE() bool {
 // envelope and reports whether an oversize error response was already written.
 // Callers retain ownership of closing body after this method returns.
 func (s *GeminiOutput) ReadConvertedBody(body io.Reader, limit int64, source protocol.ProtocolID) ([]byte, bool, error) {
+	if source == protocol.ProtocolGeminiGenerateContent {
+		// GoogleResponseTooLarge deduplicates through WriteGoogleError, so invoke it
+		// directly without consuming beginGoogleError ahead of writeGoogleErrorBody.
+		raw, err := ReadUpstreamResponseBody(body, limit, s.Context, GoogleResponseTooLarge)
+		return raw, errors.Is(err, httpclient.ErrResponseBodyTooLarge), err
+	}
 	tooLarge := OpenAIResponseTooLarge
 	if source == protocol.ProtocolAnthropicMessages {
 		tooLarge = AnthropicResponseTooLarge
@@ -677,6 +679,12 @@ func (s *GeminiOutput) WriteConvertedError(
 	if s == nil || s.Context == nil {
 		return
 	}
+	if source == protocol.ProtocolGeminiGenerateContent {
+		// WriteGoogleError owns both uncommitted JSON and CommittedSSE terminal
+		// framing and performs its own beginGoogleError deduplication guard.
+		WriteGoogleError(s.Context, status, message)
+		return
+	}
 	if CommittedSSE(s.Context) {
 		s.WriteLocalTerminalError(source, originalModel, status, errType, code, message)
 		return
@@ -723,7 +731,16 @@ func (s *GeminiOutput) WriteLocalTerminalError(
 	status int,
 	errType, code, message string,
 ) {
-	if s == nil || s.Context == nil || !beginGoogleError(s.Context) {
+	if s == nil || s.Context == nil {
+		return
+	}
+	if source == protocol.ProtocolGeminiGenerateContent {
+		// Delegate directly to WriteGoogleError before beginGoogleError runs here so
+		// writeGoogleErrorBody can acquire the single-error marker and emit SSE.
+		WriteGoogleError(s.Context, status, message)
+		return
+	}
+	if !beginGoogleError(s.Context) {
 		return
 	}
 	c := s.Context

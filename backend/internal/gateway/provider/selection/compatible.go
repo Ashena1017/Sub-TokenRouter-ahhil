@@ -12,7 +12,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	schedulercore "github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
@@ -26,7 +25,7 @@ import (
 //
 // Snapshot candidates receive fresh eligibility checks and, when a repository
 // is paired with the snapshot, a database recheck before execution. The later
-// record supplies membership, privacy, parent health, runtime, and model data.
+// record supplies membership, privacy, runtime, and model data.
 // Hydration finishes credential preparation for snapshot-only selection;
 // failure after an acquired slot invokes the caller's release handle. Sticky
 // state and threshold observations stay bound to the application instances.
@@ -137,47 +136,6 @@ func resolveCompatibleModelRejectionPool(
 	)
 }
 
-// SelectProviderForTokenCount selects an unbilled target after platform, model,
-// capability, and runtime checks. It uses basic slot-free selection even for
-// auxiliary counting, so the caller can invoke counting without occupying
-// generation capacity.
-func (s *Compatible) SelectProviderForTokenCount(
-	ctx context.Context,
-	groupID *int64,
-	sessionHash string,
-	requestedModel string,
-	requiredCapability providercore.OpenAIEndpointCapability,
-	platform string,
-) (*gatewayprovider.ExecutionProvider, error) {
-	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
-	return s.selectProviderForModelWithExclusions(
-		ctx,
-		groupID,
-		platform,
-		sessionHash,
-		requestedModel,
-		nil,
-		false,
-		0,
-		requiredCapability,
-	)
-}
-
-// noAvailableOpenAISelectionErrorForRoutingWithDetails classifies compatible
-// selection exhaustion for the caller. Compact rejection takes precedence,
-// followed by routing's typed model error when the first supplied provider
-// collection supports that diagnosis under the lazily resolved group policy
-// and request effort.
-//
-// Other failures carry the client model and optional details in
-// openAINoAvailableSelectionError. That wrapper keeps ErrNoAvailableProviders
-// available through errors.Is while retaining the human-readable pool
-// diagnostics. Model support uses routingModel, keeping the provider-layer name
-// separate from the client name shown in the error.
-func noAvailableOpenAISelectionErrorForRoutingWithDetails(ctx context.Context, resolvePolicy func() *routing.GroupPolicyView, requestedModel string, routingModel string, compactBlocked bool, details string, providers ...[]gatewayprovider.ExecutionProvider) error {
-	return noAvailableOpenAISelectionErrorForPool(ctx, nil, selectionGroupIDFromContext(ctx), "", resolvePolicy, requestedModel, routingModel, compactBlocked, details, providers...)
-}
-
 // noAvailableOpenAISelectionErrorForPool classifies compatible selection
 // exhaustion using static model support and optional persistent group-member
 // confirmation. Policy lookup runs lazily only after persistent static checks
@@ -274,23 +232,6 @@ func (s *Compatible) selectProviderForModelWithExclusionsForRouting(ctx context.
 	return scope.oldProvider(selected), err
 }
 
-// SelectProviderWithLoadAwareness delegates compatible load-aware selection
-// after capturing quota auto-pause settings. A successful result carries
-// acquired resources or a wait plan; callers finish resource acquisition and
-// release according to that result.
-func (s *Compatible) SelectProviderWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*gatewayprovider.SelectionResult, error) {
-	return s.selectProviderWithLoadAwareness(s.withOpenAIQuotaAutoPauseContext(ctx), groupID, "", sessionHash, requestedModel, excludedIDs, false, "")
-}
-
-// selectProviderWithLoadAwareness resolves the client's group model before
-// invoking the routing-aware basic scheduler. It passes exclusions, Compact
-// requirements, and endpoint capability through so provider eligibility uses
-// the same dispatch identity.
-func (s *Compatible) selectProviderWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability providercore.OpenAIEndpointCapability) (*gatewayprovider.SelectionResult, error) {
-	routingModel := s.resolveGroupRoutingModel(ctx, groupID, requestedModel)
-	return s.selectProviderWithLoadAwarenessForRouting(ctx, groupID, platform, sessionHash, requestedModel, routingModel, excludedIDs, requireCompact, requiredCapability)
-}
-
 // selectProviderWithLoadAwarenessForRouting invokes basic load-aware selection
 // for an already mapped routing model. Group validation and forced-platform
 // filtering precede candidate policy capture, and the returned scope restores
@@ -315,19 +256,8 @@ func (s *Compatible) selectProviderWithLoadAwarenessForRouting(ctx context.Conte
 // wrapped, and threshold plus Grok soft-quota filtering apply before returning
 // the pool.
 func (s *Compatible) listSchedulableProviders(ctx context.Context, groupID *int64, platform string) ([]gatewayprovider.ExecutionProvider, error) {
-	if groupID == nil || *groupID <= 0 {
-		return nil, nil
-	}
 	platform = strings.TrimSpace(platform)
-	var providers []gatewayprovider.ExecutionProvider
-	var err error
-	if s.schedulerSnapshot != nil {
-		providers, _, err = readSnapshotProviders(ctx, s.schedulerSnapshot, groupID, platform, platform != "")
-	} else if platform == "" {
-		providers, err = s.providerRepo.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, capability.ProviderPlatforms())
-	} else {
-		providers, err = s.providerRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
-	}
+	providers, err := readSchedulableProviderPool(ctx, s.schedulerSnapshot, s.providerRepo, groupID, platform, platform != "")
 	if err != nil {
 		return nil, fmt.Errorf("query providers failed: %w", err)
 	}
@@ -353,8 +283,7 @@ func (s *Compatible) tryAcquireProviderSlot(ctx context.Context, providerID int6
 // candidate checks, or nil when unavailable. A configured snapshot causes a new
 // full read by provider ID; otherwise the supplied target is checked directly.
 //
-// Eligibility combines protocol, model, request group, platform quotas, shadow
-// parent policy and health, credential or model blocks, scheduling thresholds,
+// Eligibility combines protocol, model, request group, platform quotas, credential or model blocks, scheduling thresholds,
 // and proxy quarantine. Read failures reject this candidate so the scheduler
 // can continue with others. The returned pointer is the checked record, letting
 // later stages retain its current configuration.
@@ -379,11 +308,6 @@ func (s *Compatible) resolveFreshSchedulableOpenAIProvider(ctx context.Context, 
 	if s.candidateEligibilityReason(ctx, fresh, platform, requestedModel, requireCompact, requiredCapability) != "" {
 		return nil
 	}
-	if !s.shadowProtocolsAllowed(ctx, fresh) || !providercore.ParentHealthyForShadow(gatewayprovider.ExecutionRecord(fresh), func(id int64) *providercore.Record {
-		return gatewayprovider.ExecutionRecord(s.parentProviderLookup(ctx)(id))
-	}) {
-		return nil
-	}
 	if s.isOpenAIProviderRequestRuntimeBlocked(ctx, fresh, requestedModel) {
 		return nil
 	}
@@ -400,29 +324,14 @@ func (s *Compatible) resolveFreshSchedulableOpenAIProvider(ctx context.Context, 
 	return fresh
 }
 
-// parentProviderLookup returns a repository callback for shadow parent health
-// checks. Missing repositories return nil; each read returns its record value
-// and discards the error, leaving parent health to evaluate that value or nil.
-func (s *Compatible) parentProviderLookup(ctx context.Context) func(int64) *gatewayprovider.ExecutionProvider {
-	return func(id int64) *gatewayprovider.ExecutionProvider {
-		if s.providerRepo == nil {
-			return nil
-		}
-		// Parent health consumes the reader's record result, including nil when
-		// unavailable. The lookup error is discarded because the shared gate evaluates that result.
-		a, _ := s.providerRepo.GetByID(ctx, id)
-		return a
-	}
-}
-
 // recheckSelectedOpenAIProviderFromDB returns the target that passes the
 // selected-provider revalidation, or nil on rejection. With snapshots and a
 // repository, it reads the latest database record before applying membership,
-// privacy, platform eligibility, shadow policy, runtime blocks, thresholds, and
+// privacy, platform eligibility, runtime blocks, thresholds, and
 // quarantine.
 //
 // When those paired readers are absent, it checks the supplied record's
-// membership, privacy, candidate eligibility, thresholds, shadow policy and
+// membership, privacy, candidate eligibility, thresholds and
 // health, and proxy state directly. Database read failure rejects the
 // candidate. A successful database branch returns latest so cached credentials
 // and memberships cannot replace the verified target.
@@ -443,11 +352,6 @@ func (s *Compatible) recheckSelectedOpenAIProviderFromDB(ctx context.Context, pr
 			return nil
 		}
 		if s.isOpenAIProviderBlockedBySchedulingThreshold(ctx, provider) {
-			return nil
-		}
-		if !s.shadowProtocolsAllowed(ctx, provider) || !providercore.ParentHealthyForShadow(gatewayprovider.ExecutionRecord(provider), func(id int64) *providercore.Record {
-			return gatewayprovider.ExecutionRecord(s.parentProviderLookup(ctx)(id))
-		}) {
 			return nil
 		}
 		if s.isOpenAIProxyStreamQuarantined(ctx, provider) {
@@ -472,11 +376,6 @@ func (s *Compatible) recheckSelectedOpenAIProviderFromDB(ctx context.Context, pr
 		return nil
 	}
 	if s.candidateEligibilityReason(ctx, latest, platform, requestedModel, requireCompact, requiredCapability) != "" {
-		return nil
-	}
-	if !s.shadowProtocolsAllowed(ctx, latest) || !providercore.ParentHealthyForShadow(gatewayprovider.ExecutionRecord(latest), func(id int64) *providercore.Record {
-		return gatewayprovider.ExecutionRecord(s.parentProviderLookup(ctx)(id))
-	}) {
 		return nil
 	}
 	if s.isOpenAIProviderRequestRuntimeBlocked(ctx, latest, requestedModel) {
@@ -634,15 +533,15 @@ func (s *Compatible) schedulingConfig() schedulercore.FlowOptions {
 	return s.options.Scheduling
 }
 
-// StickyProviderID reads the positive group's session binding for cache billing
-// attribution. Missing selector, cache, group, or session returns zero, and
+// StickyProviderID reads a group's session binding for provider selection.
+// Missing selector, cache, group, or session returns zero, and
 // cache read failure also produces zero for an unavailable binding.
 func (s *Compatible) StickyProviderID(ctx context.Context, groupID *int64, sessionHash string) int64 {
 	if s == nil || s.cache == nil || groupID == nil || *groupID <= 0 || sessionHash == "" {
 		return 0
 	}
-	// Cache billing attribution treats an unreadable binding as absent. A failed
-	// observation returns zero so completion can apply its unbound-session rule.
+	// An unavailable binding leaves selection free to evaluate the group's
+	// other eligible providers without relying on a prefetched ID.
 	id, err := s.getStickySessionProviderID(ctx, groupID, sessionHash)
 	if err != nil {
 		return 0

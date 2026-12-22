@@ -36,14 +36,6 @@ const (
 	// responsesObjectTag identifies the canonical object discriminator written on
 	// buffered and streaming OpenAI Responses envelopes.
 	responsesObjectTag = "response" // canonical response envelope object value
-
-	// defaultResponseSchemaName supplies a valid schema identifier when a
-	// cross-protocol json_schema OutputFormat arrives without an explicit Name.
-	defaultResponseSchemaName = "response_schema" // fallback json_schema name
-
-	// defaultResponsesToolNameMaxBytes caps function and custom tool names when a
-	// target Dialect leaves ToolNameMaxBytes unset or zero.
-	defaultResponsesToolNameMaxBytes = 64 // standard OpenAI 64-byte tool name limit
 )
 
 var (
@@ -191,6 +183,7 @@ type wireContentPart struct {
 	Filename    string                    `json:"filename,omitzero"`    // document filename on input_file
 	FileData    string                    `json:"file_data,omitzero"`   // base64 payload or data URI on input_file
 	FileURL     string                    `json:"file_url,omitzero"`    // remote document URL on input_file
+	AudioURL    string                    `json:"audio_url,omitzero"`   // Responses inline data URL
 	InputAudio  *wireInputAudio           `json:"input_audio,omitzero"` // inline audio payload on input_audio
 	Unknown     map[string]jsontext.Value `json:",embed"`               // unmodeled content-part members
 }
@@ -279,7 +272,6 @@ type wireFunctionCallItem struct {
 	CallID    string                    `json:"call_id"`            // call correlation identifier
 	Namespace string                    `json:"namespace,omitzero"` // optional tool namespace name
 	Name      string                    `json:"name"`               // invoked function name
-	Arguments string                    `json:"-"`                  // normalized JSON argument string
 	RawArgs   jsontext.Value            `json:"arguments"`          // raw wire JSON string or object arguments
 	Unknown   map[string]jsontext.Value `json:",embed"`             // unmodeled function_call item members
 }
@@ -727,7 +719,7 @@ func deriveDeterministicID(prefix, seed string) string {
 // never collide after flattening or character replacement.
 func sanitizeResponsesToolName(raw string, maxBytes int) (string, bool) {
 	if maxBytes <= 0 {
-		maxBytes = defaultResponsesToolNameMaxBytes
+		maxBytes = ir.DefaultToolNameMaxBytes
 	}
 	if raw != "" && len(raw) <= maxBytes && validResponsesToolNamePattern.MatchString(raw) {
 		return raw, false
@@ -769,14 +761,12 @@ func sanitizeResponsesToolName(raw string, maxBytes int) (string, bool) {
 	return cleaned, cleaned != raw
 }
 
-// flattenNamespaceToolName joins non-empty namespace and name strings with "__"
-// and sanitizes the combined identifier to fit within maxBytes. Non-positive
-// maxBytes values default to OpenAI's 64-byte function name limit.
+// flattenNamespaceToolName delegates namespace flattening to
+// ir.FlattenNamespaceToolName and sanitizes the resulting identifier to satisfy
+// OpenAI Responses' character set and maxBytes ceiling. Nonpositive maxBytes
+// values default to 64 bytes.
 func flattenNamespaceToolName(namespace, name string, maxBytes int) string {
-	joined := name
-	if namespace != "" {
-		joined = namespace + "__" + name
-	}
-	sanitized, _ := sanitizeResponsesToolName(joined, maxBytes)
+	flattened := ir.FlattenNamespaceToolName(namespace, name, maxBytes)
+	sanitized, _ := sanitizeResponsesToolName(flattened, maxBytes)
 	return sanitized
 }

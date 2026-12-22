@@ -1,7 +1,7 @@
 <template>
   <!-- Reveal the card before field validation requests focus so the targeted price input and its error can be displayed. -->
   <div
-    class="rounded-surface border border-gray-200 bg-gray-50 p-3 dark:border-dark-600 dark:bg-dark-800"
+    class="rounded-surface border border-gray-200 bg-surface-subtle p-3 dark:border-dark-600"
     @form-field-reveal="collapsed = false"
   >
     <!-- Collapsed summary header (clickable) -->
@@ -27,7 +27,7 @@
             v-for="(m, i) in entry.models.slice(0, 3)"
             :key="i"
             class="inline-flex shrink-0 rounded-compact px-1.5 py-0.5 text-xs"
-            :class="getPlatformTagClass(props.platform || '')"
+            :class="platformBadgeLightClass(props.platform || '')"
           >
             {{ m }}
           </span>
@@ -47,7 +47,7 @@
         <template v-else>
           <!-- Billing mode badge -->
           <span
-            class="flex-shrink-0 rounded-full bg-primary-100 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+            class="flex-shrink-0 rounded-full border border-black/6 bg-surface px-2 py-0.5 text-xs font-medium text-gray-700 dark:border-dark-700 dark:text-dark-200"
           >
             {{ billingModeLabel }}
           </span>
@@ -57,7 +57,7 @@
               entry.price_multiplier !== undefined &&
               entry.price_multiplier !== ''
             "
-            class="flex-shrink-0 rounded-compact bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-dark-600 dark:text-gray-300"
+            class="flex-shrink-0 rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-300"
           >
             {{ entry.price_multiplier }}x
           </span>
@@ -265,7 +265,10 @@
                 </div>
               </div>
             </div>
-            <div class="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
+            <div
+              class="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-4"
+              :class="cacheWriteMode === 'uniform' ? 'xl:grid-cols-7' : 'xl:grid-cols-8'"
+            >
               <div>
                 <label class="text-xs text-gray-400">{{
                   t('admin.pricing.form.inputPrice', '输入')
@@ -379,7 +382,7 @@
                   :placeholder="t('admin.pricing.form.pricePlaceholder', '默认')"
                 />
               </div>
-              <div>
+              <div class="col-span-2">
                 <label class="text-xs text-gray-400">{{
                   t('admin.pricing.form.imageInputPrice', '图片输入')
                 }}</label>
@@ -389,8 +392,9 @@
                   type="number"
                   step="any"
                   min="0"
-                  class="input mt-0.5 text-sm"
-                  :placeholder="t('admin.pricing.form.pricePlaceholder', '默认')"
+                  class="input mt-0.5 text-sm placeholder:text-xs"
+                  :placeholder="imageInputPricePlaceholder"
+                  :title="imageInputPricePlaceholder"
                 />
               </div>
               <div>
@@ -603,8 +607,9 @@ import IntervalRow from './IntervalRow.vue'
 import ModelTagInput from './ModelTagInput.vue'
 import TimePricingSection from './TimePricingSection.vue'
 import type { PricingFormEntry, IntervalFormEntry, CacheWritePricingMode } from './types'
-import { perTokenToMTok, getPlatformTagClass, resolveCacheWritePricingMode } from './types'
-import type { BillingMode } from '@/api/admin/pricing'
+import { perTokenToMTok, resolveCacheWritePricingMode } from './types'
+import { platformBadgeLightClass } from '@/utils/platformColors'
+import type { BillingMode, ModelDefaultPricing } from '@/api/admin/pricing'
 import pricingAPI from '@/api/admin/pricing'
 
 // PricingEntryCard.vue edits one model pricing entry and its optional intervals and schedules.
@@ -676,11 +681,70 @@ const sellingPriceModeOptions = computed(() => [
   { value: 'independent', label: t('admin.pricing.form.independentSellingPrice') },
 ])
 
-const maxReasoningEffortMultiplierPlaceholder = computed(() =>
-  props.entry.models.some((model) => /fable(?:-5-1|-5\.1|5\.1|51)(?!\d)/i.test(model))
-    ? t('admin.pricing.form.fable51DefaultMaxReasoningMultiplier', '默认 3')
-    : t('admin.pricing.form.multiplierPlaceholder', '沿用默认'),
+// imageInputPricePlaceholder keeps the full pricing rule available on hover when a narrow
+// input clips the translated placeholder or a saved amount hides it.
+const imageInputPricePlaceholder = computed(() =>
+  t('admin.pricing.form.imageInputPricePlaceholder', '留空使用文本输入价格，填 0 免费'),
 )
+
+// catalogDefaults, loadedCatalogModel, and catalogRequestSeq track lazy catalog default
+// lookups for the expanded card's primary concrete model so cache-write tabs and max-effort
+// multiplier placeholders reflect backend catalog data without querying collapsed rows.
+const catalogDefaults = ref<ModelDefaultPricing | null>(null)
+const loadedCatalogModel = ref('')
+let catalogRequestSeq = 0
+
+// primaryCatalogModel selects the first concrete non-wildcard model tag on custom token cards.
+const primaryCatalogModel = computed(() => {
+  if (props.entry.reference_mode || props.entry.billing_mode !== 'token') return ''
+  for (const raw of props.entry.models) {
+    const trimmed = raw.trim()
+    if (trimmed && !trimmed.includes('*') && !trimmed.includes('?')) {
+      return trimmed
+    }
+  }
+  return ''
+})
+
+// fetchCatalogDefaults queries backend model defaults once for model, guarding against out-of-order
+// completions when the administrator edits model tags rapidly and swallowing lookup errors so
+// manual price entry stays unblocked.
+async function fetchCatalogDefaults(model: string): Promise<ModelDefaultPricing | null> {
+  const trimmed = model.trim()
+  if (!trimmed || trimmed.includes('*') || trimmed.includes('?')) return null
+  const seq = ++catalogRequestSeq
+  loadedCatalogModel.value = trimmed
+  try {
+    const result = await Promise.resolve(pricingAPI.getModelDefaultPricing(trimmed))
+    if (seq !== catalogRequestSeq) {
+      return result && result.found ? result : null
+    }
+    const foundResult = result && result.found ? result : null
+    catalogDefaults.value = foundResult
+    return foundResult
+  } catch {
+    if (seq === catalogRequestSeq) {
+      catalogDefaults.value = null
+    }
+    return null
+  }
+}
+
+// maxReasoningEffortMultiplierPlaceholder displays the catalog default max-effort multiplier
+// when the model declares one in backend defaults, falling back to the generic inherit hint.
+const maxReasoningEffortMultiplierPlaceholder = computed(() => {
+  const defaultMultiplier = catalogDefaults.value?.max_reasoning_effort_multiplier
+  if (
+    typeof defaultMultiplier === 'number' &&
+    Number.isFinite(defaultMultiplier) &&
+    defaultMultiplier > 0
+  ) {
+    return t('admin.pricing.form.defaultMaxReasoningMultiplier', {
+      multiplier: defaultMultiplier,
+    })
+  }
+  return t('admin.pricing.form.multiplierPlaceholder', '沿用默认')
+})
 
 // cacheWriteMode and cacheWriteModeOptions control whether the card edits a single uniform
 // cache-write amount or a two-tier 5m/1h or 30m/12h pair, while manualCacheWriteMode keeps an
@@ -702,6 +766,22 @@ const effectiveCacheWrite5mPrice = computed(
 )
 
 watch(
+  [() => collapsed.value, primaryCatalogModel],
+  ([isCollapsed, model]) => {
+    if (!model) {
+      catalogRequestSeq++
+      loadedCatalogModel.value = ''
+      catalogDefaults.value = null
+      return
+    }
+    if (!isCollapsed && loadedCatalogModel.value !== model) {
+      void fetchCatalogDefaults(model)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
   () => [
     props.entry.cache_write_price,
     props.entry.cache_write_5m_price,
@@ -710,6 +790,7 @@ watch(
     props.entry.cache_write_12h_price,
     props.entry.models,
     props.platform,
+    catalogDefaults.value,
   ],
   () => {
     const explicitMode: CacheWritePricingMode | null =
@@ -728,7 +809,11 @@ watch(
       return
     }
     if (!manualCacheWriteMode.value) {
-      cacheWriteMode.value = resolveCacheWritePricingMode(props.entry, props.platform)
+      cacheWriteMode.value = resolveCacheWritePricingMode(
+        props.entry,
+        props.platform,
+        catalogDefaults.value,
+      )
     }
   },
 )
@@ -879,7 +964,11 @@ function addInterval() {
 function addMediaTier() {
   const intervals = [...(props.entry.intervals || [])]
   const labels =
-    props.entry.billing_mode === 'video' ? ['480p', '720p', '1080p'] : ['1K', '2K', '4K', 'HD']
+    props.entry.billing_mode === 'video'
+      ? ['480p', '720p', '1080p']
+      : props.entry.billing_mode === 'image'
+        ? ['1K', '2K', '4K', '8K', '512']
+        : ['1K', '2K', '4K', 'HD']
   intervals.push({
     min_tokens: 0,
     max_tokens: null,
@@ -923,12 +1012,12 @@ function removeInterval(idx: number) {
   emit('update', { ...props.entry, intervals })
 }
 
-// onModelsUpdate publishes model tags and optionally fills their first added model's default
-// token prices. Existing values in the eight inspected token-price fields suppress lookup, and a
-// missing quote leaves the current entry available for manual editing. Quote amounts are
-// converted to the form's million-token units.
+// onModelsUpdate publishes model tags, refreshes catalog default hints for the first newly added
+// concrete model, and fills initial token prices when all eight inspected token-price fields are
+// still empty. A missing quote leaves the current entry available for manual editing, and filled
+// quote amounts are converted to the form's million-token units.
 //
-// The request is not canceled or checked against a later model edit. Its successful response
+// Out-of-order hint updates are guarded by fetchCatalogDefaults, while a successful initial fill
 // merges with the current entry and restores the model array passed to this invocation; lookup
 // failures are consumed.
 async function onModelsUpdate(newModels: string[]) {
@@ -952,42 +1041,35 @@ async function onModelsUpdate(newModels: string[]) {
     e.cache_write_30m_price != null ||
     e.cache_write_12h_price != null ||
     e.cache_read_price != null
-  if (hasPrice) return
-
-  // Use the first newly added model as the catalog reference for the initial token price
-  // values.
-  try {
-    const result = await pricingAPI.getModelDefaultPricing(addedModels[0])
-    if (result.found && !props.entry.reference_mode) {
-      const has30m12h = result.cache_write_30m_price != null || result.cache_write_12h_price != null
-      const has5m1h =
-        !has30m12h && (result.cache_write_5m_price != null || result.cache_write_1h_price != null)
-      manualCacheWriteMode.value = false
-      cacheWriteMode.value = has30m12h ? '30m_12h' : has5m1h ? '5m_1h' : 'uniform'
-      emit('update', {
-        ...props.entry,
-        models: newModels,
-        input_price: perTokenToMTok(result.input_price ?? null),
-        output_price: perTokenToMTok(result.output_price ?? null),
-        cache_write_price:
-          !has30m12h && !has5m1h ? perTokenToMTok(result.cache_write_price ?? null) : null,
-        cache_write_5m_price: has5m1h
-          ? perTokenToMTok(result.cache_write_5m_price ?? result.cache_write_price ?? null)
-          : null,
-        cache_write_1h_price: has5m1h ? perTokenToMTok(result.cache_write_1h_price ?? null) : null,
-        cache_write_30m_price: has30m12h
-          ? perTokenToMTok(result.cache_write_30m_price ?? null)
-          : null,
-        cache_write_12h_price: has30m12h
-          ? perTokenToMTok(result.cache_write_12h_price ?? null)
-          : null,
-        cache_read_price: perTokenToMTok(result.cache_read_price ?? null),
-        image_output_price: perTokenToMTok(result.image_output_price ?? null),
-      })
-    }
-  } catch {
-    // Catalog lookup is optional; keeping the draft after failure lets administrators continue
-    // entering the model and prices manually.
+  // Use the first newly added model as the catalog reference for both default hints and initial
+  // token price values when none of the eight token fields has been populated yet.
+  const result = await fetchCatalogDefaults(addedModels[0])
+  if (result && !hasPrice && !props.entry.reference_mode) {
+    const has30m12h = result.cache_write_30m_price != null || result.cache_write_12h_price != null
+    const has5m1h =
+      !has30m12h && (result.cache_write_5m_price != null || result.cache_write_1h_price != null)
+    manualCacheWriteMode.value = false
+    cacheWriteMode.value = has30m12h ? '30m_12h' : has5m1h ? '5m_1h' : 'uniform'
+    emit('update', {
+      ...props.entry,
+      models: newModels,
+      input_price: perTokenToMTok(result.input_price ?? null),
+      output_price: perTokenToMTok(result.output_price ?? null),
+      cache_write_price:
+        !has30m12h && !has5m1h ? perTokenToMTok(result.cache_write_price ?? null) : null,
+      cache_write_5m_price: has5m1h
+        ? perTokenToMTok(result.cache_write_5m_price ?? result.cache_write_price ?? null)
+        : null,
+      cache_write_1h_price: has5m1h ? perTokenToMTok(result.cache_write_1h_price ?? null) : null,
+      cache_write_30m_price: has30m12h
+        ? perTokenToMTok(result.cache_write_30m_price ?? null)
+        : null,
+      cache_write_12h_price: has30m12h
+        ? perTokenToMTok(result.cache_write_12h_price ?? null)
+        : null,
+      cache_read_price: perTokenToMTok(result.cache_read_price ?? null),
+      image_output_price: perTokenToMTok(result.image_output_price ?? null),
+    })
   }
 }
 </script>

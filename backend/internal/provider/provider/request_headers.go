@@ -16,23 +16,36 @@ import (
 // the applicator uses Anthropic wire casing so permitted replacements retain
 // the platform's expected header spelling.
 
-// ApplyProviderHeaderOverrides applies the record's filtered header policy with
-// Anthropic wire casing. Nil destination headers are skipped; allowed keys can
-// replace existing values, while protected keys are excluded by provider and
-// egress filtering. Request preparation applies final provider authentication
-// separately after these configured replacements.
+// ApplyProviderHeaderOverrides applies the record's filtered static header
+// policy with Anthropic wire casing. Dynamic {{...}} entries are skipped;
+// gateway callers with request context use ApplyProviderHeaderOverridesWithVars.
 func ApplyProviderHeaderOverrides(value *provider.Record, headers http.Header) {
+	ApplyProviderHeaderOverridesWithVars(value, nil, headers)
+}
+
+// ApplyProviderHeaderOverridesWithVars renders the record's enabled header
+// templates against vars and applies surviving wire headers with Anthropic wire
+// casing. Nil destination headers are skipped; allowed keys replace existing
+// case variants, while protected keys and entries with missing variables are
+// omitted. Request preparation applies final authentication afterward.
+func ApplyProviderHeaderOverridesWithVars(value *provider.Record, vars egress.HeaderTemplateVars, headers http.Header) {
 	if headers == nil {
 		return
 	}
-	policy := egress.RequestPolicy(egress.RequestPolicyInput{Headers: value.HeaderOverrides()})
+	policy := egress.RequestPolicy(egress.RequestPolicyInput{Headers: value.HeaderOverridesWithVars(vars)})
 	egressprovider.ApplyRequestHeaders(headers, policy, anthropic.ResolveWireCasing)
 }
 
-// HeaderOverrideValue returns one enabled override under its normalized
-// lowercase key. The lookup uses the record's filtered map and reports false
-// for absent entries; callers supply the lowercase spelling.
+// HeaderOverrideValue returns one enabled static override under its normalized
+// lowercase key. Dynamic {{...}} entries return false without request variables.
 func HeaderOverrideValue(value *provider.Record, lowerName string) (string, bool) {
-	result, ok := value.HeaderOverrides()[lowerName]
+	return HeaderOverrideValueWithVars(value, nil, lowerName)
+}
+
+// HeaderOverrideValueWithVars renders enabled overrides against vars and
+// returns one entry under its normalized lowercase key. Absent, disabled, or
+// skipped entries return false; callers supply the lowercase spelling.
+func HeaderOverrideValueWithVars(value *provider.Record, vars egress.HeaderTemplateVars, lowerName string) (string, bool) {
+	result, ok := value.HeaderOverridesWithVars(vars)[lowerName]
 	return result, ok
 }

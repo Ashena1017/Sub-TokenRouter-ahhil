@@ -18,16 +18,6 @@ type privacyLifecycleStore struct {
 	writes atomic.Int32 // conditional write attempt count
 }
 
-// TestForceOpenAIPrivacy_SkipsShadow supplies a credential shadow to a service
-// with no privacy callbacks or stores configured. It checks that the force call
-// returns an empty result for that fixture.
-func TestForceOpenAIPrivacy_SkipsShadow(t *testing.T) {
-	svc := NewPrivacyService(nil, nil, PrivacyOptions{})
-	pid := int64(1)
-	shadow := &Record{ID: 2, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, ParentProviderID: &pid}
-	require.Equal(t, "", svc.ForceOpenAIPrivacy(context.Background(), shadow), "影子隐私设置应跳过")
-}
-
 // applyAntigravitySubscriptionResult builds shallow credential and Extra copies
 // from a nonnil test record, then applies plan and subscription observations.
 // Empty status or error strings remove those fields; nested values remain shared.
@@ -126,7 +116,7 @@ func TestPrivacyLifecycleCancelsAndPreventsLateWrites(t *testing.T) {
 				}
 				return "disabled"
 			}})
-			value := &Record{ID: 1, Platform: PlatformOpenAI, Type: ProviderTypeOAuth, Credentials: map[string]any{"access_token": "fixture"}}
+			value := &Record{ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{"access_token": "fixture"}}
 			require.Zero(t, calls.Load())
 			// Wait for the callback's entry before shutdown so cancellation and deadline
 			// assertions concern registered work rather than a request rejected before starting.

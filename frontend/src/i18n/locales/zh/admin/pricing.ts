@@ -353,7 +353,6 @@ export default {
       title: '计费设置',
       defaultPrice: '留空使用默认价，0 表示免费',
       invalidNumber: '价格和倍率必须是非负有效数字',
-      invalidHold: '批量图片预扣倍率不能低于折扣倍率',
       invalidPeak: '请填写有效的高峰时间，结束时间必须晚于开始时间，不支持跨天',
       peak_rate_enabled: '高峰时段倍率（仅 token 计费）',
       peak_start: '高峰开始时间',
@@ -361,8 +360,6 @@ export default {
       peak_rate_multiplier: '高峰倍率',
       long_context_pricing_enabled: '启用内置长上下文定价',
       free_openai_fast: 'OpenAI Fast 按 Standard 价格收费',
-      batch_image_discount_multiplier: '批量图片折扣倍率',
-      batch_image_hold_multiplier: '批量图片预扣倍率',
       web_search_price_per_call: 'Codex 网页搜索（美元/次）',
       search_price_per_1k: '工具搜索（美元/千次）',
       audio_realtime_price_per_min: '实时语音（美元/分钟）',
@@ -370,11 +367,13 @@ export default {
       audio_stt_price_per_hour: 'STT（美元/小时）',
       deepseek_search_price_per_1k: 'DeepSeek 搜索（美元/千次）',
       deepseek_fetch_price_per_1k: 'DeepSeek 抓取（美元/千次）',
+      deepseek_ocr_price_per_1k_pages: 'DeepSeek OCR（美元/千页）',
+      deepseek_tts_price_per_10k_chars: 'DeepSeek TTS（美元/万字符）',
+      deepseek_asr_price_per_hour: 'DeepSeek ASR（美元/小时）',
       deepseek_model_tool_billing_enabled: 'DeepSeek 模型内服务端联网工具额外按次计费',
       platforms: {
         general: '通用',
         openai: 'OpenAI / Codex',
-        gemini: 'Gemini / Vertex',
         grok: 'Grok / xAI',
         deepseek: 'DeepSeek',
       },
@@ -385,10 +384,6 @@ export default {
           '在设定时段内，额外叠加高峰倍率，仅影响 token 费用。按服务器时区计算，结束时间必须晚于开始时间，不支持跨天。',
         free_openai_fast:
           'OpenAI 请求使用 Fast 时，向用户收取 Standard 价格，上游仍使用 Fast 档位；提供商成本统计保留 Fast 费用。',
-        batch_image_discount_multiplier:
-          '适用于 Gemini API 和 Vertex 批量图片任务。按普通图片单价乘以此倍率结算，0 表示免费。',
-        batch_image_hold_multiplier:
-          '提交批量任务时，按普通图片单价乘以此倍率预扣，完成后释放差额。不能低于折扣倍率。',
         web_search_price_per_call: '用于 Codex 网页搜索的按次计费，每次搜索按此单价计算。',
         search_price_per_1k:
           '用于 Grok 网页搜索、X 搜索等工具调用，按实际次数折算，并附加到模型费用中。',
@@ -399,6 +394,12 @@ export default {
           '用于独立 DeepSeek 搜索（/v1/tools/search）及 DeepSeek Codex Alpha Search 查询，按有效返回结果次数折算，默认 $0.75/千次。',
         deepseek_fetch_price_per_1k:
           '用于独立 DeepSeek 网页抓取（/v1/tools/fetch）及 DeepSeek Codex Alpha Search 网页打开，按有效提取内容次数折算，默认 $0.75/千次。',
+        deepseek_ocr_price_per_1k_pages:
+          '用于独立 DeepSeek 文档与图片识别（/v1/tools/ocr），按响应中的实际识别页数折算，默认 $0.225/千页。',
+        deepseek_tts_price_per_10k_chars:
+          '用于独立 DeepSeek 语音合成（/v1/tools/tts），按请求提交文本的字符数折算，默认 $0.45/万字符。',
+        deepseek_asr_price_per_hour:
+          '用于独立 DeepSeek 语音识别（/v1/tools/asr），按响应中的音频时长换算小时计费，默认 $0.116/小时。',
         deepseek_model_tool_billing_enabled:
           '默认关闭，因为 DeepSeek 官方已对模型 API 内置联网工具免收工具费。开启后，除模型 token 费用外，还会按下方单价对响应中的 server_tool_use 调用次数额外计费。',
       },
@@ -450,9 +451,11 @@ export default {
         image_input: '图片输入 token',
         image_output: '图片输出 token',
         peak: '当前官方峰谷倍率',
+        image_512: '按张兜底 512',
         image_1K: '按张兜底 1K',
         image_2K: '按张兜底 2K',
         image_4K: '按张兜底 4K',
+        image_8K: '按张兜底 8K',
         max_reasoning: 'Max 推理倍率',
       },
     },
@@ -561,6 +564,7 @@ export default {
       fastMultiplier: 'Fast / Priority 倍率',
       ultrafastMultiplier: 'Ultrafast 倍率',
       maxReasoningEffortMultiplier: 'Max 推理倍率',
+      defaultMaxReasoningMultiplier: '默认 {multiplier}',
       fable51DefaultMaxReasoningMultiplier: '默认 3',
       multiplierPlaceholder: '沿用默认',
       inputMultiplier: '输入倍率',
@@ -583,6 +587,7 @@ export default {
       cacheWrite1hPriceShort: '缓存写 1h',
       cacheReadPriceShort: '缓存读',
       imageInputPrice: '图片输入',
+      imageInputPricePlaceholder: '留空使用文本输入价格，填 0 免费',
       imageTokenPrice: '图片输出',
       imageOutputPrice: '图片输出价格',
       pricePlaceholder: '默认',

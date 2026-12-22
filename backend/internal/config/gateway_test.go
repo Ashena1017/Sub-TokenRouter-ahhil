@@ -23,6 +23,24 @@ func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	require.Equal(t, DefaultModelsListReadMaxBytes, cfg.Gateway.ModelsListResponseMaxBytes)
 }
 
+// TestLoadRetiredGatewayBodyLimits accepts legacy YAML without coupling the
+// remaining huge-body limit to either retired value. The active process limit
+// must still constrain the number of huge requests.
+func TestLoadRetiredGatewayBodyLimits(t *testing.T) {
+	fixture := newConfigFixture(t)
+	configFile := filepath.Join(t.TempDir(), "config.yaml")
+	settings := "config_version: 2\nauth:\n  jwt:\n    secret: " + strings.Repeat("a", 32) +
+		"\ngateway:\n  resources:\n    large_concurrent: 1\n    parse_concurrent: 0\n    huge_concurrent: 7\n"
+	require.NoError(t, os.WriteFile(configFile, []byte(settings), 0o600))
+	fixture.Setenv("CONFIG_FILE", configFile)
+
+	cfg, err := fixture.Load()
+	require.NoError(t, err)
+	require.Equal(t, 7, cfg.Gateway.Resources.HugeConcurrent)
+	cfg.Gateway.Resources.HugeConcurrent = cfg.Gateway.Resources.MaxConcurrent + 1
+	require.ErrorContains(t, cfg.validateGateway(), "gateway.resources")
+}
+
 // TestLoadAdvancedSchedulerStickyEscapeZeroBoundaries supplies zero error-rate
 // and TTFT thresholds through YAML and environment sources. Loading must retain
 // zero error rate while reporting the invalid zero TTFT limit.
@@ -188,12 +206,6 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	}
 	if cfg.Scheduling.Advanced.EWMATTFTAlpha != 0.2 {
 		t.Fatalf("Gateway.AdvancedScheduler.EWMATTFTAlpha = %v, want 0.2", cfg.Scheduling.Advanced.EWMATTFTAlpha)
-	}
-	if !cfg.Scheduling.SessionAffinity.ReadLegacyHash {
-		t.Fatalf("Gateway.OpenAIWS.SessionHashReadOldFallback = false, want true")
-	}
-	if !cfg.Scheduling.SessionAffinity.DualWriteLegacyHash {
-		t.Fatalf("Gateway.OpenAIWS.SessionHashDualWriteOld = false, want true")
 	}
 	if cfg.Scheduling.SessionAffinity.ResponseIDTTLSeconds != 3600 {
 		t.Fatalf("Gateway.OpenAIWS.StickyResponseIDTTLSeconds = %d, want 3600", cfg.Scheduling.SessionAffinity.ResponseIDTTLSeconds)
@@ -572,7 +584,6 @@ func TestValidateGatewayFirstErrorAndMutationOrder(t *testing.T) {
 	cfg.Auth.JWT.AccessTokenTTLMinutes = 1500
 	cfg.Idempotency.CleanupBatchSize = 0
 	cfg.Gateway.MaxRequestBodyBytes = 0
-	cfg.Gateway.OpenAI.Live.MaxSessionDurationSeconds = -1
 	cfg.Gateway.Transport.ConnectionPoolIsolation = "invalid"
 	cfg.Gateway.Transport.IdleConnTimeoutSeconds = 181
 	cfg.Gateway.Transport.ClientCache.MaxClients = 0
@@ -593,57 +604,47 @@ func TestValidateGatewayFirstErrorAndMutationOrder(t *testing.T) {
 
 	steps := []struct {
 		wantError   string        // expected first validation error
-		wantLive    int           // retained Live duration seconds
 		wantWarning bool          // gateway idle warning emitted
 		repair      func(*Config) // correction exposing subsequent validation failure
 	}{
 		{
 			wantError: "idempotency.cleanup_batch_size must be positive",
-			wantLive:  3600,
 			repair:    func(c *Config) { c.Idempotency.CleanupBatchSize = 1 },
 		},
 		{
 			wantError: "gateway.max_request_body_bytes must be positive",
-			wantLive:  3600,
 			repair:    func(c *Config) { c.Gateway.MaxRequestBodyBytes = maxBodySize },
 		},
 		{
 			wantError: "gateway.transport.connection_pool_isolation must be one of: proxy/provider/provider_proxy",
-			wantLive:  3600,
 			repair:    func(c *Config) { c.Gateway.Transport.ConnectionPoolIsolation = ConnectionPoolIsolationProvider },
 		},
 		{
 			wantError:   "gateway.transport.client_cache.max_clients must be positive",
-			wantLive:    3600,
 			wantWarning: true,
 			repair:      func(c *Config) { c.Gateway.Transport.ClientCache.MaxClients = 1 },
 		},
 		{
 			wantError:   "gateway.openai.responses_ws.max_conns_per_provider must be positive",
-			wantLive:    3600,
 			wantWarning: true,
 			repair:      func(c *Config) { c.Gateway.OpenAI.ResponsesWS.MaxConnsPerProvider = maxConnsPerProvider },
 		},
 		{
 			wantError:   "scheduling.snapshot.outbox_lag_rebuild_seconds must be >= outbox_lag_warn_seconds",
-			wantLive:    3600,
 			wantWarning: true,
 			repair:      func(c *Config) { c.Scheduling.Snapshot.OutboxLagRebuildSeconds = 2 },
 		},
 		{
 			wantError:   "gateway.streaming.wait_ping_interval_seconds must be between 5-30 seconds",
-			wantLive:    3600,
 			wantWarning: true,
 			repair:      func(c *Config) { c.Gateway.Streaming.WaitPingIntervalSeconds = 5 },
 		},
 		{
 			wantError:   "scheduling.grok_free_quota.token_limit must be positive",
-			wantLive:    3600,
 			wantWarning: true,
 			repair:      func(c *Config) { c.Scheduling.GrokFreeQuota.TokenLimit = 1 },
 		},
 		{
-			wantLive:    3600,
 			wantWarning: true,
 		},
 	}
@@ -655,7 +656,6 @@ func TestValidateGatewayFirstErrorAndMutationOrder(t *testing.T) {
 		} else {
 			require.EqualError(t, err, step.wantError)
 		}
-		require.Equal(t, step.wantLive, cfg.Gateway.OpenAI.Live.MaxSessionDurationSeconds)
 		require.Equal(t, 1234, cfg.Scheduling.SessionAffinity.ResponseIDTTLSeconds)
 		require.Equal(t, 181, cfg.Gateway.Transport.IdleConnTimeoutSeconds)
 		wantMessages := []string{"auth.jwt.access_token_ttl_minutes is high; consider shorter expiration for security"}
@@ -933,125 +933,28 @@ func TestLoadIgnoresRetiredOpenAIWSFallbackCooldown(t *testing.T) {
 	require.Equal(t, 10, cfg.Gateway.OpenAI.ResponsesWS.DialTimeoutSeconds)
 }
 
-// TestLoadCodexClientNotifications loads the site-wide switch from YAML and
-// environment input. Defaults keep conversion disabled, and an environment
-// override can enable every caller or turn off a configured global rollout.
-func TestLoadCodexClientNotifications(t *testing.T) {
-	for _, test := range []struct {
-		name       string // configuration scenario name
-		yaml       string // optional YAML boolean
-		env        string // environment override value
-		envPresent bool   // environment override supplied
-		want       bool   // expected global conversion
-		wantError  bool   // invalid configuration rejection
+// TestImageResponseCapacity checks overflow and exact padded Base64 boundaries.
+func TestImageResponseCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		file, response int64
+		valid          bool
 	}{
-		{name: "default disabled"},
-		{name: "yaml enabled", yaml: "true", want: true},
-		{name: "yaml disabled", yaml: "false"},
-		{name: "environment enabled", env: "true", envPresent: true, want: true},
-		{name: "environment rollout rollback", yaml: "true", env: "false", envPresent: true},
-		{name: "environment overrides yaml", yaml: "false", env: "true", envPresent: true, want: true},
-		{name: "invalid boolean", yaml: "invalid", wantError: true},
+		{0, 356 << 20, false},
+		{1, 0, false},
+		{math.MaxInt64, math.MaxInt64, false},
+		{1, math.MaxInt64, false},
+		{4, 4<<20 + 7, false},
+		{4, 4<<20 + 8, true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newConfigFixture(t)
-			// Remove any inherited rollout override so YAML-only cases exercise
-			// configuration loading independently of the developer's process environment.
-			delete(fixture.values, "GATEWAY_CODEX_CLIENT_NOTIFICATIONS")
-			if test.envPresent {
-				fixture.Setenv("GATEWAY_CODEX_CLIENT_NOTIFICATIONS", test.env)
-			}
-			if test.yaml != "" {
-				configFile := filepath.Join(t.TempDir(), "config.yaml")
-				body := "gateway:\n  codex_client_notifications: " + test.yaml + "\n"
-				require.NoError(t, os.WriteFile(configFile, []byte(body), 0o600))
-				fixture.Setenv("CONFIG_FILE", configFile)
-			}
-			cfg, err := fixture.Load()
-			if test.wantError {
-				require.Error(t, err)
-				return
-			}
+		cfg := defaultConfig()
+		cfg.Auth.JWT.Secret = strings.Repeat("a", 32)
+		cfg.Gateway.Images.MaxOutputBytes = tc.file
+		cfg.Gateway.Images.ResponseMaxBytes = tc.response
+		err := cfg.Validate()
+		if tc.valid {
 			require.NoError(t, err)
-			require.Equal(t, test.want, cfg.Gateway.CodexClientNotifications)
-		})
-	}
-}
-
-// TestLoadCodexClientNotificationUserIDs loads the notification scope from YAML
-// and environment input. It protects disabled defaults, environment precedence,
-// and rejection of values that weak decoding could turn into another user ID.
-func TestLoadCodexClientNotificationUserIDs(t *testing.T) {
-	tests := []struct {
-		name       string  // subtest display name
-		yaml       string  // optional configured YAML list
-		env        string  // supplied environment list
-		envPresent bool    // configure environment presence
-		want       []int64 // expected acting user identifiers
-		wantError  bool    // expect startup validation failure
-	}{
-		{name: "default_disabled"},
-		{name: "yaml_ids", yaml: "[40, 41]", want: []int64{40, 41}},
-		{name: "yaml_empty", yaml: "[]"},
-		{name: "environment_ids", env: "40,41", envPresent: true, want: []int64{40, 41}},
-		{name: "environment_precedence", yaml: "[40]", env: "41", envPresent: true, want: []int64{41}},
-		{name: "empty_environment_disables", yaml: "[40]", envPresent: true},
-		{name: "max_int64", yaml: "[9223372036854775807]", want: []int64{math.MaxInt64}},
-		{name: "zero", yaml: "[0]", wantError: true},
-		{name: "negative", yaml: "[-40]", wantError: true},
-		{name: "fraction", yaml: "[40.5]", wantError: true},
-		{name: "integral_float", yaml: "[40.0]", wantError: true},
-		{name: "boolean", yaml: "[true]", wantError: true},
-		{name: "overflow", yaml: "[9223372036854775808]", wantError: true},
-		{name: "environment_zero", env: "40,0", envPresent: true, wantError: true},
-		{name: "environment_fraction", env: "40.5", envPresent: true, wantError: true},
-		{name: "environment_empty_entry", env: "40,,41", envPresent: true, wantError: true},
-		{name: "environment_invalid", env: "not-a-user", envPresent: true, wantError: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newConfigFixture(t)
-			// Unset the variable after registering cleanup so file-only fixtures
-			// exercise absent input even when the surrounding process configures a list.
-			delete(fixture.values, "GATEWAY_CODEX_CLIENT_NOTIFICATION_USER_IDS")
-			if test.envPresent {
-				fixture.Setenv("GATEWAY_CODEX_CLIENT_NOTIFICATION_USER_IDS", test.env)
-			}
-			if test.yaml != "" {
-				configFile := filepath.Join(t.TempDir(), "config.yaml")
-				body := "gateway:\n  codex_client_notification_user_ids: " + test.yaml + "\n"
-				require.NoError(t, os.WriteFile(configFile, []byte(body), 0o600))
-				fixture.Setenv("CONFIG_FILE", configFile)
-			}
-			cfg, err := fixture.Load()
-			if test.wantError {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			if len(test.want) == 0 {
-				require.Empty(t, cfg.Gateway.CodexClientNotificationUserIDs)
-				return
-			}
-			require.Equal(t, test.want, cfg.Gateway.CodexClientNotificationUserIDs)
-		})
-	}
-}
-
-// TestValidateCodexClientNotificationUserIDs changes the decoded allowlist
-// before validation. Programmatically assembled configuration must reject zero
-// and negative IDs while accepting an empty scope and positive int64 values.
-func TestValidateCodexClientNotificationUserIDs(t *testing.T) {
-	fixture := newConfigFixture(t)
-	cfg, err := fixture.Load()
-	require.NoError(t, err)
-	for _, userIDs := range [][]int64{nil, {40}, {math.MaxInt64}, {0}, {40, -1}} {
-		cfg.Gateway.CodexClientNotificationUserIDs = userIDs
-		err = cfg.Validate()
-		if len(userIDs) > 0 && userIDs[len(userIDs)-1] <= 0 {
-			require.ErrorContains(t, err, "codex_client_notification_user_ids")
-			continue
+		} else {
+			require.ErrorContains(t, err, "gateway.images.")
 		}
-		require.NoError(t, err)
 	}
 }

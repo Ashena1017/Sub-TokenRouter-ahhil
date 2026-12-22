@@ -17,8 +17,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
 	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
@@ -41,7 +43,7 @@ import (
 
 // marketplaceLoadingProtocols supplies two client protocols for the alias fixture.
 // Its first entry also forms the fixture's returned native-protocol selection.
-var marketplaceLoadingProtocols = []capability.ProtocolID{capability.ProtocolAnthropicMessages, capability.ProtocolOpenAIChatCompletions}
+var marketplaceLoadingProtocols = []protocol.ProtocolID{protocol.ProtocolAnthropicMessages, protocol.ProtocolOpenAIChatCompletions}
 
 // modelCatalogFixture supplies offline price records for snapshot-backed
 // catalog construction.
@@ -162,7 +164,7 @@ func TestMarketplaceBatchAttributesAndOptionalCapacity(t *testing.T) {
 		for _, includeCapacity := range []bool{false, true} {
 			groups := &marketplaceGroupRepoStub{groups: []routing.Group{
 				{ID: 2, ActiveProviderCount: 1, RateMultiplier: 2},
-				{ID: 1, ActiveProviderCount: 1, RateMultiplier: 1, AvailabilityProbeConfig: routing.GroupAvailabilityProbeConfig{Enabled: true}},
+				{ID: 1, ActiveProviderCount: 1, RateMultiplier: 1, AvailabilityProbeConfig: accessview.GroupAvailabilityProbeConfig{Enabled: true}},
 				{ID: 3, ActiveProviderCount: 1},
 				{ID: 4, ActiveProviderCount: 1, IsExclusive: true},
 				{ID: 5},
@@ -179,7 +181,10 @@ func TestMarketplaceBatchAttributesAndOptionalCapacity(t *testing.T) {
 					calls++
 					require.Len(t, models, 2)
 					for _, id := range []int64{1, 2} {
-						require.Equal(t, []routing.RequestableModel{{ID: "alias", UpstreamModels: []string{"upstream"}}}, models[id])
+						// The attribute reader receives the original requestable model,
+						// including pricing and protocol evidence, without a second DTO.
+						expected := (marketplaceLoadingModels{}).ResolveRequestableModels(t.Context(), &id, "")
+						require.Equal(t, expected.Models, models[id])
 					}
 					if attributesFail {
 						return nil, errors.New("database unavailable")
@@ -313,7 +318,7 @@ func TestModelMarketplaceQoderGroupMappedBasisDoesNotUseRequestedStandardPricing
 	)
 	group := &routing.Group{ID: groupID, RateMultiplier: 1}
 
-	pricing := svc.RequestableModelPricing(context.Background(), group, routing.MarketplaceModelDef{ID: "gpt-5.4", PricingModel: "qmodel"})
+	pricing := svc.RequestableModelPricing(context.Background(), group, routing.RequestableModel{ID: "gpt-5.4", PricingModel: "qmodel"})
 
 	if pricing.PricingMode != "unknown" || pricing.PriceStatus != "unpriced" {
 		t.Fatalf("Qoder channel-mapped pricing = (%q, %q, intervals=%d), want unknown/unpriced",
@@ -342,7 +347,7 @@ func TestModelMarketplaceQoderUpstreamBasisDoesNotUseRequestedStandardPricing(t 
 	)
 	group := &routing.Group{ID: groupID, RateMultiplier: 1}
 
-	pricing := svc.RequestableModelPricing(context.Background(), group, routing.MarketplaceModelDef{ID: "gpt-5.4-mini", PricingModel: "qmodel"})
+	pricing := svc.RequestableModelPricing(context.Background(), group, routing.RequestableModel{ID: "gpt-5.4-mini", PricingModel: "qmodel"})
 
 	if pricing.PricingMode != "unknown" || pricing.PriceStatus != "unpriced" {
 		t.Fatalf("Qoder upstream route-key source pricing = (%q, %q, %g, %g), want unknown/unpriced",
@@ -371,7 +376,7 @@ func TestModelMarketplaceQoderCustomImageAliasWithoutManualPricingRemainsUnknown
 	)
 	group := &routing.Group{ID: groupID, RateMultiplier: 1}
 
-	pricing := svc.RequestableModelPricing(context.Background(), group, routing.MarketplaceModelDef{ID: "custom-image-alias", PricingModel: "qmodel"})
+	pricing := svc.RequestableModelPricing(context.Background(), group, routing.RequestableModel{ID: "custom-image-alias", PricingModel: "qmodel"})
 
 	if pricing.PricingMode != "unknown" || pricing.PriceStatus != "unpriced" {
 		t.Fatalf("Qoder custom image alias pricing = (%q, %q), want unknown/unpriced", pricing.PricingMode, pricing.PriceStatus)
@@ -402,8 +407,8 @@ func TestModelMarketplaceQoderManualConfigPricingOverridesDefaultAliasDisplayPri
 	inputPrice := 0.01
 	outputPrice := 0.02
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "auto"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "auto"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 		OutputPrice: &outputPrice,
 	}
@@ -437,8 +442,8 @@ func TestModelMarketplacePricingConfigImageInputPricingIsDisplayed(t *testing.T)
 	imageInputPrice := 0.03
 	outputPrice := 0.02
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformOpenAI, Model: "gpt-image-edit"}] = &routing.ModelPricingEntry{
-		BillingMode:     routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformOpenAI, Model: "gpt-image-edit"}] = &billingpricing.ModelPricingEntry{
+		BillingMode:     billingpricing.BillingModeToken,
 		InputPrice:      &inputPrice,
 		ImageInputPrice: &imageInputPrice,
 		OutputPrice:     &outputPrice,
@@ -514,7 +519,7 @@ func TestModelDisplayPricingImageInputFastRates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pricing := billingpricing.BuildTokenDisplayPricing(&tt.pricing, 2)
+			pricing := billingpricing.BuildTokenDisplayPricingAt(&tt.pricing, 2, time.Now())
 			if pricing.ImageInputPricePerToken != tt.wantImage {
 				t.Fatalf("image input price = %g, want %g", pricing.ImageInputPricePerToken, tt.wantImage)
 			}
@@ -531,8 +536,8 @@ func TestModelDisplayPricingImageInputFastRates(t *testing.T) {
 func TestModelMarketplaceQoderBlankConfigPricingRemainsUnknown(t *testing.T) {
 	groupID := int64(902)
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "auto"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "auto"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 	}
 	cache.ByGroup[groupID] = &routingtestkit.Configuration{ID: groupID, Status: billing.StatusActive}
 	cache.Platforms[groupID] = capability.PlatformQoder
@@ -562,11 +567,11 @@ func TestModelMarketplaceQoderBlankRouteKeyPricingShowsAliasManualPricing(t *tes
 	aliasInputPrice := 0.01
 	aliasOutputPrice := 0.02
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 	}
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &aliasInputPrice,
 		OutputPrice: &aliasOutputPrice,
 	}
@@ -598,8 +603,8 @@ func TestModelMarketplaceQoderRequestedBasisDoesNotInferRouteKeyPricing(t *testi
 	inputPrice := 0.01
 	outputPrice := 0.02
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &inputPrice,
 		OutputPrice: &outputPrice,
 	}
@@ -633,13 +638,13 @@ func TestModelMarketplaceQoderAliasManualPricingOverridesRouteKeyManualPricing(t
 	routeInputPrice := 0.50
 	routeOutputPrice := 0.75
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qmodel"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &routeInputPrice,
 		OutputPrice: &routeOutputPrice,
 	}
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &aliasInputPrice,
 		OutputPrice: &aliasOutputPrice,
 	}
@@ -674,9 +679,9 @@ func TestModelMarketplaceQoderNonUniformIntervalsDisplayAsContextIntervals(t *te
 	secondOutput := 0.04
 	maxTokens := 100
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "qwen3.7-plus"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: &maxTokens, InputPrice: &firstInput, OutputPrice: &firstOutput},
 			{MinTokens: maxTokens, InputPrice: &secondInput, OutputPrice: &secondOutput},
 		},
@@ -714,9 +719,9 @@ func TestModelMarketplaceQoderStandardModelPartialIntervalKeepsBaseDisplayFields
 	groupID := int64(902)
 	inputPrice := 0.01
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
-		Intervals: []routing.PricingInterval{
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformQoder, Model: "gpt-5.4"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
+		Intervals: []billingpricing.PricingInterval{
 			{MinTokens: 0, InputPrice: &inputPrice},
 		},
 	}
@@ -753,8 +758,8 @@ func TestModelMarketplaceUsesConfigPricingWithGroupMultiplier(t *testing.T) {
 	pricingConfigInput := 0.5
 	pricingConfigOutput := 0.75
 	cache := routingtestkit.NewModelConfigData()
-	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformOpenAI, Model: "gpt-5.4-mini"}] = &routing.ModelPricingEntry{
-		BillingMode: routing.BillingModeToken,
+	cache.Prices[routingtestkit.ModelKey{GroupID: groupID, Platform: capability.PlatformOpenAI, Model: "gpt-5.4-mini"}] = &billingpricing.ModelPricingEntry{
+		BillingMode: billingpricing.BillingModeToken,
 		InputPrice:  &pricingConfigInput,
 		OutputPrice: &pricingConfigOutput,
 	}
@@ -787,7 +792,7 @@ func TestModelMarketplaceGroupExplicitZeroPricingRemainsPriced(t *testing.T) {
 	zero := 0.0
 	billingService := newMarketplaceCalculator(nil, nil)
 	settings := billingpricing.DefaultBillingSettings()
-	svc := marketplaceWithConfig(billingService, 906, settings, []routing.ModelPricingEntry{{Models: []string{"gpt-5.4"}, BillingMode: routing.BillingModeToken, InputPrice: &zero, OutputPrice: &zero}})
+	svc := marketplaceWithConfig(billingService, 906, settings, []billingpricing.ModelPricingEntry{{Models: []string{"gpt-5.4"}, BillingMode: billingpricing.BillingModeToken, InputPrice: &zero, OutputPrice: &zero}})
 	group := &routing.Group{ID: 906, RateMultiplier: 1}
 
 	pricing := svc.PublicModelPricing(context.Background(), group, "gpt-5.4")
@@ -820,8 +825,8 @@ func TestModelMarketplaceGroupCanDisableBuiltInLongContextDisplay(t *testing.T) 
 // returns an empty group list despite valid currency settings.
 func TestModelMarketplaceDoesNotInventModelsWithoutCandidates(t *testing.T) {
 	settingRepo := &marketplaceSettingRepoStub{settings: map[string]string{
-		billing.SettingKeyReasoningPointRMBUnitPrice: "1",
-		billing.SettingKeyUSDExchangeRate:            "7",
+		settingscore.SettingKeyReasoningPointRMBUnitPrice: "1",
+		settingscore.SettingKeyUSDExchangeRate:            "7",
 	}}
 	svc := newMarketplaceFixture(
 		&marketplaceGroupRepoStub{groups: []routing.Group{{
@@ -873,15 +878,15 @@ func TestModelMarketplaceModelModalitiesComeFromPricingMetadata(t *testing.T) {
 	billingService := newMarketplaceCalculator(pricingSvc, nil)
 	svc := newMarketplaceFixture(nil, nil, billingService, nil)
 
-	input, output := svc.ModelModalities(routing.MarketplaceModelDef{ID: "gpt-image-2"})
+	input, output := svc.ModelModalities(routing.RequestableModel{ID: "gpt-image-2"})
 	require.Equal(t, []string{"text", "image"}, input)
 	require.Equal(t, []string{"image"}, output)
 
-	input, output = svc.ModelModalities(routing.MarketplaceModelDef{ID: "gpt-5.5"})
+	input, output = svc.ModelModalities(routing.RequestableModel{ID: "gpt-5.5"})
 	require.Equal(t, []string{"text", "image"}, input)
 	require.Equal(t, []string{"text"}, output)
 
-	input, output = svc.ModelModalities(routing.MarketplaceModelDef{ID: "totally-unknown-model"})
+	input, output = svc.ModelModalities(routing.RequestableModel{ID: "totally-unknown-model"})
 	require.Nil(t, input)
 	require.Nil(t, output)
 }
@@ -898,9 +903,9 @@ func TestModelMarketplacePublicModelsIncludeModalities(t *testing.T) {
 	svc := newMarketplaceFixture(nil, nil, billingService, nil)
 	group := &routing.Group{ID: 1, RateMultiplier: 1}
 
-	models := svc.BuildPublicModels(context.Background(), group, []routing.MarketplaceModelDef{
-		{ID: "gpt-image-2", DisplayName: "GPT Image 2"},
-		{ID: "custom-unknown", DisplayName: "Custom Unknown"},
+	models := svc.BuildPublicModels(context.Background(), group, []routing.RequestableModel{
+		{ID: "gpt-image-2"},
+		{ID: "custom-unknown"},
 	})
 
 	require.Len(t, models, 2)
@@ -927,7 +932,7 @@ func TestModelMarketplaceGeminiTierModalitiesPreservePublicIDs(t *testing.T) {
 		"gemini-3.7-flash-tiered": pricing, "gemini-3.8-flash-tiered": pricing,
 	}})
 	svc := newMarketplaceFixture(nil, nil, newMarketplaceCalculator(pricingSvc, nil), nil)
-	defs := []routing.MarketplaceModelDef{
+	defs := []routing.RequestableModel{
 		{ID: "gemini-3.7-flash-tiered"},
 		{ID: "gemini-3.8-flash-tiered"},
 		{ID: "public-google", PricingModel: "gemini-3.8-flash-tiered"},
@@ -1004,10 +1009,10 @@ func (marketplaceLoadingModels) ResolveRequestableModels(_ context.Context, id *
 // GetGroupCapacityByIDs records the call and retains the supplied group-ID
 // slice directly. It returns a present zero summary for group 1, letting
 // assembly distinguish that observation from missing groups.
-func (o *marketplaceLoadingObservations) GetGroupCapacityByIDs(_ context.Context, ids []int64) (map[int64]routing.GroupCapacitySummary, error) {
+func (o *marketplaceLoadingObservations) GetGroupCapacityByIDs(_ context.Context, ids []int64) (map[int64]accessview.GroupCapacitySummary, error) {
 	o.capacityCalls++
 	o.capacityGroups = ids
-	return map[int64]routing.GroupCapacitySummary{1: {}}, nil
+	return map[int64]accessview.GroupCapacitySummary{1: {}}, nil
 }
 
 // GetSummaryByGroupIDs retains the supplied group-ID slice directly and
@@ -1042,19 +1047,19 @@ func (p *marketplaceLoadingPrices) GetModelModalities(string) ([]string, []strin
 // size-price pointers. It delegates interval construction to
 // testMediaModelPricing, whose map traversal order is unspecified and whose
 // amount pointers remain shared.
-func testImageModelPricing(prices map[string]*float64) []routing.ModelPricingEntry {
-	return testMediaModelPricing(routing.BillingModeImage, prices)
+func testImageModelPricing(prices map[string]*float64) []billingpricing.ModelPricingEntry {
+	return testMediaModelPricing(billingpricing.BillingModeImage, prices)
 }
 
 // testMediaModelPricing returns one wildcard card with a labeled interval for
 // every supplied map entry. It retains the price pointers, keeps unspecified
 // map iteration order, and performs no validation.
-func testMediaModelPricing(mode routing.BillingMode, prices map[string]*float64) []routing.ModelPricingEntry {
-	card := routing.ModelPricingEntry{Models: []string{"*"}, BillingMode: mode}
+func testMediaModelPricing(mode billingpricing.BillingMode, prices map[string]*float64) []billingpricing.ModelPricingEntry {
+	card := billingpricing.ModelPricingEntry{Models: []string{"*"}, BillingMode: mode}
 	for tier, price := range prices {
-		card.Intervals = append(card.Intervals, routing.PricingInterval{TierLabel: tier, PerRequestPrice: price})
+		card.Intervals = append(card.Intervals, billingpricing.PricingInterval{TierLabel: tier, PerRequestPrice: price})
 	}
-	return []routing.ModelPricingEntry{card}
+	return []billingpricing.ModelPricingEntry{card}
 }
 
 // ServiceTierPolicy uses the gateway's default public rules for offline quotes.
@@ -1087,7 +1092,7 @@ func (p marketplaceQuoteFixture) GetModelModalities(model string) ([]string, []s
 // marketplaceWithConfig builds one active shared configuration for the
 // supplied group, settings, and model cards. It connects that service to the
 // calculator through NewModelPricingResolver for marketplace quotes.
-func marketplaceWithConfig(calculator *billing.Calculator, groupID int64, settings billingpricing.BillingSettings, cards []routing.ModelPricingEntry) *routing.Marketplace {
+func marketplaceWithConfig(calculator *billing.Calculator, groupID int64, settings billingpricing.BillingSettings, cards []billingpricing.ModelPricingEntry) *routing.Marketplace {
 	configs := routingtestkit.ModelConfigFromData(routingtestkit.ModelConfigDataFromRows([]routingtestkit.Configuration{{ID: 1, Status: routing.StatusActive, GroupIDs: []int64{groupID}, BillingSettings: &settings, ModelPricing: cards}}, nil))
 	return newMarketplaceFixture(nil, nil, calculator, NewModelPricingResolver(configs, calculator))
 }
@@ -1112,15 +1117,15 @@ func (s *marketplaceSettingRepoStub) GetMultiple(_ context.Context, keys []strin
 
 // TestMarketplaceUsesRouteAttributes supplies an OAuth Responses route behind
 // a public alias and resolves attributes from the offline catalog. Assembly
-// returns that route's text input and disabled temperature capability.
+// returns that route's catalog modalities and disabled temperature capability.
 func TestMarketplaceUsesRouteAttributes(t *testing.T) {
 	attrs := &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}
 	service := routing.NewMarketplace(nil, nil, nil, routing.RequestableResolver{}, nil, nil, nil, routing.MarketplaceOptions{Attributes: attrs.ResolveMarketplaceGroups})
 	target := modelrules.Target{Model: "gpt-5.3-codex-spark", Platform: "openai", ProviderType: "oauth", ClientProtocol: "openai_responses", UpstreamProtocol: "openai_responses"}
-	result := service.BuildPublicModels(context.Background(), &routing.Group{ID: 1}, []routing.MarketplaceModelDef{{ID: "alias", UpstreamModels: []string{target.Model}, AttributeTargets: []modelrules.Target{target}}})
+	result := service.BuildPublicModels(context.Background(), &routing.Group{ID: 1}, []routing.RequestableModel{{ID: "alias", UpstreamModels: []string{target.Model}, Routes: []routing.RequestableRoute{{Target: target}}}})
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].Attributes)
-	require.Equal(t, []string{"text"}, *result[0].Attributes.InputModalities)
+	require.Equal(t, []string{"text", "image", "pdf"}, *result[0].Attributes.InputModalities)
 	require.False(t, *result[0].Attributes.Temperature)
 }
 
@@ -1155,7 +1160,7 @@ func TestMarketplaceExclusiveVisibility(t *testing.T) {
 	for _, includeCapacity := range []bool{false, true} {
 		groups := &marketplaceGroupRepoStub{groups: []routing.Group{
 			{ID: 2, ActiveProviderCount: 1, RateMultiplier: 3},
-			{ID: 1, ActiveProviderCount: 1, RateMultiplier: 2, IsExclusive: true, AvailabilityProbeConfig: routing.GroupAvailabilityProbeConfig{Enabled: true}},
+			{ID: 1, ActiveProviderCount: 1, RateMultiplier: 2, IsExclusive: true, AvailabilityProbeConfig: accessview.GroupAvailabilityProbeConfig{Enabled: true}},
 			{ID: 3, ActiveProviderCount: 1, IsExclusive: true},
 			{ID: 4, IsExclusive: true},
 		}}
@@ -1204,9 +1209,9 @@ func TestMarketplaceExclusiveVisibility(t *testing.T) {
 // groups.
 func TestMarketplaceDisabledPublicGroups(t *testing.T) {
 	groups := &marketplaceGroupRepoStub{groups: []routing.Group{
-		{ID: 10, ActiveProviderCount: 1, RateMultiplier: 1, AvailabilityProbeConfig: routing.GroupAvailabilityProbeConfig{Enabled: true}},
-		{ID: 20, ActiveProviderCount: 1, RateMultiplier: 2, AvailabilityProbeConfig: routing.GroupAvailabilityProbeConfig{Enabled: true}},
-		{ID: 30, ActiveProviderCount: 1, RateMultiplier: 3, IsExclusive: true, AvailabilityProbeConfig: routing.GroupAvailabilityProbeConfig{Enabled: true}},
+		{ID: 10, ActiveProviderCount: 1, RateMultiplier: 1, AvailabilityProbeConfig: accessview.GroupAvailabilityProbeConfig{Enabled: true}},
+		{ID: 20, ActiveProviderCount: 1, RateMultiplier: 2, AvailabilityProbeConfig: accessview.GroupAvailabilityProbeConfig{Enabled: true}},
+		{ID: 30, ActiveProviderCount: 1, RateMultiplier: 3, IsExclusive: true, AvailabilityProbeConfig: accessview.GroupAvailabilityProbeConfig{Enabled: true}},
 	}}
 	models := &marketplaceCountingModels{}
 	observations := &marketplaceLoadingObservations{}
@@ -1309,16 +1314,16 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			name:  "gemini_apikey_oauth_vertex_hide_all_tiers",
 			model: "gemini-2.5-pro",
 			targets: []modelrules.Target{
-				{Platform: capability.PlatformGemini, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolGeminiGenerateContent)},
-				{Platform: capability.PlatformGemini, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(capability.ProtocolGeminiGenerateContent)},
-				{Platform: capability.PlatformGemini, ProviderType: capability.ProviderTypeServiceAccount, UpstreamProtocol: string(capability.ProtocolGeminiGenerateContent)},
+				{Platform: capability.PlatformGemini, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolGeminiGenerateContent)},
+				{Platform: capability.PlatformGemini, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(protocol.ProtocolGeminiGenerateContent)},
+				{Platform: capability.PlatformGemini, ProviderType: capability.ProviderTypeServiceAccount, UpstreamProtocol: string(protocol.ProtocolGeminiGenerateContent)},
 			},
 		},
 		{
 			name:  "antigravity_hides_all_tiers",
 			model: "claude-opus-4-8",
 			targets: []modelrules.Target{
-				{Platform: capability.PlatformAntigravity, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(capability.ProtocolGeminiGenerateContent)},
+				{Platform: capability.PlatformAntigravity, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(protocol.ProtocolGeminiGenerateContent)},
 			},
 		},
 		{
@@ -1326,35 +1331,35 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			model:           "claude-opus-4-8",
 			anthropicPolicy: routing.GroupAnthropicFastPolicyFollowRequest,
 			targets: []modelrules.Target{
-				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeBedrock, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)},
-				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeServiceAccount, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)},
+				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeBedrock, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)},
+				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeServiceAccount, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)},
 			},
 		},
 		{
 			name:     "anthropic_default_filter_hides_fast",
 			model:    "claude-opus-4-8",
-			targets:  []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)}},
+			targets:  []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)}},
 			wantFast: false,
 		},
 		{
 			name:            "anthropic_setup_token_retains_transparent_fast",
 			model:           "claude-opus-4-8",
 			anthropicPolicy: routing.GroupAnthropicFastPolicyFollowRequest,
-			targets:         []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeSetupToken, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)}},
+			targets:         []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeSetupToken, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)}},
 			wantFast:        true,
 		},
 		{
 			name:            "anthropic_oauth_retains_transparent_fast",
 			model:           "claude-opus-4-8",
 			anthropicPolicy: routing.GroupAnthropicFastPolicyFollowRequest,
-			targets:         []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)}},
+			targets:         []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)}},
 			wantFast:        true,
 		},
 		{
 			name:            "anthropic_apikey_keeps_fast_only",
 			model:           "claude-opus-4-8",
 			anthropicPolicy: routing.GroupAnthropicFastPolicyFollowRequest,
-			targets:         []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)}},
+			targets:         []modelrules.Target{{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)}},
 			wantFast:        true,
 		},
 		{
@@ -1362,8 +1367,8 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			model:           "claude-opus-4-8",
 			anthropicPolicy: routing.GroupAnthropicFastPolicyForceFast,
 			targets: []modelrules.Target{
-				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)},
-				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)},
+				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)},
+				{Platform: capability.PlatformAnthropic, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)},
 			},
 			wantFast: true,
 		},
@@ -1371,25 +1376,25 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			name:            "opencode_anthropic_messages_keeps_fast_only",
 			model:           "claude-opus-4-8",
 			anthropicPolicy: routing.GroupAnthropicFastPolicyFollowRequest,
-			targets:         []modelrules.Target{{Platform: capability.PlatformOpenCode, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolAnthropicMessages)}},
+			targets:         []modelrules.Target{{Platform: capability.PlatformOpenCode, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolAnthropicMessages)}},
 			wantFast:        true,
 		},
 		{
 			name:          "opencode_openai_responses_keeps_all_tiers",
 			model:         "gpt-5.4",
-			targets:       []modelrules.Target{{Platform: capability.PlatformOpenCode, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets:       []modelrules.Target{{Platform: capability.PlatformOpenCode, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 			wantFast:      true,
 			wantUltrafast: true,
 		},
 		{
 			name:    "opencode_gemini_hides_all_tiers",
 			model:   "gemini-2.5-pro",
-			targets: []modelrules.Target{{Platform: capability.PlatformOpenCode, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolGeminiGenerateContent)}},
+			targets: []modelrules.Target{{Platform: capability.PlatformOpenCode, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolGeminiGenerateContent)}},
 		},
 		{
 			name:          "grok_chat_accepts_service_tiers",
 			model:         "grok-4",
-			targets:       []modelrules.Target{{Platform: capability.PlatformGrok, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets:       []modelrules.Target{{Platform: capability.PlatformGrok, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 			wantFast:      true,
 			wantUltrafast: true,
 		},
@@ -1398,7 +1403,7 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			model: "gpt-5.4",
 			targets: []modelrules.Target{{
 				Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey,
-				ClientProtocol: string(capability.ProtocolEmbeddings), UpstreamProtocol: string(capability.ProtocolEmbeddings),
+				ClientProtocol: string(protocol.ProtocolEmbeddings), UpstreamProtocol: string(protocol.ProtocolEmbeddings),
 			}},
 		},
 		{
@@ -1406,7 +1411,7 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			model: "gpt-5.4",
 			targets: []modelrules.Target{{
 				Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey,
-				ClientProtocol: string(capability.ProtocolAnthropicMessages), UpstreamProtocol: string(capability.ProtocolOpenAIResponses),
+				ClientProtocol: string(protocol.ProtocolAnthropicMessages), UpstreamProtocol: string(protocol.ProtocolOpenAIResponses),
 			}},
 			wantFast: true,
 		},
@@ -1414,7 +1419,7 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			name:          "openai_follow_request_default_priority_only_hides_ultrafast",
 			model:         "gpt-5.4",
 			policy:        routing.GroupOpenAIFastPolicyFollowRequest,
-			targets:       []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets:       []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 			wantFast:      true,
 			wantUltrafast: false,
 		},
@@ -1423,7 +1428,7 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			model:         "gpt-5.4",
 			policy:        routing.GroupOpenAIFastPolicyFollowRequest,
 			allowedTiers:  []string{routing.GroupOpenAIFastTierPriority, routing.GroupOpenAIFastTierUltrafast},
-			targets:       []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets:       []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 			wantFast:      true,
 			wantUltrafast: true,
 		},
@@ -1431,20 +1436,20 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 			name:    "openai_force_off_hides_all_accelerated_tiers",
 			model:   "gpt-5.4",
 			policy:  routing.GroupOpenAIFastPolicyForceOff,
-			targets: []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets: []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 		},
 		{
 			name:     "openai_force_priority_quotes_priority",
 			model:    "gpt-5.4",
 			policy:   routing.GroupOpenAIFastPolicyForcePriority,
-			targets:  []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets:  []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeAPIKey, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 			wantFast: true,
 		},
 		{
 			name:          "openai_force_ultrafast_quotes_ultrafast",
 			model:         "gpt-5.4",
 			policy:        routing.GroupOpenAIFastPolicyForceUltrafast,
-			targets:       []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(capability.ProtocolOpenAIResponses)}},
+			targets:       []modelrules.Target{{Platform: capability.PlatformOpenAI, ProviderType: capability.ProviderTypeOAuth, UpstreamProtocol: string(protocol.ProtocolOpenAIResponses)}},
 			wantUltrafast: true,
 		},
 	}
@@ -1458,9 +1463,12 @@ func TestMarketplaceServiceTiersFollowRouteAndPolicy(t *testing.T) {
 				OpenAIFastAllowedTiers: tc.allowedTiers,
 				AnthropicFastPolicy:    tc.anthropicPolicy,
 			}
-			models := svc.BuildPublicModels(context.Background(), group, []routing.MarketplaceModelDef{{
-				ID:               tc.model,
-				AttributeTargets: tc.targets,
+			var routes []routing.RequestableRoute
+			for _, target := range tc.targets {
+				routes = append(routes, routing.RequestableRoute{Target: target})
+			}
+			models := svc.BuildPublicModels(context.Background(), group, []routing.RequestableModel{{
+				ID: tc.model, Routes: routes,
 			}})
 			require.Len(t, models, 1)
 			quote := models[0].Pricing

@@ -21,8 +21,7 @@ import (
 // false or zero. Cost, session, RPM, TLS, cache and quota controls appear under
 // their own eligibility predicates; some effective defaults are displayed even
 // when a neighboring limit is disabled. Loaded relationships are added by the
-// full mapper, while parent account fields are enriched separately for
-// credential shadows.
+// full mapper.
 
 // Provider is the redacted administrator view of provider configuration, stored
 // health and relationships.
@@ -159,14 +158,6 @@ type Provider struct {
 	// configured session identifier masking
 	EnableSessionIDMasking *bool `json:"session_id_masking_enabled,omitempty"`
 
-	// CacheTTLOverrideEnabled and CacheTTLOverrideTarget appear together when the
-	// eligible Anthropic provider enables its cache billing override. The target
-	// comes from the effective record getter, including its default.
-	// configured cache billing override
-	CacheTTLOverrideEnabled *bool `json:"cache_ttl_override_enabled,omitempty"`
-	// selected cache billing TTL category
-	CacheTTLOverrideTarget *string `json:"cache_ttl_override_target,omitempty"`
-
 	// CustomBaseURLEnabled appears when an eligible Anthropic provider enables
 	// relay configuration. CustomBaseURL is additionally populated only when the
 	// effective URL getter returns nonempty text.
@@ -258,30 +249,7 @@ type Provider struct {
 	// total notification threshold value
 	QuotaNotifyTotalThreshold *float64 `json:"quota_notify_total_threshold,omitempty"`
 
-	// ParentProviderID identifies a credential shadow's parent. RuntimePresenter
-	// later resolves matching parents to fill the parent account and privacy
-	// display fields; this mapper initially leaves those fields empty.
-	// credential parent provider identifier
-	ParentProviderID *int64 `json:"parent_provider_id,omitempty"`
-	// shadow quota dimension selector
-	QuotaDimension string `json:"quota_dimension,omitempty"`
-
-	// ParentEmail, ParentPlanType, ParentPrivacyMode, ParentSubscriptionExpiresAt
-	// and ParentChatGPTAccountID are filled together by RuntimePresenter from a
-	// successfully loaded parent. Missing parents and failed parent queries leave
-	// these display fields unchanged.
-	// parent account email hint
-	ParentEmail string `json:"parent_email,omitempty"`
-	// parent subscription plan label
-	ParentPlanType string `json:"parent_plan_type,omitempty"`
-	// parent privacy observation mode
-	ParentPrivacyMode string `json:"parent_privacy_mode,omitempty"`
-	// parent subscription expiry text
-	ParentSubscriptionExpiresAt string `json:"parent_subscription_expires_at,omitempty"`
-	// parent upstream account identifier
-	ParentChatGPTAccountID string `json:"parent_chatgpt_account_id,omitempty"`
-
-	Proxy *Proxy `json:"proxy,omitempty"` // selected proxy display details
+	Proxy *proxydto.Proxy `json:"proxy,omitempty"` // selected proxy display details
 	// ProviderGroups and Groups are populated by ProviderFromRecord from loaded
 	// associations. ProviderFromRecordShallow supplies GroupIDs but leaves these
 	// nested relationship objects absent.
@@ -291,7 +259,7 @@ type Provider struct {
 	// associated routing group identifiers
 	GroupIDs []int64 `json:"group_ids,omitempty"`
 	// associated routing group views
-	Groups []*Group `json:"groups,omitempty"`
+	Groups []*routingdto.Group `json:"groups,omitempty"`
 }
 
 // ProviderGroup is a loaded provider-to-routing-group association for
@@ -310,11 +278,5 @@ type ProviderGroup struct {
 	// optional shallow provider view
 	Provider *Provider `json:"provider,omitempty"`
 	// optional routing group view
-	Group *Group `json:"group,omitempty"`
+	Group *routingdto.Group `json:"group,omitempty"`
 }
-
-// Group reuses the routing administrator DTO for loaded provider associations.
-type Group = routingdto.Group
-
-// Proxy reuses the egress administrator DTO for a provider's selected proxy.
-type Proxy = proxydto.Proxy

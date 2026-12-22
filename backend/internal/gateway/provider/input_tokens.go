@@ -29,7 +29,8 @@ import (
 // model while the caller still needs the client's requested identity, so
 // preparation retains both names before replacing the counting request's model.
 //
-// PrepareAnthropicInputTokensWithAttributes and PrepareNativeInputTokens convert
+// PrepareAnthropicInputTokensWithAttributes,
+// PrepareGeminiInputTokensWithAttributes, and PrepareNativeInputTokens convert
 // and project the /v1/responses/input_tokens fields {model, instructions, input,
 // tools, tool_choice, previous_response_id} through protocol/convert and
 // jsontext with trc1 continuity-carrier unpacking. Provider type and endpoint
@@ -80,24 +81,6 @@ func (p *InputTokensPrepared) EstimateLocal() (int, error) {
 		return tokenestimate.EstimateCountingPayload(p.Payload)
 	}
 	return tokenestimate.Responses(p.Request)
-}
-
-// PrepareAnthropicInputTokens converts an Anthropic Messages count_tokens
-// request into the five official /v1/responses/input_tokens fields {model,
-// instructions, input, tools, tool_choice} via protocol/convert and jsontext
-// using provider metadata rules. Matching OpenAI trc1 continuity envelopes
-// inside input unpack to raw encrypted_content while cross-account and foreign
-// envelopes are stripped.
-//
-// OriginalModel and NormalizedModel preserve the untrimmed Anthropic model
-// string, BillingModel records provider mapping, and UpstreamModel records
-// OpenAI wire normalization. Both Payload and Request receive UpstreamModel.
-func PrepareAnthropicInputTokens(
-	body []byte,
-	provider *ExecutionProvider,
-	defaultMappedModel string,
-) (*InputTokensPrepared, error) {
-	return PrepareAnthropicInputTokensWithAttributes(context.Background(), body, provider, defaultMappedModel, nil)
 }
 
 // PrepareAnthropicInputTokensWithAttributes converts an Anthropic Messages
@@ -151,6 +134,74 @@ func PrepareAnthropicInputTokensWithAttributes(
 	convertedBytes, err := ex.UpstreamRequest()
 	if err != nil {
 		return nil, fmt.Errorf("convert anthropic request to responses: %w", err)
+	}
+	upstream.ObserveExchangeConversion(ctx, ex)
+
+	payload, err := tokenestimate.ProjectCountingPayload(convertedBytes)
+	if err != nil {
+		return nil, fmt.Errorf("project converted input_tokens request: %w", err)
+	}
+	payload.Model = upstreamModel
+
+	return &InputTokensPrepared{
+		Request:         countingPayloadToLegacyRequest(payload),
+		Payload:         payload,
+		OriginalModel:   originalModel,
+		NormalizedModel: normalizedModel,
+		BillingModel:    billingModel,
+		UpstreamModel:   upstreamModel,
+	}, nil
+}
+
+// PrepareGeminiInputTokensWithAttributes converts an unwrapped Gemini
+// GenerateContent or countTokens request object into the projected
+// /v1/responses/input_tokens fields using URL-routed clientModel and optional
+// catalog attributes from service. Nil contexts select context.Background(),
+// blank clientModel falls back to defaultMappedModel, and malformed JSON,
+// duplicate object keys, or conversion errors abort before returning.
+func PrepareGeminiInputTokensWithAttributes(
+	ctx context.Context,
+	body []byte,
+	clientModel string,
+	provider *ExecutionProvider,
+	defaultMappedModel string,
+	service *routing.ModelAttributeService,
+) (*InputTokensPrepared, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	originalModel := strings.TrimSpace(clientModel)
+	if originalModel == "" {
+		originalModel = strings.TrimSpace(defaultMappedModel)
+	}
+	if originalModel == "" {
+		return nil, errors.New("parse gemini countTokens request: model is required")
+	}
+
+	normalizedModel := originalModel
+	effort := requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolGeminiGenerateContent)
+	billingModel := ExecutionModelPolicy(provider).WithEffort(effort).ForwardModel(normalizedModel, strings.TrimSpace(defaultMappedModel))
+	upstreamModel := ExecutionModelPolicy(provider).NormalizeOpenAI(billingModel)
+
+	dialect, err := resolveAnthropicInputTokensDialect(ctx, provider, upstreamModel, body, service)
+	if err != nil {
+		return nil, fmt.Errorf("resolve input_tokens dialect: %w", err)
+	}
+
+	ex, err := convert.NewExchange(body, convert.Options{
+		Route: convert.Route{
+			Client:   protocol.ProtocolGeminiGenerateContent,
+			Upstream: protocol.ProtocolOpenAIResponses,
+			Dialect:  dialect,
+		},
+		ClientModel: originalModel,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("parse gemini countTokens request: %w", err)
+	}
+	convertedBytes, err := ex.UpstreamRequest()
+	if err != nil {
+		return nil, fmt.Errorf("convert gemini request to responses: %w", err)
 	}
 	upstream.ObserveExchangeConversion(ctx, ex)
 
@@ -262,13 +313,13 @@ func resolveAnthropicInputTokensDialect(
 	upstreamModel string,
 	body []byte,
 	service *routing.ModelAttributeService,
-) (convert.Dialect, error) {
+) (ir.Dialect, error) {
 	var res modelrules.Resolution
 	if service != nil {
 		var err error
 		res, err = ResolveModelAttributes(ctx, provider, upstreamModel, service, string(protocol.ProtocolOpenAIResponses))
 		if err != nil {
-			return convert.Dialect{}, err
+			return ir.Dialect{}, err
 		}
 	} else {
 		target := ExecutionProtocolRecord(provider).ModelAttributeTarget(upstreamModel, string(protocol.ProtocolOpenAIResponses))

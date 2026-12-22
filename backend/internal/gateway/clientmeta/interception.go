@@ -1,6 +1,7 @@
 package clientmeta
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -8,14 +9,15 @@ import (
 // interception.go classifies Claude auxiliary requests that can receive fixed
 // local answers. Single-token Haiku probes require a validated Claude client
 // and take precedence; suggestion and warmup recognition inspect structured
-// message and system text after a quick raw-body marker check.
+// message and system text after a narrow raw-byte marker check.
 //
 // Suggestion recognition considers the first text block of the final request
 // message when its role is user, while warmup scans all text blocks for title
-// requests or a fixed warmup value. Malformed JSON yields ordinary forwarding.
-// This ordering keeps probe identification independent of JSON
-// shape and keeps suggestion classification ahead of title or warmup markers
-// elsewhere in an otherwise valid request.
+// requests or a fixed warmup value. Screening raw bytes for exact auxiliary
+// phrases and escaped ASCII marker characters avoids string-copying and decoding
+// large conversations that merely mention the word title. Malformed JSON yields
+// ordinary forwarding, keeping probe identification independent of JSON shape
+// and keeping suggestion classification ahead of title or warmup markers.
 
 // Interception kinds select the fixed local reply emitted by the Messages
 // entrypoint when a recognized auxiliary request bypasses upstream execution.
@@ -24,6 +26,15 @@ const (
 	InterceptTypeWarmup                                 // Warmup request; reply with "New Conversation".
 	InterceptTypeSuggestionMode                         // Suggestion mode; reply with an empty string.
 	InterceptTypeMaxTokensOneHaiku                      // Single-token Haiku probe; reply with "#".
+)
+
+var (
+	// These exact byte markers screen raw request bytes before JSON unmarshaling
+	// so ordinary tool schemas containing "title" do not decode multi-megabyte bodies.
+	interceptSuggestionMarker  = []byte("[SUGGESTION MODE:")
+	interceptMsgTitleMarker    = []byte("Please write a 5-10 word title for the following conversation:")
+	interceptWarmupMarker      = []byte("Warmup")
+	interceptSystemTitleMarker = []byte("nalyze if this message indicates a new conversation topic. If it does, extract a 2-3 word title")
 )
 
 // InterceptType classifies auxiliary requests eligible for fixed local responses.
@@ -47,12 +58,15 @@ func DetectInterceptType(body []byte, model string, maxTokens int, isClaudeCodeC
 		return InterceptTypeMaxTokensOneHaiku
 	}
 
-	// Escaped marker characters can hide suggestion and warmup phrases from raw
-	// string matching, so decode those requests before classifying their text.
-	bodyStr := string(body)
-	hasUnicodeEscape := strings.Contains(bodyStr, `\u`)
-	hasSuggestionMode := strings.Contains(bodyStr, "[SUGGESTION MODE:") || hasUnicodeEscape
-	hasWarmupKeyword := strings.Contains(bodyStr, "title") || strings.Contains(bodyStr, "Warmup") || hasUnicodeEscape
+	// Screen raw bytes for the exact auxiliary phrases or escaped printable ASCII
+	// characters that can appear inside those phrases (\u0020-\u007e, excluding
+	// Go's routine HTML escapes for &, <, and >) without copying the request body.
+	hasEscapedMarker := containsEscapedMarkerChar(body)
+	hasSuggestionMode := bytes.Contains(body, interceptSuggestionMarker) || hasEscapedMarker
+	hasWarmupKeyword := bytes.Contains(body, interceptMsgTitleMarker) ||
+		bytes.Contains(body, interceptWarmupMarker) ||
+		bytes.Contains(body, interceptSystemTitleMarker) ||
+		hasEscapedMarker
 
 	if !hasSuggestionMode && !hasWarmupKeyword {
 		return InterceptTypeNone
@@ -108,4 +122,56 @@ func DetectInterceptType(body []byte, model string, maxTokens int, isClaudeCodeC
 	}
 
 	return InterceptTypeNone
+}
+
+// containsEscapedMarkerChar reports whether body contains a JSON Unicode escape
+// in \u0020 through \u007e (covering spaces, digits, punctuation, brackets, and
+// letters in all intercepted phrases) while ignoring control escapes and HTML
+// escapes (\u0026, \u003c, \u003e) emitted by standard JSON encoders.
+func containsEscapedMarkerChar(body []byte) bool {
+	const prefix = `\u00`
+	offset := 0
+	for offset <= len(body)-6 {
+		idx := bytes.Index(body[offset:], []byte(prefix))
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos+5 < len(body) {
+			if decoded, ok := decodeASCIIHexPair(body[pos+4], body[pos+5]); ok &&
+				decoded >= 0x20 && decoded <= 0x7e &&
+				decoded != '&' && decoded != '<' && decoded != '>' {
+				return true
+			}
+		}
+		offset = pos + 4
+	}
+	return false
+}
+
+// decodeASCIIHexPair parses two ASCII hex digits into their byte value.
+func decodeASCIIHexPair(hi, lo byte) (byte, bool) {
+	highVal, ok := decodeHexNibble(hi)
+	if !ok {
+		return 0, false
+	}
+	lowVal, ok := decodeHexNibble(lo)
+	if !ok {
+		return 0, false
+	}
+	return (highVal << 4) | lowVal, true
+}
+
+// decodeHexNibble converts one ASCII hexadecimal digit to its 4-bit value.
+func decodeHexNibble(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }

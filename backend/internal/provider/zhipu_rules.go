@@ -1,5 +1,9 @@
 package provider
 
+import (
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
+)
+
 // zhipu_rules.go declares Zhipu access modes, protocol roots, quota queries,
 // and provider policies. Coding mode exposes percentage quota windows, while
 // pay-as-you-go has no fixed usage query. Endpoint defaults retain the legacy
@@ -26,11 +30,10 @@ func zhipuRules() platformRules {
 					responsesBase: DefaultZhipuPayGBaseURL,
 				},
 				ProviderModeCoding: {
-					chatBase:       DefaultZhipuCodingBaseURL,
-					messagesBase:   DefaultZhipuAnthropicBaseURL,
-					responsesBase:  DefaultZhipuCodingBaseURL,
-					usageAdapter:   UpstreamUsageAdapterZhipuCoding,
-					codingProvider: PlatformZhipu,
+					chatBase:      DefaultZhipuCodingBaseURL,
+					messagesBase:  DefaultZhipuAnthropicBaseURL,
+					responsesBase: DefaultZhipuCodingBaseURL,
+					usageAdapter:  usageview.UpstreamUsageAdapterZhipuCoding,
 				},
 			},
 		},

@@ -16,6 +16,7 @@ import (
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
@@ -259,7 +260,7 @@ func TestAcquireUserSlotWithWait_WaitQueueFull(t *testing.T) {
 
 	release, err := helper.AcquireUserSlotWithWaitTimeout(c, 202, 3, time.Second, false, &streamStarted)
 	require.Nil(t, release)
-	var waitErr *WaitQueueFullError
+	var waitErr *scheduler.WaitQueueFullError
 	require.ErrorAs(t, err, &waitErr)
 	require.Equal(t, "user", waitErr.SlotType)
 	require.Equal(t, 1, cache.WaitIncrementCalls)
@@ -286,7 +287,7 @@ func TestAcquireUserSlotWithWait_TimeoutDecrementsWaitQueue(t *testing.T) {
 
 	release, err := helper.AcquireUserSlotWithWaitTimeout(c, 202, 3, 30*time.Millisecond, false, &streamStarted)
 	require.Nil(t, release)
-	var cErr *ConcurrencyError
+	var cErr *scheduler.ConcurrencyError
 	require.ErrorAs(t, err, &cErr)
 	require.True(t, cErr.IsTimeout)
 	require.Equal(t, 1, cache.WaitIncrementCalls)
@@ -355,7 +356,7 @@ func TestWaitForSlotWithPingTimeout_TimeoutAndStreamPing(t *testing.T) {
 		streamStarted := false
 		release, err := helper.WaitForSlotWithPingTimeout(c, "provider", 101, 2, 130*time.Millisecond, false, &streamStarted, true)
 		require.Nil(t, release)
-		var cErr *ConcurrencyError
+		var cErr *scheduler.ConcurrencyError
 		require.ErrorAs(t, err, &cErr)
 		require.True(t, cErr.IsTimeout)
 	})
@@ -366,7 +367,7 @@ func TestWaitForSlotWithPingTimeout_TimeoutAndStreamPing(t *testing.T) {
 		streamStarted := false
 		release, err := helper.WaitForSlotWithPingTimeout(c, "provider", 101, 2, 70*time.Millisecond, true, &streamStarted, true)
 		require.Nil(t, release)
-		var cErr *ConcurrencyError
+		var cErr *scheduler.ConcurrencyError
 		require.ErrorAs(t, err, &cErr)
 		require.True(t, cErr.IsTimeout)
 		require.True(t, streamStarted)
@@ -397,7 +398,7 @@ func TestWaitForSlotWithPingTimeout_ParentContextCanceled(t *testing.T) {
 	release, err := helper.WaitForSlotWithPingTimeout(c, "provider", 101, 2, time.Second, false, &streamStarted, true)
 	require.Nil(t, release)
 	require.ErrorIs(t, err, context.Canceled)
-	var cErr *ConcurrencyError
+	var cErr *scheduler.ConcurrencyError
 	require.False(t, errors.As(err, &cErr))
 }
 
@@ -442,8 +443,30 @@ func TestAcquireProviderSlotWithWaitTimeout_ImmediateAttemptBeforeBackoff(t *tes
 
 	release, err := helper.AcquireProviderSlotWithWaitTimeout(c, 301, 1, 30*time.Millisecond, false, &streamStarted)
 	require.Nil(t, release)
-	var cErr *ConcurrencyError
+	var cErr *scheduler.ConcurrencyError
 	require.ErrorAs(t, err, &cErr)
 	require.True(t, cErr.IsTimeout)
 	require.GreaterOrEqual(t, cache.ProviderAcquireCalls, 1)
+}
+
+// TestConcurrencyHelper_ProtocolPingFormatsAndInterval verifies protocol ping
+// mapping, canonical Claude "event: ping" formatting, and preservation of the
+// configured ping interval across WithPingFormat and ForProtocol.
+func TestConcurrencyHelper_ProtocolPingFormatsAndInterval(t *testing.T) {
+	require.Equal(t, SSEPingFormat("event: ping\ndata: {\"type\": \"ping\"}\n\n"), SSEPingFormatClaude)
+	require.Equal(t, SSEPingFormatClaude, SSEPingFormatForProtocol(protocol.ProtocolAnthropicMessages))
+	require.Equal(t, SSEPingFormatGemini, SSEPingFormatForProtocol(protocol.ProtocolGeminiGenerateContent))
+	require.Equal(t, SSEPingFormatComment, SSEPingFormatForProtocol(protocol.ProtocolOpenAIResponses))
+
+	base := NewConcurrencyHelper(nil, SSEPingFormatComment, 7*time.Second)
+	gemini := base.WithPingFormat(SSEPingFormatGemini)
+	require.Equal(t, 7*time.Second, gemini.pingInterval)
+	require.Equal(t, SSEPingFormatGemini, gemini.pingFormat)
+
+	claude := base.ForProtocol(protocol.ProtocolAnthropicMessages)
+	require.Equal(t, 7*time.Second, claude.pingInterval)
+	require.Equal(t, SSEPingFormatClaude, claude.pingFormat)
+
+	disabled := NewConcurrencyHelper(nil, SSEPingFormatNone, 7*time.Second)
+	require.Equal(t, SSEPingFormatNone, disabled.ForProtocol(protocol.ProtocolAnthropicMessages).pingFormat)
 }

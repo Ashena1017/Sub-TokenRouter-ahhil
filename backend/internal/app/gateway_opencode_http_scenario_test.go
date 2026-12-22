@@ -21,11 +21,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // gateway_opencode_http_scenario_test.go exercises application authorization,
-// gateway_openai_attempts.go selection bindings, unified text execution, and
+// gateway_text_attempts.go selection bindings, unified text execution, and
 // completion recording against a local OpenCode upstream. Each public text
 // entry resolves its configured model through production selection before
 // transport can observe credentials or return billable usage.
@@ -83,8 +84,8 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 				cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 				cfg.Gateway.Failover.MaxProviderSwitches = 1
 				record := &provider.Record{
-					ID: 31, Name: "OpenCode", Platform: provider.PlatformOpenCode,
-					Type: provider.ProviderTypeAPIKey, Status: "active", Schedulable: true,
+					ID: 31, Name: "OpenCode", Platform: capability.PlatformOpenCode,
+					Type: capability.ProviderTypeAPIKey, Status: "active", Schedulable: true,
 					Priority: 1, Concurrency: 1, GroupIDs: []int64{groupID},
 					Credentials: map[string]any{
 						"api_key": "upstream-secret", "base_url": upstream.URL, "provider_mode": "go",
@@ -110,7 +111,7 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 				funds := &gatewaytestkit.SettlementStore{}
 				recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 				recording.Options.DefaultMultiplier = 1
-				source.Recorder = recording.Core(nil, true)
+				source.Recorder = recording.Core(nil)
 				user := &identity.User{ID: 7, Balance: 100, Status: "active"}
 				keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{
 					ID: 8, Key: "client-secret", Status: "active", UserID: user.ID,
@@ -126,7 +127,7 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 					Concurrency: resources.Concurrency, MaxSwitches: 1,
 				})
 				auth := provideAPIKeyAuth(keys, nil, cfg)
-				guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+				guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 				format := gatewayhttp.GroupClientProtocolErrorOpenAI
 				handler := endpoints.ChatCompletions
 				if endpoint.protocol == protocol.ProtocolAnthropicMessages {
@@ -186,7 +187,7 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 				require.Equal(t, 1, funds.Calls)
 				require.Equal(t, 1, logs.Calls)
 				require.Equal(t, record.ID, logs.LastLog.ProviderID)
-				require.Equal(t, provider.PlatformOpenCode, logs.LastLog.Platform)
+				require.Equal(t, capability.PlatformOpenCode, logs.LastLog.Platform)
 				require.Equal(t, 10, logs.LastLog.InputTokens)
 				require.Equal(t, 3, logs.LastLog.OutputTokens)
 			})

@@ -38,7 +38,7 @@ import (
 // detaches its recognized mutable snapshot shapes and quota
 // pointers before the value is returned. Nonpositive configured timeout
 // selects ConfigDefaultOrderTimeoutMin.
-func BuildCheckoutDraft(req CreateOrderRequest, user *Buyer, plan *SubscriptionPlan, cfg *PaymentConfig, amount, limitAmount float64, fee FeeBreakdown, sel *InstanceSelection) CheckoutDraft {
+func BuildCheckoutDraft(req CreateOrderRequest, user *Buyer, plan *billing.SubscriptionPlan, cfg *PaymentConfig, amount, limitAmount float64, fee FeeBreakdown, sel *InstanceSelection) CheckoutDraft {
 	order := Order{
 		UserID:           req.UserID,
 		UserEmail:        user.Email,
@@ -126,7 +126,7 @@ func ValidateCheckoutPending(count, max int) error {
 // purchase values and the ceiling. Supply nonnil order entries; CreateCheckout
 // invokes this check when its daily ceiling is positive.
 //
-// Balance history contributes PayAmount, including fees, while other order
+// Balance history contributes PayAmount minus fees, while other order
 // types contribute Amount. The current amount comes from
 // CheckoutDraft.LimitAmount, so balance credit multipliers and subscription
 // gateway conversion do not replace that current principal here. The
@@ -139,7 +139,7 @@ func ValidateCheckoutDaily(orders []*Order, amount, limit float64) error {
 	// the current draft principal.
 	for _, o := range orders {
 		if o.OrderType == OrderTypeBalance {
-			used += o.PayAmount
+			used += max(0, o.PayAmount-o.FeeAmount)
 			continue
 		}
 		used += o.Amount

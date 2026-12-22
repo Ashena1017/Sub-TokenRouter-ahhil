@@ -11,14 +11,15 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/compact"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -49,7 +50,7 @@ import (
 const openAIResponsesRejectedFieldRetryBudgetContextKey = "openai_responses_rejected_field_retry_budget"
 
 // Interface assertion confirms openAIPassthroughExecutionAdapter satisfies PassthroughPorts.
-var _ forward.PassthroughPorts = (*openAIPassthroughExecutionAdapter)(nil)
+var _ gatewayresponses.PassthroughPorts = (*openAIPassthroughExecutionAdapter)(nil)
 
 // openAIPassthroughExecutionAdapter binds passthrough Responses execution to
 // shared text attempt services.
@@ -60,10 +61,10 @@ type openAIPassthroughExecutionAdapter struct {
 	stream bool // client streaming preference
 }
 
-// Profile describes the selected provider and shadow state for passthrough
+// Profile describes the selected provider for passthrough
 // execution.
-func (p *openAIPassthroughExecutionAdapter) Profile() forward.MessagesProfile {
-	return forward.MessagesProfile{Profile: openAIForwardProfile(p.provider), ID: p.provider.Record.ID, Shadow: p.provider.View().IsShadow()}
+func (p *openAIPassthroughExecutionAdapter) Profile() gatewayadapter.MessagesProfile {
+	return gatewayadapter.MessagesProfile{Profile: openAIForwardProfile(p.provider), ID: p.provider.Record.ID}
 }
 
 // CompactPath reports whether this request uses the legacy Responses Compact
@@ -144,14 +145,23 @@ func (p *openAIPassthroughExecutionAdapter) HasContext() bool {
 // LiteHeader reports whether the inbound request header selects Responses
 // Lite.
 func (p *openAIPassthroughExecutionAdapter) LiteHeader() bool {
-	return gatewayadapter.ImageIntent().IsOpenAIResponsesLiteHeader(p.c.GetHeader(media.ResponsesLiteHeader))
+	return gatewayadapter.ImageIntent().IsOpenAIResponsesLiteHeader(p.c.GetHeader(gatewayimage.ResponsesLiteHeader))
 }
 
-// CompatibilityBody runs every credential-aware compatibility stage on the
-// current Responses body. The runner calls it after OAuth and model rewrites,
-// so input and tool changes are validated before transmission.
-func (p *openAIPassthroughExecutionAdapter) CompatibilityBody(body []byte, lite bool) ([]byte, bool, error) {
-	return gatewayadapter.NormalizeOpenAIResponsesWebSocketCompatibilityBody(body, gatewayadapter.ExecutionProtocolRecord(p.provider), lite)
+// CompatibilityBodyWithSkip runs credential-aware Responses compatibility
+// normalization while skipping stages already completed in PreparePrelude on the
+// identical input or tool schema bytes.
+func (p *openAIPassthroughExecutionAdapter) CompatibilityBodyWithSkip(body []byte, lite bool, skipToolSchemasPlatform string, skipReasoningReplay, skipInputItemIDs bool) ([]byte, bool, error) {
+	return gatewayadapter.NormalizeOpenAIResponsesCompatibilityBodyWithOptions(
+		body,
+		gatewayadapter.ExecutionProtocolRecord(p.provider),
+		lite,
+		gatewayadapter.ResponsesCompatibilitySkipOptions{
+			SkipReasoningContentReplay: skipReasoningReplay,
+			SkipInputItemIDs:           skipInputItemIDs,
+			SkipToolSchemasPlatform:    skipToolSchemasPlatform,
+		},
+	)
 }
 
 // MergeToolNames merges this preparation's reverse aliases into request-local
@@ -204,12 +214,12 @@ func (p *openAIPassthroughExecutionAdapter) FeatureDenied() {
 // bytes. It translates the provider helper's detailed result into runner
 // fields. Capability failures receive a local protocol error with their
 // structured reason before passthrough stops the upstream exchange.
-func (p *openAIPassthroughExecutionAdapter) ImageBilling(body []byte, model string) (forward.ImageBilling, error) {
+func (p *openAIPassthroughExecutionAdapter) ImageBilling(body []byte, model string) (gatewayresponses.ImageBilling, error) {
 	v, err := gatewayadapter.ResolveResponsesImageBilling(p.c.Request.Context(), p.provider, body, p.s.modelAttributes())
 	if err != nil {
 		WriteOpenAIModelAttributeError(p.c, err, p.c.Writer.Written())
 	}
-	return forward.ImageBilling{Model: v.Model, SizeTier: v.SizeTier, InputSize: v.InputSize}, err
+	return gatewayresponses.ImageBilling{Model: v.Model, SizeTier: v.SizeTier, InputSize: v.InputSize}, err
 }
 
 // WarnTimeoutHeaders logs recognized inbound timeout headers and their
@@ -389,7 +399,7 @@ func (p *openAIPassthroughExecutionAdapter) CompactFromSignal(model string, body
 // CompactErrorResponse constructs the shared synthetic response and body for a
 // Compact signal. The runner passes this evidence to ordinary passthrough
 // health/error handling after it has closed the original response body.
-func (p *openAIPassthroughExecutionAdapter) CompactErrorResponse(r *http.Response, v forward.CompactFailure) (*http.Response, []byte) {
+func (p *openAIPassthroughExecutionAdapter) CompactErrorResponse(r *http.Response, v gatewayresponses.CompactFailure) (*http.Response, []byte) {
 	return CompactFallbackErrorResponse(r, &compact.Failure{Message: v.Message, Payload: v.Payload})
 }
 
@@ -548,7 +558,7 @@ func (p *openAIPassthroughExecutionAdapter) AdaptClientTools(ctx context.Context
 // resolveClientToolDialect constructs the target convert.Dialect for passthrough
 // client-tool lowering. Catalog lookup failures fall back to zero resolution so
 // subsequent ModelAttributes admission retains ownership of model-lookup errors.
-func (p *openAIPassthroughExecutionAdapter) resolveClientToolDialect(ctx context.Context, model string, body []byte) convert.Dialect {
+func (p *openAIPassthroughExecutionAdapter) resolveClientToolDialect(ctx context.Context, model string, body []byte) ir.Dialect {
 	reqCtx := p.resolveContext(ctx)
 	// Fall back to a zero resolution when catalog lookup fails here so downstream
 	// ModelAttributes admission keeps ownership of reporting invalid model errors.

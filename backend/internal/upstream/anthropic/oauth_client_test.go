@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic/oauth"
 )
 
@@ -215,14 +216,14 @@ func (s *ClaudeOAuthServiceSuite) TestExchangeCodeForToken() {
 		code         string                        // authorization code input
 		isSetupToken bool                          // supplied setup-token flag
 		wantErr      bool                          // expected error presence
-		wantResp     *oauth.TokenResponse          // expected token fields
+		wantResp     *wire.OAuthTokenResponse      // expected token fields
 		validate     func(captured requestCapture) // captured request assertions
 	}{
 		{
 			name: "sends_state_when_embedded",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(oauth.TokenResponse{
+				_ = json.NewEncoder(w).Encode(wire.OAuthTokenResponse{
 					AccessToken:  "at",
 					TokenType:    "bearer",
 					ExpiresIn:    3600,
@@ -232,7 +233,7 @@ func (s *ClaudeOAuthServiceSuite) TestExchangeCodeForToken() {
 			},
 			code:         "AUTH#STATE2",
 			isSetupToken: false,
-			wantResp: &oauth.TokenResponse{
+			wantResp: &wire.OAuthTokenResponse{
 				AccessToken:  "at",
 				RefreshToken: "rt",
 			},
@@ -252,7 +253,7 @@ func (s *ClaudeOAuthServiceSuite) TestExchangeCodeForToken() {
 			name: "setup_token_omits_expires_in",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(oauth.TokenResponse{
+				_ = json.NewEncoder(w).Encode(wire.OAuthTokenResponse{
 					AccessToken: "at",
 					TokenType:   "bearer",
 					ExpiresIn:   31536000,
@@ -260,7 +261,7 @@ func (s *ClaudeOAuthServiceSuite) TestExchangeCodeForToken() {
 			},
 			code:         "AUTH",
 			isSetupToken: true,
-			wantResp: &oauth.TokenResponse{
+			wantResp: &wire.OAuthTokenResponse{
 				AccessToken: "at",
 			},
 			validate: func(captured requestCapture) {
@@ -321,14 +322,14 @@ func (s *ClaudeOAuthServiceSuite) TestRefreshToken() {
 		name     string                        // case display name
 		handler  http.HandlerFunc              // fixture response handler
 		wantErr  bool                          // expected error presence
-		wantResp *oauth.TokenResponse          // expected token fields
+		wantResp *wire.OAuthTokenResponse      // expected token fields
 		validate func(captured requestCapture) // captured request assertions
 	}{
 		{
 			name: "sends_json_format",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(oauth.TokenResponse{
+				_ = json.NewEncoder(w).Encode(wire.OAuthTokenResponse{
 					AccessToken:  "new_access_token",
 					TokenType:    "bearer",
 					ExpiresIn:    28800,
@@ -336,7 +337,7 @@ func (s *ClaudeOAuthServiceSuite) TestRefreshToken() {
 					Scope:        "user:profile user:inference",
 				})
 			},
-			wantResp: &oauth.TokenResponse{
+			wantResp: &wire.OAuthTokenResponse{
 				AccessToken:  "new_access_token",
 				RefreshToken: "new_refresh_token",
 			},
@@ -353,14 +354,14 @@ func (s *ClaudeOAuthServiceSuite) TestRefreshToken() {
 			name: "returns_new_refresh_token",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(oauth.TokenResponse{
+				_ = json.NewEncoder(w).Encode(wire.OAuthTokenResponse{
 					AccessToken:  "at",
 					TokenType:    "bearer",
 					ExpiresIn:    28800,
 					RefreshToken: "rotated_rt", // fixture returns a rotated token
 				})
 			},
-			wantResp: &oauth.TokenResponse{
+			wantResp: &wire.OAuthTokenResponse{
 				AccessToken:  "at",
 				RefreshToken: "rotated_rt",
 			},
@@ -443,4 +444,24 @@ func newInProcessTransport(handler http.HandlerFunc, capture func(r *http.Reques
 		handler(rec, r)
 		return rec.Result(), nil
 	})
+}
+
+// TestOAuthClient_RefreshTokenRedactsErrorBody ensures failed OAuth token
+// responses redact credentials before returning an error.
+func (s *ClaudeOAuthServiceSuite) TestOAuthClient_RefreshTokenRedactsErrorBody() {
+	rt := newInProcessTransport(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","refresh_token":"anthropic-secret-rt","access_token":"anthropic-secret-at"}`))
+	}, nil)
+
+	client := NewOAuthClient()
+	client.TokenURL = "http://in-process/token"
+	client.ClientFactory = func(string) (*req.Client, error) { return newTestReqClient(rt), nil }
+
+	_, err := client.RefreshToken(context.Background(), "rt", "")
+	require.Error(s.T(), err)
+	require.ErrorContains(s.T(), err, "status 401")
+	require.ErrorContains(s.T(), err, "invalid_grant")
+	require.NotContains(s.T(), err.Error(), "anthropic-secret-rt")
+	require.NotContains(s.T(), err.Error(), "anthropic-secret-at")
 }

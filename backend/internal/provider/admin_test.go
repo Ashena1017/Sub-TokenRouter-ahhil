@@ -10,8 +10,8 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 type displayOrderStore struct {
@@ -38,15 +38,10 @@ type adminClearErrorRuntimeBlockRecorder struct {
 	clearedIDs []int64 // runtime-unblocked local provider identifiers
 }
 
-// deleteProviderStore controls lookup and deletion failures for cascade-order
-// tests.
+// deleteProviderStore records provider deletion attempts.
 type deleteProviderStore struct {
-	AdminStore // unused administrative store methods
-	// shadows is returned directly by ListShadowsByParent. The test owns this
-	// slice and keeps its child pointers stable during cascade deletion.
-	shadows  []*Record
-	listErr, // injected shadow lookup error
-	deleteErr error // injected provider deletion error
+	AdminStore         // unused administrative store methods
+	deleteErr  error   // injected provider deletion error
 	deletedIDs []int64 // ordered attempted provider deletions
 }
 
@@ -170,22 +165,48 @@ func TestAdminService_ClearProviderError_AlsoClearsRecoverableRuntimeState(t *te
 	require.Equal(t, []int64{31}, blocker.clearedIDs)
 }
 
+// TestAdminService_ClearProviderError_DoesNotActivateDisabledAndResetsCounter
+// verifies that Admin.ClearProviderError delegates through RecoveryService:
+// disabled providers are never reactivated, and configured counters reset once
+// when an error provider is recovered.
+func TestAdminService_ClearProviderError_DoesNotActivateDisabledAndResetsCounter(t *testing.T) {
+	disabledRepo := &providerRepoStubForClearProviderError{
+		provider: &Record{ID: 32, Status: StatusDisabled, ErrorMessage: "manual disable"},
+	}
+	var resetIDs []int64
+	disabledRecovery := NewRecoveryService(disabledRepo, RecoveryOptions{
+		ResetCounter: func(_ context.Context, id int64) { resetIDs = append(resetIDs, id) },
+	})
+	disabledSvc := NewAdmin(disabledRepo, AdminOptions{Recovery: disabledRecovery})
+	got, err := disabledSvc.ClearProviderError(context.Background(), 32)
+	require.NoError(t, err)
+	require.Equal(t, StatusDisabled, got.Status)
+	require.Zero(t, disabledRepo.clearErrorCalls)
+	require.Empty(t, resetIDs)
+
+	errRepo := &providerRepoStubForClearProviderError{
+		provider: &Record{ID: 33, Status: StatusError, ErrorMessage: "boom"},
+	}
+	errRecovery := NewRecoveryService(errRepo, RecoveryOptions{
+		ResetCounter: func(_ context.Context, id int64) { resetIDs = append(resetIDs, id) },
+	})
+	errSvc := NewAdmin(errRepo, AdminOptions{Recovery: errRecovery})
+	got, err = errSvc.ClearProviderError(context.Background(), 33)
+	require.NoError(t, err)
+	require.Equal(t, StatusActive, got.Status)
+	require.Equal(t, 1, errRepo.clearErrorCalls)
+	require.Equal(t, []int64{33}, resetIDs)
+}
+
 // ClearProviderSchedulingBlock records the provider ID unblocked after storage
 // recovery calls finish.
 func (r *adminClearErrorRuntimeBlockRecorder) ClearProviderSchedulingBlock(id int64) {
 	r.clearedIDs = append(r.clearedIDs, id)
 }
 
-// ListShadowsByParent returns the configured child pointers alongside the
-// injected lookup error. Cascade tests control both values and inspect
-// attempted deletes, so the returned slice remains fixture-owned.
-func (s *deleteProviderStore) ListShadowsByParent(context.Context, int64) ([]*Record, error) {
-	return s.shadows, s.listErr
-}
-
 // Delete records each attempted provider ID before returning the configured
 // storage error. The fixture records order even on failure so tests can
-// determine whether the parent call was attempted.
+// determine whether the store call was attempted.
 func (s *deleteProviderStore) Delete(_ context.Context, id int64) error {
 	s.deletedIDs = append(s.deletedIDs, id)
 	return s.deleteErr
@@ -193,44 +214,21 @@ func (s *deleteProviderStore) Delete(_ context.Context, id int64) error {
 
 // TestAdminDeleteProviderNotFound deletes a provider when storage reports it
 // missing. The missing-provider error remains inspectable, and the fixture
-// records the attempted parent deletion identifier.
+// records the attempted provider deletion identifier.
 func TestAdminDeleteProviderNotFound(t *testing.T) {
-	repo := &deleteProviderStore{deleteErr: ErrProviderNotFound}
+	repo := &deleteProviderStore{deleteErr: billing.ErrProviderNotFound}
 	err := NewAdmin(repo, AdminOptions{}).DeleteProvider(t.Context(), 55)
-	require.ErrorIs(t, err, ErrProviderNotFound)
+	require.ErrorIs(t, err, billing.ErrProviderNotFound)
 	require.Equal(t, []int64{55}, repo.deletedIDs)
 }
 
-// TestAdminDeleteProviderLookupFailureDoesNotDelete fails the shadow lookup
-// before cascade deletion. The lookup cause is returned, and the fixture
-// records no attempted deletion of the parent or a child.
-func TestAdminDeleteProviderLookupFailureDoesNotDelete(t *testing.T) {
-	cause := errors.New("db down")
-	repo := &deleteProviderStore{listErr: cause}
-	err := NewAdmin(repo, AdminOptions{}).DeleteProvider(t.Context(), 55)
-	require.ErrorIs(t, err, cause)
-	require.Empty(t, repo.deletedIDs)
-}
-
-// TestAdminDeleteProviderStorageFailure injects a parent deletion error after
-// an empty shadow lookup. The error remains inspectable, and the fixture
-// confirms that the requested parent was attempted.
+// TestAdminDeleteProviderStorageFailure verifies storage error propagation.
 func TestAdminDeleteProviderStorageFailure(t *testing.T) {
 	cause := errors.New("delete failed")
 	repo := &deleteProviderStore{deleteErr: cause}
 	err := NewAdmin(repo, AdminOptions{}).DeleteProvider(t.Context(), 55)
 	require.ErrorIs(t, err, cause)
 	require.Equal(t, []int64{55}, repo.deletedIDs)
-}
-
-// TestAdminDeleteProviderDeletesShadowsBeforeParent supplies one child for
-// cascade deletion. The recorded deletion sequence places the shadow first and
-// its parent second, protecting the credential-owner lifetime.
-func TestAdminDeleteProviderDeletesShadowsBeforeParent(t *testing.T) {
-	repo := &deleteProviderStore{shadows: []*Record{{ID: 56}}}
-	err := NewAdmin(repo, AdminOptions{}).DeleteProvider(t.Context(), 55)
-	require.NoError(t, err)
-	require.Equal(t, []int64{56, 55}, repo.deletedIDs)
 }
 
 // ListAllWithFilters supplies no score candidates for these ordinary provider
@@ -303,17 +301,15 @@ func TestAdminService_ListProviders_WithPrivacyMode(t *testing.T) {
 		}
 		svc := NewAdmin(repo, AdminOptions{})
 
-		providers, total, err := svc.ListProviders(context.Background(), 1, 20, capability.PlatformOpenAI, capability.ProviderTypeOAuth, billing.StatusActive, "acc2", 0, openai.PrivacyModeCFBlocked, "", "")
+		providers, total, err := svc.ListProviders(context.Background(), 1, 20, capability.PlatformOpenAI, capability.ProviderTypeOAuth, billing.StatusActive, "acc2", 0, protocolopenai.PrivacyModeCFBlocked, "", "")
 		require.NoError(t, err)
 		require.Equal(t, int64(1), total)
 		require.Equal(t, []Record{{ID: 2, Name: "acc2"}}, providers)
-		require.Equal(t, openai.PrivacyModeCFBlocked, repo.listWithFiltersPrivacy)
+		require.Equal(t, protocolopenai.PrivacyModeCFBlocked, repo.listWithFiltersPrivacy)
 	})
 }
 
-// GetByID returns the configured lookup error alongside a supported-container
-// provider clone. Administration stops on that error before quota writing,
-// while successful lookups exercise parent or shadow eligibility.
+// GetByID returns the selected provider or a lookup error.
 func (r *resetProviderQuotaRepoStub) GetByID(context.Context, int64) (*Record, error) {
 	return CloneRecord(r.provider), r.getByIDErr
 }
@@ -336,7 +332,7 @@ func (r *resetProviderQuotaRepoStub) ClearRateLimit(context.Context, int64) erro
 }
 
 // TestResetProviderQuota_ClearsSchedulerRateLimitWithoutClearingOverload resets
-// quota on an overloaded parent fixture. Only the combined quota/cooldown
+// quota on an overloaded provider fixture. Only the combined quota/cooldown
 // writer is called, and the unrelated overload marker remains set.
 func TestResetProviderQuota_ClearsSchedulerRateLimitWithoutClearingOverload(t *testing.T) {
 	repo := &resetProviderQuotaRepoStub{provider: &Record{ID: 42}, overloaded: true}
@@ -351,10 +347,8 @@ func TestResetProviderQuota_ClearsSchedulerRateLimitWithoutClearingOverload(t *t
 	require.True(t, repo.overloaded, "quota reset must preserve an unrelated overload block")
 }
 
-// TestResetProviderQuota_PreservesLookupAndSparkShadowShortCircuits requests
-// quota reset after a failed lookup and for a Spark shadow. Both paths stop
-// before the combined reset writer or separate health cleanup is called.
-func TestResetProviderQuota_PreservesLookupAndSparkShadowShortCircuits(t *testing.T) {
+// TestResetProviderQuotaLookupFailure stops before billing on a failed read.
+func TestResetProviderQuotaLookupFailure(t *testing.T) {
 	t.Run("lookup failure", func(t *testing.T) {
 		getErr := errors.New("get provider failed")
 		repo := &resetProviderQuotaRepoStub{getByIDErr: getErr}
@@ -363,20 +357,6 @@ func TestResetProviderQuota_PreservesLookupAndSparkShadowShortCircuits(t *testin
 		err := svc.ResetProviderQuota(context.Background(), 42)
 
 		require.ErrorIs(t, err, getErr)
-		require.Zero(t, repo.resetCalls)
-		require.Zero(t, repo.clearRateLimitCalls)
-	})
-
-	t.Run("spark shadow", func(t *testing.T) {
-		parentID := int64(7)
-		repo := &resetProviderQuotaRepoStub{
-			provider: &Record{ID: 42, ParentProviderID: &parentID},
-		}
-		svc := NewAdmin(repo, AdminOptions{Quotas: repo})
-
-		err := svc.ResetProviderQuota(context.Background(), 42)
-
-		require.Error(t, err)
 		require.Zero(t, repo.resetCalls)
 		require.Zero(t, repo.clearRateLimitCalls)
 	})

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/tidwall/gjson"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
@@ -32,12 +32,10 @@ import (
 // output begins.
 
 // These values identify proxy body-size failures and generic access-state
-// client text, while default and maximum delays bound eligible OAuth 429 retries.
+// client text.
 const (
-	openAIRequestBodyTooLargeReason              = forwardcore.GatewayFailureReason("openai_request_body_too_large")
+	openAIRequestBodyTooLargeReason              = failover.GatewayFailureReason("openai_request_body_too_large")
 	openAIUpstreamAccessUnavailableClientMessage = "Upstream access is temporarily unavailable, please retry later"
-	openAIOAuth429RetryDelay                     = 500 * time.Millisecond
-	openAIOAuth429MaxRetryDelay                  = 8 * time.Second
 )
 
 // OpenAIFailoverPolicy combines shared response health with request retry
@@ -56,14 +54,14 @@ func ClassifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 		return 0, nil, false
 	}
 
-	if failoverErr, ok := errors.AsType[*forwardcore.UpstreamFailoverError](err); ok {
+	if failoverErr, ok := errors.AsType[*failover.UpstreamFailoverError](err); ok {
 		// Dedicated recovery and replay already have their own state handling.
 		// Exclude their errors and shared/request scopes before accumulating ordinary provider-health failures.
 		if failoverErr.IsCredentialFailure() ||
 			failoverErr.RequestScopedTransient ||
 			failoverErr.RetryableOnSameProvider ||
-			failoverErr.Scope == forwardcore.GatewayFailureScopeRequest ||
-			failoverErr.Scope == forwardcore.GatewayFailureScopeShared {
+			failoverErr.Scope == failover.GatewayFailureScopeRequest ||
+			failoverErr.Scope == failover.GatewayFailureScopeShared {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, false
 		}
 		if failoverErr.StatusCode == http.StatusTooManyRequests || failoverErr.StatusCode >= http.StatusInternalServerError {
@@ -82,43 +80,15 @@ func ClassifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 
 // IsOpenAIRequestBodyTooLarge recognizes the stable oversized-request reason
 // on a failover error.
-func IsOpenAIRequestBodyTooLarge(e *forwardcore.UpstreamFailoverError) bool {
+func IsOpenAIRequestBodyTooLarge(e *failover.UpstreamFailoverError) bool {
 	return e != nil && e.Reason == "openai_request_body_too_large"
 }
 
 // IsOpenAICapacityShed requires request-scoped transient metadata and a
 // recognized capacity payload. Nil errors or capacity text without that scope
 // flag return false, retaining classification evidence as well as content.
-func IsOpenAICapacityShed(e *forwardcore.UpstreamFailoverError) bool {
+func IsOpenAICapacityShed(e *failover.UpstreamFailoverError) bool {
 	return e != nil && e.RequestScopedTransient && openai.IsOpenAIRequestScopedCapacityShed("", e.ResponseBody)
-}
-
-// OpenAI429RetryDelay returns a wait bounded by Retry-After policy and the
-// caller's retry deadline. Positive future Retry-After evidence supplies the
-// initial delay; absent or elapsed header evidence uses the default delay.
-//
-// The server delay is capped before the remaining deadline clips it, because
-// both limits can apply to one replay. A zero deadline skips that second cap,
-// while an elapsed deadline returns zero. Callers enforce attempt eligibility
-// and decide whether a zero wait still permits another attempt.
-func OpenAI429RetryDelay(headers http.Header, deadline time.Time) time.Duration {
-	delay := openAIOAuth429RetryDelay
-	now := time.Now()
-	if resetAt := openai.ParseRetryAfterResetTime(headers, now); resetAt != nil && resetAt.After(now) {
-		delay = resetAt.Sub(now)
-	}
-	// Bound the server-supplied delay before clipping it to the remaining request
-	// retry window, so long Retry-After values cannot extend caller recovery time.
-	if delay > openAIOAuth429MaxRetryDelay {
-		delay = openAIOAuth429MaxRetryDelay
-	}
-	if remaining := time.Until(deadline); !deadline.IsZero() && delay > remaining {
-		delay = remaining
-	}
-	if delay < 0 {
-		return 0
-	}
-	return delay
 }
 
 // ShouldFailoverUpstreamStatus recognizes authentication, payment, rate-limit,
@@ -182,9 +152,9 @@ func NewOpenAIUpstreamFailure(
 	responseBody []byte,
 	upstreamMsg string,
 	retryableOnSameProvider bool,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	requestScopedCapacity := openai.IsOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody)
-	failoverErr := &forwardcore.UpstreamFailoverError{
+	failoverErr := &failover.UpstreamFailoverError{
 		StatusCode:              statusCode,
 		ResponseBody:            responseBody,
 		ResponseHeaders:         responseHeaders.Clone(),
@@ -196,21 +166,21 @@ func NewOpenAIUpstreamFailure(
 	if IsOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, responseBody) {
 		failoverErr.RetryableOnSameProvider = false
 		failoverErr.RequestScopedTransient = false
-		failoverErr.Scope = forwardcore.GatewayFailureScopeProvider
+		failoverErr.Scope = failover.GatewayFailureScopeProvider
 		failoverErr.Reason = openAIRequestBodyTooLargeReason
-		failoverErr.NextProviderAction = forwardcore.NextProviderRetry
+		failoverErr.NextProviderAction = failover.NextProviderRetry
 		failoverErr.ClientStatusCode = http.StatusRequestEntityTooLarge
-		failoverErr.ClientMessage = forwardcore.OpenAIRequestBodyTooLargeClientMessage
+		failoverErr.ClientMessage = failover.OpenAIRequestBodyTooLargeClientMessage
 	}
 	// Structured access-state evidence attributes this failure to authentication
 	// availability, replacing capacity replay metadata with a provider-switch decision and generic client text.
 	if IsOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, responseBody) {
 		failoverErr.RetryableOnSameProvider = false
 		failoverErr.RequestScopedTransient = false
-		failoverErr.Stage = forwardcore.GatewayFailureStageProviderAuth
-		failoverErr.Scope = forwardcore.GatewayFailureScopeProvider
-		failoverErr.Reason = forwardcore.OpenAIUpstreamAccessStateReason
-		failoverErr.NextProviderAction = forwardcore.NextProviderRetry
+		failoverErr.Stage = failover.GatewayFailureStageProviderAuth
+		failoverErr.Scope = failover.GatewayFailureScopeProvider
+		failoverErr.Reason = failover.OpenAIUpstreamAccessStateReason
+		failoverErr.NextProviderAction = failover.NextProviderRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
 	} else if requestScopedCapacity {
@@ -220,6 +190,19 @@ func NewOpenAIUpstreamFailure(
 		failoverErr.ClientMessage = OpenAICapacityShedClientMessage(upstreamMsg, responseBody)
 	}
 	return failoverErr
+}
+
+// ResponseFailure combines an already observed provider decision with the
+// actual upstream response. No health writes or client output happen here.
+func (p OpenAIFailoverPolicy) ResponseFailure(target *ExecutionProvider, resp *http.Response, body []byte, message string, d providercore.UpstreamErrorDecision) *failover.UpstreamFailoverError {
+	if target.View().IsGrok() {
+		return GrokFailure(target, resp.StatusCode, resp.Header, body, d)
+	}
+	policy := ExecutionErrorPolicy(target)
+	if !d.ShouldFailover(policy, resp.StatusCode, ShouldFailoverOpenAIResponse(resp.StatusCode, message, body)) {
+		return nil
+	}
+	return p.NewProviderFailure(target, resp.StatusCode, resp.Header, body, message, d.BlocksReuse(), d.RetryableOnSameProvider(policy, resp.StatusCode))
 }
 
 // NewProviderFailure builds an upstream failure using the same response
@@ -234,7 +217,7 @@ func (p OpenAIFailoverPolicy) NewProviderFailure(
 	upstreamMsg string,
 	shouldDisable bool,
 	retryableOnSameProvider bool,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	return p.NewProviderFailureWithClassificationHeaders(provider, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameProvider)
 }
 
@@ -251,7 +234,7 @@ func (p OpenAIFailoverPolicy) NewProviderFailureWithClassificationHeaders(
 	upstreamMsg string,
 	shouldDisable bool,
 	retryableOnSameProvider bool,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	oauth429Retry := p.Health.RetryOAuth429(ExecutionRecord(provider), statusCode, shouldDisable, classificationHeaders, responseBody)
 	failoverErr := NewOpenAIUpstreamFailure(
 		statusCode,
@@ -260,19 +243,23 @@ func (p OpenAIFailoverPolicy) NewProviderFailureWithClassificationHeaders(
 		upstreamMsg,
 		retryableOnSameProvider || oauth429Retry,
 	)
+	if shouldDisable {
+		failoverErr.ProviderBlocked = true
+		failoverErr.RetryableOnSameProvider = false
+		return failoverErr
+	}
+	if statusCode == http.StatusTooManyRequests {
+		disposition, _ := provideradapter.ClassifyOpenAI429(classificationHeaders, responseBody)
+		if disposition != providercore.OpenAI429Transient {
+			failoverErr.ProviderBlocked = true
+			failoverErr.RetryableOnSameProvider = false
+			return failoverErr
+		}
+	}
 	if oauth429Retry {
 		failoverErr.SameProviderRetryDeadline = p.Health.RetryDeadline(ExecutionRecord(provider))
-		failoverErr.SameProviderRetryDelay = OpenAI429RetryDelay(responseHeaders, failoverErr.SameProviderRetryDeadline)
 	}
 	return failoverErr
-}
-
-// IsOpenAIUpstreamAccessStateError delegates structured access-state detection
-// using body alone. The compatibility string argument is ignored, so caller
-// message text cannot independently establish this provider-auth
-// classification.
-func IsOpenAIUpstreamAccessStateError(_ string, body []byte) bool {
-	return openai.IsOpenAIUpstreamAccessStateError("", body)
 }
 
 // IsOpenAIHTTPUpstreamAccessStateError delegates structured HTTP access-state
@@ -299,16 +286,6 @@ func OpenAICapacityShedClientMessage(upstreamMsg string, body []byte) string {
 		}
 	}
 	return "Upstream service is temporarily overloaded, please retry later"
-}
-
-// OpenAISemantic429Headers returns borrowed headers for exact Spark models on
-// OAuth-like targets. Other targets or models return nil, so in-stream health
-// classification receives these headers only for that qualified path.
-func OpenAISemantic429Headers(target *ExecutionProvider, model string, headers http.Header) http.Header {
-	if IsCodexSparkModel(model) && target != nil && target.View().IsOpenAIOAuthLike() {
-		return headers
-	}
-	return nil
 }
 
 // OpenAIStreamFailureRetryable permits recognized capacity events or eligible

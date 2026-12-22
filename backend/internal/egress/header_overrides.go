@@ -12,23 +12,28 @@ import (
 // normalized maps for outgoing requests.
 // Provider header overrides replace outgoing values case-insensitively after
 // platform authentication and client identity are prepared. Provider
-// eligibility allows API keys on Anthropic, OpenAI, Kimi, Zhipu, DeepSeek, MiniMax, and
-// Jev, plus API keys or OAuth on Grok. Egress validates syntax and blocks
-// credential, session, and framing names.
+// eligibility allows API keys on Anthropic, OpenAI, Gemini, Kimi, Zhipu,
+// DeepSeek, MiniMax, Jev, and OpenCode, plus API keys or OAuth on Grok. Egress
+// validates header syntax, template placeholders, and blocked credential,
+// session, and framing names.
 //
-// Write validation normalizes names before duplicate detection so each accepted
-// header retains one value after conversion between supported map
-// representations. It builds a replacement table before changing credentials,
-// leaving the submitted table available on validation failure. Read-time
-// resolution filters stored values through the same entry rules and allocates a
-// request map, while empty stored values remain editable placeholders rather
-// than applied overrides.
+// Write validation normalizes names and {{...}} placeholders before duplicate
+// detection so each accepted header retains one value after conversion between
+// supported map representations. It builds a replacement table before changing
+// credentials, leaving the submitted table available on validation failure.
+// Read-time resolution renders templates against per-request variables, skips
+// entries with unavailable variables or empty values, and checks final wire
+// values before allocating a request map.
 
 // Header override credential keys and size limits govern write validation and
 // request-time filtering of stored administrator values.
 const (
-	credKeyHeaderOverrideEnabled = "header_override_enabled"
-	credKeyHeaderOverrides       = "header_overrides"
+	// CredKeyHeaderOverrideEnabled names the boolean credential flag enabling
+	// provider header overrides.
+	CredKeyHeaderOverrideEnabled = "header_override_enabled"
+	// CredKeyHeaderOverrides names the credential map storing configured header
+	// overrides.
+	CredKeyHeaderOverrides = "header_overrides"
 
 	maxHeaderOverrideEntries     = 64
 	maxHeaderOverrideNameLength  = 200
@@ -85,29 +90,57 @@ func IsHeaderOverrideBlockedName(lowerName string) bool {
 	return blocked
 }
 
-// ResolveHeaderOverrides returns a new map of normalized permitted nonempty
-// header overrides, or nil when none survive. Invalid, blocked, and empty
-// entries are skipped during request-time reads, including values stored before
-// current write validation.
+// ResolveHeaderOverridesWithVars evaluates configured overrides against vars
+// and returns a new map of permitted nonempty wire headers, or nil when none
+// survive. Invalid, blocked, empty, and unresolvable template entries are
+// skipped during request-time reads, including values stored before current
+// write validation.
 //
 // Accepted names become lowercase map keys, keeping each request separate from
 // stored map storage. Legacy case-variant names can collide after normalization;
-// the last visited entry wins in Go map iteration order.
-// NormalizeHeaderOverrideCredentials rejects those collisions at write time, but
-// this read helper does not establish an ordering between legacy duplicates.
-func ResolveHeaderOverrides(raw map[string]string) map[string]string {
+// the last visited entry wins in Go map iteration order. Substituted values
+// must still satisfy length and HTTP field-value constraints before emission.
+func ResolveHeaderOverridesWithVars(raw map[string]string, vars HeaderTemplateVars) map[string]string {
 	if len(raw) == 0 {
 		return nil
 	}
 	result := make(map[string]string, len(raw))
 	for name, value := range raw {
-		lowerName, value, err := NormalizeHeaderOverrideEntry(name, value)
+		lowerName, normalizedTemplate, err := NormalizeHeaderOverrideEntry(name, value)
 		// Read-time filtering covers legacy or directly stored credentials, so a
 		// rejected entry cannot bypass the current override rules in a request.
-		if err != nil || lowerName == "" || value == "" {
+		if err != nil || lowerName == "" || normalizedTemplate == "" {
 			continue
 		}
-		result[lowerName] = value
+		rendered, ok := RenderHeaderTemplateValue(normalizedTemplate, vars)
+		if !ok {
+			continue
+		}
+		if _, rendered, err = normalizeWireHeaderOverrideEntry(lowerName, rendered); err != nil || rendered == "" {
+			continue
+		}
+		result[lowerName] = rendered
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+// filterWireHeaderOverrides returns a new map of concrete wire header overrides
+// that pass name, blocklist, length, and HTTP field-value checks without
+// evaluating template placeholders. Empty and invalid entries are omitted.
+func filterWireHeaderOverrides(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	result := make(map[string]string, len(raw))
+	for name, value := range raw {
+		lowerName, wireValue, err := normalizeWireHeaderOverrideEntry(name, value)
+		if err != nil || lowerName == "" || wireValue == "" {
+			continue
+		}
+		result[lowerName] = wireValue
 	}
 	if len(result) == 0 {
 		return nil
@@ -129,13 +162,13 @@ func NormalizeHeaderOverrideCredentials(credentials map[string]any) error {
 	if credentials == nil {
 		return nil
 	}
-	if raw, ok := credentials[credKeyHeaderOverrideEnabled]; ok && raw != nil {
+	if raw, ok := credentials[CredKeyHeaderOverrideEnabled]; ok && raw != nil {
 		if _, isBool := raw.(bool); !isBool {
 			return infraerrors.New(infraerrors.Category(400), "INVALID_HEADER_OVERRIDE",
 				"header_override_enabled must be a boolean")
 		}
 	}
-	raw, ok := credentials[credKeyHeaderOverrides]
+	raw, ok := credentials[CredKeyHeaderOverrides]
 	if !ok || raw == nil {
 		return nil
 	}
@@ -181,14 +214,30 @@ func NormalizeHeaderOverrideCredentials(credentials map[string]any) error {
 		}
 		normalized[lowerName] = value
 	}
-	credentials[credKeyHeaderOverrides] = normalized
+	credentials[CredKeyHeaderOverrides] = normalized
 	return nil
 }
 
-// NormalizeHeaderOverrideEntry validates one entry for both write-time rejection
-// and read-time filtering, keeping those paths on the same validation rules.
-// An empty name and value return ("", "", nil); a named empty value is a valid placeholder.
+// NormalizeHeaderOverrideEntry validates one configured entry, including any
+// {{...}} template placeholders, for write-time rejection and read-time
+// filtering. An empty name and value return ("", "", nil); a named empty value
+// remains a valid placeholder.
 func NormalizeHeaderOverrideEntry(name, value string) (string, string, error) {
+	lowerName, value, err := normalizeWireHeaderOverrideEntry(name, value)
+	if err != nil || lowerName == "" || value == "" {
+		return lowerName, value, err
+	}
+	value, err = NormalizeHeaderTemplateValue(lowerName, value)
+	if err != nil {
+		return "", "", err
+	}
+	return lowerName, value, nil
+}
+
+// normalizeWireHeaderOverrideEntry validates a concrete header name and value
+// against syntax, blocklist, and size bounds without parsing template braces.
+// An empty name and value return ("", "", nil); a named empty value returns (lowerName, "", nil).
+func normalizeWireHeaderOverrideEntry(name, value string) (string, string, error) {
 	lowerName := strings.ToLower(strings.TrimSpace(name))
 	value = strings.TrimSpace(value)
 	if lowerName == "" {

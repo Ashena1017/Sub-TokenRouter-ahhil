@@ -398,7 +398,7 @@ function uploaded(result: PluginChange): void {
       </div>
 
       <template v-else-if="manifest">
-        <header class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <header class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex min-w-0 items-start gap-4">
             <PluginIcon :src="iconSrc" :size="64" />
             <div class="min-w-0 pt-0.5">
@@ -506,7 +506,7 @@ function uploaded(result: PluginChange): void {
               <button
                 v-if="hasBackend(installation.manifest)"
                 type="button"
-                class="font-medium underline underline-offset-2"
+                class="font-medium underline-offset-2 hover:underline focus-visible:underline"
                 @click="selectTab('logs')"
                 >{{ t('admin.plugins.detail.viewLogs') }}</button
               >
@@ -519,7 +519,7 @@ function uploaded(result: PluginChange): void {
               }}</span>
               <button
                 type="button"
-                class="font-medium underline underline-offset-2"
+                class="font-medium underline-offset-2 hover:underline focus-visible:underline"
                 @click="selectTab('versions')"
                 >{{ t('admin.plugins.directory.reviewUpdate') }}</button
               >
@@ -566,7 +566,7 @@ function uploaded(result: PluginChange): void {
             class="shrink-0 border-b-2 px-4 py-3 text-sm font-medium"
             :class="
               tab === item.key
-                ? 'border-primary-500 text-primary-700 dark:text-primary-300'
+                ? 'border-primary-500 text-primary-700 dark:text-primary-400'
                 : 'border-transparent text-gray-500 hover:text-gray-900 dark:text-dark-400 dark:hover:text-white'
             "
             :aria-selected="tab === item.key"

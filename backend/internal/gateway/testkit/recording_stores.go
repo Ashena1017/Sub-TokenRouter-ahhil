@@ -6,7 +6,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
-	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	usagecore "github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -70,15 +69,6 @@ type SettlementStore struct {
 	// retain ownership of this configured subscription while production readers use it.
 	ResolveSub   *billing.UserSubscription // configured subscription lookup result pointer
 	ResolveCalls int                       // subscription resolution invocation count
-}
-
-// ProviderLookup counts lookup calls and returns one retained provider
-// fixture.
-type ProviderLookup struct {
-	// Provider is returned directly for every requested identifier. Tests keep
-	// the configured record stable while credential resolution consumes this fixture.
-	Provider *providercore.Record // configured provider lookup result pointer
-	Calls    int                  // fixture operation invocation count
 }
 
 // UserStore records deduction inputs and injects balance operation failures.
@@ -158,14 +148,6 @@ func (s *UsageLogStore) Create(ctx context.Context, log *usagecore.UsageLog) (bo
 	return s.Inserted, s.Err
 }
 
-// GetByID counts the call and returns the configured provider pointer for any
-// requested identifier. Nil configured providers remain nil; this serial
-// fixture delegates credential-parent decisions to production resolution.
-func (s *ProviderLookup) GetByID(_ context.Context, _ int64) (*providercore.Record, error) {
-	s.Calls++
-	return s.Provider, nil
-}
-
 // Apply records the command and context state before selecting its configured
 // or default billing result. Err returns first, and a configured Result is
 // returned by reference for the caller's recording decision.
@@ -224,14 +206,14 @@ func (s *UserStore) DeductBalance(ctx context.Context, id int64, amount float64)
 // adjustment. This fixture implements deduction for completion tests; callers
 // provide another user repository when their scenario needs adjustment
 // behavior.
-func (s *UserStore) AdjustBalance(ctx context.Context, id int64, delta float64) (identity.BalanceChange, error) {
+func (s *UserStore) AdjustBalance(ctx context.Context, id int64, delta float64) (billing.BalanceChange, error) {
 	panic("unexpected AdjustBalance call")
 }
 
 // SetBalance panics when a production path attempts unsupported absolute
 // balance replacement. Tests using this fixture exercise deduction, and supply
 // another repository when their scenario needs the replacement operation.
-func (s *UserStore) SetBalance(ctx context.Context, id int64, value float64) (identity.BalanceChange, error) {
+func (s *UserStore) SetBalance(ctx context.Context, id int64, value float64) (billing.BalanceChange, error) {
 	panic("unexpected SetBalance call")
 }
 

@@ -13,7 +13,7 @@ PNPM := pnpm --dir frontend
 GOLANGCI := cd backend && bash ../tools/golangci-lint.sh
 # INTEGRATION_PKGS selects packages carrying the integration build constraint;
 # test-integration runs these packages with Docker-backed service dependencies.
-INTEGRATION_PKGS = $(shell cd backend && grep -rlE '^//go:build integration$$' --include='*.go' . | xargs -n1 dirname | sort -u)
+INTEGRATION_PKGS = $(shell cd backend && grep -rlE '^//go:build (.*[^[:alnum:]_!])?integration([^[:alnum:]_]|$$)' --include='*.go' . | xargs -n1 dirname | sort -u)
 
 .PHONY: build build-frontend build-backend generate \
 	fmt fmt-check fmt-go fmt-go-check fmt-frontend fmt-frontend-check lint lint-go lint-frontend \
@@ -62,8 +62,8 @@ fmt-frontend:
 fmt-frontend-check:
 	$(PNPM) run format:check
 
-# lint runs static verification for both backend and frontend source.
-lint: lint-go lint-frontend lint-plugin-sdk
+# lint runs static verification for Project Doc and both implementation languages.
+lint: check-docs lint-go lint-frontend lint-plugin-sdk
 
 # lint-go checks architecture and Go sources with the integration build tag.
 # This includes ordinary and integration files; test-embed covers embedded-resource files.
@@ -182,7 +182,7 @@ check-docs:
 	python3 tools/check_docs.py
 
 # verify runs the CI acceptance targets locally and requires Docker services.
-verify: lint test-tools test test-integration build test-embed test-scripts test-installer
+verify: lint plugin-proto-check test-tools test test-integration build test-embed test-scripts test-installer
 
 # security checks application and plugin SDK dependencies against current reports.
 security: security-go security-frontend

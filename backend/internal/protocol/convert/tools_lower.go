@@ -91,9 +91,9 @@ func lowerTools(
 		return nil, nil, nil
 	}
 	support := route.Dialect.Tools
-	needCustom := !support.Has(ToolSupportCustom)
-	needNamespace := !support.Has(ToolSupportNamespace)
-	needSearch := !support.Has(ToolSupportClientSearch)
+	needCustom := !support.Has(ir.ToolSupportCustom)
+	needNamespace := !support.Has(ir.ToolSupportNamespace)
+	needSearch := !support.Has(ir.ToolSupportClientSearch)
 	needSanitize := route.Client != route.Upstream
 	if !needCustom && !needNamespace && !needSearch && !needSanitize {
 		return nil, nil, nil
@@ -101,7 +101,7 @@ func lowerTools(
 
 	maxBytes := route.Dialect.ToolNameMaxBytes
 	if maxBytes <= 0 {
-		maxBytes = defaultOpenAIToolNameMaxBytes
+		maxBytes = ir.DefaultToolNameMaxBytes
 	}
 	alphaStart := route.Upstream == protocol.ProtocolGeminiGenerateContent
 
@@ -156,7 +156,7 @@ func lowerTools(
 		origName := t.Name
 
 		if needNamespace && t.Namespace != "" {
-			flat := flattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
+			flat := ir.FlattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
 			t.Name = flat
 			t.Namespace = ""
 			tLowered = true
@@ -177,7 +177,7 @@ func lowerTools(
 				} else {
 					tm.CustomTools[sanitized] = true
 					canon := NamespacedName{Namespace: origNS, Name: origName}
-					if canon.Namespace == defaultFunctionsNamespace {
+					if canon.Namespace == ir.DefaultFunctionsNamespace {
 						canon.Namespace = ""
 					}
 					if canon.Namespace != "" || canon.Name != sanitized {
@@ -190,7 +190,7 @@ func lowerTools(
 				hadExtra := !t.Extra.IsZero()
 				t.Kind = ir.ToolFunction
 				t.Name = sanitized
-				t.InputSchema = jsontext.Value(customToolInputSchema)
+				t.InputSchema = jsontext.Value(ir.CustomToolInputSchemaJSON)
 				t.Format = nil
 				t.Strict = nil
 				t.Extra = ir.Extra{}
@@ -218,9 +218,9 @@ func lowerTools(
 				seenSearch = true
 				hadExtra := !t.Extra.IsZero()
 				t.Kind = ir.ToolFunction
-				t.Name = toolSearchProxyName
+				t.Name = ir.ToolSearchProxyName
 				t.Description = toolSearchProxyDescription
-				t.InputSchema = jsontext.Value(toolSearchProxySchema)
+				t.InputSchema = jsontext.Value(ir.ToolSearchProxySchemaJSON)
 				t.Format = nil
 				t.Extra = ir.Extra{}
 				tLowered = true
@@ -237,7 +237,7 @@ func lowerTools(
 				sanitized, changed := sanitizeTargetToolName(t.Name, maxBytes, alphaStart)
 				if changed {
 					canon := NamespacedName{Namespace: origNS, Name: origName}
-					if canon.Namespace == defaultFunctionsNamespace {
+					if canon.Namespace == ir.DefaultFunctionsNamespace {
 						canon.Namespace = ""
 					}
 					tm.NamespaceTools[sanitized] = canon
@@ -431,7 +431,7 @@ func registerStaticIRToolSlot(known map[string]existingToolSlot, t ir.Tool, maxB
 			return
 		}
 		if t.Namespace != "" {
-			key = flattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
+			key = ir.FlattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
 			slot = existingToolSlot{
 				kind:    "namespace",
 				ns:      t.Namespace,
@@ -450,12 +450,12 @@ func registerStaticIRToolSlot(known map[string]existingToolSlot, t ir.Tool, maxB
 		if t.Name == "" {
 			return
 		}
-		key = flattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
+		key = ir.FlattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
 		slot = existingToolSlot{
 			kind:    "custom",
 			ns:      t.Namespace,
 			name:    t.Name,
-			encoded: fingerprintIRToolShape(ir.ToolFunction, t.Name, t.Description, jsontext.Value(customToolInputSchema), nil),
+			encoded: fingerprintIRToolShape(ir.ToolFunction, t.Name, t.Description, jsontext.Value(ir.CustomToolInputSchemaJSON), nil),
 		}
 	default:
 		return
@@ -517,7 +517,7 @@ func expandDiscoveredCandidates(dt wireDiscoveredTool, maxBytes int) []discovere
 			key:     name,
 			kind:    "custom",
 			name:    name,
-			encoded: fingerprintIRToolShape(ir.ToolFunction, name, dt.Description, jsontext.Value(customToolInputSchema), nil),
+			encoded: fingerprintIRToolShape(ir.ToolFunction, name, dt.Description, jsontext.Value(ir.CustomToolInputSchemaJSON), nil),
 			tool:    t,
 		}}
 
@@ -536,7 +536,7 @@ func expandDiscoveredCandidates(dt wireDiscoveredTool, maxBytes int) []discovere
 			if cName == "" {
 				continue
 			}
-			flat := flattenNamespaceToolName(name, cName, maxBytes)
+			flat := ir.FlattenNamespaceToolName(name, cName, maxBytes)
 			switch cType {
 			case "function":
 				t := ir.Tool{
@@ -572,7 +572,7 @@ func expandDiscoveredCandidates(dt wireDiscoveredTool, maxBytes int) []discovere
 					kind:    "custom",
 					ns:      name,
 					name:    cName,
-					encoded: fingerprintIRToolShape(ir.ToolFunction, cName, ch.Description, jsontext.Value(customToolInputSchema), nil),
+					encoded: fingerprintIRToolShape(ir.ToolFunction, cName, ch.Description, jsontext.Value(ir.CustomToolInputSchemaJSON), nil),
 					tool:    t,
 				})
 			}
@@ -720,14 +720,14 @@ func buildIRToolIdentityMap(
 				if t.Kind != ir.ToolFunction && !needCustom {
 					continue
 				}
-				upstream := flattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
+				upstream := ir.FlattenNamespaceToolName(t.Namespace, t.Name, maxBytes)
 				if t.Kind == ir.ToolFunction && needSanitize {
 					upstream, _ = sanitizeTargetToolName(upstream, maxBytes, alphaStart)
 				} else if t.Kind == ir.ToolCustom && needCustom {
 					upstream, _ = sanitizeTargetToolName(upstream, maxBytes, alphaStart)
 				}
 				canon := NamespacedName{Namespace: t.Namespace, Name: t.Name}
-				if canon.Namespace == defaultFunctionsNamespace {
+				if canon.Namespace == ir.DefaultFunctionsNamespace {
 					canon.Namespace = ""
 				}
 				kindTag := string(t.Kind)
@@ -767,7 +767,7 @@ func buildIRToolIdentityMap(
 			}
 			owners[upstream] = owner
 			tm.CallNames[NamespacedName{Name: t.Name}] = upstream
-			tm.CallNames[NamespacedName{Namespace: defaultFunctionsNamespace, Name: t.Name}] = upstream
+			tm.CallNames[NamespacedName{Namespace: ir.DefaultFunctionsNamespace, Name: t.Name}] = upstream
 			if t.Kind == ir.ToolFunction {
 				tm.FunctionTools[upstream] = true
 				directFunctions[upstream] = true
@@ -784,13 +784,13 @@ func buildIRToolIdentityMap(
 	}
 
 	if tm.ToolSearch {
-		if _, collision := owners[toolSearchProxyName]; collision {
-			return nil, fmt.Errorf("built-in tool_search conflicts with a declared tool named %q", toolSearchProxyName)
+		if _, collision := owners[ir.ToolSearchProxyName]; collision {
+			return nil, fmt.Errorf("built-in tool_search conflicts with a declared tool named %q", ir.ToolSearchProxyName)
 		}
 	}
 
 	for fnName := range discoveredFunctions {
-		if !directFunctions[fnName] || fnName == defaultFunctionsNamespace {
+		if !directFunctions[fnName] || fnName == ir.DefaultFunctionsNamespace {
 			continue
 		}
 		ident := NamespacedName{Namespace: fnName, Name: fnName}
@@ -902,7 +902,7 @@ func lowerSingleToolChoiceRef(
 	case ir.ToolClientSearch:
 		if needSearch {
 			ref.Kind = ir.ToolFunction
-			ref.Name = toolSearchProxyName
+			ref.Name = ir.ToolSearchProxyName
 			ref.Namespace = ""
 			changed = true
 		}
@@ -972,7 +972,7 @@ func rewriteIRToolHistory(
 						name := part.Call.Tool.Name
 						keptNS := ""
 						if needNamespace && part.Call.Tool.Namespace != "" {
-							name = flattenNamespaceToolName(part.Call.Tool.Namespace, name, maxBytes)
+							name = ir.FlattenNamespaceToolName(part.Call.Tool.Namespace, name, maxBytes)
 						} else if !needNamespace {
 							keptNS = part.Call.Tool.Namespace
 						}
@@ -988,7 +988,7 @@ func rewriteIRToolHistory(
 						}
 						callLowered = true
 					} else if needNamespace && part.Call.Tool.Namespace != "" {
-						flat := flattenNamespaceToolName(part.Call.Tool.Namespace, part.Call.Tool.Name, maxBytes)
+						flat := ir.FlattenNamespaceToolName(part.Call.Tool.Namespace, part.Call.Tool.Name, maxBytes)
 						part.Call.Tool.Name = flat
 						part.Call.Tool.Namespace = ""
 						callLowered = true
@@ -999,7 +999,7 @@ func rewriteIRToolHistory(
 						if strings.TrimSpace(part.Call.Arguments) == "" {
 							part.Call.Arguments = "{}"
 						}
-						part.Call.Tool = ir.ToolRef{Kind: ir.ToolFunction, Name: toolSearchProxyName}
+						part.Call.Tool = ir.ToolRef{Kind: ir.ToolFunction, Name: ir.ToolSearchProxyName}
 						if retypeResponsesIDs {
 							retypedID, idChanged := normalizeLoweredItemID(part.ID)
 							if idChanged {
@@ -1016,7 +1016,7 @@ func rewriteIRToolHistory(
 						origName := part.Call.Tool.Name
 						resolved, ok := historyNames[NamespacedName{Namespace: origNS, Name: origName}]
 						if !ok {
-							if origNS == defaultFunctionsNamespace {
+							if origNS == ir.DefaultFunctionsNamespace {
 								resolved = origName
 							} else {
 								return fmt.Errorf("cannot convert historical tool call %q in namespace %q", origName, origNS)
@@ -1157,7 +1157,7 @@ func allocateIRHistoryNames(
 		return names, nil
 	}
 
-	reserved := map[string]bool{toolSearchProxyName: true}
+	reserved := map[string]bool{ir.ToolSearchProxyName: true}
 	if tm != nil {
 		for _, up := range tm.CallNames {
 			reserved[up] = true
@@ -1183,7 +1183,7 @@ func allocateIRHistoryNames(
 				reserved[part.Call.Tool.Name] = true
 				targetName := part.Call.Tool.Name
 				if needNamespace && part.Call.Tool.Namespace != "" {
-					targetName = flattenNamespaceToolName(part.Call.Tool.Namespace, targetName, maxBytes)
+					targetName = ir.FlattenNamespaceToolName(part.Call.Tool.Namespace, targetName, maxBytes)
 				}
 				sanitized, _ := sanitizeTargetToolName(targetName, maxBytes, alphaStart)
 				reserved[sanitized] = true
@@ -1208,7 +1208,7 @@ func allocateIRHistoryNames(
 	if tm != nil {
 		for customName := range tm.CustomTools {
 			for _, nsIdent := range tm.NamespaceTools {
-				reserved[customToolAlias(nsIdent.Namespace, customName, maxBytes)] = true
+				reserved[ir.FlattenNamespaceToolName(nsIdent.Namespace, customName, maxBytes)] = true
 			}
 		}
 	}
@@ -1225,7 +1225,7 @@ func allocateIRHistoryNames(
 	})
 
 	for _, ident := range sorted {
-		base, _ := sanitizeTargetToolName(flattenNamespaceToolName(ident.Namespace, ident.Name, maxBytes), maxBytes, alphaStart)
+		base, _ := sanitizeTargetToolName(ir.FlattenNamespaceToolName(ident.Namespace, ident.Name, maxBytes), maxBytes, alphaStart)
 		candidate := base
 		limit := len(reserved) + 1
 		for attempt := 0; reserved[candidate] && attempt < limit; attempt++ {

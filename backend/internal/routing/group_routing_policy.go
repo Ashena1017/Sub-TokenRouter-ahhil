@@ -8,6 +8,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/routing/modelmap"
+	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 )
 
 // group_routing_policy.go prepares group policy views and resolves model
@@ -17,8 +21,9 @@ import (
 // protocols, fallback routes, and enabled custom-list candidates before
 // requestable catalog and billing metadata consumers use them.
 //
-// Model mapping selects one configured target, with exact case-insensitive
-// names preceding sorted trailing-wildcard sources. Allowlist checks use the
+// Model mapping selects one configured target via modelmap.ResolveFold, with
+// exact case-insensitive names preceding the longest matching trailing-wildcard
+// prefix (breaking ties lexically). Allowlist checks use the
 // selected request stage and the shared price-name normalization, while an
 // upstream-stage restriction is deferred until each provider supplies its final
 // model. Malformed saved policy JSON produces an enabled empty allowlist
@@ -27,7 +32,7 @@ import (
 // GroupPolicyView contains copied model rules and admission settings for
 // routing consumers.
 type GroupPolicyView struct {
-	GroupRoutingPolicy // copied group model rules
+	accessview.GroupRoutingPolicy // copied group model rules
 	// AllowedProtocols and ProtocolFallbacks describe client entries and the
 	// conversions usable on provider candidates. A conversion target can remain
 	// closed as a client entry; protocol.CloneFallbacks copies the nested target
@@ -40,10 +45,9 @@ type GroupPolicyView struct {
 	// keys use automatic matching, and present empty slices require native
 	// execution for that entry.
 	ProtocolFallbacks map[protocol.ProtocolID][]protocol.ProtocolID // copied protocol conversion choices
-	// RequireOAuthOnly excludes API-key providers in RequestableResolver when
-	// AllowedProtocols is non-nil. Execution selectors apply their own OAuth
-	// classification before choosing a provider for a request.
-	RequireOAuthOnly bool // exclude API-key provider candidates
+	Accounts          capability.ProviderRequirements               // account restrictions shared with request selection
+	Clients           capability.ClaudeCodeRestriction              // allowed group surfaces
+	EffortPolicy      ReasoningEffortPolicy                         // group rewrites and ceiling before provider mapping
 	// ModelsList supplies extra concrete request IDs only when the group's custom
 	// list is enabled with entries; requestable resolution still verifies each
 	// candidate's eligibility.
@@ -103,13 +107,13 @@ func BoolOverridePtr(v bool) *bool {
 // that partial value and return the enabled empty restriction so consumers deny
 // every model instead of using whichever fields happened to decode. Valid JSON,
 // including a zero policy, returns its decoded values.
-func DecodeGroupRoutingPolicy(raw []byte) GroupRoutingPolicy {
-	var policy GroupRoutingPolicy
+func DecodeGroupRoutingPolicy(raw []byte) accessview.GroupRoutingPolicy {
+	var policy accessview.GroupRoutingPolicy
 	if len(raw) > 0 && json.Unmarshal(raw, &policy) != nil {
 		// Discard partially decoded values on failure and install an empty enabled
 		// restriction so malformed storage cannot permit models through a recovered
 		// partial policy.
-		return GroupRoutingPolicy{Enabled: true, RestrictModels: true}
+		return accessview.GroupRoutingPolicy{Enabled: true, RestrictModels: true}
 	}
 	return policy
 }
@@ -118,7 +122,12 @@ func DecodeGroupRoutingPolicy(raw []byte) GroupRoutingPolicy {
 // conflicts, and stored model patterns. It validates supplied spelling without
 // rewriting it, permits trailing wildcards in mapping sources and allowlist
 // patterns, and bounds pattern byte lengths and allowlist entry counts.
-func ValidateGroupRoutingPolicy(p GroupRoutingPolicy) error {
+func ValidateGroupRoutingPolicy(p accessview.GroupRoutingPolicy) error {
+	if value, found := p.FeaturesConfig["codex_model_catalog"]; found {
+		if _, ok := value.(bool); !ok {
+			return apperror.BadRequest("INVALID_ROUTING_POLICY", "codex_model_catalog must be a boolean")
+		}
+	}
 	switch p.RestrictionModelSource {
 	case "", BillingModelSourceRequested, BillingModelSourceGroupMapped, BillingModelSourceUpstream:
 	default:
@@ -157,7 +166,7 @@ func BuildGroupPolicyView(group *Group) *GroupPolicyView {
 	}
 	policy := group.RoutingPolicy.Clone()
 	if !policy.Enabled {
-		policy = GroupRoutingPolicy{}
+		policy = accessview.GroupRoutingPolicy{}
 	}
 	var models []string
 	if group.CustomModelsListEnabled() {
@@ -168,7 +177,9 @@ func BuildGroupPolicyView(group *Group) *GroupPolicyView {
 		GroupRoutingPolicy: policy,
 		AllowedProtocols:   append([]protocol.ProtocolID{}, group.AllowedProtocols...),
 		ProtocolFallbacks:  protocol.CloneFallbacks(group.ProtocolFallbacks),
-		RequireOAuthOnly:   group.RequireOAuthOnly,
+		Accounts:           group.ProviderRequirements(),
+		Clients:            group.ClientRestriction(),
+		EffortPolicy:       group.EffortPolicy(),
 	}
 }
 
@@ -203,31 +214,15 @@ func (p *GroupPolicyView) RestrictionSource() string {
 
 // ResolveModel applies one group mapping and returns its configured target
 // verbatim. A nil view or unmatched name retains the input, and exact
-// case-insensitive matches are tested before wildcard prefixes.
-//
-// Mapping sources are sorted case-insensitively with their original spelling as
-// a tie breaker. The first matching prefix in that order wins, rather than a
-// longest-prefix rule. Targets are returned directly, so chained mappings
-// require another deliberate caller action and are not expanded by this method.
+// case-insensitive matches precede the longest matching trailing-wildcard
+// prefix (resolved in a single deterministic pass via modelmap.ResolveFold).
+// Targets are returned directly without chaining.
 func (p *GroupPolicyView) ResolveModel(model string) string {
 	if p == nil {
 		return model
 	}
-	rules := p.ModelMapping
-	for _, source := range sortedModelMappingSources(rules) {
-		if strings.EqualFold(source, model) {
-			return rules[source]
-		}
-	}
-	// An unmatched exact source permits the sorted wildcard pass. Keeping the
-	// same source order makes overlapping patterns resolve independently of Go's
-	// map iteration.
-	for _, source := range sortedModelMappingSources(rules) {
-		if strings.HasSuffix(source, "*") && strings.HasPrefix(strings.ToLower(model), strings.ToLower(strings.TrimSuffix(source, "*"))) {
-			return rules[source]
-		}
-	}
-	return model
+	mapped, _ := modelmap.ResolveFold(p.ModelMapping, model)
+	return mapped
 }
 
 // IsModelRestricted reports whether the supplied model fails the group's
@@ -245,9 +240,11 @@ func (p *GroupPolicyView) IsModelRestricted(model string) bool {
 	}
 	model = pricing.NormalizePriceModelName(model)
 	for _, pattern := range p.AllowedModels {
-		wildcard := strings.HasSuffix(pattern, "*")
-		prefix := pricing.NormalizePriceModelName(strings.TrimSuffix(pattern, "*"))
-		if model == prefix || (wildcard && strings.HasPrefix(model, prefix)) {
+		normalized := pricing.NormalizePriceModelName(strings.TrimSuffix(pattern, "*"))
+		if strings.HasSuffix(pattern, "*") {
+			normalized += "*"
+		}
+		if modelmap.Matches(normalized, model) {
 			return false
 		}
 	}
@@ -262,7 +259,7 @@ func (p *GroupPolicyView) IsWebSearchEmulationEnabled(platform string) bool {
 	if p == nil {
 		return false
 	}
-	values, ok := p.FeaturesConfig[featureKeyWebSearchEmulation].(map[string]any)
+	values, ok := p.FeaturesConfig[contract.FeatureKeyWebSearchEmulation].(map[string]any)
 	if !ok {
 		return false
 	}

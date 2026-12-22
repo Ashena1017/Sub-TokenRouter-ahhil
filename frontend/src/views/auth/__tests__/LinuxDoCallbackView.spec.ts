@@ -58,7 +58,7 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/auth', () => ({
   // useAuthStore exposes the mocked session state and authentication actions
   // consumed by the component.
   useAuthStore: () => ({
@@ -66,6 +66,9 @@ vi.mock('@/stores', () => ({
     setPendingAuthSession,
     clearPendingAuthSession,
   }),
+}))
+
+vi.mock('@/stores/app', () => ({
   // useAppStore exposes the toast and settings fixtures consumed by the component.
   useAppStore: () => ({
     showSuccess,
@@ -79,6 +82,10 @@ vi.mock('@/api/client', () => ({
     // mock.
     post: (...args: any[]) => apiClientPost(...args),
   },
+}))
+
+vi.mock('@/api/url', () => ({
+  buildApiUrl: (path: string) => `/api/v1${path.startsWith('/') ? path : `/${path}`}`,
 }))
 
 vi.mock('@/api/auth', async () => {
@@ -196,12 +203,16 @@ describe('LinuxDoCallbackView', () => {
     await wrapper.find('button').trigger('click')
     await flushPromises()
 
-    expect(apiClientPost).toHaveBeenCalledWith('/auth/oauth/linuxdo/complete-registration', {
-      adopt_display_name: true,
-      adopt_avatar: true,
-      pending_oauth_token: 'legacy-pending-token',
-      invitation_code: 'invite-code',
-    })
+    expect(apiClientPost).toHaveBeenCalledWith(
+      '/auth/oauth/linuxdo/complete-registration',
+      {
+        adopt_display_name: true,
+        adopt_avatar: true,
+        pending_oauth_token: 'legacy-pending-token',
+        invitation_code: 'invite-code',
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setToken).toHaveBeenCalledWith('legacy-access-token')
     expect(replace).toHaveBeenCalledWith('/legacy-invite')
   })
@@ -613,14 +624,18 @@ describe('LinuxDoCallbackView', () => {
     await wrapper.get('[data-testid="linuxdo-create-account-submit"]').trigger('click')
     await flushPromises()
 
-    expect(apiClientPost).toHaveBeenCalledWith('/auth/oauth/pending/create-account', {
-      email: 'new@example.com',
-      password: 'secret-123',
-      verify_code: '246810',
-      invitation_code: 'INVITE123',
-      adopt_display_name: true,
-      adopt_avatar: false,
-    })
+    expect(apiClientPost).toHaveBeenCalledWith(
+      '/auth/oauth/pending/create-account',
+      {
+        email: 'new@example.com',
+        password: 'secret-123',
+        verify_code: '246810',
+        invitation_code: 'INVITE123',
+        adopt_display_name: true,
+        adopt_avatar: false,
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setToken).toHaveBeenCalledWith('new-access-token')
     expect(replace).toHaveBeenCalledWith('/welcome')
   })
@@ -777,12 +792,16 @@ describe('LinuxDoCallbackView', () => {
     await wrapper.get('[data-testid="linuxdo-bind-login-submit"]').trigger('click')
     await flushPromises()
 
-    expect(apiClientPost).toHaveBeenCalledWith('/auth/oauth/pending/bind-login', {
-      email: 'existing@example.com',
-      password: 'secret-password',
-      adopt_display_name: false,
-      adopt_avatar: true,
-    })
+    expect(apiClientPost).toHaveBeenCalledWith(
+      '/auth/oauth/pending/bind-login',
+      {
+        email: 'existing@example.com',
+        password: 'secret-password',
+        adopt_display_name: false,
+        adopt_avatar: true,
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setToken).toHaveBeenCalledWith('bind-access-token')
     expect(replace).toHaveBeenCalledWith('/profile/security')
   })

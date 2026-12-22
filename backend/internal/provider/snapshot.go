@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -28,24 +29,21 @@ type ProviderSnapshot struct {
 	// callers replace it with platform defaults when their execution policy supplies them.
 	ModelPolicy ModelRoutingSnapshot `json:"-"`
 	ID          int64                // provider record identifier
-	// ParentProviderID retains optional parent identity. RoutingSnapshot copies
-	// its value so editing this pointer does not change the source record's parent.
-	ParentProviderID *int64 // optional credential parent identifier
-	Platform         string // configured upstream platform identity
-	Type             string // configured provider authentication type
-	AuthMode         string // resolved protocol authentication mode
+	Platform    string               // configured upstream platform identity
+	Type        string               // configured provider authentication type
+	AuthMode    string               // resolved protocol authentication mode
 	// ModelProtocols maps exact final models to their single declared protocol.
 	// Nil means protocol choice is model independent; a nonnil table rejects
 	// models it does not list. RoutingSnapshot gives each snapshot its own copy.
-	ModelProtocols map[string]capability.ProtocolID
+	ModelProtocols map[string]protocol.ProtocolID
 	// EnabledProtocols is resolved and copied by RoutingSnapshot; Protocols
 	// copies it again before returning a capability view to its caller.
-	EnabledProtocols []capability.ProtocolID // resolved upstream protocol choices
-	Status           string                  // stored provider lifecycle status
-	Schedulable      bool                    // configured candidate scheduling flag
-	Concurrency      int                     // configured request concurrency limit
-	RequestIDHeader  string                  `json:"-"` // selected diagnostic response header
-	Priority         int                     // configured candidate ordering priority
+	EnabledProtocols []protocol.ProtocolID // resolved upstream protocol choices
+	Status           string                // stored provider lifecycle status
+	Schedulable      bool                  // configured candidate scheduling flag
+	Concurrency      int                   // configured request concurrency limit
+	RequestIDHeader  string                `json:"-"` // selected diagnostic response header
+	Priority         int                   // configured candidate ordering priority
 	// ExpiresAt retains the optional stored expiry. RoutingSnapshot copies that
 	// value so changing the snapshot's timestamp leaves the source record unchanged.
 	ExpiresAt *time.Time // optional provider expiry time
@@ -55,14 +53,14 @@ type ProviderSnapshot struct {
 // Consumers send Model directly and resolve a fresh result after selecting a
 // different provider or configuration, including retries that change service mode.
 type ResolvedModelRoute struct {
-	Model                string                // final upstream model identity
-	Protocol             capability.ProtocolID // selected upstream execution protocol
-	MappingMatched       bool                  // provider alias match indicator
-	EffortMappingMatched bool                  // effort-scoped override match indicator
+	Model                string              // final upstream model identity
+	Protocol             protocol.ProtocolID // selected upstream execution protocol
+	MappingMatched       bool                // provider alias match indicator
+	EffortMappingMatched bool                // effort-scoped override match indicator
 }
 
 // RoutingSnapshot copies selection fields with protocols resolved from the
-// record's configuration. Nil records return a zero snapshot; parent, expiry,
+// record's configuration. Nil records return a zero snapshot. Expiry
 // and protocol values are detached. Every platform captures its saved aliases
 // without adapter defaults. Keep the source record stable during capture so its identity and protocol
 // fields describe the same configuration.
@@ -82,10 +80,6 @@ func (r *Record) RoutingSnapshot() ProviderSnapshot {
 		ResolveModelMapping(r, ModelMappingDefaults{}),
 		ResolveEffortModelMapping(r),
 	)
-	if r.ParentProviderID != nil {
-		id := *r.ParentProviderID
-		snapshot.ParentProviderID = &id
-	}
 	if r.ExpiresAt != nil {
 		at := *r.ExpiresAt
 		snapshot.ExpiresAt = &at
@@ -108,9 +102,9 @@ func (s ProviderSnapshot) ProtocolsForModel(model string) capability.ProviderPro
 	result := s.Protocols()
 	if s.ModelProtocols != nil {
 		target, known := s.ModelProtocols[model]
-		result.Enabled = []capability.ProtocolID{}
+		result.Enabled = []protocol.ProtocolID{}
 		if known && slices.Contains(s.EnabledProtocols, target) {
-			result.Enabled = []capability.ProtocolID{target}
+			result.Enabled = []protocol.ProtocolID{target}
 		}
 	}
 	return result
@@ -120,7 +114,7 @@ func (s ProviderSnapshot) ProtocolsForModel(model string) capability.ProviderPro
 // without a request reasoning effort. It delegates to ResolveModelRouteForEffort
 // with an empty effort so effort-free probes and legacy callers reuse the same
 // protocol selection path.
-func (s ProviderSnapshot) ResolveModelRoute(requested string, source capability.ProtocolID, fallbacks map[capability.ProtocolID][]capability.ProtocolID) (ResolvedModelRoute, bool) {
+func (s ProviderSnapshot) ResolveModelRoute(requested string, source protocol.ProtocolID, fallbacks map[protocol.ProtocolID][]protocol.ProtocolID) (ResolvedModelRoute, bool) {
 	return s.ResolveModelRouteForEffort(requested, "", source, fallbacks)
 }
 
@@ -134,8 +128,19 @@ func (s ProviderSnapshot) ResolveModelRoute(requested string, source capability.
 // disabled protocols then fail even when the provider supports the protocol
 // generally. Callers keep the returned values together during an attempt and
 // resolve again against a fresh snapshot when retrying another configuration.
-func (s ProviderSnapshot) ResolveModelRouteForEffort(requested, effort string, source capability.ProtocolID, fallbacks map[capability.ProtocolID][]capability.ProtocolID) (ResolvedModelRoute, bool) {
+func (s ProviderSnapshot) ResolveModelRouteForEffort(requested, effort string, source protocol.ProtocolID, fallbacks map[protocol.ProtocolID][]protocol.ProtocolID) (ResolvedModelRoute, bool) {
+	return s.ResolveModelRouteForIntent(requested, effort, source, fallbacks, protocol.ImageIntent{})
+}
+
+// ResolveModelRouteForIntent resolves a mapped identity and the eligible
+// transport for a text or image operation on the same provider snapshot.
+func (s ProviderSnapshot) ResolveModelRouteForIntent(requested, effort string, source protocol.ProtocolID, fallbacks map[protocol.ProtocolID][]protocol.ProtocolID, intent protocol.ImageIntent) (ResolvedModelRoute, bool) {
 	model, matched, effortMatched := s.ModelPolicy.ResolveForEffort(requested, effort)
+	// Image transports trim model names. Resolve endpoint restrictions and
+	// attributes against that same spelling, including a blank alias target.
+	if intent.Explicit || source == protocol.ProtocolImagesGenerations || source == protocol.ProtocolImagesEdits {
+		model = protocol.MappedImageModel(model, requested)
+	}
 	protocols := s.ProtocolsForModel(model)
 	if source == "" {
 		for _, target := range protocols.Enabled {
@@ -145,7 +150,7 @@ func (s ProviderSnapshot) ResolveModelRouteForEffort(requested, effort string, s
 			}
 		}
 	}
-	target, ok := capability.ResolveRoute(protocols, source, fallbacks)
+	target, ok := capability.ResolveRouteForIntent(protocols, source, fallbacks, intent)
 	if !ok {
 		return ResolvedModelRoute{}, false
 	}

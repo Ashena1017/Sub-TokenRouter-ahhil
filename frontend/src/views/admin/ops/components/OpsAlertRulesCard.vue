@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import EmptyState from '@/components/common/EmptyState.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import TableSkeletonBody from '@/components/common/TableSkeletonBody.vue'
 
@@ -10,12 +11,12 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import Select, { type SelectOption } from '@/components/common/Select.vue'
-import { adminAPI } from '@/api'
+import Select from '@/components/common/Select.vue'
+import type { SelectOption } from '@/types/ui'
+import { adminAPI } from '@/api/admin'
 import { opsAPI } from '@/api/admin/ops'
-import type { AlertRule, MetricType, Operator } from '../types'
-import type { OpsSeverity } from '@/api/admin/ops'
-import { formatDateTime } from '../utils/opsFormatters'
+import type { AlertRule, MetricType, Operator, OpsSeverity } from '@/api/admin/ops.types'
+import { formatDateTime } from '@/components/ops/opsErrorFormatting'
 
 // OpsAlertRulesCard.vue edits persisted Ops alert rules through a local draft
 // and validation messages. Metric definitions supply translated descriptions and
@@ -508,10 +509,8 @@ function cancelDelete() {
 </script>
 
 <template>
-  <div
-    class="rounded-surface bg-white p-6 shadow-sm ring-1 ring-gray-900/5 dark:bg-dark-900 dark:ring-dark-700"
-  >
-    <div class="mb-4 flex flex-wrap items-end justify-between gap-3 sm:gap-4">
+  <div class="rounded-surface bg-surface p-6 shadow-sm ring-1 ring-gray-900/5 dark:ring-dark-700">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
       <div>
         <h3 class="text-sm font-bold text-gray-900 dark:text-white">
           {{ t('admin.ops.alertRules.title') }}
@@ -526,7 +525,7 @@ function cancelDelete() {
           {{ t('admin.ops.alertRules.create') }}
         </button>
         <button
-          class="flex items-center gap-1.5 rounded-control bg-gray-100 px-3 py-1.5 text-xs font-bold text-gray-700 transition-colors hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-dark-950 dark:text-gray-300 dark:hover:bg-dark-800"
+          class="flex items-center gap-1.5 rounded-control border control-surface px-3 py-1.5 text-xs font-bold text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-300"
           :disabled="loading"
           @click="load"
         >
@@ -544,9 +543,9 @@ function cancelDelete() {
 
     <div
       v-if="!loading && sortedRules.length === 0"
-      class="rounded-surface border border-dashed border-gray-200 p-8 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-gray-400"
+      class="rounded-surface border border-dashed border-gray-200 dark:border-dark-700"
     >
-      {{ t('admin.ops.alertRules.empty') }}
+      <EmptyState compact :title="t('admin.ops.alertRules.empty')" />
     </div>
 
     <div
@@ -621,8 +620,8 @@ function cancelDelete() {
             </div>
           </div>
         </div>
-        <table v-else class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
-          <thead class="sticky top-0 z-10 bg-gray-50 dark:bg-dark-950">
+        <table v-else class="min-w-full divide-y divide-black/6 dark:divide-dark-700">
+          <thead class="sticky top-0 z-10 bg-surface">
             <tr>
               <th
                 class="px-4 py-3 text-left text-xs font-bold tracking-wider text-gray-500 dark:text-gray-400"
@@ -656,15 +655,8 @@ function cancelDelete() {
             :columns="5"
             cell-class="px-4 py-3"
           />
-          <tbody
-            v-else
-            class="divide-y divide-gray-200 bg-white dark:divide-dark-700 dark:bg-dark-900"
-          >
-            <tr
-              v-for="row in sortedRules"
-              :key="row.id"
-              class="hover:bg-gray-50 dark:hover:bg-dark-700/50"
-            >
+          <tbody v-else class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
+            <tr v-for="row in sortedRules" :key="row.id" class="hover:bg-surface-hover">
               <td class="px-4 py-3">
                 <div class="text-xs font-bold text-gray-900 dark:text-white">{{ row.name }}</div>
                 <div
@@ -818,7 +810,7 @@ function cancelDelete() {
           </div>
 
           <div
-            class="flex items-center justify-between rounded-surface bg-gray-50 px-4 py-3 dark:bg-dark-900/50 md:col-span-2"
+            class="flex items-center justify-between rounded-surface bg-surface-subtle px-4 py-3 md:col-span-2"
           >
             <span class="text-xs font-bold text-gray-700 dark:text-gray-200">{{
               t('admin.ops.alertRules.form.enabled')
@@ -826,12 +818,12 @@ function cancelDelete() {
             <input
               v-model="draft!.enabled"
               type="checkbox"
-              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600"
             />
           </div>
 
           <div
-            class="flex items-center justify-between rounded-surface bg-gray-50 px-4 py-3 dark:bg-dark-900/50 md:col-span-2"
+            class="flex items-center justify-between rounded-surface bg-surface-subtle px-4 py-3 md:col-span-2"
           >
             <span class="text-xs font-bold text-gray-700 dark:text-gray-200">{{
               t('admin.ops.alertRules.form.notifyEmail')
@@ -839,7 +831,7 @@ function cancelDelete() {
             <input
               v-model="draft!.notify_email"
               type="checkbox"
-              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600"
             />
           </div>
         </div>

@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/schema/field"
 	"github.com/TokenFlux/TokenRouter/ent/creativerun"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
 // CreativeRunCreate is the builder for creating a CreativeRun entity.
@@ -165,9 +166,79 @@ func (_c *CreativeRunCreate) SetNillableRequestedModel(v *string) *CreativeRunCr
 	return _c
 }
 
+// SetPricingMode sets the "pricing_mode" field.
+func (_c *CreativeRunCreate) SetPricingMode(v string) *CreativeRunCreate {
+	_c.mutation.SetPricingMode(v)
+	return _c
+}
+
+// SetNillablePricingMode sets the "pricing_mode" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillablePricingMode(v *string) *CreativeRunCreate {
+	if v != nil {
+		_c.SetPricingMode(*v)
+	}
+	return _c
+}
+
+// SetBillingModel sets the "billing_model" field.
+func (_c *CreativeRunCreate) SetBillingModel(v string) *CreativeRunCreate {
+	_c.mutation.SetBillingModel(v)
+	return _c
+}
+
+// SetNillableBillingModel sets the "billing_model" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableBillingModel(v *string) *CreativeRunCreate {
+	if v != nil {
+		_c.SetBillingModel(*v)
+	}
+	return _c
+}
+
+// SetUpstreamModel sets the "upstream_model" field.
+func (_c *CreativeRunCreate) SetUpstreamModel(v string) *CreativeRunCreate {
+	_c.mutation.SetUpstreamModel(v)
+	return _c
+}
+
+// SetNillableUpstreamModel sets the "upstream_model" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableUpstreamModel(v *string) *CreativeRunCreate {
+	if v != nil {
+		_c.SetUpstreamModel(*v)
+	}
+	return _c
+}
+
+// SetServiceTier sets the "service_tier" field.
+func (_c *CreativeRunCreate) SetServiceTier(v string) *CreativeRunCreate {
+	_c.mutation.SetServiceTier(v)
+	return _c
+}
+
+// SetNillableServiceTier sets the "service_tier" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableServiceTier(v *string) *CreativeRunCreate {
+	if v != nil {
+		_c.SetServiceTier(*v)
+	}
+	return _c
+}
+
 // SetOperation sets the "operation" field.
 func (_c *CreativeRunCreate) SetOperation(v string) *CreativeRunCreate {
 	_c.mutation.SetOperation(v)
+	return _c
+}
+
+// SetInputCount sets the "input_count" field.
+func (_c *CreativeRunCreate) SetInputCount(v int) *CreativeRunCreate {
+	_c.mutation.SetInputCount(v)
+	return _c
+}
+
+// SetNillableInputCount sets the "input_count" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableInputCount(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetInputCount(*v)
+	}
 	return _c
 }
 
@@ -182,6 +253,12 @@ func (_c *CreativeRunCreate) SetNillableRequestedOutputCount(v *int) *CreativeRu
 	if v != nil {
 		_c.SetRequestedOutputCount(*v)
 	}
+	return _c
+}
+
+// SetImagePricing sets the "image_pricing" field.
+func (_c *CreativeRunCreate) SetImagePricing(v *pricing.ImageUsage) *CreativeRunCreate {
+	_c.mutation.SetImagePricing(v)
 	return _c
 }
 
@@ -381,6 +458,118 @@ func (_c *CreativeRunCreate) SetPlanGroupRateMultiplierEnabled(v bool) *Creative
 func (_c *CreativeRunCreate) SetNillablePlanGroupRateMultiplierEnabled(v *bool) *CreativeRunCreate {
 	if v != nil {
 		_c.SetPlanGroupRateMultiplierEnabled(*v)
+	}
+	return _c
+}
+
+// SetUsageSource sets the "usage_source" field.
+func (_c *CreativeRunCreate) SetUsageSource(v string) *CreativeRunCreate {
+	_c.mutation.SetUsageSource(v)
+	return _c
+}
+
+// SetNillableUsageSource sets the "usage_source" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableUsageSource(v *string) *CreativeRunCreate {
+	if v != nil {
+		_c.SetUsageSource(*v)
+	}
+	return _c
+}
+
+// SetInputTokens sets the "input_tokens" field.
+func (_c *CreativeRunCreate) SetInputTokens(v int) *CreativeRunCreate {
+	_c.mutation.SetInputTokens(v)
+	return _c
+}
+
+// SetNillableInputTokens sets the "input_tokens" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableInputTokens(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetInputTokens(*v)
+	}
+	return _c
+}
+
+// SetOutputTokens sets the "output_tokens" field.
+func (_c *CreativeRunCreate) SetOutputTokens(v int) *CreativeRunCreate {
+	_c.mutation.SetOutputTokens(v)
+	return _c
+}
+
+// SetNillableOutputTokens sets the "output_tokens" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableOutputTokens(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetOutputTokens(*v)
+	}
+	return _c
+}
+
+// SetCacheReadTokens sets the "cache_read_tokens" field.
+func (_c *CreativeRunCreate) SetCacheReadTokens(v int) *CreativeRunCreate {
+	_c.mutation.SetCacheReadTokens(v)
+	return _c
+}
+
+// SetNillableCacheReadTokens sets the "cache_read_tokens" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableCacheReadTokens(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetCacheReadTokens(*v)
+	}
+	return _c
+}
+
+// SetImageInputTokens sets the "image_input_tokens" field.
+func (_c *CreativeRunCreate) SetImageInputTokens(v int) *CreativeRunCreate {
+	_c.mutation.SetImageInputTokens(v)
+	return _c
+}
+
+// SetNillableImageInputTokens sets the "image_input_tokens" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableImageInputTokens(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetImageInputTokens(*v)
+	}
+	return _c
+}
+
+// SetImageOutputTokens sets the "image_output_tokens" field.
+func (_c *CreativeRunCreate) SetImageOutputTokens(v int) *CreativeRunCreate {
+	_c.mutation.SetImageOutputTokens(v)
+	return _c
+}
+
+// SetNillableImageOutputTokens sets the "image_output_tokens" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableImageOutputTokens(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetImageOutputTokens(*v)
+	}
+	return _c
+}
+
+// SetImageCacheReadTokens sets the "image_cache_read_tokens" field.
+func (_c *CreativeRunCreate) SetImageCacheReadTokens(v int) *CreativeRunCreate {
+	_c.mutation.SetImageCacheReadTokens(v)
+	return _c
+}
+
+// SetNillableImageCacheReadTokens sets the "image_cache_read_tokens" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableImageCacheReadTokens(v *int) *CreativeRunCreate {
+	if v != nil {
+		_c.SetImageCacheReadTokens(*v)
+	}
+	return _c
+}
+
+// SetActualBaseAmountUsd sets the "actual_base_amount_usd" field.
+func (_c *CreativeRunCreate) SetActualBaseAmountUsd(v float64) *CreativeRunCreate {
+	_c.mutation.SetActualBaseAmountUsd(v)
+	return _c
+}
+
+// SetNillableActualBaseAmountUsd sets the "actual_base_amount_usd" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableActualBaseAmountUsd(v *float64) *CreativeRunCreate {
+	if v != nil {
+		_c.SetActualBaseAmountUsd(*v)
 	}
 	return _c
 }
@@ -595,6 +784,20 @@ func (_c *CreativeRunCreate) SetNillableCancelledAt(v *time.Time) *CreativeRunCr
 	return _c
 }
 
+// SetTransientCleanedAt sets the "transient_cleaned_at" field.
+func (_c *CreativeRunCreate) SetTransientCleanedAt(v time.Time) *CreativeRunCreate {
+	_c.mutation.SetTransientCleanedAt(v)
+	return _c
+}
+
+// SetNillableTransientCleanedAt sets the "transient_cleaned_at" field if the given value is not nil.
+func (_c *CreativeRunCreate) SetNillableTransientCleanedAt(v *time.Time) *CreativeRunCreate {
+	if v != nil {
+		_c.SetTransientCleanedAt(*v)
+	}
+	return _c
+}
+
 // Mutation returns the CreativeRunMutation object of the builder.
 func (_c *CreativeRunCreate) Mutation() *CreativeRunMutation {
 	return _c.mutation
@@ -654,6 +857,26 @@ func (_c *CreativeRunCreate) defaults() {
 		v := creativerun.DefaultRequestedModel
 		_c.mutation.SetRequestedModel(v)
 	}
+	if _, ok := _c.mutation.PricingMode(); !ok {
+		v := creativerun.DefaultPricingMode
+		_c.mutation.SetPricingMode(v)
+	}
+	if _, ok := _c.mutation.BillingModel(); !ok {
+		v := creativerun.DefaultBillingModel
+		_c.mutation.SetBillingModel(v)
+	}
+	if _, ok := _c.mutation.UpstreamModel(); !ok {
+		v := creativerun.DefaultUpstreamModel
+		_c.mutation.SetUpstreamModel(v)
+	}
+	if _, ok := _c.mutation.ServiceTier(); !ok {
+		v := creativerun.DefaultServiceTier
+		_c.mutation.SetServiceTier(v)
+	}
+	if _, ok := _c.mutation.InputCount(); !ok {
+		v := creativerun.DefaultInputCount
+		_c.mutation.SetInputCount(v)
+	}
 	if _, ok := _c.mutation.RequestedOutputCount(); !ok {
 		v := creativerun.DefaultRequestedOutputCount
 		_c.mutation.SetRequestedOutputCount(v)
@@ -701,6 +924,30 @@ func (_c *CreativeRunCreate) defaults() {
 	if _, ok := _c.mutation.PlanGroupRateMultiplierEnabled(); !ok {
 		v := creativerun.DefaultPlanGroupRateMultiplierEnabled
 		_c.mutation.SetPlanGroupRateMultiplierEnabled(v)
+	}
+	if _, ok := _c.mutation.InputTokens(); !ok {
+		v := creativerun.DefaultInputTokens
+		_c.mutation.SetInputTokens(v)
+	}
+	if _, ok := _c.mutation.OutputTokens(); !ok {
+		v := creativerun.DefaultOutputTokens
+		_c.mutation.SetOutputTokens(v)
+	}
+	if _, ok := _c.mutation.CacheReadTokens(); !ok {
+		v := creativerun.DefaultCacheReadTokens
+		_c.mutation.SetCacheReadTokens(v)
+	}
+	if _, ok := _c.mutation.ImageInputTokens(); !ok {
+		v := creativerun.DefaultImageInputTokens
+		_c.mutation.SetImageInputTokens(v)
+	}
+	if _, ok := _c.mutation.ImageOutputTokens(); !ok {
+		v := creativerun.DefaultImageOutputTokens
+		_c.mutation.SetImageOutputTokens(v)
+	}
+	if _, ok := _c.mutation.ImageCacheReadTokens(); !ok {
+		v := creativerun.DefaultImageCacheReadTokens
+		_c.mutation.SetImageCacheReadTokens(v)
 	}
 	if _, ok := _c.mutation.ReleaseTargetStatus(); !ok {
 		v := creativerun.DefaultReleaseTargetStatus
@@ -792,6 +1039,38 @@ func (_c *CreativeRunCreate) check() error {
 			return &ValidationError{Name: "requested_model", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.requested_model": %w`, err)}
 		}
 	}
+	if _, ok := _c.mutation.PricingMode(); !ok {
+		return &ValidationError{Name: "pricing_mode", err: errors.New(`ent: missing required field "CreativeRun.pricing_mode"`)}
+	}
+	if v, ok := _c.mutation.PricingMode(); ok {
+		if err := creativerun.PricingModeValidator(v); err != nil {
+			return &ValidationError{Name: "pricing_mode", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.pricing_mode": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.BillingModel(); !ok {
+		return &ValidationError{Name: "billing_model", err: errors.New(`ent: missing required field "CreativeRun.billing_model"`)}
+	}
+	if v, ok := _c.mutation.BillingModel(); ok {
+		if err := creativerun.BillingModelValidator(v); err != nil {
+			return &ValidationError{Name: "billing_model", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.billing_model": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.UpstreamModel(); !ok {
+		return &ValidationError{Name: "upstream_model", err: errors.New(`ent: missing required field "CreativeRun.upstream_model"`)}
+	}
+	if v, ok := _c.mutation.UpstreamModel(); ok {
+		if err := creativerun.UpstreamModelValidator(v); err != nil {
+			return &ValidationError{Name: "upstream_model", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.upstream_model": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.ServiceTier(); !ok {
+		return &ValidationError{Name: "service_tier", err: errors.New(`ent: missing required field "CreativeRun.service_tier"`)}
+	}
+	if v, ok := _c.mutation.ServiceTier(); ok {
+		if err := creativerun.ServiceTierValidator(v); err != nil {
+			return &ValidationError{Name: "service_tier", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.service_tier": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Operation(); !ok {
 		return &ValidationError{Name: "operation", err: errors.New(`ent: missing required field "CreativeRun.operation"`)}
 	}
@@ -799,6 +1078,9 @@ func (_c *CreativeRunCreate) check() error {
 		if err := creativerun.OperationValidator(v); err != nil {
 			return &ValidationError{Name: "operation", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.operation": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.InputCount(); !ok {
+		return &ValidationError{Name: "input_count", err: errors.New(`ent: missing required field "CreativeRun.input_count"`)}
 	}
 	if _, ok := _c.mutation.RequestedOutputCount(); !ok {
 		return &ValidationError{Name: "requested_output_count", err: errors.New(`ent: missing required field "CreativeRun.requested_output_count"`)}
@@ -876,6 +1158,29 @@ func (_c *CreativeRunCreate) check() error {
 	}
 	if _, ok := _c.mutation.PlanGroupRateMultiplierEnabled(); !ok {
 		return &ValidationError{Name: "plan_group_rate_multiplier_enabled", err: errors.New(`ent: missing required field "CreativeRun.plan_group_rate_multiplier_enabled"`)}
+	}
+	if v, ok := _c.mutation.UsageSource(); ok {
+		if err := creativerun.UsageSourceValidator(v); err != nil {
+			return &ValidationError{Name: "usage_source", err: fmt.Errorf(`ent: validator failed for field "CreativeRun.usage_source": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.InputTokens(); !ok {
+		return &ValidationError{Name: "input_tokens", err: errors.New(`ent: missing required field "CreativeRun.input_tokens"`)}
+	}
+	if _, ok := _c.mutation.OutputTokens(); !ok {
+		return &ValidationError{Name: "output_tokens", err: errors.New(`ent: missing required field "CreativeRun.output_tokens"`)}
+	}
+	if _, ok := _c.mutation.CacheReadTokens(); !ok {
+		return &ValidationError{Name: "cache_read_tokens", err: errors.New(`ent: missing required field "CreativeRun.cache_read_tokens"`)}
+	}
+	if _, ok := _c.mutation.ImageInputTokens(); !ok {
+		return &ValidationError{Name: "image_input_tokens", err: errors.New(`ent: missing required field "CreativeRun.image_input_tokens"`)}
+	}
+	if _, ok := _c.mutation.ImageOutputTokens(); !ok {
+		return &ValidationError{Name: "image_output_tokens", err: errors.New(`ent: missing required field "CreativeRun.image_output_tokens"`)}
+	}
+	if _, ok := _c.mutation.ImageCacheReadTokens(); !ok {
+		return &ValidationError{Name: "image_cache_read_tokens", err: errors.New(`ent: missing required field "CreativeRun.image_cache_read_tokens"`)}
 	}
 	if v, ok := _c.mutation.ErrorCode(); ok {
 		if err := creativerun.ErrorCodeValidator(v); err != nil {
@@ -992,13 +1297,37 @@ func (_c *CreativeRunCreate) createSpec() (*CreativeRun, *sqlgraph.CreateSpec) {
 		_spec.SetField(creativerun.FieldRequestedModel, field.TypeString, value)
 		_node.RequestedModel = value
 	}
+	if value, ok := _c.mutation.PricingMode(); ok {
+		_spec.SetField(creativerun.FieldPricingMode, field.TypeString, value)
+		_node.PricingMode = value
+	}
+	if value, ok := _c.mutation.BillingModel(); ok {
+		_spec.SetField(creativerun.FieldBillingModel, field.TypeString, value)
+		_node.BillingModel = value
+	}
+	if value, ok := _c.mutation.UpstreamModel(); ok {
+		_spec.SetField(creativerun.FieldUpstreamModel, field.TypeString, value)
+		_node.UpstreamModel = value
+	}
+	if value, ok := _c.mutation.ServiceTier(); ok {
+		_spec.SetField(creativerun.FieldServiceTier, field.TypeString, value)
+		_node.ServiceTier = value
+	}
 	if value, ok := _c.mutation.Operation(); ok {
 		_spec.SetField(creativerun.FieldOperation, field.TypeString, value)
 		_node.Operation = value
 	}
+	if value, ok := _c.mutation.InputCount(); ok {
+		_spec.SetField(creativerun.FieldInputCount, field.TypeInt, value)
+		_node.InputCount = value
+	}
 	if value, ok := _c.mutation.RequestedOutputCount(); ok {
 		_spec.SetField(creativerun.FieldRequestedOutputCount, field.TypeInt, value)
 		_node.RequestedOutputCount = value
+	}
+	if value, ok := _c.mutation.ImagePricing(); ok {
+		_spec.SetField(creativerun.FieldImagePricing, field.TypeJSON, value)
+		_node.ImagePricing = value
 	}
 	if value, ok := _c.mutation.ImageSize(); ok {
 		_spec.SetField(creativerun.FieldImageSize, field.TypeString, value)
@@ -1064,6 +1393,38 @@ func (_c *CreativeRunCreate) createSpec() (*CreativeRun, *sqlgraph.CreateSpec) {
 		_spec.SetField(creativerun.FieldPlanGroupRateMultiplierEnabled, field.TypeBool, value)
 		_node.PlanGroupRateMultiplierEnabled = value
 	}
+	if value, ok := _c.mutation.UsageSource(); ok {
+		_spec.SetField(creativerun.FieldUsageSource, field.TypeString, value)
+		_node.UsageSource = &value
+	}
+	if value, ok := _c.mutation.InputTokens(); ok {
+		_spec.SetField(creativerun.FieldInputTokens, field.TypeInt, value)
+		_node.InputTokens = value
+	}
+	if value, ok := _c.mutation.OutputTokens(); ok {
+		_spec.SetField(creativerun.FieldOutputTokens, field.TypeInt, value)
+		_node.OutputTokens = value
+	}
+	if value, ok := _c.mutation.CacheReadTokens(); ok {
+		_spec.SetField(creativerun.FieldCacheReadTokens, field.TypeInt, value)
+		_node.CacheReadTokens = value
+	}
+	if value, ok := _c.mutation.ImageInputTokens(); ok {
+		_spec.SetField(creativerun.FieldImageInputTokens, field.TypeInt, value)
+		_node.ImageInputTokens = value
+	}
+	if value, ok := _c.mutation.ImageOutputTokens(); ok {
+		_spec.SetField(creativerun.FieldImageOutputTokens, field.TypeInt, value)
+		_node.ImageOutputTokens = value
+	}
+	if value, ok := _c.mutation.ImageCacheReadTokens(); ok {
+		_spec.SetField(creativerun.FieldImageCacheReadTokens, field.TypeInt, value)
+		_node.ImageCacheReadTokens = value
+	}
+	if value, ok := _c.mutation.ActualBaseAmountUsd(); ok {
+		_spec.SetField(creativerun.FieldActualBaseAmountUsd, field.TypeFloat64, value)
+		_node.ActualBaseAmountUsd = &value
+	}
 	if value, ok := _c.mutation.ErrorCode(); ok {
 		_spec.SetField(creativerun.FieldErrorCode, field.TypeString, value)
 		_node.ErrorCode = &value
@@ -1123,6 +1484,10 @@ func (_c *CreativeRunCreate) createSpec() (*CreativeRun, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.CancelledAt(); ok {
 		_spec.SetField(creativerun.FieldCancelledAt, field.TypeTime, value)
 		_node.CancelledAt = &value
+	}
+	if value, ok := _c.mutation.TransientCleanedAt(); ok {
+		_spec.SetField(creativerun.FieldTransientCleanedAt, field.TypeTime, value)
+		_node.TransientCleanedAt = &value
 	}
 	return _node, _spec
 }
@@ -1356,6 +1721,54 @@ func (u *CreativeRunUpsert) UpdateRequestedModel() *CreativeRunUpsert {
 	return u
 }
 
+// SetPricingMode sets the "pricing_mode" field.
+func (u *CreativeRunUpsert) SetPricingMode(v string) *CreativeRunUpsert {
+	u.Set(creativerun.FieldPricingMode, v)
+	return u
+}
+
+// UpdatePricingMode sets the "pricing_mode" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdatePricingMode() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldPricingMode)
+	return u
+}
+
+// SetBillingModel sets the "billing_model" field.
+func (u *CreativeRunUpsert) SetBillingModel(v string) *CreativeRunUpsert {
+	u.Set(creativerun.FieldBillingModel, v)
+	return u
+}
+
+// UpdateBillingModel sets the "billing_model" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateBillingModel() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldBillingModel)
+	return u
+}
+
+// SetUpstreamModel sets the "upstream_model" field.
+func (u *CreativeRunUpsert) SetUpstreamModel(v string) *CreativeRunUpsert {
+	u.Set(creativerun.FieldUpstreamModel, v)
+	return u
+}
+
+// UpdateUpstreamModel sets the "upstream_model" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateUpstreamModel() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldUpstreamModel)
+	return u
+}
+
+// SetServiceTier sets the "service_tier" field.
+func (u *CreativeRunUpsert) SetServiceTier(v string) *CreativeRunUpsert {
+	u.Set(creativerun.FieldServiceTier, v)
+	return u
+}
+
+// UpdateServiceTier sets the "service_tier" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateServiceTier() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldServiceTier)
+	return u
+}
+
 // SetOperation sets the "operation" field.
 func (u *CreativeRunUpsert) SetOperation(v string) *CreativeRunUpsert {
 	u.Set(creativerun.FieldOperation, v)
@@ -1365,6 +1778,24 @@ func (u *CreativeRunUpsert) SetOperation(v string) *CreativeRunUpsert {
 // UpdateOperation sets the "operation" field to the value that was provided on create.
 func (u *CreativeRunUpsert) UpdateOperation() *CreativeRunUpsert {
 	u.SetExcluded(creativerun.FieldOperation)
+	return u
+}
+
+// SetInputCount sets the "input_count" field.
+func (u *CreativeRunUpsert) SetInputCount(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldInputCount, v)
+	return u
+}
+
+// UpdateInputCount sets the "input_count" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateInputCount() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldInputCount)
+	return u
+}
+
+// AddInputCount adds v to the "input_count" field.
+func (u *CreativeRunUpsert) AddInputCount(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldInputCount, v)
 	return u
 }
 
@@ -1383,6 +1814,24 @@ func (u *CreativeRunUpsert) UpdateRequestedOutputCount() *CreativeRunUpsert {
 // AddRequestedOutputCount adds v to the "requested_output_count" field.
 func (u *CreativeRunUpsert) AddRequestedOutputCount(v int) *CreativeRunUpsert {
 	u.Add(creativerun.FieldRequestedOutputCount, v)
+	return u
+}
+
+// SetImagePricing sets the "image_pricing" field.
+func (u *CreativeRunUpsert) SetImagePricing(v *pricing.ImageUsage) *CreativeRunUpsert {
+	u.Set(creativerun.FieldImagePricing, v)
+	return u
+}
+
+// UpdateImagePricing sets the "image_pricing" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateImagePricing() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldImagePricing)
+	return u
+}
+
+// ClearImagePricing clears the value of the "image_pricing" field.
+func (u *CreativeRunUpsert) ClearImagePricing() *CreativeRunUpsert {
+	u.SetNull(creativerun.FieldImagePricing)
 	return u
 }
 
@@ -1638,6 +2087,156 @@ func (u *CreativeRunUpsert) UpdatePlanGroupRateMultiplierEnabled() *CreativeRunU
 	return u
 }
 
+// SetUsageSource sets the "usage_source" field.
+func (u *CreativeRunUpsert) SetUsageSource(v string) *CreativeRunUpsert {
+	u.Set(creativerun.FieldUsageSource, v)
+	return u
+}
+
+// UpdateUsageSource sets the "usage_source" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateUsageSource() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldUsageSource)
+	return u
+}
+
+// ClearUsageSource clears the value of the "usage_source" field.
+func (u *CreativeRunUpsert) ClearUsageSource() *CreativeRunUpsert {
+	u.SetNull(creativerun.FieldUsageSource)
+	return u
+}
+
+// SetInputTokens sets the "input_tokens" field.
+func (u *CreativeRunUpsert) SetInputTokens(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldInputTokens, v)
+	return u
+}
+
+// UpdateInputTokens sets the "input_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateInputTokens() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldInputTokens)
+	return u
+}
+
+// AddInputTokens adds v to the "input_tokens" field.
+func (u *CreativeRunUpsert) AddInputTokens(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldInputTokens, v)
+	return u
+}
+
+// SetOutputTokens sets the "output_tokens" field.
+func (u *CreativeRunUpsert) SetOutputTokens(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldOutputTokens, v)
+	return u
+}
+
+// UpdateOutputTokens sets the "output_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateOutputTokens() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldOutputTokens)
+	return u
+}
+
+// AddOutputTokens adds v to the "output_tokens" field.
+func (u *CreativeRunUpsert) AddOutputTokens(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldOutputTokens, v)
+	return u
+}
+
+// SetCacheReadTokens sets the "cache_read_tokens" field.
+func (u *CreativeRunUpsert) SetCacheReadTokens(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldCacheReadTokens, v)
+	return u
+}
+
+// UpdateCacheReadTokens sets the "cache_read_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateCacheReadTokens() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldCacheReadTokens)
+	return u
+}
+
+// AddCacheReadTokens adds v to the "cache_read_tokens" field.
+func (u *CreativeRunUpsert) AddCacheReadTokens(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldCacheReadTokens, v)
+	return u
+}
+
+// SetImageInputTokens sets the "image_input_tokens" field.
+func (u *CreativeRunUpsert) SetImageInputTokens(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldImageInputTokens, v)
+	return u
+}
+
+// UpdateImageInputTokens sets the "image_input_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateImageInputTokens() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldImageInputTokens)
+	return u
+}
+
+// AddImageInputTokens adds v to the "image_input_tokens" field.
+func (u *CreativeRunUpsert) AddImageInputTokens(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldImageInputTokens, v)
+	return u
+}
+
+// SetImageOutputTokens sets the "image_output_tokens" field.
+func (u *CreativeRunUpsert) SetImageOutputTokens(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldImageOutputTokens, v)
+	return u
+}
+
+// UpdateImageOutputTokens sets the "image_output_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateImageOutputTokens() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldImageOutputTokens)
+	return u
+}
+
+// AddImageOutputTokens adds v to the "image_output_tokens" field.
+func (u *CreativeRunUpsert) AddImageOutputTokens(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldImageOutputTokens, v)
+	return u
+}
+
+// SetImageCacheReadTokens sets the "image_cache_read_tokens" field.
+func (u *CreativeRunUpsert) SetImageCacheReadTokens(v int) *CreativeRunUpsert {
+	u.Set(creativerun.FieldImageCacheReadTokens, v)
+	return u
+}
+
+// UpdateImageCacheReadTokens sets the "image_cache_read_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateImageCacheReadTokens() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldImageCacheReadTokens)
+	return u
+}
+
+// AddImageCacheReadTokens adds v to the "image_cache_read_tokens" field.
+func (u *CreativeRunUpsert) AddImageCacheReadTokens(v int) *CreativeRunUpsert {
+	u.Add(creativerun.FieldImageCacheReadTokens, v)
+	return u
+}
+
+// SetActualBaseAmountUsd sets the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsert) SetActualBaseAmountUsd(v float64) *CreativeRunUpsert {
+	u.Set(creativerun.FieldActualBaseAmountUsd, v)
+	return u
+}
+
+// UpdateActualBaseAmountUsd sets the "actual_base_amount_usd" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateActualBaseAmountUsd() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldActualBaseAmountUsd)
+	return u
+}
+
+// AddActualBaseAmountUsd adds v to the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsert) AddActualBaseAmountUsd(v float64) *CreativeRunUpsert {
+	u.Add(creativerun.FieldActualBaseAmountUsd, v)
+	return u
+}
+
+// ClearActualBaseAmountUsd clears the value of the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsert) ClearActualBaseAmountUsd() *CreativeRunUpsert {
+	u.SetNull(creativerun.FieldActualBaseAmountUsd)
+	return u
+}
+
 // SetErrorCode sets the "error_code" field.
 func (u *CreativeRunUpsert) SetErrorCode(v string) *CreativeRunUpsert {
 	u.Set(creativerun.FieldErrorCode, v)
@@ -1887,6 +2486,24 @@ func (u *CreativeRunUpsert) UpdateCancelledAt() *CreativeRunUpsert {
 // ClearCancelledAt clears the value of the "cancelled_at" field.
 func (u *CreativeRunUpsert) ClearCancelledAt() *CreativeRunUpsert {
 	u.SetNull(creativerun.FieldCancelledAt)
+	return u
+}
+
+// SetTransientCleanedAt sets the "transient_cleaned_at" field.
+func (u *CreativeRunUpsert) SetTransientCleanedAt(v time.Time) *CreativeRunUpsert {
+	u.Set(creativerun.FieldTransientCleanedAt, v)
+	return u
+}
+
+// UpdateTransientCleanedAt sets the "transient_cleaned_at" field to the value that was provided on create.
+func (u *CreativeRunUpsert) UpdateTransientCleanedAt() *CreativeRunUpsert {
+	u.SetExcluded(creativerun.FieldTransientCleanedAt)
+	return u
+}
+
+// ClearTransientCleanedAt clears the value of the "transient_cleaned_at" field.
+func (u *CreativeRunUpsert) ClearTransientCleanedAt() *CreativeRunUpsert {
+	u.SetNull(creativerun.FieldTransientCleanedAt)
 	return u
 }
 
@@ -2148,6 +2765,62 @@ func (u *CreativeRunUpsertOne) UpdateRequestedModel() *CreativeRunUpsertOne {
 	})
 }
 
+// SetPricingMode sets the "pricing_mode" field.
+func (u *CreativeRunUpsertOne) SetPricingMode(v string) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetPricingMode(v)
+	})
+}
+
+// UpdatePricingMode sets the "pricing_mode" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdatePricingMode() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdatePricingMode()
+	})
+}
+
+// SetBillingModel sets the "billing_model" field.
+func (u *CreativeRunUpsertOne) SetBillingModel(v string) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetBillingModel(v)
+	})
+}
+
+// UpdateBillingModel sets the "billing_model" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateBillingModel() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateBillingModel()
+	})
+}
+
+// SetUpstreamModel sets the "upstream_model" field.
+func (u *CreativeRunUpsertOne) SetUpstreamModel(v string) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetUpstreamModel(v)
+	})
+}
+
+// UpdateUpstreamModel sets the "upstream_model" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateUpstreamModel() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateUpstreamModel()
+	})
+}
+
+// SetServiceTier sets the "service_tier" field.
+func (u *CreativeRunUpsertOne) SetServiceTier(v string) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetServiceTier(v)
+	})
+}
+
+// UpdateServiceTier sets the "service_tier" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateServiceTier() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateServiceTier()
+	})
+}
+
 // SetOperation sets the "operation" field.
 func (u *CreativeRunUpsertOne) SetOperation(v string) *CreativeRunUpsertOne {
 	return u.Update(func(s *CreativeRunUpsert) {
@@ -2159,6 +2832,27 @@ func (u *CreativeRunUpsertOne) SetOperation(v string) *CreativeRunUpsertOne {
 func (u *CreativeRunUpsertOne) UpdateOperation() *CreativeRunUpsertOne {
 	return u.Update(func(s *CreativeRunUpsert) {
 		s.UpdateOperation()
+	})
+}
+
+// SetInputCount sets the "input_count" field.
+func (u *CreativeRunUpsertOne) SetInputCount(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetInputCount(v)
+	})
+}
+
+// AddInputCount adds v to the "input_count" field.
+func (u *CreativeRunUpsertOne) AddInputCount(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddInputCount(v)
+	})
+}
+
+// UpdateInputCount sets the "input_count" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateInputCount() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateInputCount()
 	})
 }
 
@@ -2180,6 +2874,27 @@ func (u *CreativeRunUpsertOne) AddRequestedOutputCount(v int) *CreativeRunUpsert
 func (u *CreativeRunUpsertOne) UpdateRequestedOutputCount() *CreativeRunUpsertOne {
 	return u.Update(func(s *CreativeRunUpsert) {
 		s.UpdateRequestedOutputCount()
+	})
+}
+
+// SetImagePricing sets the "image_pricing" field.
+func (u *CreativeRunUpsertOne) SetImagePricing(v *pricing.ImageUsage) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImagePricing(v)
+	})
+}
+
+// UpdateImagePricing sets the "image_pricing" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateImagePricing() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImagePricing()
+	})
+}
+
+// ClearImagePricing clears the value of the "image_pricing" field.
+func (u *CreativeRunUpsertOne) ClearImagePricing() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearImagePricing()
 	})
 }
 
@@ -2477,6 +3192,181 @@ func (u *CreativeRunUpsertOne) UpdatePlanGroupRateMultiplierEnabled() *CreativeR
 	})
 }
 
+// SetUsageSource sets the "usage_source" field.
+func (u *CreativeRunUpsertOne) SetUsageSource(v string) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetUsageSource(v)
+	})
+}
+
+// UpdateUsageSource sets the "usage_source" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateUsageSource() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateUsageSource()
+	})
+}
+
+// ClearUsageSource clears the value of the "usage_source" field.
+func (u *CreativeRunUpsertOne) ClearUsageSource() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearUsageSource()
+	})
+}
+
+// SetInputTokens sets the "input_tokens" field.
+func (u *CreativeRunUpsertOne) SetInputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetInputTokens(v)
+	})
+}
+
+// AddInputTokens adds v to the "input_tokens" field.
+func (u *CreativeRunUpsertOne) AddInputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddInputTokens(v)
+	})
+}
+
+// UpdateInputTokens sets the "input_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateInputTokens() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateInputTokens()
+	})
+}
+
+// SetOutputTokens sets the "output_tokens" field.
+func (u *CreativeRunUpsertOne) SetOutputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetOutputTokens(v)
+	})
+}
+
+// AddOutputTokens adds v to the "output_tokens" field.
+func (u *CreativeRunUpsertOne) AddOutputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddOutputTokens(v)
+	})
+}
+
+// UpdateOutputTokens sets the "output_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateOutputTokens() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateOutputTokens()
+	})
+}
+
+// SetCacheReadTokens sets the "cache_read_tokens" field.
+func (u *CreativeRunUpsertOne) SetCacheReadTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetCacheReadTokens(v)
+	})
+}
+
+// AddCacheReadTokens adds v to the "cache_read_tokens" field.
+func (u *CreativeRunUpsertOne) AddCacheReadTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddCacheReadTokens(v)
+	})
+}
+
+// UpdateCacheReadTokens sets the "cache_read_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateCacheReadTokens() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateCacheReadTokens()
+	})
+}
+
+// SetImageInputTokens sets the "image_input_tokens" field.
+func (u *CreativeRunUpsertOne) SetImageInputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImageInputTokens(v)
+	})
+}
+
+// AddImageInputTokens adds v to the "image_input_tokens" field.
+func (u *CreativeRunUpsertOne) AddImageInputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddImageInputTokens(v)
+	})
+}
+
+// UpdateImageInputTokens sets the "image_input_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateImageInputTokens() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImageInputTokens()
+	})
+}
+
+// SetImageOutputTokens sets the "image_output_tokens" field.
+func (u *CreativeRunUpsertOne) SetImageOutputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImageOutputTokens(v)
+	})
+}
+
+// AddImageOutputTokens adds v to the "image_output_tokens" field.
+func (u *CreativeRunUpsertOne) AddImageOutputTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddImageOutputTokens(v)
+	})
+}
+
+// UpdateImageOutputTokens sets the "image_output_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateImageOutputTokens() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImageOutputTokens()
+	})
+}
+
+// SetImageCacheReadTokens sets the "image_cache_read_tokens" field.
+func (u *CreativeRunUpsertOne) SetImageCacheReadTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImageCacheReadTokens(v)
+	})
+}
+
+// AddImageCacheReadTokens adds v to the "image_cache_read_tokens" field.
+func (u *CreativeRunUpsertOne) AddImageCacheReadTokens(v int) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddImageCacheReadTokens(v)
+	})
+}
+
+// UpdateImageCacheReadTokens sets the "image_cache_read_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateImageCacheReadTokens() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImageCacheReadTokens()
+	})
+}
+
+// SetActualBaseAmountUsd sets the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsertOne) SetActualBaseAmountUsd(v float64) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetActualBaseAmountUsd(v)
+	})
+}
+
+// AddActualBaseAmountUsd adds v to the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsertOne) AddActualBaseAmountUsd(v float64) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddActualBaseAmountUsd(v)
+	})
+}
+
+// UpdateActualBaseAmountUsd sets the "actual_base_amount_usd" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateActualBaseAmountUsd() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateActualBaseAmountUsd()
+	})
+}
+
+// ClearActualBaseAmountUsd clears the value of the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsertOne) ClearActualBaseAmountUsd() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearActualBaseAmountUsd()
+	})
+}
+
 // SetErrorCode sets the "error_code" field.
 func (u *CreativeRunUpsertOne) SetErrorCode(v string) *CreativeRunUpsertOne {
 	return u.Update(func(s *CreativeRunUpsert) {
@@ -2768,6 +3658,27 @@ func (u *CreativeRunUpsertOne) UpdateCancelledAt() *CreativeRunUpsertOne {
 func (u *CreativeRunUpsertOne) ClearCancelledAt() *CreativeRunUpsertOne {
 	return u.Update(func(s *CreativeRunUpsert) {
 		s.ClearCancelledAt()
+	})
+}
+
+// SetTransientCleanedAt sets the "transient_cleaned_at" field.
+func (u *CreativeRunUpsertOne) SetTransientCleanedAt(v time.Time) *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetTransientCleanedAt(v)
+	})
+}
+
+// UpdateTransientCleanedAt sets the "transient_cleaned_at" field to the value that was provided on create.
+func (u *CreativeRunUpsertOne) UpdateTransientCleanedAt() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateTransientCleanedAt()
+	})
+}
+
+// ClearTransientCleanedAt clears the value of the "transient_cleaned_at" field.
+func (u *CreativeRunUpsertOne) ClearTransientCleanedAt() *CreativeRunUpsertOne {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearTransientCleanedAt()
 	})
 }
 
@@ -3195,6 +4106,62 @@ func (u *CreativeRunUpsertBulk) UpdateRequestedModel() *CreativeRunUpsertBulk {
 	})
 }
 
+// SetPricingMode sets the "pricing_mode" field.
+func (u *CreativeRunUpsertBulk) SetPricingMode(v string) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetPricingMode(v)
+	})
+}
+
+// UpdatePricingMode sets the "pricing_mode" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdatePricingMode() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdatePricingMode()
+	})
+}
+
+// SetBillingModel sets the "billing_model" field.
+func (u *CreativeRunUpsertBulk) SetBillingModel(v string) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetBillingModel(v)
+	})
+}
+
+// UpdateBillingModel sets the "billing_model" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateBillingModel() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateBillingModel()
+	})
+}
+
+// SetUpstreamModel sets the "upstream_model" field.
+func (u *CreativeRunUpsertBulk) SetUpstreamModel(v string) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetUpstreamModel(v)
+	})
+}
+
+// UpdateUpstreamModel sets the "upstream_model" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateUpstreamModel() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateUpstreamModel()
+	})
+}
+
+// SetServiceTier sets the "service_tier" field.
+func (u *CreativeRunUpsertBulk) SetServiceTier(v string) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetServiceTier(v)
+	})
+}
+
+// UpdateServiceTier sets the "service_tier" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateServiceTier() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateServiceTier()
+	})
+}
+
 // SetOperation sets the "operation" field.
 func (u *CreativeRunUpsertBulk) SetOperation(v string) *CreativeRunUpsertBulk {
 	return u.Update(func(s *CreativeRunUpsert) {
@@ -3206,6 +4173,27 @@ func (u *CreativeRunUpsertBulk) SetOperation(v string) *CreativeRunUpsertBulk {
 func (u *CreativeRunUpsertBulk) UpdateOperation() *CreativeRunUpsertBulk {
 	return u.Update(func(s *CreativeRunUpsert) {
 		s.UpdateOperation()
+	})
+}
+
+// SetInputCount sets the "input_count" field.
+func (u *CreativeRunUpsertBulk) SetInputCount(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetInputCount(v)
+	})
+}
+
+// AddInputCount adds v to the "input_count" field.
+func (u *CreativeRunUpsertBulk) AddInputCount(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddInputCount(v)
+	})
+}
+
+// UpdateInputCount sets the "input_count" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateInputCount() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateInputCount()
 	})
 }
 
@@ -3227,6 +4215,27 @@ func (u *CreativeRunUpsertBulk) AddRequestedOutputCount(v int) *CreativeRunUpser
 func (u *CreativeRunUpsertBulk) UpdateRequestedOutputCount() *CreativeRunUpsertBulk {
 	return u.Update(func(s *CreativeRunUpsert) {
 		s.UpdateRequestedOutputCount()
+	})
+}
+
+// SetImagePricing sets the "image_pricing" field.
+func (u *CreativeRunUpsertBulk) SetImagePricing(v *pricing.ImageUsage) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImagePricing(v)
+	})
+}
+
+// UpdateImagePricing sets the "image_pricing" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateImagePricing() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImagePricing()
+	})
+}
+
+// ClearImagePricing clears the value of the "image_pricing" field.
+func (u *CreativeRunUpsertBulk) ClearImagePricing() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearImagePricing()
 	})
 }
 
@@ -3524,6 +4533,181 @@ func (u *CreativeRunUpsertBulk) UpdatePlanGroupRateMultiplierEnabled() *Creative
 	})
 }
 
+// SetUsageSource sets the "usage_source" field.
+func (u *CreativeRunUpsertBulk) SetUsageSource(v string) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetUsageSource(v)
+	})
+}
+
+// UpdateUsageSource sets the "usage_source" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateUsageSource() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateUsageSource()
+	})
+}
+
+// ClearUsageSource clears the value of the "usage_source" field.
+func (u *CreativeRunUpsertBulk) ClearUsageSource() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearUsageSource()
+	})
+}
+
+// SetInputTokens sets the "input_tokens" field.
+func (u *CreativeRunUpsertBulk) SetInputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetInputTokens(v)
+	})
+}
+
+// AddInputTokens adds v to the "input_tokens" field.
+func (u *CreativeRunUpsertBulk) AddInputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddInputTokens(v)
+	})
+}
+
+// UpdateInputTokens sets the "input_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateInputTokens() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateInputTokens()
+	})
+}
+
+// SetOutputTokens sets the "output_tokens" field.
+func (u *CreativeRunUpsertBulk) SetOutputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetOutputTokens(v)
+	})
+}
+
+// AddOutputTokens adds v to the "output_tokens" field.
+func (u *CreativeRunUpsertBulk) AddOutputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddOutputTokens(v)
+	})
+}
+
+// UpdateOutputTokens sets the "output_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateOutputTokens() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateOutputTokens()
+	})
+}
+
+// SetCacheReadTokens sets the "cache_read_tokens" field.
+func (u *CreativeRunUpsertBulk) SetCacheReadTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetCacheReadTokens(v)
+	})
+}
+
+// AddCacheReadTokens adds v to the "cache_read_tokens" field.
+func (u *CreativeRunUpsertBulk) AddCacheReadTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddCacheReadTokens(v)
+	})
+}
+
+// UpdateCacheReadTokens sets the "cache_read_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateCacheReadTokens() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateCacheReadTokens()
+	})
+}
+
+// SetImageInputTokens sets the "image_input_tokens" field.
+func (u *CreativeRunUpsertBulk) SetImageInputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImageInputTokens(v)
+	})
+}
+
+// AddImageInputTokens adds v to the "image_input_tokens" field.
+func (u *CreativeRunUpsertBulk) AddImageInputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddImageInputTokens(v)
+	})
+}
+
+// UpdateImageInputTokens sets the "image_input_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateImageInputTokens() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImageInputTokens()
+	})
+}
+
+// SetImageOutputTokens sets the "image_output_tokens" field.
+func (u *CreativeRunUpsertBulk) SetImageOutputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImageOutputTokens(v)
+	})
+}
+
+// AddImageOutputTokens adds v to the "image_output_tokens" field.
+func (u *CreativeRunUpsertBulk) AddImageOutputTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddImageOutputTokens(v)
+	})
+}
+
+// UpdateImageOutputTokens sets the "image_output_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateImageOutputTokens() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImageOutputTokens()
+	})
+}
+
+// SetImageCacheReadTokens sets the "image_cache_read_tokens" field.
+func (u *CreativeRunUpsertBulk) SetImageCacheReadTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetImageCacheReadTokens(v)
+	})
+}
+
+// AddImageCacheReadTokens adds v to the "image_cache_read_tokens" field.
+func (u *CreativeRunUpsertBulk) AddImageCacheReadTokens(v int) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddImageCacheReadTokens(v)
+	})
+}
+
+// UpdateImageCacheReadTokens sets the "image_cache_read_tokens" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateImageCacheReadTokens() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateImageCacheReadTokens()
+	})
+}
+
+// SetActualBaseAmountUsd sets the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsertBulk) SetActualBaseAmountUsd(v float64) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetActualBaseAmountUsd(v)
+	})
+}
+
+// AddActualBaseAmountUsd adds v to the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsertBulk) AddActualBaseAmountUsd(v float64) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.AddActualBaseAmountUsd(v)
+	})
+}
+
+// UpdateActualBaseAmountUsd sets the "actual_base_amount_usd" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateActualBaseAmountUsd() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateActualBaseAmountUsd()
+	})
+}
+
+// ClearActualBaseAmountUsd clears the value of the "actual_base_amount_usd" field.
+func (u *CreativeRunUpsertBulk) ClearActualBaseAmountUsd() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearActualBaseAmountUsd()
+	})
+}
+
 // SetErrorCode sets the "error_code" field.
 func (u *CreativeRunUpsertBulk) SetErrorCode(v string) *CreativeRunUpsertBulk {
 	return u.Update(func(s *CreativeRunUpsert) {
@@ -3815,6 +4999,27 @@ func (u *CreativeRunUpsertBulk) UpdateCancelledAt() *CreativeRunUpsertBulk {
 func (u *CreativeRunUpsertBulk) ClearCancelledAt() *CreativeRunUpsertBulk {
 	return u.Update(func(s *CreativeRunUpsert) {
 		s.ClearCancelledAt()
+	})
+}
+
+// SetTransientCleanedAt sets the "transient_cleaned_at" field.
+func (u *CreativeRunUpsertBulk) SetTransientCleanedAt(v time.Time) *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.SetTransientCleanedAt(v)
+	})
+}
+
+// UpdateTransientCleanedAt sets the "transient_cleaned_at" field to the value that was provided on create.
+func (u *CreativeRunUpsertBulk) UpdateTransientCleanedAt() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.UpdateTransientCleanedAt()
+	})
+}
+
+// ClearTransientCleanedAt clears the value of the "transient_cleaned_at" field.
+func (u *CreativeRunUpsertBulk) ClearTransientCleanedAt() *CreativeRunUpsertBulk {
+	return u.Update(func(s *CreativeRunUpsert) {
+		s.ClearTransientCleanedAt()
 	})
 }
 

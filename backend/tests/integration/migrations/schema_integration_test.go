@@ -20,7 +20,8 @@ import (
 // indexes, foreign-key actions, and definition fragments, while separate runner
 // calls exercise re-entry and two concurrent callers on the already migrated
 // shared pool. Historical data transformations are exercised by the dedicated
-// migration fixtures rather than inferred from these catalog checks.
+// migration fixtures. A temporary table verifies that reapplying the usage
+// source migration preserves both known and unknown provenance.
 
 // TestMigrationsRunner_ConcurrentInstancesSerializeOnSessionLock calls the
 // runner from two goroutines sharing the migrated fixture pool. It waits for
@@ -70,12 +71,17 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 	require.NoError(t, tx.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM schema_migrations").Scan(&applied))
 	require.GreaterOrEqual(t, applied, 7, "expected schema_migrations to contain applied migrations")
 
+	// Existing tasks cannot reveal whether an upstream relay supplied the
+	// saved token counts. Leave the source nullable across runner re-entry.
+	requireColumn(t, tx, "creative_runs", "usage_source", "character varying", 16, true)
+
 	// User stores read username and notes from these columns.
 	requireColumn(t, tx, "users", "username", "character varying", 100, false)
 	requireColumn(t, tx, "users", "notes", "text", 0, false)
 
-	// Provider scheduling requires status, rate-limit timing, and
-	// session-window fields.
+	// Provider scheduling uses status and timing fields. Concurrent edits
+	// compare the persisted version before replacing a provider's settings.
+	requireColumn(t, tx, "providers", "version", "bigint", 0, false)
 	requireColumn(t, tx, "providers", "notes", "text", 0, true)
 	requireColumn(t, tx, "providers", "schedulable", "boolean", 0, false)
 	requireColumn(t, tx, "providers", "rate_limited_at", "timestamp with time zone", 0, true)
@@ -84,10 +90,11 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 	requireColumn(t, tx, "providers", "session_window_status", "character varying", 20, true)
 	requireIndex(t, tx, "providers", "idx_providers_autopause_expiry_due")
 
-	// Live access belongs to groups; free Fast pricing is stored in
-	// pricing_configs so shared price cards determine the billing behavior.
-	requireColumn(t, tx, "groups", "allow_live", "boolean", 0, false)
+	// Groups control identity discounts. The pricing configuration controls
+	// whether Fast requests use the standard price.
+	requireNoColumn(t, tx, "groups", "allow_live")
 	requireNoColumn(t, tx, "groups", "free_openai_fast")
+	requireColumn(t, tx, "groups", "identity_discount_exempt", "boolean", 0, false)
 	requireColumn(t, tx, "pricing_configs", "free_openai_fast", "boolean", 0, false)
 
 	// API keys support up to 128 characters.
@@ -112,14 +119,15 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 	requireIndex(t, tx, "user_subscriptions", "idx_user_subscriptions_user_status_starts_expires")
 	requireIndex(t, tx, "user_subscriptions", "idx_user_subscriptions_user_plan_starts")
 
-	// Batch image jobs snapshot the internal model and separate balance and
-	// subscription holds.
-	requireColumn(t, tx, "batch_image_jobs", "internal_model", "character varying", 128, false)
-	requireColumn(t, tx, "batch_image_jobs", "balance_hold_amount", "numeric", 0, false)
-	requireColumn(t, tx, "batch_image_jobs", "subscription_hold_allocations", "jsonb", 0, false)
-	requireColumn(t, tx, "batch_image_jobs", "subscription_rate_multiplier", "numeric", 0, false)
-	requireColumn(t, tx, "batch_image_jobs", "balance_rate_multiplier", "numeric", 0, false)
-	requireColumn(t, tx, "batch_image_jobs", "plan_group_rate_multiplier_enabled", "boolean", 0, false)
+	// Retired batch-image tables and group/pricing columns must be absent.
+	for _, table := range []string{"batch_image_jobs", "batch_image_items", "batch_image_events"} {
+		var regclass sql.NullString
+		require.NoError(t, tx.QueryRowContext(context.Background(), "SELECT to_regclass('public.' || $1)", table).Scan(&regclass))
+		require.Falsef(t, regclass.Valid, "expected %s table to be absent", table)
+	}
+	requireNoColumn(t, tx, "groups", "allow_batch_image_generation")
+	requireNoColumn(t, tx, "pricing_configs", "batch_image_discount_multiplier")
+	requireNoColumn(t, tx, "pricing_configs", "batch_image_hold_multiplier")
 
 	// Subscription payment orders retain their plan snapshot.
 	requireColumn(t, tx, "payment_orders", "plan_id", "bigint", 0, true)
@@ -186,9 +194,12 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 		"'video'",
 		"video_count",
 		"image_size IS NOT NULL",
+		"'512'",
 		"'1K'",
+		"'1.5K'",
 		"'2K'",
 		"'4K'",
+		"'8K'",
 		"'mixed'",
 	)
 
@@ -503,4 +514,129 @@ SELECT EXISTS (
 `, table, column).Scan(&exists)
 	require.NoError(t, err, "query information_schema.columns for %s.%s", table, column)
 	require.False(t, exists, "expected %s.%s to be absent", table, column)
+}
+
+// TestCreativeUsageSourceMigration replays the provenance migration on rows
+// with identical positive counts. Neither prior usage nor a completed bill
+// establishes provenance, and replay must preserve an explicit source.
+func TestCreativeUsageSourceMigration(t *testing.T) {
+	tx := testTx(t)
+	ctx := t.Context()
+	// Shadow the migrated table inside this connection. Only the columns
+	// relevant to historical token provenance participate in the SQL fixture.
+	_, err := tx.ExecContext(ctx, `CREATE TEMP TABLE creative_runs (
+        id integer PRIMARY KEY, image_output_tokens integer, actual_cost numeric
+    ) ON COMMIT DROP`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO creative_runs VALUES (1, 439, 1.0612), (2, 439, NULL)`)
+	require.NoError(t, err)
+	migration, err := migrations.FS.ReadFile("342_creative_run_usage_source.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(migration))
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `UPDATE creative_runs SET usage_source='estimated' WHERE id=2`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(migration))
+	require.NoError(t, err)
+	var preserved int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM creative_runs
+        WHERE image_output_tokens=439 AND (
+            (id=1 AND actual_cost=1.0612 AND usage_source IS NULL) OR
+            (id=2 AND actual_cost IS NULL AND usage_source='estimated')
+        )`).Scan(&preserved))
+	require.Equal(t, 2, preserved)
+	_, err = tx.ExecContext(ctx, `UPDATE creative_runs SET usage_source='unknown'`)
+	require.ErrorContains(t, err, "check constraint")
+}
+
+// TestRemoveSparkShadowProviders replays the upgrade twice on a retained
+// provider history with both active and previously deleted dependents.
+func TestRemoveSparkShadowProviders(t *testing.T) {
+	tx := testTx(t)
+	ctx := t.Context()
+	requireNoColumn(t, tx, "providers", "parent_provider_id")
+	requireNoColumn(t, tx, "providers", "quota_dimension")
+	requireIndexAbsent(t, tx, "providers", "uq_providers_spark_shadow_per_parent")
+	requireIndexAbsent(t, tx, "providers", "idx_providers_parent_provider_id")
+
+	_, err := tx.ExecContext(ctx, `
+        CREATE TEMP TABLE providers (
+            id bigint PRIMARY KEY, parent_provider_id bigint REFERENCES providers(id) ON DELETE RESTRICT,
+            quota_dimension text NOT NULL, schedulable boolean NOT NULL DEFAULT TRUE,
+            deleted_at timestamptz, updated_at timestamptz, credentials jsonb,
+            CHECK ((parent_provider_id IS NULL) = (quota_dimension = 'global'))
+        ) ON COMMIT DROP;
+        CREATE UNIQUE INDEX uq_providers_spark_shadow_per_parent ON providers(parent_provider_id)
+            WHERE quota_dimension = 'spark' AND deleted_at IS NULL;
+        CREATE TEMP TABLE provider_groups (provider_id bigint, group_id bigint) ON COMMIT DROP;
+        CREATE TEMP TABLE scheduled_test_plans (id bigint PRIMARY KEY, provider_id bigint) ON COMMIT DROP;
+        CREATE TEMP TABLE scheduled_test_results (plan_id bigint REFERENCES scheduled_test_plans(id) ON DELETE CASCADE) ON COMMIT DROP;
+        CREATE TEMP TABLE scheduler_outbox (event_type text, provider_id bigint, payload jsonb) ON COMMIT DROP;
+        CREATE TEMP TABLE usage_logs (provider_id bigint REFERENCES providers(id), actual_cost numeric) ON COMMIT DROP;
+        INSERT INTO providers (id, parent_provider_id, quota_dimension, deleted_at, credentials) VALUES
+            (1, NULL, 'global', NULL, '{"access_token":"fixture"}'),
+            (2, 1, 'spark', NULL, '{}'),
+            (3, 1, 'spark', '2025-01-01 00:00:00+00', '{}'),
+            (4, NULL, 'global', NULL, '{"model_mapping":{"spark":"gpt-5.3-codex-spark"}}');
+        INSERT INTO provider_groups VALUES (1,10), (2,20), (2,10), (4,30);
+        INSERT INTO scheduled_test_plans VALUES (11,1), (12,2), (13,3);
+        INSERT INTO scheduled_test_results VALUES (11), (12), (13);
+        INSERT INTO usage_logs VALUES (1, 1.25), (2, 0.5), (3, 0.75);
+    `)
+	require.NoError(t, err)
+	migration, err := migrations.FS.ReadFile("344_remove_spark_shadow_providers.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = tx.ExecContext(ctx, string(migration))
+		require.NoError(t, err)
+	}
+	for _, check := range []string{
+		`SELECT count(*) = 2 FROM providers WHERE id IN (1,4) AND deleted_at IS NULL AND schedulable AND updated_at IS NULL`,
+		`SELECT credentials = '{"access_token":"fixture"}'::jsonb FROM providers WHERE id = 1`,
+		`SELECT deleted_at IS NOT NULL AND NOT schedulable FROM providers WHERE id = 2`,
+		`SELECT deleted_at = '2025-01-01 00:00:00+00' FROM providers WHERE id = 3`,
+		`SELECT jsonb_agg(jsonb_build_array(provider_id, group_id) ORDER BY provider_id) = '[[1,10],[4,30]]'::jsonb FROM provider_groups`,
+		`SELECT array_agg(id) = ARRAY[11]::bigint[] FROM scheduled_test_plans`,
+		`SELECT array_agg(plan_id) = ARRAY[11]::bigint[] FROM scheduled_test_results`,
+		`SELECT jsonb_agg(jsonb_build_array(provider_id, actual_cost) ORDER BY provider_id) = '[[1,1.25],[2,0.5],[3,0.75]]'::jsonb FROM usage_logs`,
+		`SELECT count(*) = 2 AND bool_and(event_type='provider_changed') AND jsonb_object_agg(provider_id,payload->'group_ids') = '{"2":[10,20],"3":[]}'::jsonb FROM scheduler_outbox`,
+		`SELECT NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'providers'::regclass AND attname IN ('parent_provider_id','quota_dimension') AND NOT attisdropped)`,
+	} {
+		var ok bool
+		require.NoError(t, tx.QueryRowContext(ctx, check).Scan(&ok), check)
+		require.True(t, ok, check)
+	}
+}
+
+// TestImageBillingTierUpgrade replays the migration on the previous schema.
+// A NOT VALID constraint still checks every new row, including token billing.
+func TestImageBillingTierUpgrade(t *testing.T) {
+	tx := historicalTx(t, "348_")
+	ctx := t.Context()
+	_, err := tx.ExecContext(ctx, `
+        INSERT INTO users (id,email,password_hash) VALUES (501,'tier@example.invalid','fixture');
+        INSERT INTO api_keys (id,user_id,name,key) VALUES (501,501,'tier','sk-tier');
+        INSERT INTO providers (id,name,platform,type) VALUES (501,'tier','grok','apikey');
+    `)
+	require.NoError(t, err)
+	const insert = `INSERT INTO usage_logs(user_id,billing_user_id,api_key_id,provider_id,model,request_id,image_count,image_size,billing_mode)
+        VALUES(501,501,501,501,'tier',$1,1,$2,'token')`
+	_, err = tx.ExecContext(ctx, insert, "prior", "2K")
+	require.NoError(t, err)
+	migration, err := migrations.FS.ReadFile("350_image_billing_tier_1_5k.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = tx.ExecContext(ctx, string(migration))
+		require.NoError(t, err)
+	}
+	tiers := []string{"512", "1K", "1.5K", "2K", "4K", "8K", "mixed"}
+	for _, tier := range tiers {
+		_, err = tx.ExecContext(ctx, insert, "tier-"+tier, tier)
+		require.NoError(t, err, tier)
+	}
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM usage_logs WHERE api_key_id=501").Scan(&count))
+	require.Equal(t, len(tiers)+1, count)
+	_, err = tx.ExecContext(ctx, insert, "invalid", "1024X1024")
+	require.ErrorContains(t, err, "usage_logs_image_billing_size_check")
 }

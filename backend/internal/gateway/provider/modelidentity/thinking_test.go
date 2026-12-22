@@ -1,6 +1,10 @@
 package modelidentity
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
+)
 
 // TestResolveThinkingProtocol resolves strict, passback, and unknown families
 // through the catalogue's Anthropic-message rules. Complete family matches
@@ -36,21 +40,36 @@ func TestResolveThinkingProtocol(t *testing.T) {
 	}
 }
 
-// TestThinkingProtocolGuards compares strict Anthropic prefiltering with
-// passback and unknown model families. Strict prefiltering activates, passback
-// prefiltering and signature repair stay disabled, and unknown-model retry
-// filtering stays disabled.
-func TestThinkingProtocolGuards(t *testing.T) {
-	if !ShouldPreFilterThinkingBlocks("claude-sonnet-4-5") {
-		t.Fatal("Anthropic strict 模型应执行预过滤")
+// TestThinkingProtocolForResolutionHonorsReferenceModels resolves custom relay
+// aliases whose resolved execution rules or attribute models point to strict
+// Anthropic or passback-required families. Signature guards must follow the
+// referenced family rather than treating the opaque relay alias as unknown.
+func TestThinkingProtocolForResolutionHonorsReferenceModels(t *testing.T) {
+	claudeRef := &modelrules.Resolution{
+		Target: modelrules.Target{Model: "relay-claude", AttributeModel: "anthropic/claude-opus-4-7"},
+		Rules:  modelrules.ExecutionRules{SignatureMode: "anthropic"},
 	}
-	if ShouldPreFilterThinkingBlocks("deepseek-v4-pro") {
-		t.Fatal("passback-required 上游不应执行预过滤")
+	if got := ThinkingProtocolForResolution(claudeRef, "relay-claude"); got != ThinkingProtocolAnthropicStrict {
+		t.Fatalf("ThinkingProtocolForResolution(claudeRef) = %v, want %v", got, ThinkingProtocolAnthropicStrict)
 	}
-	if ShouldRectifyThinkingSignatureError("kimi-k2.6") {
-		t.Fatal("passback-required 上游不应执行签名整流 retry")
+	if !ShouldRectifyThinkingSignatureErrorForResolution(claudeRef, "relay-claude") {
+		t.Fatal("strict reference resolution should allow signature rectification retry")
 	}
-	if ShouldApplyRetryFilters("gpt-5.5") {
-		t.Fatal("unknown 上游不应执行 retry 变形")
+	if !ShouldApplyRetryFiltersForResolution(claudeRef, "relay-claude") {
+		t.Fatal("strict reference resolution should allow retry filters")
+	}
+	if got := EffectiveThinkingModel(claudeRef, "relay-claude"); got != "claude-opus-4-7" {
+		t.Fatalf("EffectiveThinkingModel(claudeRef) = %q, want claude-opus-4-7", got)
+	}
+
+	passbackRef := &modelrules.Resolution{
+		Target: modelrules.Target{Model: "relay-ds", AttributeModel: "deepseek/deepseek-v4-pro"},
+		Rules:  modelrules.ExecutionRules{SignatureMode: "passback"},
+	}
+	if got := ThinkingProtocolForResolution(passbackRef, "relay-ds"); got != ThinkingProtocolPassbackRequired {
+		t.Fatalf("ThinkingProtocolForResolution(passbackRef) = %v, want %v", got, ThinkingProtocolPassbackRequired)
+	}
+	if ShouldRectifyThinkingSignatureErrorForResolution(passbackRef, "relay-ds") {
+		t.Fatal("passback reference resolution must not rectify thinking signatures")
 	}
 }

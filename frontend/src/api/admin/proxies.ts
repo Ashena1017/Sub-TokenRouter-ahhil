@@ -1,6 +1,12 @@
 import { apiClient } from '../client'
+import {
+  executeIdempotent,
+  fingerprintIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+} from '../idempotency'
 import type {
   Proxy,
+  ProxyStatus,
   ProxyProviderSummary,
   ProxyQualityCheckResult,
   CreateProxyRequest,
@@ -26,7 +32,7 @@ export async function list(
   pageSize: number = 20,
   filters?: {
     protocol?: string // Selected protocol identifier.
-    status?: 'active' | 'inactive' | 'expired' // Current server-reported status.
+    status?: ProxyStatus // Current server-reported status.
     search?: string // Free-text search query.
     sort_by?: string // Requested sort column.
     sort_order?: 'asc' | 'desc' // Requested ordering direction.
@@ -70,8 +76,19 @@ export async function getAllWithCount(): Promise<Proxy[]> {
  * create creates new proxy and returns the server result.
  */
 export async function create(proxyData: CreateProxyRequest): Promise<Proxy> {
-  const { data } = await apiClient.post<Proxy>('/admin/proxies', proxyData)
-  return data
+  return executeIdempotent(
+    {
+      scope: 'admin:proxy-create',
+      keyPrefix: 'proxy-create',
+      operationKey: fingerprintIdempotencyPayload(proxyData),
+    },
+    async (idempotencyKey) => {
+      const { data } = await apiClient.post<Proxy>('/admin/proxies', proxyData, {
+        headers: { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey },
+      })
+      return data
+    },
+  )
 }
 
 /**
@@ -191,7 +208,7 @@ export async function exportData(options?: {
   ids?: number[] // Selected record identifiers.
   filters?: {
     protocol?: string // Selected protocol identifier.
-    status?: 'active' | 'inactive' | 'expired' // Current server-reported status.
+    status?: ProxyStatus // Current server-reported status.
     search?: string // Free-text search query.
     sort_by?: string // Requested sort column.
     sort_order?: 'asc' | 'desc' // Requested ordering direction.

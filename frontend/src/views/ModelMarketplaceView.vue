@@ -45,7 +45,7 @@
     <template v-if="!isAuthenticated">
       <div class="ba-theme-backdrop pointer-events-none fixed inset-0"></div>
 
-      <header class="site-header relative z-20 border-b border-primary-900/10 px-4 sm:px-6">
+      <header class="site-header relative z-20 border-b border-black/6 px-4 sm:px-6">
         <nav class="mx-auto flex h-[var(--header-h)] max-w-7xl items-center justify-between gap-4">
           <router-link to="/home" class="flex min-w-0 items-center gap-2.5">
             <span class="h-8 w-8 shrink-0 overflow-hidden rounded-control shadow-sm">
@@ -84,7 +84,7 @@
             <button
               type="button"
               @click="toggleTheme"
-              class="flex rounded-control text-primary-900/90 transition-colors hover:bg-primary-100 hover:text-primary-900 dark:text-dark-100/80 dark:hover:bg-dark-800 dark:hover:text-white btn-icon"
+              class="flex rounded-control text-ink-ui transition-colors hover:bg-surface-hover hover:text-ink btn-icon"
               :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
             >
               <Icon v-if="isDark" name="sun" size="md" />
@@ -93,7 +93,7 @@
 
             <router-link
               to="/login"
-              class="inline-flex items-center rounded-full bg-gray-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-gray-800 dark:bg-white dark:text-dark-950 dark:hover:bg-dark-200"
+              class="inline-flex items-center rounded-full bg-gray-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-gray-800 dark:bg-white dark:text-dark-900 dark:hover:bg-dark-200"
             >
               {{ t('home.login') }}
             </router-link>
@@ -271,7 +271,7 @@
                           <!-- Neutral multiplier fills distinguish the badge from its surrounding card in dark mode. -->
                           <span
                             data-testid="group-rate-multiplier-tag"
-                            class="rounded-full border border-gray-200/80 bg-gray-50 px-3 py-1 text-xs font-semibold text-gray-600 dark:border-dark-600 dark:bg-dark-700/60 dark:text-dark-200"
+                            class="rounded-full border border-gray-200/80 bg-surface-subtle px-3 py-1 text-xs font-semibold text-gray-600 dark:border-dark-600 dark:text-dark-200"
                           >
                             {{ formatRateMultiplierLabel(entry.group.rate_multiplier) }}
                           </span>
@@ -281,7 +281,7 @@
 
                     <div class="flex items-start gap-3">
                       <span
-                        class="mt-0.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-surface border border-gray-200 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-950"
+                        class="mt-0.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-surface border border-gray-200 bg-surface shadow-sm dark:border-dark-700"
                       >
                         <ProviderIcon :brand="entry.brandSource" size="28px" />
                       </span>
@@ -318,7 +318,7 @@
                     v-for="card in entry.cards"
                     :key="`${entry.group.id}-${card.model.id}`"
                     :data-model-id="card.model.id"
-                    class="group min-w-0 max-w-full rounded-surface border border-gray-100 bg-gray-50/80 p-4 transition hover:-translate-y-0.5 hover:border-black/20 hover:shadow-sm dark:border-dark-700 dark:bg-dark-950/80 dark:hover:border-primary-500/50"
+                    class="group min-w-0 max-w-full rounded-surface border border-black/6 bg-surface-subtle p-4 transition-colors hover:bg-surface-hover dark:border-dark-700"
                   >
                     <div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
                       <div class="flex min-w-0 flex-1 basis-32 items-center">
@@ -470,11 +470,12 @@ import {
   providerBrandFilterKey,
   resolveProviderBrand,
 } from '@/utils/providerBrand'
-import { formatCompactTokenRange } from '@/utils/formatters'
+import { formatCompactTokenRange } from '@/utils/format'
 import {
   defaultNumberLocale,
   formatPriceNumber,
   getCachedNumberFormat,
+  imagePricingEntries,
   pricingKind,
   videoPricingEntries,
 } from '@/utils/marketplacePricing'
@@ -487,7 +488,8 @@ import type {
   MarketplacePricingInterval,
 } from '@/api/marketplace.types'
 
-import { useAppStore, useAuthStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 
 // ModelMarketplaceView.vue displays authorized model groups with searchable pricing
 // and capability details. Authenticated visitors use the application layout,
@@ -1393,25 +1395,11 @@ function perRequestPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
 // Explicit zero values remain visible as free tiers. Missing, negative, and
 // nonfinite values are omitted while the standard resolution order remains unchanged.
 function imagePricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
-  const values = [
-    { key: '1k', label: '1K', price: pricing.image_price_1k },
-    { key: '2k', label: '2K', price: pricing.image_price_2k },
-    { key: '4k', label: '4K', price: pricing.image_price_4k },
-  ]
-
-  return values.flatMap((item) => {
-    if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {
-      return []
-    }
-
-    return [
-      {
-        key: item.key,
-        label: item.label,
-        value: formatPerImage(item.price),
-      },
-    ]
-  })
+  return imagePricingEntries(pricing).map((item) => ({
+    key: item.key,
+    label: item.label,
+    value: formatPerImage(item.price),
+  }))
 }
 
 // fetchMarketplace loads the catalog for the current authenticated identity.
@@ -1547,6 +1535,7 @@ useLocaleRefresh(fetchMarketplace)
 
 .dark .marketplace-exclusive-tag {
   border-color: #594b2c;
+  /* check-ui-allow: Muted gold surface for the documented exclusive group badge. */
   background-color: #29251c;
   color: #d6bd7b;
 }

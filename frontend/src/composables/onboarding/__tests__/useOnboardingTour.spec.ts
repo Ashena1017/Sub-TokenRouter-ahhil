@@ -156,7 +156,7 @@ describe('useOnboardingTour team flow', () => {
       template: '<div />',
     })
     const wrapper = mount(Harness)
-    const started = wrapper.vm.startTour()
+    const started = wrapper.vm.replayTour()
     wrapper.unmount()
     await started
     expect(driverFactory).not.toHaveBeenCalled()

@@ -1,91 +1,192 @@
-package creative_test
+package creative
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
-	"github.com/TokenFlux/TokenRouter/internal/creative"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
-// frameCaptureStore delegates financial allocation to the billing planner while
-// retaining the command selected by creative funding for assertions.
-type frameCaptureStore struct {
-	creative.FundingStore                           // unused reservation and release callbacks
-	command               *billing.TaskFundsCommand // capture command received from creative
-}
+// billing_test.go verifies unified image base-cost calculation across quality
+// tables, per-input fees, multi-frame GIF deliveries, and auto-size re-rating.
 
-// billing_test.go exercises creative funding with saved independent prices and
-// verified animation counts. The fixtures delegate allocation to the billing
-// planner while recording capture commands, so static pricing, frame overages,
-// and unused reservations can be inspected without external services.
-
-// TestIndependentPricingCaptureUsesSnapshot keeps independently priced image
-// work at its saved amount. Later group multipliers must not change either
-// the retained cost or the wallet share of this capture.
-func TestIndependentPricingCaptureUsesSnapshot(t *testing.T) {
-	run := &creative.CreativeRun{
-		RunID: "independent-run", APIKeyID: 1, UserID: 1, GroupID: 1,
-		BaseUnitPrice: 0.065, RequestedOutputCount: 2, EstimatedCost: 0.13, BalanceHoldAmount: 0.13,
-		SubscriptionRateMultiplier: 1, BalanceRateMultiplier: 1, PlanGroupRateEnabled: false,
+func encodeTestGIF(t *testing.T, width, height, frames int) []byte {
+	t.Helper()
+	palette := color.Palette{color.Black, color.White}
+	anim := &gif.GIF{
+		Image: make([]*image.Paletted, frames),
+		Delay: make([]int, frames),
 	}
-	command, err := creative.BuildHoldCommand(run, creative.CreativeCaptureRequestID(run.RunID), 0.065)
-	require.NoError(t, err)
-	require.True(t, command.DisablePlanGroupRateMultiplier)
-	require.Equal(t, 1.0, command.SubscriptionRateMultiplier)
-	require.Equal(t, 1.0, command.BalanceRateMultiplier)
-	plan, err := billing.PlanTaskCapture(command)
-	require.NoError(t, err)
-	require.InDelta(t, 0.065, plan.ActualAmountUSD, 1e-12)
-	require.InDelta(t, 0.065, plan.BalanceAmountUSD, 1e-12)
-}
-
-// Capture computes the retained charge from the supplied creative command.
-// Persistence is omitted so frame-count scenarios exercise allocation without
-// touching a database or changing any user wallet.
-func (store *frameCaptureStore) Capture(_ context.Context, command *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
-	store.command = command
-	plan, err := billing.PlanTaskCapture(command)
-	if err != nil {
-		return nil, err
+	for i := range frames {
+		anim.Image[i] = image.NewPaletted(image.Rect(0, 0, width, height), palette)
+		anim.Delay[i] = 20
 	}
-	return &billing.TaskFundsResult{ActualAmountUSD: plan.ActualAmountUSD, BalanceAmountUSD: plan.BalanceAmountUSD}, nil
+	var buf bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&buf, anim))
+	return buf.Bytes()
 }
 
-// TestCreativeGIFFundingUsesActualFrames compares requested and observed output.
-// Extra frames authorize a wallet overage, fewer frames release unused funding,
-// and an animation returned for a PNG request follows its actual frame count.
-func TestCreativeGIFFundingUsesActualFrames(t *testing.T) {
-	for _, scenario := range []struct {
-		name      string  // case describing requested and actual output
-		requested int     // frames reserved when the task was created
-		actual    int     // verified frames retained in output metadata
-		amount    float64 // expected retained wallet charge in USD
-		overage   bool    // additional wallet debit must be authorized
-	}{
-		{name: "nine_requested_twelve_returned", requested: 9, actual: 12, amount: 3, overage: true},
-		{name: "nine_requested_seven_returned", requested: 9, actual: 7, amount: 1.75},
-		{name: "png_requested_gif_returned", requested: 0, actual: 2, amount: 0.5, overage: true},
-		{name: "static_output_preserved", requested: 0, actual: 0, amount: 0.25},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			reserved := float64(max(1, scenario.requested)) * 0.25
-			run := &creative.CreativeRun{
-				RunID: scenario.name, APIKeyID: 1, UserID: 1, GroupID: 1,
-				BaseUnitPrice: 0.25, RequestedOutputCount: 1, EstimatedCost: reserved, BalanceHoldAmount: reserved,
-				SubscriptionRateMultiplier: 1, BalanceRateMultiplier: 1, PlanGroupRateEnabled: false,
-				FrameCount: scenario.requested, ActualFrameCount: scenario.actual,
+func encodeTestPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, width, height))))
+	return buf.Bytes()
+}
+
+// TestComputeImageBaseAmountUSD covers frozen quality tables with multi-frame
+// GIFs, input-image-only models with auto-size re-rating, and reservation parity.
+func TestComputeImageBaseAmountUSD(t *testing.T) {
+	qualityUsage := &pricing.ImageUsage{
+		OutputRates: map[string]float64{"low": 0.05, "medium": 0.07, "high": 0.10},
+		InputUnit:   0.01,
+		Inputs:      2,
+		Quality:     "medium",
+		Resolution:  "1.5K",
+	}
+
+	// Reservation uses requested frames and adds input fees once.
+	hold := ComputeImageBaseAmountUSD(ImageBaseCostInput{
+		ImageUsage:          qualityUsage,
+		BaseUnitPrice:       0.07,
+		OutputCount:         1,
+		RequestedFrameCount: 9,
+		UseRequestedFrames:  true,
+	})
+	require.InDelta(t, 0.07*9+0.02, hold.BaseAmountUSD, 1e-12)
+	require.Equal(t, 9, hold.Units)
+
+	// Settlement multiplies quality-table unit by actual frames and ignores auto override.
+	autoIgnored := 0.99
+	gifSettled := ComputeImageBaseAmountUSD(ImageBaseCostInput{
+		ImageUsage:          qualityUsage,
+		BaseUnitPrice:       0.07,
+		OutputCount:         1,
+		RequestedFrameCount: 9,
+		ActualFrameCount:    5,
+		ServedImageQuality:  "high",
+		ResolvedAutoUnit:    &autoIgnored,
+	})
+	require.InDelta(t, 0.10*5+0.02, gifSettled.BaseAmountUSD, 1e-12)
+	require.Equal(t, 5, gifSettled.Units)
+	require.Equal(t, "high", gifSettled.ImageUsage.Quality)
+	require.Equal(t, "response", gifSettled.ImageUsage.Source)
+	require.Equal(t, "medium", qualityUsage.Quality) // input snapshot stays unmodified
+
+	// Static request receiving a GIF bills verified frame count.
+	unexpectedGIF := ComputeImageBaseAmountUSD(ImageBaseCostInput{
+		ImageUsage:       qualityUsage,
+		BaseUnitPrice:    0.07,
+		OutputCount:      1,
+		ActualFrameCount: 4,
+	})
+	require.InDelta(t, 0.07*4+0.02, unexpectedGIF.BaseAmountUSD, 1e-12)
+
+	// Input-only ImageUsage (no OutputRates) accepts auto-size re-rating for static and GIF.
+	inputOnly := &pricing.ImageUsage{
+		InputUnit: 0.015,
+		Inputs:    3,
+	}
+	fourK := 0.16
+	autoStatic := ComputeImageBaseAmountUSD(ImageBaseCostInput{
+		ImageUsage:       inputOnly,
+		BaseUnitPrice:    0.08,
+		OutputCount:      1,
+		ResolvedAutoUnit: &fourK,
+	})
+	require.InDelta(t, 0.16+3*0.015, autoStatic.BaseAmountUSD, 1e-12)
+	require.True(t, autoStatic.RateChanged)
+
+	autoGIF := ComputeImageBaseAmountUSD(ImageBaseCostInput{
+		ImageUsage:          inputOnly,
+		BaseUnitPrice:       0.08,
+		OutputCount:         1,
+		RequestedFrameCount: 3,
+		ActualFrameCount:    6,
+		ResolvedAutoUnit:    &fourK,
+	})
+	require.InDelta(t, 0.16*6+3*0.015, autoGIF.BaseAmountUSD, 1e-12)
+	require.Equal(t, 6, autoGIF.Units)
+}
+
+// TestApplyCreativeImageOutcomePricing verifies worker outcome pricing
+// multiplies GIF frames and does not short-circuit auto-size re-rating when
+// ImageUsage only carries InputPricePerImage.
+func TestApplyCreativeImageOutcomePricing(t *testing.T) {
+	ctx := context.Background()
+	resultsSvc := &Results{
+		ResolveActualImageUnitPrice: func(_ context.Context, _ *CreativeRun, billingSize string) (float64, bool) {
+			if billingSize == "4K" {
+				return 0.16, true
 			}
-			store := &frameCaptureStore{}
-			result, err := (creative.Funding{Store: store}).Capture(context.Background(), run, 1)
-			require.NoError(t, err)
-			require.InDelta(t, scenario.amount, result.ActualAmountUSD, 1e-12)
-			require.InDelta(t, reserved, store.command.BaseAmountUSD, 1e-12)
-			require.Equal(t, scenario.overage, store.command.OveragePolicy == billing.TaskOverageChargeBalance)
-			require.NotNil(t, run.ActualCost)
-			require.InDelta(t, scenario.amount, *run.ActualCost, 1e-12)
-		})
+			return 0.08, true
+		},
 	}
+
+	// Quality table + 5-frame GIF (requested 9) + 2 inputs.
+	gifRun := &CreativeRun{
+		PricingMode:   string(pricing.BillingModeImage),
+		ImageSize:     "1.5K",
+		FrameCount:    9,
+		BaseUnitPrice: 0.07,
+		ImageUsage: &pricing.ImageUsage{
+			OutputRates: map[string]float64{"medium": 0.07, "high": 0.10},
+			InputUnit:   0.01,
+			Inputs:      2,
+			Quality:     "medium",
+			Resolution:  "1.5K",
+		},
+	}
+	var gifMeta CreativeOutcomeMetadata
+	applyCreativeImageOutcomePricing(ctx, resultsSvc, gifRun, []ProviderOutput{{
+		Index:   0,
+		Success: true,
+		Bytes:   encodeTestGIF(t, 64, 64, 5),
+		Mime:    "image/gif",
+	}}, "high", &gifMeta)
+	require.NotNil(t, gifMeta.ActualBaseAmountUSD)
+	require.InDelta(t, 0.10*5+0.02, *gifMeta.ActualBaseAmountUSD, 1e-12)
+	require.Equal(t, "high", gifMeta.ImageUsage.Quality)
+	require.Equal(t, "response", gifMeta.ImageUsage.Source)
+
+	// Input-only ImageUsage + auto size resolving to 4K + 2 inputs.
+	autoRun := &CreativeRun{
+		PricingMode:   string(pricing.BillingModeImage),
+		ImageSize:     "auto",
+		BaseUnitPrice: 0.08,
+		ImageUsage: &pricing.ImageUsage{
+			InputUnit: 0.01,
+			Inputs:    2,
+		},
+	}
+	var autoMeta CreativeOutcomeMetadata
+	applyCreativeImageOutcomePricing(ctx, resultsSvc, autoRun, []ProviderOutput{{
+		Index:   0,
+		Success: true,
+		Bytes:   encodeTestPNG(t, 2064, 480),
+		Mime:    "image/png",
+	}}, "", &autoMeta)
+	require.NotNil(t, autoMeta.ActualBaseAmountUSD)
+	require.InDelta(t, 0.16+0.02, *autoMeta.ActualBaseAmountUSD, 1e-12)
+
+	// Standard image run (no ImageUsage) + auto size with unchanged unit stays nil.
+	unchangedRun := &CreativeRun{
+		PricingMode:   string(pricing.BillingModeImage),
+		ImageSize:     "auto",
+		BaseUnitPrice: 0.08,
+	}
+	var unchangedMeta CreativeOutcomeMetadata
+	applyCreativeImageOutcomePricing(ctx, resultsSvc, unchangedRun, []ProviderOutput{{
+		Index:   0,
+		Success: true,
+		Bytes:   encodeTestPNG(t, 1200, 1200),
+		Mime:    "image/png",
+	}}, "", &unchangedMeta)
+	require.Nil(t, unchangedMeta.ActualBaseAmountUSD)
 }

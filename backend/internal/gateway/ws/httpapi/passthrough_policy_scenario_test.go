@@ -23,7 +23,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -56,6 +58,17 @@ type fakePassthroughFrameConn struct {
 	idx       int      // next scripted frame index
 	writes    [][]byte // copied outbound frame payloads
 	closeOnce bool     // fixture close call observed
+}
+
+// testPolicyFrameConn synchronously filters frames around an existing
+// bidirectional relay connection inside passthrough policy tests.
+type testPolicyFrameConn struct {
+	closeError  func(int, string, error) error
+	closedError error
+	inner       gatewayws.FrameConn
+	filter      func(int, []byte) ([]byte, *gatewayws.PolicyBlocked, error)
+	writeFilter func(int, []byte) ([]byte, error)
+	onBlock     func(*gatewayws.PolicyBlocked)
 }
 
 // openAIWSPolicyEnforcingFrameConn adapts fixture policy callbacks to production frame filtering.
@@ -93,6 +106,48 @@ type openAIWSPassthroughUsageMeta struct {
 // for fixture terminal-delivery and next-request coordination.
 type openAIWSPassthroughTurnLifecycle struct {
 	*gatewayws.TurnLifecycle /* production admission and terminal barrier */
+}
+
+func (c *testPolicyFrameConn) ReadFrame(ctx context.Context) (int, []byte, error) {
+	if c == nil || c.inner == nil {
+		return gatewayws.TextFrame, nil, c.closedError
+	}
+	msgType, payload, err := c.inner.ReadFrame(ctx)
+	if err != nil || c.filter == nil {
+		return msgType, payload, err
+	}
+	updated, blocked, filterErr := c.filter(msgType, payload)
+	if filterErr != nil {
+		return msgType, payload, filterErr
+	}
+	if blocked != nil {
+		if c.onBlock != nil {
+			c.onBlock(blocked)
+		}
+		return msgType, nil, c.closeError(1008, blocked.Message, blocked)
+	}
+	return msgType, updated, nil
+}
+
+func (c *testPolicyFrameConn) WriteFrame(ctx context.Context, msgType int, payload []byte) error {
+	if c == nil || c.inner == nil {
+		return c.closedError
+	}
+	if c.writeFilter != nil {
+		updated, err := c.writeFilter(msgType, payload)
+		if err != nil {
+			return err
+		}
+		payload = updated
+	}
+	return c.inner.WriteFrame(ctx, msgType, payload)
+}
+
+func (c *testPolicyFrameConn) Close() error {
+	if c == nil || c.inner == nil {
+		return nil
+	}
+	return c.inner.Close()
 }
 
 // TestWSResponseCreate_DefaultPassesPriorityAndNormalizesFast supplies
@@ -193,7 +248,7 @@ func TestWSResponseCreate_GroupForcePriorityRewritesKnownTier(t *testing.T) {
 		updated, blocked, err := gatewayws.ApplyServiceTierFrame(frame, "gpt-5.5", svc.Input(ctx, provider, "gpt-5.5"))
 		require.NoError(t, err)
 		require.Nil(t, blocked)
-		require.Equal(t, tierpolicy.OpenAIFastTierPriority, gjson.GetBytes(updated, "service_tier").String(),
+		require.Equal(t, protocolopenai.ServiceTierPriority, gjson.GetBytes(updated, "service_tier").String(),
 			"tier %q should be forced to priority", tier)
 	}
 }
@@ -465,8 +520,8 @@ func TestForwardAsAnthropicMessages_BetaFastModePassesOpenAIFastPolicyByDefault(
 	// Supply priority directly after recognizing the beta token; the fixture checks
 	// subsequent policy handling after that manual tier assignment in the Responses body.
 	headers := http.Header{}
-	headers.Set("anthropic-beta", claude.BetaFastMode)
-	require.True(t, claude.ContainsBetaToken(headers.Get("anthropic-beta"), claude.BetaFastMode))
+	headers.Set("anthropic-beta", anthropic.BetaFastMode)
+	require.True(t, claude.ContainsBetaToken(headers.Get("anthropic-beta"), anthropic.BetaFastMode))
 	var responsesMap map[string]any
 	require.NoError(t, json.Unmarshal(convertedBytes, &responsesMap))
 	responsesMap["service_tier"] = "priority"
@@ -876,9 +931,16 @@ func (c *openAIWSPolicyEnforcingFrameConn) runtime() gatewayws.FrameConn {
 				c.onBlock(original)
 			}
 		}
-		c.core = gatewayws.NewPolicyFrames(openAIWSCoreFrames{c.inner}, filter, writeFilter, block, func(status int, reason string, err error) error {
-			return gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusCode(status), reason, err)
-		}, openai.ErrWSConnClosed)
+		c.core = &testPolicyFrameConn{
+			inner:       openAIWSCoreFrames{c.inner},
+			filter:      filter,
+			writeFilter: writeFilter,
+			onBlock:     block,
+			closeError: func(status int, reason string, err error) error {
+				return gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusCode(status), reason, err)
+			},
+			closedError: openai.ErrWSConnClosed,
+		}
 	})
 	return c.core
 }

@@ -5,11 +5,12 @@ import (
 	"slices"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 )
 
@@ -48,14 +49,14 @@ type catalogueRules struct {
 // Target.UpstreamProtocol then record their separate values, allowing
 // catalogue attributes to distinguish converter capabilities from the
 // provider's selected wire protocol.
-func (v catalogueRules) AttributeTarget(requested, model string, source, target capability.ProtocolID) modelrules.Target {
+func (v catalogueRules) AttributeTarget(requested, model string, source, target protocol.ProtocolID) modelrules.Target {
 	// Compact can send a model selected by its own mapping. Look up attributes
 	// under that final model while retaining both protocol identities on the target.
-	if source == capability.ProtocolResponsesCompact && v.policy.Record.IsOpenAI() {
+	if source == protocol.ProtocolResponsesCompact && v.policy.Record.IsOpenAI() {
 		_, model = v.policy.ForwardMappedModels(requested, true)
 	}
 	route := v.policy.Record.ModelAttributeRoute(model, string(source), string(target))
-	if target == capability.ProtocolAnthropicMessages {
+	if target == protocol.ProtocolAnthropicMessages {
 		route.FastBetaHeaderSet = v.fastBetaHeaderSet
 		route.FastBetaHeaderEnabled = v.fastBetaHeaderEnabled
 	}
@@ -83,12 +84,9 @@ func (v catalogueRules) Supports(ctx context.Context, model string) bool {
 	return v.policy.SupportsAnyEffort(ctx, model)
 }
 
-// UpstreamModels returns the upstream model variants exposed by the prepared
-// listing policy. When no variant qualifies, the returned list is allocated
-// and empty. The caller applies surrounding support and protocol checks before
-// displaying a returned identity.
-func (v catalogueRules) UpstreamModels(ctx context.Context, model string) []string {
-	return v.policy.ListingModels(ctx, model)
+// UpstreamVariants additionally retains the permitted effort branches of each target.
+func (v catalogueRules) UpstreamVariants(ctx context.Context, model string) []routing.CatalogueModel {
+	return v.policy.listingVariants(ctx, model)
 }
 
 // CatalogueRules captures model rules and returns their routing catalogue
@@ -100,7 +98,7 @@ func (p ModelPolicy) CatalogueRules() routing.CatalogueRules {
 	return catalogueRules{
 		policy:                p.Prepared(),
 		fastBetaHeaderSet:     set,
-		fastBetaHeaderEnabled: anthropic.ContainsBetaToken(header, anthropic.BetaFastMode),
+		fastBetaHeaderEnabled: anthropic.ContainsBetaToken(header, protocolanthropic.BetaFastMode),
 	}
 }
 
@@ -115,7 +113,16 @@ func CatalogueProvider(value *provider.Record, route requeststate.AttemptRoute) 
 	for i, g := range value.ProviderGroups {
 		groups[i] = g.GroupID
 	}
-	return routing.CatalogueProvider{ProviderSnapshot: snapshot, GroupIDs: slices.Clone(value.GroupIDs), ProviderGroupIDs: groups, Passthrough: value.IsOpenAIPassthroughEnabled(), Rules: policy.CatalogueRules()}
+	return routing.CatalogueProvider{
+		ProviderSnapshot: snapshot,
+		GroupIDs:         slices.Clone(value.GroupIDs),
+		ProviderGroupIDs: groups,
+		Passthrough:      value.IsOpenAIPassthroughEnabled(),
+		Rules:            policy.CatalogueRules(),
+		Clients:          value.ClaudeCodeRestriction(),
+		OAuth:            value.IsOAuth(),
+		PrivacySet:       value.IsPrivacySet(),
+	}
 }
 
 // CatalogueProviders prepares each supplied record with an empty attempt route

@@ -2,7 +2,65 @@
 
 本文按迁移编号从新到旧，记录各次需要特别处理的升级：停机要求、缓存版本变化、升级后的验证和回退方式。迁移执行机制和通用的升级回退规则见[部署与数据库迁移](deployment_and_migrations.md)。
 
-各节里提到的认证缓存版本、调度缓存命名空间，都是对应迁移发布时的值。当前认证缓存版本为 51，缓存规则以[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md)为准。后面的迁移可能取代前面的字段，所以不能只看某一节判断当前的接口；「当前状态」一列标出了已被取代的专题。
+各节里提到的认证缓存版本、调度缓存命名空间，都是对应迁移发布时的值。当前认证缓存版本为 59，缓存规则以[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md)为准。后面的迁移可能取代前面的字段，所以不能只看某一节判断当前的接口；「当前状态」一列标出了已被取代的专题。
+
+<a id="fork_after_v053"></a>
+## 从本分支 v0.5.3 升级到 v0.6.0
+
+定制版 `v0.6.0` 在 `v0.5.3` 的基础上合入上游 `v0.8.7` 至 `v0.10.0` 的增量。本分支版本号和迁移编号不跟随上游。已有的 370 个 SQL 文件（最大编号 334）保留原名和校验值；新增 23 个，完整执行后共 393 个。**不要先运行上游迁移，也不要修改已有迁移记录。**
+
+### 升级准备与回退
+
+1. 先备份并验证 PostgreSQL、配置、密钥及需要保留的 Redis 数据。提前导出批量图片任务，记录 Spark 影子提供商和旧回退规则，核对停用计划。使用永久管理员密钥的集成需改用受支持的登录或授权流程。
+2. 切换时暂停入口，排空网关请求、WebSocket、创作任务和结算队列，停止旧进程，再由新版执行迁移。**不能新旧混跑**。前端、后端及配置应一起切换。
+3. 放流前核对迁移记录、普通与复合 Key、分组身份折扣、独立售价、标准价加速档、充值与退款快照。抽查原有站内信、请求归档和渠道监控，再检查图片、工具调用、首输出时间和流式结算。旧的认证缓存由 51 升到 59，首次命中会回源重建。
+4. 回退时先隔离新流量并核对切换后的订单和用量，再恢复同一备份点的数据库、配置、相关 Redis 状态和旧版前后端。仅换回旧二进制无法恢复已删除的表、列和设置。
+
+### 迁移编号对照
+
+下表的顺移只适用于本次新增的上游 333–353。356、357 补齐本分支未采用的两项上游旧结构，不改写同号历史文件。
+
+| 本分支 | 上游 | 变更与运维影响 |
+| --- | --- | --- |
+| 335 | 333 | Anthropic 提示词缓存策略下放到分组。 |
+| 336–338 | 334–336 | 创作台保存计费模式、用量与实际图片尺寸，补充 512 和 8K 计价。 |
+| 339 | 337 | 按 Claude Code 客户端类型设置分组权限。 |
+| 340 | 338 | 删除批量图片任务、事件和明细表，清理分组协议、提供商协议与旧折扣字段。 |
+| 341–342 | 339–340 | 补充提供商统计的图片输入价格和创作台用量来源。 |
+| 343 | 341 | 分组默认允许 OpenAI 持续推理，按需在分组中关闭。 |
+| 344 | 342 | 退役 Spark 影子提供商及关联计划，保留历史用量归属。 |
+| 345 | 343 | 移除模型兜底设置，暂停缺少必需模型的计划；补齐模型后再启用。 |
+| 346–348 | 344–346 | 分组默认图片模型、图片计价依据和 TTFT/TPS 小时统计；未回填的时段不是零值。 |
+| 349 | 347 | 删除全局管理员永久密钥，移除相关管理操作授权。 |
+| 350 | 348 | 增加 1.5K 图片计价档。 |
+| 351–352 | 349–350 | 移除无效请求回退分组及 OpenAI Live 相关协议和列。 |
+| 353 | 351 | 前向修复历史 Goose 脚本的告警静默表、微信属性和 Gemini 等级数据。 |
+| 354 | 352 | 保存创作输入数量、临时数据清理进度。 |
+| 355 | 353 | 提供商条件更新版本、鉴权失效队列。原价开关变化同时刷新普通和复合 Key。 |
+| 356 | 326 | 为提供商统计模型价卡补充分时计价字段。 |
+| 357 | 327 | 补齐 DeepSeek OCR、TTS、ASR 价格列；不自动扩大已有提供商的协议权限。 |
+
+<a id="config_version_3"></a>
+### 配置 v3：图片容量
+
+从 v2 升级时保留通用响应限制，图片改用[独立容量设置](../interfaces/configuration.md#image_response_limits)。检查单张文件与完整响应预算，旧的通用限制不能代替这两个上限。
+
+<a id="config_version_4"></a>
+### 配置 v4：回退与会话
+
+移除 Gemini 单独换号次数、旧粘性键双写与读取开关、OpenAI Live 配置。Gemini 使用统一换号策略。可写配置在升级前备份；只读挂载须按[离线迁移流程](../interfaces/configuration.md#config_versioning)生成 v4 文件。保留原文件和引用的环境变量供回退使用。
+
+<a id="openai_live_removal"></a>
+### 下线的入口
+
+批量图片和 OpenAI Live 不再提供新请求入口。普通 Images 与 Responses 图片工具仍可用。移除的是无效请求专用回退，不影响普通分组不可用时的回退。不要用重试旧路径代替客户端升级。
+
+<a id="gateway_execution_cutover"></a>
+### 网关执行与计费
+
+协议执行统一经过准入、选号、派发与结算。对话费用预检和并发软预占默认开启，单次费用上限默认为 0（不另设硬上限）。核对订阅与余额分摊、取消后的释放、客户端重连和工具续接；同一业务请求重试不得重复扣款。
+
+保留定制版的身份折扣、分组原价开关、模型独立售价、Fast 与 Ultrafast 客户标准价和历史充值快照。支付沿用本分支已有渠道与换算规则，不引入 Infini 或上游多币种订单模型。
 
 <a id="fork_v052_migrations"></a>
 ## v0.5.2 升级
@@ -28,40 +86,44 @@
 
 | 本分支完整文件名 | 原版完整文件名 |
 | --- | --- |
-| `314_mcp_oauth.sql` | `302_mcp_oauth.sql` |
-| `315_model_price_references.sql` | `303_model_price_references.sql` |
-| `316_system_model_usage.sql` | `304_system_model_usage.sql` |
-| `317_plugins.sql` | `305_plugins.sql` |
-| `318_redeem_code_validity_days.sql` | `306_redeem_code_validity_days.sql` |
-| `319_plugin_install_overrides.sql` | `307_plugin_install_overrides.sql` |
-| `320_mcp_tool_result_redaction.sql` | `310_mcp_tool_result_redaction.sql` |
-| `321_usage_export_tasks.sql` | `312_usage_export_tasks.sql` |
-| `322_gpt_cache_write_lifetimes.sql` | `314_gpt_cache_write_lifetimes.sql` |
-| `323_api_key_force_ultrafast.sql` | `315_api_key_force_ultrafast.sql` |
-| `324_cache_write_5m_and_anomaly.sql` | `316_cache_write_5m_and_anomaly.sql` |
-| `325_usage_protocol_conversion.sql` | `317_usage_protocol_conversion.sql` |
-| `326_ops_error_logs_client_status_code.sql` | `318_ops_error_logs_client_status_code.sql` |
-| `327_ops_error_log_status_fallback.sql` | `319_ops_error_log_status_fallback.sql` |
-| `328_validate_usage_source_attribution.sql` | `322_validate_usage_source_attribution.sql` |
-| `329_deepseek_search_fetch_support.sql` | `324_deepseek_search_fetch_support.sql` |
+| `314_mcp_oauth.sql` | `314_mcp_oauth.sql` |
+| `315_model_price_references.sql` | `315_model_price_references.sql` |
+| `316_system_model_usage.sql` | `316_system_model_usage.sql` |
+| `317_plugins.sql` | `317_plugins.sql` |
+| `318_redeem_code_validity_days.sql` | `318_redeem_code_validity_days.sql` |
+| `319_plugin_install_overrides.sql` | `319_plugin_install_overrides.sql` |
+| `320_mcp_tool_result_redaction.sql` | `320_mcp_tool_result_redaction.sql` |
+| `321_usage_export_tasks.sql` | `321_usage_export_tasks.sql` |
+| `322_gpt_cache_write_lifetimes.sql` | `322_gpt_cache_write_lifetimes.sql` |
+| `323_api_key_force_ultrafast.sql` | `323_api_key_force_ultrafast.sql` |
+| `324_cache_write_5m_and_anomaly.sql` | `324_cache_write_5m_and_anomaly.sql` |
+| `325_usage_protocol_conversion.sql` | `325_usage_protocol_conversion.sql` |
+| `326_ops_error_logs_client_status_code.sql` | `326_ops_error_logs_client_status_code.sql` |
+| `327_ops_error_log_status_fallback.sql` | `327_ops_error_log_status_fallback.sql` |
+| `328_validate_usage_source_attribution.sql` | `328_validate_usage_source_attribution.sql` |
+| `329_deepseek_search_fetch_support.sql` | `329_deepseek_search_fetch_support.sql` |
 
 314 新增 MCP OAuth 授权数据；321 新增后台用量导出任务；325 保存协议转换统计。这些编号仅适用于本分支，历史迁移中的同类概念不用于判断是否已经执行。
 
 ### 迁移 329：DeepSeek 独立 Search/Fetch、Alpha Search 与计费配置
 
-- 变更要点：`329_deepseek_search_fetch_support.sql` 为 `pricing_configs` 新增 `deepseek_search_price_per_1k`、`deepseek_fetch_price_per_1k`（可空，默认继承目录 `$0.75/1K`）与 `deepseek_model_tool_billing_enabled`（默认 `false`），并为存量活跃且原 `upstream_protocols` 非空的 DeepSeek API Key 提供商回填 `openai_alpha_search`、`deepseek_search` 与 `deepseek_fetch`。迁移不修改已有分组的 `allowed_protocols`，管理员可按需在分组协议控制中放行 `POST /v1/tools/search`、`POST /v1/tools/fetch` 或 `POST /v1/alpha/search`。
+- 变更要点：`329_deepseek_search_fetch_support.sql` 为 `pricing_configs` 新增 `deepseek_search_price_per_1k`、`deepseek_fetch_price_per_1k`（可空，默认继承目录 `$0.75/1K`）与 `deepseek_model_tool_billing_enabled`（默认 `false`）。
+- 迁移还为存量活跃且原 `upstream_protocols` 非空的 DeepSeek API Key 提供商回填 `openai_alpha_search`、`deepseek_search` 与 `deepseek_fetch`。
+- 迁移不修改已有分组的 `allowed_protocols`，管理员可按需在分组协议控制中放行 `POST /v1/tools/search`、`POST /v1/tools/fetch` 或 `POST /v1/alpha/search`。
 - 升级与回退：升级后若需要对 DeepSeek 模型 API 内的服务端联网工具叠加按次费用，可在管理后台「价格管理 -> 计费设置 -> DeepSeek」中开启开关并调整单价。新增列具备默认值且保持向后兼容，未写入新配置前支持单版本二进制回退；若需撤销表结构或提供商协议回填，按通用规则恢复升级前数据库备份。
 
 ### 迁移 328：使用记录来源归属约束校验
 
 - 变更要点：`328_validate_usage_source_attribution.sql` 执行 `ALTER TABLE usage_logs VALIDATE CONSTRAINT usage_logs_source_attribution_check`，以 `SHARE UPDATE EXCLUSIVE` 锁校验迁移 316 新增的来源归属约束，供全局峰值查询仅按 `user_id IS NOT NULL` 走覆盖索引扫描。存量大表升级时需预留全表扫描耗时。
-- 验证与回退：升级完成后确认 `pg_constraint.convalidated=true`；若存量库存在历史脏数据导致校验失败，对照 `backend/migrations/316_system_model_usage.sql` 中 `usage_logs_source_attribution_check` 的完整 `CHECK` 谓词排查并修正异常行（包含 `request_source`、`user_id`、`billing_user_id`、`api_key_id`、`system_usage`，以及系统记录要求为空或为零的 `team_id`、`subscription_id` 和用户扣费字段）后重新启动迁移即可，已通过校验的表结构兼容旧二进制回退。
+- 验证与回退：升级完成后确认 `pg_constraint.convalidated=true`；若存量库存在历史脏数据导致校验失败，对照 `backend/migrations/316_system_model_usage.sql` 中 `usage_logs_source_attribution_check` 的完整 `CHECK` 谓词排查并修正异常行。
+- 核对字段包含 `request_source`、`user_id`、`billing_user_id`、`api_key_id`、`system_usage`，以及系统记录要求为空或为零的 `team_id`、`subscription_id` 和用户扣费字段。修正后重新启动迁移，已通过校验的表结构兼容旧二进制回退。
 
 ### 迁移 326、327：Ops 错误状态码
 
 - 318 保存实际发给客户端的 HTTP 状态，319 区分旧记录的逻辑码回退与新记录中缺失的 HTTP 状态。两步均保留原有数据，升级和回退都可读取旧版本写入的记录。
 - 历史流式错误的实际 HTTP 响应无法从逻辑错误码还原。查询和筛选口径见[运维监控与告警](ops_monitoring_and_alerting.md#实时与历史查询)。
 
+<a id="ir_protocol_conversion"></a>
 ### v0.5.0：协议转换引擎统一为 IR 管线（无数据库迁移）
 
 - 转换引擎替换：四个文本协议跨协议转换、Antigravity 与 Qoder 转换，以及同协议 Responses 客户端工具轻量适配（OpenAI API Key、Grok、DeepSeek 与 WS HTTP 桥）统一切换至 `internal/protocol/convert` 与 `internal/protocol/codec/*`（见[协议转换与中间表示](../architecture/protocol_conversion.md)）。
@@ -154,7 +216,9 @@
 
 `312_api_key_force_claude_1h_cache.sql` 给 `api_keys` 增加非空布尔列 `force_claude_1h_cache`，默认 `false`，并扩展认证缓存失效触发器。v0.4.13 的既有密钥保持关闭；认证快照版本从 47 升至 48，旧快照会从数据库重建。迁移只新增字段，可以重复执行。
 
-升级前按部署文档验证备份，在所有后端和前端升级后再开放新开关。旧后端会忽略该策略，混合运行时不能保证每次请求都应用一小时时长。验证新建密钥的默认值、编辑时启用和关闭、跨实例缓存失效，以及带已有缓存断点的 Claude 请求。开关只改写已有断点；仅由此开关触发时，缓存用量保留上游分档，按适用的一小时缓存写入价格结算。提供商覆盖与全局 OAuth 策略的优先级见 [Claude 缓存 TTL 策略](../interfaces/anthropic_upstream.md#claude_cache_ttl_policy)。
+升级前按部署文档验证备份，在所有后端和前端升级后再开放新开关。旧后端会忽略该策略，混合运行时不能保证每次请求都应用一小时时长。验证新建密钥的默认值、编辑时启用和关闭、跨实例缓存失效，以及带已有缓存断点的 Claude 请求。开关只改写已有断点；仅由此开关触发时，缓存用量保留上游分档，按适用的一小时缓存写入价格结算。
+
+提供商覆盖与全局 OAuth 策略的优先级见 [Claude 缓存 TTL 策略](../interfaces/anthropic_upstream.md#claude_cache_ttl_policy)。
 
 回退到 v0.4.13 前关闭这项 Key 策略并核对全局 OAuth 缓存设置。新增列可以保留，回退后的后端不执行该 Key 策略。
 
@@ -375,7 +439,9 @@ WHERE p.platform = 'openai'
 
 迁移 284 新增属性档案表和分组关联表，配置名称和分组关联都有数据库唯一约束。属性规则用 JSONB 保存，关联使用外键和级联删除；迁移不改写现有的分组、价格配置和账单。新增的表不影响旧二进制的读取。
 
-生产环境的目录切换到 models.dev：已知的 Wei-Shaw、BerriAI 公共旧地址，在加载配置时映射到新地址，运行时只使用统一目录的条件请求。新的缓存文件 `models_dev_catalog.json` 和旧缓存分开保存；程序内嵌了离线目录，升级不要求第一次下载就成功。默认的媒体补充文件随资源目录发布，本地补充只填目录的缺口，用户售价由价格配置管理。发布包不再带旧的完整价格文件；缺失的旧默认打包路径，映射到新的补充文件，已有的自定义文件保持原路径。旧的轮询间隔键和环境变量兼容到 `pricing.check_interval_minutes`，旧的 hash URL 和按小时的更新间隔被忽略。回退二进制后，仍可以使用原有的价格配置和旧缓存，新增的属性档案保留在数据库里。
+生产环境的目录切换到 models.dev：已知的 Wei-Shaw、BerriAI 公共旧地址，在加载配置时映射到新地址，运行时只使用统一目录的条件请求。新的缓存文件 `models_dev_catalog.json` 和旧缓存分开保存；程序内嵌了离线目录，升级不要求第一次下载就成功。默认的媒体补充文件随资源目录发布，本地补充只填目录的缺口，用户售价由价格配置管理。发布包不再带旧的完整价格文件；缺失的旧默认打包路径，映射到新的补充文件，已有的自定义文件保持原路径。
+
+旧的轮询间隔键和环境变量兼容到 `pricing.check_interval_minutes`，旧的 hash URL 和按小时的更新间隔被忽略。回退二进制后，仍可以使用原有的价格配置和旧缓存，新增的属性档案保留在数据库里。
 
 ## 文件价格覆盖退役
 
@@ -386,9 +452,13 @@ WHERE p.platform = 'openai'
 <a id="provider_name_migration"></a>
 ## 提供商名称统一
 
-迁移 `282_rename_accounts_to_providers.sql` 把上游接入的实体统一命名为 Provider，管理端路径是 `/admin/providers`，API 是 `/api/v1/admin/providers`。相关的请求、响应、查询和配置键都使用 `provider`。旧的管理入口和旧的请求结构字段没有兼容；启动配置兼容读取旧名称，规则见[配置来源](../interfaces/configuration.md#configuration_sources)。第三方协议里的 `account_id`、`account_uuid`、Service Account 和控制台登录账户，保持各自的原义。
+迁移 `282_rename_accounts_to_providers.sql` 把上游接入的实体统一命名为 Provider，管理端路径是 `/admin/providers`，API 是 `/api/v1/admin/providers`。相关的请求、响应、查询和配置键都使用 `provider`。
 
-数据库的表、列、约束、索引和序列原地改名，历史用量和费用数值不变，不回填 `usage_logs`，也不重建索引或预聚合。现有配置只迁移明确属于本项目的键和路径，以及额度告警邮件模板里的占位符；模型别名、自定义请求头、第三方 JSON 和其他设置键保持原样，新旧两个自有键冲突时，整个事务回滚。历史日志原文不改；旧的调度 outbox 和错误事件里的实体字段，在读取时转换；错误阶段的筛选同时匹配历史的 `account_auth`，对外显示 `provider_auth`。创作台和批量图片旧的 `provider` 平台字段，改名为 `platform`。
+旧的管理入口和旧的请求结构字段没有兼容；启动配置兼容读取旧名称，规则见[配置来源](../interfaces/configuration.md#configuration_sources)。第三方协议里的 `account_id`、`account_uuid`、Service Account 和控制台登录账户，保持各自的原义。
+
+数据库的表、列、约束、索引和序列原地改名，历史用量和费用数值不变，不回填 `usage_logs`，也不重建索引或预聚合。现有配置只迁移明确属于本项目的键和路径，以及额度告警邮件模板里的占位符；模型别名、自定义请求头、第三方 JSON 和其他设置键保持原样，新旧两个自有键冲突时，整个事务回滚。
+
+历史日志原文不改；旧的调度 outbox 和错误事件里的实体字段，在读取时转换；错误阶段的筛选同时匹配历史的 `account_auth`，对外显示 `provider_auth`。创作台和批量图片旧的 `provider` 平台字段，改名为 `platform`。
 
 SQL 事务的锁等待上限是 10 秒，执行上限是 120 秒，失败时全部回滚。锁等待失败时，先检查占用表的事务，再重试启动；应用不会主动终止其他会话。升级前停止全部旧实例并等待在途请求结束，备份 PostgreSQL、Redis 和配置。YAML 和环境变量里旧的提供商配置名、旧的 OpenAI 调度配置名和连接池隔离模式，加载时会自动转换，不需要先手动改名。备份的耗时不计入改名迁移的时间。
 
@@ -428,13 +498,19 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 同一配置、同一模型的可比较手动单价，逐项取最大值，输入和输出可能来自不同的旧平台。全部为空的价格桶保持继承，手动填写的零价保留。以下情况会阻断迁移：空值和手动值并存，计费模式、区间、倍率或分时规则不同，模型通配规则重叠但不相同。提供商成本规则按各自的匹配条件和排序分别合并，不跨规则取最大。当时的缓存使用认证快照 v42 和 `sched:v3:`，新版本不再读取旧的命名空间。
 
-价格的归档保存在 `platform_independent_pricing_archive`。分组归档 `platform_independent_group_archive` 保留原来的平台、默认分组标记和完整的策略，其中没有生效的平台草稿不会转成生效的配置。平台额度和它的默认设置，归档到 `removed_platform_quota_archive` 后退出运行时。旧的 `allow_ungrouped_key_scheduling` 设置单独保存在 `platform_independent_setting_archive`，然后从运行设置里删除。
+价格的归档保存在 `platform_independent_pricing_archive`。分组归档 `platform_independent_group_archive` 保留原来的平台、默认分组标记和完整的策略，其中没有生效的平台草稿不会转成生效的配置。平台额度和它的默认设置，归档到 `removed_platform_quota_archive` 后退出运行时。
 
-旧的使用记录先按升级前的统计方式固定 `platform`，旧的错误记录只补齐空的平台；新记录使用实际提供商的平台。迁移不会清空预聚合、重算账单，也不会改变已提交任务的 provider 和资金快照。创作台的迁移 `278_creative_provider_snapshot.sql` 增加 `provider`，从已经绑定的提供商回填历史任务；新任务在调用上游之前保存供应商和提供商。协议 fallback 旧的单个目标改成数组，没有配置的项明确设为空数组，以保持只走原生协议；存量的 `allowed_protocols` 原样保留。
+旧的 `allow_ungrouped_key_scheduling` 设置单独保存在 `platform_independent_setting_archive`，然后从运行设置里删除。
+
+旧的使用记录先按升级前的统计方式固定 `platform`，旧的错误记录只补齐空的平台；新记录使用实际提供商的平台。迁移不会清空预聚合、重算账单，也不会改变已提交任务的 provider 和资金快照。创作台的迁移 `278_creative_provider_snapshot.sql` 增加 `provider`，从已经绑定的提供商回填历史任务；新任务在调用上游之前保存供应商和提供商。
+
+协议 fallback 旧的单个目标改成数组，没有配置的项明确设为空数组，以保持只走原生协议；存量的 `allowed_protocols` 原样保留。
 
 ## 移除重复的价格和图片设置
 
-迁移 `275_remove_redundant_pricing_controls.sql` 删除 `pricing_configs.apply_pricing_to_provider_stats`，并清理 `groups.routing_policy.features_config.codex_image_generation_bridge`。提供商成本保留独立的规则和网关默认模型价的回退，不再提供复用用户自定义价的开关。分组的图片设置只保留协议控制，优先级是分组的协议设置、提供商覆盖、全局默认值；旧的默认值直接删除，不会提升成覆盖提供商设置的分组策略。
+迁移 `275_remove_redundant_pricing_controls.sql` 删除 `pricing_configs.apply_pricing_to_provider_stats`，并清理 `groups.routing_policy.features_config.codex_image_generation_bridge`。提供商成本保留独立的规则和网关默认模型价的回退，不再提供复用用户自定义价的开关。
+
+分组的图片设置只保留协议控制，优先级是分组的协议设置、提供商覆盖、全局默认值；旧的默认值直接删除，不会提升成覆盖提供商设置的分组策略。
 
 升级方式：停机。迁移可以重复执行，不修改价格条目、提供商成本规则、历史账单和任务的定价快照。
 
@@ -450,7 +526,9 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 ## 统一协议能力
 
-迁移 `273_unify_protocol_capabilities.sql` 把提供商旧的文本路由和工作负载，转成 `credentials.upstream_protocols`，把分组的文本集合改名为 `allowed_protocols`，回填已有的媒体、Live、Voice、搜索入口和手动配置的转换映射，并保留 CN 按协议分开的地址。原来图片开关关闭的 OpenAI 和 Grok 分组，迁移成 Responses 图片的 `block`，开启的迁移成 `inherit`。旧的内部布尔列保留为派生的镜像；新的管理响应只提供统一的配置。
+迁移 `273_unify_protocol_capabilities.sql` 把提供商旧的文本路由和工作负载，转成 `credentials.upstream_protocols`，把分组的文本集合改名为 `allowed_protocols`，回填已有的媒体、Live、Voice、搜索入口和手动配置的转换映射，并保留 CN 按协议分开的地址。
+
+原来图片开关关闭的 OpenAI 和 Grok 分组，迁移成 Responses 图片的 `block`，开启的迁移成 `inherit`。旧的内部布尔列保留为派生的镜像；新的管理响应只提供统一的配置。
 
 升级方式：停机。迁移后重建认证缓存 v40 和 `sched:v2:` 调度缓存，抽样确认 CN 的自定义地址、OpenAI 和 PAT 的原生能力、分组转换、媒体入口和已有任务的管理，再扩容。迁移可以重放，不会覆盖已经保存的新的空集合或转换配置。旧的 CN 固定协议和 OpenAI 强制协议，只迁移实际存在的字段；混合提供商在同一分组里共用同一个转换目标，要抽样确认目标提供商已经启用了这个协议。
 
@@ -464,7 +542,9 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 迁移 `270_openai_manual_protocol_capabilities.sql` 把 OpenAI 提供商原生 V2 和旧版 Compact 的自动模式，固定为升级前实际生效的开关，保留手动的 force_on 和 force_off，并清除 Responses 和压缩的历史探测字段。没有明确"不支持"结论的自动提供商保持开启。文本路由使用已有的管理员三态，双协议模式不会因为探测结果降成 Chat；国产供应商改用自己手动配置的协议生成路由。
 
-迁移 `271_clean_openai_import_capability_state.sql` 补充清理 `openai_oauth_import_defaults` 模板里的历史探测字段，把手动写的 `auto` 转成开启；模板里缺少的开关、手动关闭的值、提供商的默认值和其他参数保持原样。这个迁移可以重复执行，不创建缺失的模板，也不覆盖非法 JSON、非对象的模板或非对象的 Extra。JSONB 无法表示的 Unicode（例如 `\u0000`）和超出范围的数值，同样保留原始文本，辅助配置不会阻断启动；容错只覆盖 JSONB 转换这一块，数据库的读写异常照常报错。读写时继续丢弃旧客户端的输入，废弃的状态不会被重新写进来；已有的迁移文件保留，以满足校验和的约束。
+迁移 `271_clean_openai_import_capability_state.sql` 补充清理 `openai_oauth_import_defaults` 模板里的历史探测字段，把手动写的 `auto` 转成开启；模板里缺少的开关、手动关闭的值、提供商的默认值和其他参数保持原样。这个迁移可以重复执行，不创建缺失的模板，也不覆盖非法 JSON、非对象的模板或非对象的 Extra。
+
+JSONB 无法表示的 Unicode（例如 `\u0000`）和超出范围的数值，同样保留原始文本，辅助配置不会阻断启动；容错只覆盖 JSONB 转换这一块，数据库的读写异常照常报错。读写时继续丢弃旧客户端的输入，废弃的状态不会被重新写进来；已有的迁移文件保留，以满足校验和的约束。
 
 全部后端升级完成后，再开放新的管理控件；旧实例可能仍然执行探测和旧的路由逻辑，不支持在新旧混跑时依赖新行为。迁移更新提供商 extra 后，按调度数据的失效机制传播。回退二进制不会恢复被清理的探测状态；需要精确回退时，使用升级前的数据库备份。验证时覆盖两种协议的单选和双选、两类压缩开关，以及手动测试不改变配置。
 
@@ -474,7 +554,9 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 ## 数据共享功能下线
 
-迁移 `265_remove_data_sharing.sql` 是不支持新旧实例同时运行的破坏性迁移。它幂等地删除 `data_share_export_artifacts`、`data_share_sessions`，删除分组、API Key 和复合 Key 映射里与数据共享有关的列和索引，并删除九个数据共享的运行设置。对于有效的 `backup_content_config` JSON 对象，迁移只删除 `include_data_share_sessions`；历史上无效的 JSON，或者 JSONB 无法表示的值，保留并发出数据库 notice，不阻断迁移。历史迁移 141 到 168 和 226 保持不变，空库可以按完整序列初始化，旧版本也可以前向升级。
+迁移 `265_remove_data_sharing.sql` 是不支持新旧实例同时运行的破坏性迁移。它幂等地删除 `data_share_export_artifacts`、`data_share_sessions`，删除分组、API Key 和复合 Key 映射里与数据共享有关的列和索引，并删除九个数据共享的运行设置。
+
+对于有效的 `backup_content_config` JSON 对象，迁移只删除 `include_data_share_sessions`；历史上无效的 JSON，或者 JSONB 无法表示的值，保留并发出数据库 notice，不阻断迁移。历史迁移 141 到 168 和 226 保持不变，空库可以按完整序列初始化，旧版本也可以前向升级。
 
 升级按以下顺序执行：
 
@@ -489,34 +571,48 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 迁移 `264_group_free_openai_fast.sql` 给 `groups` 增加默认关闭的 `free_openai_fast` 布尔列。迁移 281 之后，这个设置已经移到价格配置。当时，管理 API、分组复制和认证快照只为 OpenAI 分组保留这个策略；分组切换到其他平台时，由服务层清零。上游请求仍然使用 Fast 或 priority，只有用户侧的结算，在同一个模型、渠道和计费时刻，改用 Standard 价格。
 
-认证缓存版本从 v35 升到 v36，快照增加了免费 Fast 字段。Usage Log 的 Fast `total_cost` 继续作为提供商统计和提供商额度的成本基数，Standard 的 `actual_cost` 和统一结算的基础金额用于余额、订阅和 API Key 配额。迁移是幂等的新增列，但旧后端不会读取这个策略；发布时先执行迁移、升级全部后端实例，确认旧的 v35 快照已失效、管理 API 的字段往返正确，再开放开关。回退旧二进制不会删除这一列；新旧混跑期间，不能依赖免费 Fast 的计价。
+认证缓存版本从 v35 升到 v36，快照增加了免费 Fast 字段。Usage Log 的 Fast `total_cost` 继续作为提供商统计和提供商额度的成本基数，Standard 的 `actual_cost` 和统一结算的基础金额用于余额、订阅和 API Key 配额。迁移是幂等的新增列，但旧后端不会读取这个策略；发布时先执行迁移、升级全部后端实例，确认旧的 v35 快照已失效、管理 API 的字段往返正确，再开放开关。
+
+回退旧二进制不会删除这一列；新旧混跑期间，不能依赖免费 Fast 的计价。
 
 ## 分组推理强度超限动作
 
-迁移 `263_group_reasoning_effort_over_limit.sql` 给 `groups` 增加非空的 `max_reasoning_effort_over_limit`，默认 `downgrade`，并记录 `deny` 的拒绝含义。上游同名迁移的编号没有直接复用，本 fork 按当时的最大迁移号递增为 263。当时管理服务只允许 `downgrade` 或 `deny`，并且 `deny` 只对 OpenAI 分组开放；迁移 277 之后，分组没有平台，这条平台限制也就不存在了。
+迁移 `263_group_reasoning_effort_over_limit.sql` 给 `groups` 增加非空的 `max_reasoning_effort_over_limit`，默认 `downgrade`，并记录 `deny` 的拒绝含义。上游同名迁移的编号没有直接复用，本 fork 按当时的最大迁移号递增为 263。
 
-认证缓存版本从 v34 升到 v35，快照增加了这个动作。HTTP Responses 和 Chat、Messages 兼容桥和 Responses WebSocket，都在出站前执行"先做模型范围映射、再比较上限"的规则；拒绝属于本地的业务限制，不进入提供商故障转移，也不计入 SLA 失败。Messages 只对明确的 `output_config.effort` 应用策略，缺省请求的桥接默认值不受影响。部署时先执行迁移、升级全部后端实例，确认旧快照已失效、管理 API 的字段往返正确，再开放 `deny`。旧二进制会忽略新列，混跑期间不能依赖拒绝；回退时不需要删除列，但要停止写入新的动作，并重建缓存。
+当时管理服务只允许 `downgrade` 或 `deny`，并且 `deny` 只对 OpenAI 分组开放；迁移 277 之后，分组没有平台，这条平台限制也就不存在了。
+
+认证缓存版本从 v34 升到 v35，快照增加了这个动作。HTTP Responses 和 Chat、Messages 兼容桥和 Responses WebSocket，都在出站前执行"先做模型范围映射、再比较上限"的规则；拒绝属于本地的业务限制，不进入提供商故障转移，也不计入 SLA 失败。Messages 只对明确的 `output_config.effort` 应用策略，缺省请求的桥接默认值不受影响。
+
+部署时先执行迁移、升级全部后端实例，确认旧快照已失效、管理 API 的字段往返正确，再开放 `deny`。旧二进制会忽略新列，混跑期间不能依赖拒绝；回退时不需要删除列，但要停止写入新的动作，并重建缓存。
 
 ## 分组 OpenAI Fast 强制策略
 
-迁移 `262_group_force_openai_fast.sql` 给 `groups` 增加默认关闭的 `force_openai_fast` 布尔列；迁移 269 之后，它只是新策略列的兼容镜像。当时管理端只允许 OpenAI 分组写入；认证快照升到 v34 后带上这个字段，网关把它转成 HTTP、Responses 和 WebSocket 请求的 `service_tier=priority`。分组级的强制不是绕过策略的旁路：全局的 Fast 和 Flex 过滤或阻断，以及 API Key 的 `force_off`，仍然作用于最终的请求体。
+迁移 `262_group_force_openai_fast.sql` 给 `groups` 增加默认关闭的 `force_openai_fast` 布尔列；迁移 269 之后，它只是新策略列的兼容镜像。当时管理端只允许 OpenAI 分组写入；认证快照升到 v34 后带上这个字段，网关把它转成 HTTP、Responses 和 WebSocket 请求的 `service_tier=priority`。
+
+分组级的强制不是绕过策略的旁路：全局的 Fast 和 Flex 过滤或阻断，以及 API Key 的 `force_off`，仍然作用于最终的请求体。
 
 迁移只新增列，可以重复执行，但旧后端不读取这个策略。发布时先完成数据库迁移和全部后端实例的升级，确认旧的 v33 快照被拒绝并重建，再开放管理端的开关；回退旧二进制不会删除这一列，但会忽略新配置，混跑期间不能依赖分组级的 Fast。
 
 ## 缓存写入 1 小时分档
 
-迁移 `261_channel_cache_write_1h_pricing.sql` 给渠道（274 之后叫价格配置）的模型价、渠道的 token 区间、提供商统计的模型价和提供商统计的区间，增加可空的 `cache_write_1h_price`。NULL 表示沿用旧的 `cache_write_price`，两档同价；填 0 表示 1 小时缓存写入免费。迁移只新增列，可以重复执行。用量里有 5 分钟和 1 小时的明细时，应用层分别计算，否则按聚合的缓存创建 token 回退，历史记录的金额不变。
+迁移 `261_channel_cache_write_1h_pricing.sql` 给渠道（274 之后叫价格配置）的模型价、渠道的 token 区间、提供商统计的模型价和提供商统计的区间，增加可空的 `cache_write_1h_price`。NULL 表示沿用旧的 `cache_write_price`，两档同价；填 0 表示 1 小时缓存写入免费。迁移只新增列，可以重复执行。
+
+用量里有 5 分钟和 1 小时的明细时，应用层分别计算，否则按聚合的缓存创建 token 回退，历史记录的金额不变。
 
 升级后抽样验证：旧的配置仍然返回相同的总价，新配置 5 分钟和 1 小时字段的 API 往返、提供商统计的成本、模型广场的展示；确认所有实例都已运行包含这个迁移的版本，再开放 1 小时字段的写入。
 
 <a id="api_key_billing_cache_invalidation"></a>
 ## API Key 结算字段的缓存失效
 
-迁移 `258_extend_api_key_auth_cache_invalidation.sql` 通过 `CREATE OR REPLACE FUNCTION`，扩展已有的 API Key 鉴权缓存 outbox 触发器，把 `billing_mode` 和 `preferred_subscription_id` 的变化纳入失效条件。它依赖迁移 237 已经创建的列，没有修改历史迁移文件。旧实例可以继续运行；升级到新版本后，确认自动改绑产生的 Key 快照，在多实例之间及时失效，并抽样检查 outbox 只保存哈希、不保存明文的 Key。
+迁移 `258_extend_api_key_auth_cache_invalidation.sql` 通过 `CREATE OR REPLACE FUNCTION`，扩展已有的 API Key 鉴权缓存 outbox 触发器，把 `billing_mode` 和 `preferred_subscription_id` 的变化纳入失效条件。它依赖迁移 237 已经创建的列，没有修改历史迁移文件。
+
+旧实例可以继续运行；升级到新版本后，确认自动改绑产生的 Key 快照，在多实例之间及时失效，并抽样检查 outbox 只保存哈希、不保存明文的 Key。
 
 ## 创作台持久状态与 outbox
 
-迁移 `257_creative_run_durable_settlement.sql` 给 `creative_runs` 增加 provisioning、provider 成功记录、settlement 和 release 重试，以及 reconciler 用的字段，创建 `creative_run_outbox`，并为每个用户和分组 active 的 `creative_studio` 托管 Key 增加部分唯一索引。它把已有的 queued 和 running 任务回填为可以继续入队的阶段，Redis 图片的 TTL 不变。
+迁移 `257_creative_run_durable_settlement.sql` 给 `creative_runs` 增加 provisioning、provider 成功记录、settlement 和 release 重试，以及 reconciler 用的字段，创建 `creative_run_outbox`，并为每个用户和分组 active 的 `creative_studio` 托管 Key 增加部分唯一索引。
+
+它把已有的 queued 和 running 任务回填为可以继续入队的阶段，Redis 图片的 TTL 不变。
 
 发布时先执行迁移，再部署兼容旧状态的应用版本，并启动 outbox 和临时数据的 reconciler；观察 `settlement_pending`、`release_pending`、lease lost、result lost 和 outbox 的延迟之后，再调高恢复告警的阈值。
 
@@ -532,7 +628,9 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 迁移 281 已经删除了本节新增的列，分组价格改由价格配置管理。本节只记录旧版本的升级要求。
 
-迁移 `246_group_model_pricing.sql` 由上游迁移 221 按 fork 当时的最大编号递增而来，给 `groups` 增加默认 `TRUE` 的 `long_context_pricing_enabled` 和可空 JSONB `model_pricing`，并把全部存量分组回填为开启。前者只控制模型内置的长上下文阶梯，不会压平渠道手动设置的 token 区间；后者保存分组的逐模型价卡，当时结算和模型市场都按"分组 > 渠道 > 内置"的顺序解析。新建的管理请求省略开关时，也按开启处理，应用层写入布尔零值不会绕过数据库的默认值。
+迁移 `246_group_model_pricing.sql` 由上游迁移 221 按 fork 当时的最大编号递增而来，给 `groups` 增加默认 `TRUE` 的 `long_context_pricing_enabled` 和可空 JSONB `model_pricing`，并把全部存量分组回填为开启。
+
+前者只控制模型内置的长上下文阶梯，不会压平渠道手动设置的 token 区间；后者保存分组的逐模型价卡，当时结算和模型市场都按"分组 > 渠道 > 内置"的顺序解析。新建的管理请求省略开关时，也按开启处理，应用层写入布尔零值不会绕过数据库的默认值。
 
 这个迁移只新增列，可以随新版本正常执行；但旧实例不认识分组价卡，混跑期间不能开放或修改 `model_pricing`，否则同一个分组命中不同版本的实例时，展示价和实扣可能不一致。先完成全部后端的升级、确认认证缓存已重建，再开放新的管理端。
 
@@ -542,9 +640,13 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 迁移 272 和 281 已经删除了分组上的媒体价格；当前的 Grok 媒体、搜索和 Voice 价格在价格配置里。本节只记录旧版本的升级要求。
 
-迁移 `242_group_video_model_prices.sql` 给分组增加可空的 JSONB `video_model_prices`，按 Grok 视频模型族和分辨率保存每秒价格；`243_group_audio_voice_pricing.sql` 增加 Realtime 每分钟、TTS 每百万字符和 STT 每小时的价格；`244_group_search_price_per_1k.sql` 增加搜索每千次的价格。三类价格都用 `NULL` 表示使用代码默认值，`0` 表示免费。
+迁移 `242_group_video_model_prices.sql` 给分组增加可空的 JSONB `video_model_prices`，按 Grok 视频模型族和分辨率保存每秒价格；`243_group_audio_voice_pricing.sql` 增加 Realtime 每分钟、TTS 每百万字符和 STT 每小时的价格；`244_group_search_price_per_1k.sql` 增加搜索每千次的价格。
 
-迁移 `245_clear_non_grok_video_generation_config.sql` 清除非 Grok 分组的旧视频价格（原 SQL 保留了未启用的平台值 `composite` 这一历史例外），其他平台不会被误认为有视频能力。清理前一次性创建 `groups_video_price_backup_245`，保存受影响分组的旧列和 JSONB；`CREATE TABLE IF NOT EXISTS` 保证重放不会覆盖第一次的快照。这个历史例外不代表本分支支持该平台；原迁移保持不变，以满足校验和的约束。确认不需要恢复后，可以手动删除备份表。
+三类价格都用 `NULL` 表示使用代码默认值，`0` 表示免费。
+
+迁移 `245_clear_non_grok_video_generation_config.sql` 清除非 Grok 分组的旧视频价格（原 SQL 保留了未启用的平台值 `composite` 这一历史例外），其他平台不会被误认为有视频能力。清理前一次性创建 `groups_video_price_backup_245`，保存受影响分组的旧列和 JSONB；`CREATE TABLE IF NOT EXISTS` 保证重放不会覆盖第一次的快照。
+
+这个历史例外不代表本分支支持该平台；原迁移保持不变，以满足校验和的约束。确认不需要恢复后，可以手动删除备份表。
 
 这四个文件由上游迁移 217 到 220，按 fork 当时的最大编号重新编号为 242 到 245。
 
@@ -562,9 +664,15 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 ## 通用高级调度器
 
-迁移 `238_generalize_advanced_scheduler.sql` 给 `groups` 增加有约束的 `scheduler_type`，默认 `basic`，并把旧的 OpenAI 实验调度器转成按分组选择的通用高级调度器。旧设置 `openai_advanced_scheduler_enabled=true` 时，只有已有的 OpenAI 和 Grok 分组回填为 `advanced`；开关为 false 或不存在时，所有存量分组保持基础调度。其他平台不会被自动升级，新建的分组总是基础调度。
+迁移 `238_generalize_advanced_scheduler.sql` 给 `groups` 增加有约束的 `scheduler_type`，默认 `basic`，并把旧的 OpenAI 实验调度器转成按分组选择的通用高级调度器。旧设置 `openai_advanced_scheduler_enabled=true` 时，只有已有的 OpenAI 和 Grok 分组回填为 `advanced`；开关为 false 或不存在时，所有存量分组保持基础调度。
 
-迁移把旧的粘性、订阅优先、Top-K 和评分权重设置复制到 `advanced_scheduler_*`，然后删除全部 `openai_advanced_scheduler_*` 键，没有数据库别名，也没有读取回退。部署前，把配置里的 `gateway.openai_ws.lb_top_k`、`gateway.openai_ws.scheduler_score_weights.*`、`gateway.openai_scheduler.sticky_escape_*` 换成 `gateway.advanced_scheduler`；当时的版本会拒绝旧配置（后来改为加载时自动映射，见[配置](../interfaces/configuration.md#高级调度参数)），管理设置 API 也会拒绝旧字段。
+其他平台不会被自动升级，新建的分组总是基础调度。
+
+迁移把旧的粘性、订阅优先、Top-K 和评分权重设置复制到 `advanced_scheduler_*`，然后删除全部 `openai_advanced_scheduler_*` 键，没有数据库别名，也没有读取回退。
+
+部署前，把配置里的 `gateway.openai_ws.lb_top_k`、`gateway.openai_ws.scheduler_score_weights.*`、`gateway.openai_scheduler.sticky_escape_*` 换成 `gateway.advanced_scheduler`；
+
+当时的版本会拒绝旧配置（后来改为加载时自动映射，见[配置](../interfaces/configuration.md#高级调度参数)），管理设置 API 也会拒绝旧字段。
 
 迁移 `239_add_group_advanced_scheduler_overrides.sql` 给 `groups` 增加非空的 JSONB `advanced_scheduler_overrides`，默认 `{}`，并约束顶层是对象。它不修改已有分组的模式和全局权重；空对象让所有分组继续继承网关的通用参数。升级后，管理端可以只为高级分组保存需要偏离全局的字段，认证快照的版本会再次提升，避免旧缓存缺少覆盖值。
 
@@ -580,7 +688,9 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 ## 上游声明倍率探测下线
 
-迁移 `236_remove_upstream_billing_probe.sql` 幂等地删除提供商 JSONB 里的 `upstream_billing_probe`、`upstream_billing_probe_enabled`，并删除设置 `upstream_billing_probe_settings`、`openai_low_upstream_rate_priority_enabled`、`openai_oauth_scheduling_rate_multiplier`、`openai_advanced_scheduler_weight_upstream_cost`。
+迁移 `236_remove_upstream_billing_probe.sql` 幂等地删除提供商 JSONB 里的 `upstream_billing_probe`、`upstream_billing_probe_enabled`。
+
+同时删除设置 `upstream_billing_probe_settings`、`openai_low_upstream_rate_priority_enabled`、`openai_oauth_scheduling_rate_multiplier`、`openai_advanced_scheduler_weight_upstream_cost`。
 
 迁移不改动其他的提供商 extra 和设置。旧配置项 `gateway.openai_ws.scheduler_score_weights.upstream_cost` 已经没有作用，升级前从配置文件、Secret 和环境模板里删除。
 
@@ -592,7 +702,9 @@ JSON 导出格式的标识仍是 `tokenrouter-data`，版本是 2，集合名是
 
 迁移 273 已经把本节的字段改名为 `allowed_protocols`。本节只记录旧版本的升级要求。
 
-迁移 `235_add_group_allowed_client_protocols.sql` 给分组增加非空的 JSONB `allowed_client_protocols`，按当时六个平台升级前的实际路由行为回填。OpenAI 是否加入 Messages，取自旧的 `allow_messages_dispatch`；其他已有的平台，按各自的迁移矩阵回填。后来新增的 Kimi、Zhipu、DeepSeek 不需要历史回填，新建的分组默认启用 Messages、Responses 和 Chat。旧列作为弃用管理 API 字段的数据库镜像保留，不支持新旧二进制共存。
+迁移 `235_add_group_allowed_client_protocols.sql` 给分组增加非空的 JSONB `allowed_client_protocols`，按当时六个平台升级前的实际路由行为回填。OpenAI 是否加入 Messages，取自旧的 `allow_messages_dispatch`；其他已有的平台，按各自的迁移矩阵回填。
+
+后来新增的 Kimi、Zhipu、DeepSeek 不需要历史回填，新建的分组默认启用 Messages、Responses 和 Chat。旧列作为弃用管理 API 字段的数据库镜像保留，不支持新旧二进制共存。
 
 数据库的默认值是空数组，作为绕过管理服务直接写分组时的 fail-closed 默认值。空数组对所有平台都是明确有效的策略，新代码不会按旧矩阵恢复或自动补上协议；管理 API 创建时省略这个字段，仍然使用各平台的新建默认值。
 

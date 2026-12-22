@@ -161,12 +161,18 @@ func retainFixedCalendarRates(pricing *ModelPricing, card *ModelPricingEntry) {
 		}
 		factors := make(map[string]float64, len(rules[i].Factors)+len(fixed))
 		maps.Copy(factors, rules[i].Factors)
+		var amounts map[string]float64
+		if len(rules[i].Amounts) > 0 {
+			amounts = maps.Clone(rules[i].Amounts)
+		}
 		for key, configured := range fixed {
 			if configured {
 				factors[key] = 1
+				delete(amounts, key)
 			}
 		}
 		rules[i].Factors = factors
+		rules[i].Amounts = amounts
 	}
 	pricing.ServiceTierPrices = rules
 }
@@ -174,6 +180,11 @@ func retainFixedCalendarRates(pricing *ModelPricing, card *ModelPricingEntry) {
 // applyToTokenRates adjusts a copy of each token bucket, preserving absence
 // for optional write prices. The caller can select another rule from the
 // original record without sharing any mutated prices.
+//
+// A tier may specify an absolute image price when the model has no base
+// image price. Keep that observation even if the amount is zero. Scaling
+// a missing amount alone leaves it missing so the adjusted text price
+// remains the fallback for that tier.
 func (r CatalogServicePrice) applyToTokenRates(pricing *ModelPricing) *ModelPricing {
 	out := *pricing
 	out.InputPricePerToken = r.adjust("input", out.InputPricePerToken)
@@ -184,7 +195,9 @@ func (r CatalogServicePrice) applyToTokenRates(pricing *ModelPricing) *ModelPric
 	out.CacheCreation1hPrice = r.adjust("cache_write_1h", out.CacheCreation1hPrice)
 	out.CacheCreation30mPrice = r.adjustOptional("cache_write_30m", out.CacheCreation30mPrice)
 	out.CacheCreation12hPrice = r.adjustOptional("cache_write_12h", out.CacheCreation12hPrice)
-	out.ImageInputPricePerToken = r.adjust("image_input", out.ImageInputPricePerToken)
+	_, hasImageInput := r.Amounts["image_input"]
+	out.ImageInputPriceExplicit = hasImageInput || pricing.ImageInputPriceExplicit || pricing.ImageInputPricePerToken > 0
+	out.ImageInputPricePerToken = r.adjust("image_input", pricing.ImageInputPricePerToken)
 	out.ImageCacheReadPricePerToken = r.adjust("image_read", out.ImageCacheReadPricePerToken)
 	out.ImageOutputPricePerToken = r.adjust("image_output", out.ImageOutputPricePerToken)
 	return &out
@@ -200,7 +213,7 @@ func (r CatalogServicePrice) appliesAt(at time.Time) bool {
 	if at.IsZero() {
 		return false
 	}
-	location, err := time.LoadLocation(r.Zone)
+	location, err := LoadPricingLocation(r.Zone)
 	if err != nil {
 		return false
 	}

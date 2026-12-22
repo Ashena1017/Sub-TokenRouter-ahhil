@@ -5,6 +5,10 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	ippolicy "github.com/TokenFlux/TokenRouter/internal/server/clientip/policy"
 )
 
 // config.go decodes, normalizes, and validates versioned process configuration.
@@ -13,19 +17,19 @@ import (
 // decoding the expanded YAML AST onto typed defaults. Application construction
 // receives the resulting settings through typed module options.
 //
-// Normalize canonicalizes trimmed strings, slices, Live session defaults,
-// enabled WebAuthn origins, valid forwarded-IP header snapshots, and valid
-// proxy-probe URLs upfront before Validate runs read-only domain checks in
+// Normalize canonicalizes trimmed strings, slices, enabled WebAuthn origins,
+// valid forwarded-IP header snapshots, and valid proxy-probe URLs upfront
+// before Validate runs read-only domain checks in
 // deterministic startup order. Bootstrap may defer JWT signing-key selection to
 // persistent storage before calling Validate again.
 
 // Config holds process startup settings decoded from YAML and supplied to
-// application construction. Load normalizes and validates these values, while
-// the forwarded-IP accessors separately publish copied live policy snapshots.
+// application construction. Bootstrap loading normalizes and validates these
+// values, while the forwarded-IP accessors separately publish copied live
+// policy snapshots.
 type Config struct {
 	APIKey        APIKeyConfig        `yaml:"api_key"`        // api key settings
 	Auth          AuthConfig          `yaml:"auth"`           // process auth settings
-	BatchImage    BatchImageConfig    `yaml:"batch_image"`    // batch image settings
 	Billing       BillingConfig       `yaml:"billing"`        // process billing settings
 	ConfigVersion int                 `yaml:"config_version"` // Current configuration schema version.
 	Creative      CreativeConfig      `yaml:"creative"`       // process creative settings
@@ -62,6 +66,12 @@ type Config struct {
 	MCPOAuthSigningSecret string `json:"-" yaml:"-"`
 }
 
+// loadOptions configures JWT-secret deferral and read-only file upgrade behavior.
+type loadOptions struct {
+	allowMissingJWTSecret bool // permit empty auth.jwt.secret until database bootstrap supplies it
+	readOnly              bool // apply schema upgrades in memory without modifying or backing up disk files
+}
+
 // firstNonEmptyString returns the first trimmed nonblank value in supplied
 // order. It returns empty text when every value is blank, allowing credential
 // compatibility code to apply its ordered source choices.
@@ -74,47 +84,59 @@ func firstNonEmptyString(values ...string) string {
 	return ""
 }
 
-// Load decodes normalized process configuration and requires a nonempty,
-// sufficiently long JWT secret during validation. Callers handle its
-// configuration-source, decoding, template-read, or validation errors.
-func Load() (*Config, error) {
-	return load(false)
-}
-
 // LoadForBootstrap decodes normalized process configuration while allowing a
 // missing JWT secret in the returned value. Database bootstrap must supply the
 // persisted secret and run full validation again before identity consumers use
 // that configuration.
 func LoadForBootstrap() (*Config, error) {
-	return load(true)
+	return load(loadOptions{allowMissingJWTSecret: true})
+}
+
+// LoadReadOnlyForBootstrap decodes and validates normalized process
+// configuration without writing upgraded files or backups to disk, while
+// allowing a missing JWT secret for read-only maintenance commands.
+func LoadReadOnlyForBootstrap() (*Config, error) {
+	return load(loadOptions{allowMissingJWTSecret: true, readOnly: true})
 }
 
 // load resolves the process configuration path and delegates versioned loading.
 // Path failures stop startup before installation or application construction can
 // consume ambiguous input. Bootstrap callers may defer only the JWT secret.
 // @project-doc docs/interfaces/configuration.md#configuration_sources
-func load(allowMissingJWTSecret bool) (*Config, error) {
+func load(opts loadOptions) (*Config, error) {
 	path, exists, err := ResolveConfigFile()
 	if err != nil {
 		return nil, err
 	}
-	return loadFrom(path, exists, processUpgradeEnvironment(), allowMissingJWTSecret)
+	return loadFromWithOptions(path, exists, processUpgradeEnvironment(), opts)
 }
 
-// loadFrom upgrades and validates one explicitly selected configuration file.
+// loadFromWithOptions upgrades and validates one explicitly selected configuration file.
 // The supplied environment is consulted only for version 1 imports and explicit
 // references. Defaults initialize a fresh Config value before decoding, so
 // independent loads share no mutable state. Bootstrap loading can defer JWT
-// secret selection until persistent storage is available.
+// secret selection until persistent storage is available; readOnly keeps schema
+// upgrades in memory without creating backups or writing to disk.
 //
-// Unknown keys fail before interpolation, and interpolation uses a copied YAML
-// graph so disk references remain intact. Presence flags derive from non-null
-// entries in the file itself, including explicitly empty lists and false OAuth
-// choices. Validation completes before ignored-environment diagnostics describe
-// residual deployment variables, and secret values never enter those diagnostics.
-func loadFrom(path string, exists bool, env upgradeEnvironment, allowMissingJWTSecret bool) (*Config, error) {
+// Unknown keys fail before interpolation after retired top-level sections are
+// stripped in memory, and interpolation uses a copied YAML graph so disk
+// references remain intact. Presence flags derive from non-null entries in the
+// file itself, including explicitly empty lists and false OAuth choices.
+// Validation completes before ignored-environment diagnostics describe residual
+// deployment variables, and secret values never enter those diagnostics.
+func loadFromWithOptions(path string, exists bool, env upgradeEnvironment, opts loadOptions) (*Config, error) {
 	env = completeUpgradeEnvironment(env)
-	doc, err := upgradeConfigFile(path, exists, env)
+	var doc *yaml.Node
+	var err error
+	if opts.readOnly {
+		_, doc, _, _, err = prepareConfigUpgrade(path, exists, env)
+	} else {
+		doc, err = upgradeConfigFile(path, exists, env)
+	}
+	if err != nil {
+		return nil, err
+	}
+	doc, err = pruneRetiredConfigSections(doc, path)
 	if err != nil {
 		return nil, err
 	}
@@ -128,14 +150,15 @@ func loadFrom(path string, exists bool, env upgradeEnvironment, allowMissingJWTS
 	cfg := defaultConfig()
 	present, err := decodeConfigNode(decoded, &cfg)
 	if err != nil {
-		return nil, fmt.Errorf("configuration %s contains an invalid value type", path)
+		// decodeConfigNode reports only field paths and expected shapes without scalar values.
+		return nil, fmt.Errorf("configuration %s contains an invalid value type: %w", path, err)
 	}
 	cfg.Server.ClientIP.TrustedProxiesConfigured = present["server.client_ip.trusted_proxies"]
 	cfg.Auth.OAuth.OIDC.UsePKCEExplicit = present["auth.oauth.oidc.use_pkce"]
 	cfg.Auth.OAuth.OIDC.ValidateIDTokenExplicit = present["auth.oauth.oidc.validate_id_token"]
 	cfg.Normalize()
 
-	if _, err := NormalizeForwardedClientIPHeaders(cfg.Server.ClientIP.ForwardedHeaders); err != nil {
+	if _, err := ippolicy.NormalizeForwardedClientIPHeaders(cfg.Server.ClientIP.ForwardedHeaders); err != nil {
 		return nil, fmt.Errorf("server.client_ip.forwarded_headers: %w", err)
 	}
 	if cfg.Gateway.OpenAI.Codex.ForcedInstructionsTemplateFile != "" {
@@ -163,7 +186,7 @@ func loadFrom(path string, exists bool, env upgradeEnvironment, allowMissingJWTS
 	}
 
 	originalJWTSecret := cfg.Auth.JWT.Secret
-	if allowMissingJWTSecret && originalJWTSecret == "" {
+	if opts.allowMissingJWTSecret && originalJWTSecret == "" {
 		// Supply temporary length-valid text for the missing JWT input so other
 		// startup fields can undergo full Validate. Restore absence after success,
 		// leaving persistent secret selection to database bootstrap.
@@ -174,7 +197,7 @@ func loadFrom(path string, exists bool, env upgradeEnvironment, allowMissingJWTS
 		return nil, fmt.Errorf("validate config error: %w", err)
 	}
 
-	if allowMissingJWTSecret && originalJWTSecret == "" {
+	if opts.allowMissingJWTSecret && originalJWTSecret == "" {
 		cfg.Auth.JWT.Secret = ""
 	}
 
@@ -185,9 +208,6 @@ func loadFrom(path string, exists bool, env upgradeEnvironment, allowMissingJWTS
 		slog.Warn("gateway.upstream_response_headers.enabled=false; configurable header filtering disabled (default allowlist only).")
 	}
 
-	if cfg.Auth.JWT.Secret != "" && isWeakJWTSecret(cfg.Auth.JWT.Secret) {
-		slog.Warn("JWT secret appears weak; use a 32+ character random secret in production.")
-	}
 	if len(cfg.Gateway.ResponseHeaders.AdditionalAllowed) > 0 || len(cfg.Gateway.ResponseHeaders.ForceRemove) > 0 {
 		slog.Info("response header policy configured",
 			"additional_allowed", cfg.Gateway.ResponseHeaders.AdditionalAllowed,
@@ -199,9 +219,39 @@ func loadFrom(path string, exists bool, env upgradeEnvironment, allowMissingJWTS
 	return &cfg, nil
 }
 
-// Normalize canonicalizes strings, slice entries, directory fallbacks, Live
-// session duration defaults, enabled WebAuthn origins, and valid forwarded-IP
-// or proxy-probe lists in place. Invalid forwarded-IP headers or proxy-probe
+// pruneRetiredConfigSections strips retired sections from an alias-expanded copy
+// of doc so existing current-version configuration files keep loading without
+// failing unknown-key or unset-reference checks. When doc has no retired
+// sections, it returns doc unchanged without modifying the disk file.
+func pruneRetiredConfigSections(doc *yaml.Node, path string) (*yaml.Node, error) {
+	if doc == nil {
+		return nil, nil
+	}
+	expanded, err := expandConfigAliases(doc, map[*yaml.Node]bool{})
+	if err != nil {
+		return nil, err
+	}
+	if len(expanded.Content) == 0 {
+		return doc, nil
+	}
+	root := expanded.Content[0]
+	pruned := false
+	// Prune retired sections before unknown-key and interpolation passes so
+	// legacy files with unset retired-section references still start.
+	for _, section := range []string{"batch_image", "gateway.openai.live", "ops.websocket", "usage.aggregation.recompute_days"} {
+		if key, _ := removeConfigPath(root, section); key != nil {
+			slog.Warn("configuration section is retired and was ignored", "section", section, "path", path)
+			pruned = true
+		}
+	}
+	if pruned {
+		return expanded, nil
+	}
+	return doc, nil
+}
+
+// Normalize canonicalizes strings, slice entries, directory fallbacks, enabled
+// WebAuthn origins, and valid forwarded-IP or proxy-probe lists in place. Invalid forwarded-IP headers or proxy-probe
 // entries remain untouched so subsequent validation reports their exact errors.
 func (c *Config) Normalize() {
 	if c == nil {
@@ -225,9 +275,6 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.validateGatewayEarlyEnums(); err != nil {
-		return err
-	}
-	if err := c.validateOpsWebSocket(); err != nil {
 		return err
 	}
 	if err := c.Plugins.validate(); err != nil {

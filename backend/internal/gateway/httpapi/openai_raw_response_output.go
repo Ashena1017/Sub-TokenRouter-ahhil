@@ -9,7 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -28,9 +28,10 @@ import (
 //
 // ConvertedRawOptions binds merged IR Chat readers (ReadRawChatConvertedStreaming
 // and ReadRawChatConvertedBuffered) to client-protocol JSON and untimed terminal
-// SSE error writers (emitting synthetic response.failed on Responses clients and
-// event: error on Messages clients) so early keepalive-committed streams and
-// mid-stream failures never record upstream TTFT or append duplicate envelopes.
+// SSE error writers (emitting synthetic response.failed on Responses clients,
+// event: error on Messages clients, and Google data-only terminal error frames
+// on Gemini clients) so early keepalive-committed streams and mid-stream
+// failures never record upstream TTFT or append duplicate envelopes.
 
 // RawOptions binds raw Chat reading to the active HTTP request and response.
 // Callers retain c, resp and the selected tier until reading finishes and own
@@ -119,6 +120,8 @@ func (p *OpenAIResponseOutput) ConvertedRawOptions(
 
 	writeLocalTerminal := func(status int, errType, code, message string) {
 		switch {
+		case source == protocol.ProtocolGeminiGenerateContent:
+			WriteGoogleError(c, status, message)
 		case source == protocol.ProtocolAnthropicMessages:
 			DefaultOpenAIErrorOutput().WriteAnthropicStreamingError(c, status, errType, message, true)
 		case source == protocol.ProtocolOpenAIResponses || InboundIsResponses(c):
@@ -132,6 +135,10 @@ func (p *OpenAIResponseOutput) ConvertedRawOptions(
 	}
 
 	writeUnstarted := func(status int, errType, code, message string) {
+		if source == protocol.ProtocolGeminiGenerateContent {
+			WriteGoogleError(c, status, message)
+			return
+		}
 		if CommittedSSE(c) {
 			writeLocalTerminal(status, errType, code, message)
 			return
@@ -142,6 +149,14 @@ func (p *OpenAIResponseOutput) ConvertedRawOptions(
 			return
 		}
 		DefaultOpenAIErrorOutput().WriteStreamingErrorWithCode(c, status, errType, code, message, false, false)
+	}
+
+	tooLarge := OpenAIResponseTooLarge
+	switch source {
+	case protocol.ProtocolAnthropicMessages:
+		tooLarge = AnthropicResponseTooLarge
+	case protocol.ProtocolGeminiGenerateContent:
+		tooLarge = GoogleResponseTooLarge
 	}
 
 	maxFrameSize := OpenAIResponseDefaultMaxLineSize
@@ -169,13 +184,13 @@ func (p *OpenAIResponseOutput) ConvertedRawOptions(
 			return 0
 		},
 		ReadBody: func(r io.Reader) ([]byte, error) {
-			return ReadUpstreamResponseBody(r, p.Options.ReadLimit, c, OpenAIResponseTooLarge)
+			return ReadUpstreamResponseBody(r, p.Options.ReadLimit, c, tooLarge)
 		},
 		BodyLimitError:       httpclient.ErrResponseBodyTooLarge,
 		Observe:              func(body []byte, event string) { ObserveOpenAIServiceTierInContext(c, body, event) },
 		ServiceTier:          func() string { return ObservedUpstreamResponseServiceTier(c) },
 		ResolvedServiceTier:  func() *string { return ResolvedOpenAIUpstreamServiceTier(c, serviceTier) },
-		NormalizeServiceTier: forwardcore.NormalizeObservedOpenAIServiceTier,
+		NormalizeServiceTier: requeststate.NormalizeObservedOpenAIServiceTier,
 		Headers: func(dst, src http.Header) {
 			if p != nil && p.Headers != nil {
 				egressadapter.WriteFilteredHeaders(dst, src, p.Headers)
@@ -210,7 +225,7 @@ func (p *OpenAIResponseOutput) ConvertedRawOptions(
 			return NewOpenAISilentRefusalFailoverError(c, ExecutionErrorProvider(provider), requestID)
 		},
 		ReadFailure:    openai.NewUpstreamStreamReadError,
-		CyberForwarded: forwardcore.ErrCyberPolicyForwarded,
+		CyberForwarded: gatewayexecution.ErrCyberPolicyForwarded,
 		MarkCyber: func(value openai.CyberObservation) {
 			MarkOpsCyberPolicy(c, moderationflow.Mark{
 				Code:           value.Code,

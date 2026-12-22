@@ -13,6 +13,14 @@ import (
 // ManagementOperations supplies stable permission identities and parameter descriptions
 // for this module. Registrars mount these descriptions together with existing HTTP handlers.
 var ManagementOperations = map[string]*adminapi.Operation{
+	"site_messages.contacts.list": adminapi.Define(adminapi.Operation{
+		ID: "site_messages.contacts.list", Module: "site_messages",
+		Title: "Find message recipients", TitleZH: "查找私信联系人",
+		Description: "Use the administrator browser to look up recipients for a private message.",
+		Method:      "GET", Path: "/api/v1/site-messages/contacts", ReadOnly: true, Sensitive: true,
+		Response: adminapi.ResponseBrowser, BrowserPath: "/admin/users",
+		Input: adminapi.Arguments("/api/v1/site-messages/contacts", []string{"page", "search"}, nil),
+	}),
 	"pelican.tasks.list": adminapi.Define(adminapi.Operation{
 		ID: "pelican.tasks.list", Module: "pelican", Title: "pelican tasks list",
 		Description: "List configured animation generation tasks.",

@@ -134,20 +134,6 @@ func (g *projectionScope) oldValues(values []schedulercore.FlowProvider) []gatew
 	return out
 }
 
-// pointers converts each execution pointer and registers it in this
-// invocation's lookup. Nil slices remain nil, and nil elements stay nil so
-// scheduler callers retain the source candidate shape.
-func (g *projectionScope) pointers(values []*gatewayprovider.ExecutionProvider) []*schedulercore.FlowProvider {
-	if values == nil {
-		return nil
-	}
-	out := make([]*schedulercore.FlowProvider, len(values))
-	for i, a := range values {
-		out[i] = g.provider(a)
-	}
-	return out
-}
-
 // selection converts a gateway result for scheduler callbacks using this
 // scope's provider association. Nil input remains nil; release and wait handles
 // stay shared, while present feedback alpha values receive a separate value.
@@ -272,14 +258,23 @@ func (s *Generic) genericSelector() (*schedulercore.GenericSelector, *projection
 		},
 
 		CheckClaudeCodeRestriction: func(ctx context.Context, id *int64) (*schedulercore.FlowGroup, *int64, error) {
-			g, finalID, err := s.checkClaudeCodeRestriction(ctx, id)
-			return scope.group(g), finalID, err
+			if id == nil {
+				return nil, id, nil
+			}
+			g, finalID, err := s.resolveGatewayGroup(ctx, id)
+			if err != nil {
+				return nil, nil, err
+			}
+			return scope.group(g), finalID, nil
 		},
 		WithGroupContext: func(ctx context.Context, g *schedulercore.FlowGroup) context.Context {
 			return s.withGroupContext(ctx, scope.oldGroup(g))
 		},
-		ResolvePlatform: func(ctx context.Context, id *int64, g *schedulercore.FlowGroup) (string, bool, error) {
-			return s.resolvePlatform(ctx, id, scope.oldGroup(g))
+		ResolvePlatform: func(ctx context.Context, _ *int64, _ *schedulercore.FlowGroup) (string, bool, error) {
+			if platform, forced := apikey.ForcePlatformFromContext(ctx); forced && platform != "" {
+				return platform, true, nil
+			}
+			return "", false, nil
 		},
 		ListSchedulableProviders: func(ctx context.Context, id *int64, platform string, forced bool) ([]schedulercore.FlowProvider, bool, error) {
 			v, mixed, err := s.listSchedulableProviders(ctx, id, platform, forced)
@@ -291,8 +286,8 @@ func (s *Generic) genericSelector() (*schedulercore.GenericSelector, *projection
 		WithWindowCostPrefetch: func(ctx context.Context, v []schedulercore.FlowProvider) context.Context {
 			return s.withWindowCostPrefetch(ctx, scope.oldValues(v))
 		},
-		IsProviderAllowedForPlatform: func(a *schedulercore.FlowProvider, platform string, mixed bool) bool {
-			return s.isProviderAllowedForPlatform(scope.oldProvider(a), platform, mixed)
+		IsProviderAllowedForPlatform: func(a *schedulercore.FlowProvider, platform string, _ bool) bool {
+			return isProviderAllowedForPlatform(scope.oldProvider(a), platform)
 		},
 		IsProviderSchedulableForSelection: func(a *schedulercore.FlowProvider) bool {
 			return s.isProviderSchedulableForSelection(scope.oldProvider(a))

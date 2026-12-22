@@ -3,9 +3,7 @@ package app
 import (
 	"context"
 
-	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
@@ -18,13 +16,9 @@ import (
 // retaining nil list results so selection sees the underlying query's absence
 // convention.
 
-// executionProviderStore adapts provider reads and quota writes for gateway
-// execution.
+// executionProviderStore adapts provider reads for gateway execution.
 type executionProviderStore struct {
-	// usage handles funding counters while data handles configuration and health.
-	// Application assembly supplies both shared stores, keeping request reads and accounting writes on their owning APIs.
-	usage *billingpostgres.ProviderUsageStore // provider quota writer
-	data  *providerpostgres.ProviderStore     // provider configuration store
+	data *providerpostgres.ProviderStore // provider configuration store
 }
 
 // GetByID converts the stored record into a copied execution target. Missing
@@ -85,12 +79,6 @@ func (r *executionProviderStore) ListSchedulableProviderLoads(ctx context.Contex
 func (r *executionProviderStore) ListSchedulableByGroupID(ctx context.Context, groupID int64) ([]gatewayprovider.ExecutionProvider, error) {
 	v, err := r.data.ListSchedulableByGroupID(ctx, groupID)
 	return gatewayprovider.ExecutionProviders(v), err
-}
-
-// ListSchedulableCapacityByGroupIDs delegates lightweight provider capacity
-// reads for the requested groups.
-func (r *executionProviderStore) ListSchedulableCapacityByGroupIDs(ctx context.Context, groupIDs []int64) ([]providercore.GroupProviderCapacityRow, error) {
-	return r.data.ListSchedulableCapacityByGroupIDs(ctx, groupIDs)
 }
 
 // ListSchedulableByPlatform converts eligible platform providers into gateway

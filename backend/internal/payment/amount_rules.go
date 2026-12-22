@@ -119,10 +119,10 @@ func CalculateGatewayRefundAmount(orderAmount, payAmount, refundAmount float64, 
 		return 0
 	}
 	fractionDigits := int32(CurrencyMaxFractionDigits(currency))
-	// A tolerated difference from the full entitlement amount selects the
-	// complete channel charge, so a near-full request does not leave a
-	// proportional fraction of that charge behind.
-	if math.Abs(refundAmount-orderAmount) <= PaymentAmountToleranceForCurrency(currency) {
+	// Compare refundAmount and orderAmount using the two-decimal entitlement
+	// credit tolerance rather than the settlement currency's tolerance (e.g.
+	// 3-decimal KWD or 0-decimal JPY), since both operands are credited points.
+	if math.Abs(refundAmount-orderAmount) <= ProviderAmountTolerance {
 		return decimal.NewFromFloat(payAmount).Round(fractionDigits).InexactFloat64()
 	}
 	// Scale the original channel charge by the entitlement refund fraction

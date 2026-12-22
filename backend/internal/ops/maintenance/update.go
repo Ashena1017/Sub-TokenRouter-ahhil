@@ -24,13 +24,6 @@ var (
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
 )
 
-type (
-	// Asset carries the release download metadata consumed by the binary installer.
-	Asset = ops.Asset
-	// GitHubRelease carries candidate tags and assets returned by release query selection.
-	GitHubRelease = ops.GitHubRelease
-)
-
 // ReleaseQueries provides current update information and eligible rollback release selection.
 type ReleaseQueries interface {
 	// CheckUpdate returns a nonnil comparison view on success. HasUpdate records
@@ -100,13 +93,15 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 		return err
 	}
 
+	if info == nil {
+		return ErrUpdateCheckFailed
+	}
 	if !info.HasUpdate {
 		if info.Warning != "" {
 			return ErrUpdateCheckFailed
 		}
 		return ErrNoUpdateAvailable
 	}
-
 	if info.ReleaseInfo == nil {
 		return ErrReleaseMetadataMissing
 	}
@@ -119,7 +114,7 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 // unmatched targets return ErrRollbackVersionNotAllowed before installation; supported
 // prefixes and version validation come from ops.NormalizeRollbackVersion.
 func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
-	target, ok := normalizeRollbackVersion(version)
+	target, ok := ops.NormalizeRollbackVersion(version)
 	if !ok {
 		return ErrRollbackVersionNotAllowed
 	}
@@ -129,11 +124,11 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 		return err
 	}
 
-	var match *GitHubRelease
+	var match *ops.GitHubRelease
 	for _, r := range releases {
 		// Candidate tags use the same normalizer as the requested target. An unusable
 		// tag produces an empty candidate and cannot match the already validated nonempty target.
-		candidateVersion, _ := normalizeRollbackVersion(r.TagName)
+		candidateVersion, _ := ops.NormalizeRollbackVersion(r.TagName)
 		if candidateVersion == target {
 			match = r
 			break
@@ -143,9 +138,9 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 		return ErrRollbackVersionNotAllowed
 	}
 
-	assets := make([]Asset, len(match.Assets))
+	assets := make([]ops.Asset, len(match.Assets))
 	for i, a := range match.Assets {
-		assets[i] = Asset{
+		assets[i] = ops.Asset{
 			Name:        a.Name,
 			DownloadURL: a.DownloadURL(),
 			Size:        a.Size,
@@ -156,11 +151,6 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 }
 
 // fetchRollbackCandidates returns the retained query instance's allowed release records.
-func (s *UpdateService) fetchRollbackCandidates(ctx context.Context) ([]*GitHubRelease, error) {
+func (s *UpdateService) fetchRollbackCandidates(ctx context.Context) ([]*ops.GitHubRelease, error) {
 	return s.FetchRollbackCandidates(ctx)
 }
-
-// normalizeRollbackVersion delegates rollback spelling and validation to the Ops query rule.
-// Callers use its boolean result to reject malformed requested versions, and
-// compare accepted values with candidates normalized by that same function.
-func normalizeRollbackVersion(raw string) (string, bool) { return ops.NormalizeRollbackVersion(raw) }

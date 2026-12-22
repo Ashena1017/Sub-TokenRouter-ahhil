@@ -6,11 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
 func TestApplyRateMultipliersPreservesZeroIdentityRate(t *testing.T) {
 	input := &SettlementInput{
-		Cost:                       &CostBreakdown{TotalCost: 100, ActualCost: 50},
+		Cost:                       &pricing.CostBreakdown{TotalCost: 100, ActualCost: 50},
 		SubscriptionRateMultiplier: 0.5,
 		BalanceRateMultiplier:      0,
 		RateMultipliersResolved:    true,
@@ -27,7 +28,7 @@ func TestApplyRateMultipliersPreservesZeroIdentityRate(t *testing.T) {
 func TestApplyRateMultipliersIndependentPricing(t *testing.T) {
 	for _, amount := range []float64{0, 0.065} {
 		input := &SettlementInput{
-			Cost:                       &CostBreakdown{TotalCost: amount, ActualCost: amount, IndependentPricing: true},
+			Cost:                       &pricing.CostBreakdown{TotalCost: amount, ActualCost: amount, IndependentPricing: true},
 			SubscriptionRateMultiplier: 0.18, BalanceRateMultiplier: 0,
 			SubscriptionRateMultiplierScale: 2, RateMultipliersResolved: true,
 		}

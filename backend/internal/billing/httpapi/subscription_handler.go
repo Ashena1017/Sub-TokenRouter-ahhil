@@ -5,11 +5,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	audithttp "github.com/TokenFlux/TokenRouter/internal/audit/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	billingdto "github.com/TokenFlux/TokenRouter/internal/billing/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
-	middleware2 "github.com/TokenFlux/TokenRouter/internal/server/middleware"
 )
 
 // subscription_handler.go serves current-user subscription lists, progress,
@@ -27,6 +28,14 @@ import (
 // and rebound count together. Missing identity, malformed targets and service
 // failures follow their existing HTTP response paths, with authorization
 // middleware installed by the route owner.
+
+// SubscriptionListItem exposes self-revocation eligibility on the owner's
+// list only. The mutation rechecks eligibility under lock after window resets.
+// @project-doc docs/interfaces/http_api.md#subscription_self_revoke_api
+type SubscriptionListItem struct {
+	billingdto.UserSubscription
+	CanSelfRevoke bool `json:"can_self_revoke"` // current eligibility for the owner
+}
 
 // SubscriptionSummaryItem carries one active-view grant's window amounts and
 // optional expiry text.
@@ -56,7 +65,7 @@ type SubscriptionProgressInfo struct {
 	// Subscription and Progress identify the same grant but come from separate
 	// reads. GetProgress omits the pair if progress lookup fails and localizes
 	// only the listed subscription view here.
-	Subscription *UserSubscription             `json:"subscription"` // localized listed subscription view
+	Subscription *billingdto.UserSubscription  `json:"subscription"` // localized listed subscription view
 	Progress     *billing.SubscriptionProgress `json:"progress"`     // separately fetched quota progress
 }
 
@@ -106,9 +115,14 @@ func (h *SubscriptionHandler) List(c *gin.Context) {
 	}
 	h.subscriptionService.EnrichSubscriptionPlanGroups(c.Request.Context(), subscriptions)
 
-	out := make([]UserSubscription, 0, len(subscriptions))
+	language := locale.FromContext(c.Request.Context())
+	out := make([]SubscriptionListItem, 0, len(subscriptions))
 	for i := range subscriptions {
-		out = append(out, *UserSubscriptionFromService(&subscriptions[i], locale.FromContext(c.Request.Context())))
+		sub := &subscriptions[i]
+		out = append(out, SubscriptionListItem{
+			UserSubscription: *UserSubscriptionFromService(sub, language),
+			CanSelfRevoke:    sub.Status == billing.SubscriptionStatusActive && sub.MeetsSelfRevokeThreshold(),
+		})
 	}
 	response.Success(c, out)
 }
@@ -132,7 +146,7 @@ func (h *SubscriptionHandler) GetActive(c *gin.Context) {
 	}
 	h.subscriptionService.EnrichSubscriptionPlanGroups(c.Request.Context(), subscriptions)
 
-	out := make([]UserSubscription, 0, len(subscriptions))
+	out := make([]billingdto.UserSubscription, 0, len(subscriptions))
 	for i := range subscriptions {
 		out = append(out, *UserSubscriptionFromService(&subscriptions[i], locale.FromContext(c.Request.Context())))
 	}
@@ -256,7 +270,7 @@ func (h *SubscriptionHandler) GetSummary(c *gin.Context) {
 }
 
 // Revoke parses a positive subscription ID and asks the service to revoke the
-// authenticated user's highest-quota-exhausted active grant. Missing identity
+// authenticated user's eligible active subscription. Missing identity
 // or invalid ID stops the request; the service owns locked eligibility, chain
 // shifts and key rebinding, and success returns its replacement/count result.
 // POST /api/v1/subscriptions/:id/revoke
@@ -272,9 +286,9 @@ func (h *SubscriptionHandler) Revoke(c *gin.Context) {
 		response.BadRequest(c, "Invalid subscription ID")
 		return
 	}
-	middleware2.SetAuditAction(c, "user.subscriptions.revoke")
+	audithttp.SetAuditAction(c, "user.subscriptions.revoke")
 
-	result, err := h.subscriptionService.RevokeOwnExhaustedSubscription(
+	result, err := h.subscriptionService.RevokeOwnSubscription(
 		c.Request.Context(),
 		subject.UserID,
 		subscriptionID,

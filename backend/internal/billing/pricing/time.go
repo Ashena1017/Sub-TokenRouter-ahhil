@@ -5,22 +5,31 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
-// time.go validates daily token-price periods and evaluates their time
-// multipliers.
+// time.go validates daily token-price periods, loads cached named pricing
+// timezones, and evaluates daily time multipliers.
 // Daily token-price periods use wall-clock seconds in a caller-supplied
 // location. The same instant can select a different period in a different zone;
 // repeated daylight-saving hours each match the period for their displayed
-// local clock time.
+// local clock time. Pricing schedules require named timezones, so blank names
+// and the process-dependent Local name are rejected before loading, and
+// accepted locations are cached for shared reuse across calculations.
 //
 // Period parsing validates finite positive multipliers, two-decimal precision,
 // and nonoverlapping left-closed ranges before lookup. End-of-day midnight is
 // represented as 86400 seconds, while ordinary midnight starts at zero.
 // MultiplierAt returns one for disabled rules, invalid periods, a zero instant,
 // or a missing location, and applies weekday restrictions after converting the
-// instant. The configuration's zone name is validated and loaded by callers.
+// instant. Callers validate and load configured zone names through
+// LoadPricingLocation before passing the location into multiplier lookup.
+
+// pricingTimeLocations retains named location pointers across pricing loads,
+// using sync.Map to publish and reuse the winning entry when callers load
+// concurrently.
+var pricingTimeLocations sync.Map
 
 // ParsedPricingTimePeriod contains a validated daily wall-clock range and
 // factor. start is inclusive and end is exclusive in seconds since midnight;
@@ -53,19 +62,11 @@ func ValidateTimePricingConfig(config *TimePricingConfig) error {
 // here. Repeated local hours can each match the same wall-clock period, while
 // time outside every configured period receives the unit multiplier.
 func (config *TimePricingConfig) MultiplierAt(at time.Time, location *time.Location) float64 {
-	if config == nil || len(config.Periods) == 0 || at.IsZero() {
+	if config == nil || len(config.Periods) == 0 || at.IsZero() || location == nil {
 		return 1.0
 	}
-	// Invalid period data is treated as an inactive schedule, so a corrupt cached
-	// rule cannot select a surcharge.
-	if err := ValidateTimePricingConfig(config); err != nil {
-		return 1.0
-	}
-	if location == nil {
-		return 1.0
-	}
-	// Parsing errors retain the unit multiplier; lookup proceeds only with a
-	// complete validated set of local-clock periods.
+	// ParsePricingTimePeriods validates and sorts the periods once; invalid data
+	// is treated as an inactive schedule so a corrupt rule cannot select a surcharge.
 	periods, err := ParsePricingTimePeriods(config.Periods)
 	if err != nil {
 		return 1.0
@@ -158,8 +159,8 @@ func ParsePricingTimePeriods(periods []TimePricingPeriod) ([]ParsedPricingTimePe
 
 // ValidateTimezoneName rejects whitespace-only names and the exact name Local.
 // Other strings pass this syntactic check as supplied, including surrounding
-// whitespace. Callers use time.LoadLocation separately to validate and load the
-// actual zone.
+// whitespace. Callers use LoadPricingLocation or time.LoadLocation to validate
+// and load the actual zone.
 func ValidateTimezoneName(name string) error {
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("timezone is required")
@@ -168,6 +169,41 @@ func ValidateTimezoneName(name string) error {
 		return fmt.Errorf("local is not a supported timezone")
 	}
 	return nil
+}
+
+// LoadPricingLocation validates and loads the supplied timezone name,
+// returning a shared cached location when available. Names are used as
+// supplied after validation, so callers provide the actual loadable name and
+// treat returned locations as immutable shared values. Invalid cached values
+// are removed and loaded again; loading errors and an invalid value
+// encountered during publication are returned.
+func LoadPricingLocation(name string) (*time.Location, error) {
+	if err := ValidateTimezoneName(name); err != nil {
+		return nil, err
+	}
+	if cached, ok := pricingTimeLocations.Load(name); ok {
+		location, valid := cached.(*time.Location)
+		if valid && location != nil {
+			return location, nil
+		}
+		// A cached value of the wrong type or nil cannot supply a pricing
+		// timezone. Remove it so normal loading can replace the unusable
+		// entry for subsequent calculations.
+		pricingTimeLocations.Delete(name)
+	}
+	location, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, err
+	}
+	// Concurrent loaders can finish together. LoadOrStore selects one shared
+	// entry, and the type check below validates that selected value before it
+	// is returned to the pricing caller.
+	actual, _ := pricingTimeLocations.LoadOrStore(name, location)
+	actualLocation, ok := actual.(*time.Location)
+	if !ok || actualLocation == nil {
+		return nil, fmt.Errorf("invalid cached timezone %q", name)
+	}
+	return actualLocation, nil
 }
 
 // ResolvedTimeMultiplier evaluates a resolved token card's daily schedule.

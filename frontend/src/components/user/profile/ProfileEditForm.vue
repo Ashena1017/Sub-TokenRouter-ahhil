@@ -1,6 +1,6 @@
 <template>
   <div :class="props.embedded ? '' : 'card'">
-    <div v-if="!props.embedded" class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+    <div v-if="!props.embedded" class="card-header">
       <h2 class="text-lg font-medium text-gray-900 dark:text-white">
         {{ t('profile.editProfile') }}
       </h2>
@@ -34,7 +34,7 @@ import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
-import { userAPI } from '@/api'
+import { userAPI } from '@/api/user'
 
 // ProfileEditForm.vue edits the profile username and publishes the returned account record
 // to the auth store. Parent profile changes resynchronize the local draft, while submission

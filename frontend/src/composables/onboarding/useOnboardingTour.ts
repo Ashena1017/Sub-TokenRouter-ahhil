@@ -595,7 +595,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
   // cleared marker remains cleared if setup cannot start the tour.
   const replayTour = () => {
     clearSeen()
-    void startTour()
+    return startTour()
   }
 
   // startTeamTour starts the team flow with membership and ownership supplied by
@@ -641,13 +641,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
   })
 
   return {
-    startTour,
     replayTour,
     startTeamTour,
-    nextStep,
-    isCurrentStep,
-    hasSeen,
-    markAsSeen,
-    clearSeen,
   }
 }

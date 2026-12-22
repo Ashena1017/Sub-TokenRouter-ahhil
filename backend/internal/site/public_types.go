@@ -13,10 +13,6 @@ import (
 // array mapping and filtering rules.
 
 type (
-	// LoginAgreementCopy is the title and Markdown body stored as one language copy.
-	LoginAgreementCopy = content.LoginAgreementCopy
-	// LoginAgreementDocument identifies legal copy and carries its optional localization metadata.
-	LoginAgreementDocument = content.LoginAgreementDocument
 	// PublicSettings contains resolved browser display values and module-supplied capability choices.
 	PublicSettings struct {
 		Locale                       string                       `json:"locale"`              // selected request language
@@ -48,35 +44,35 @@ type (
 		// LoginAgreementRevision, and LoginAgreementDocuments describe one consent
 		// prompt. Revision is calculated from source copy before document language
 		// resolution, keeping translations from changing that consent identity.
-		LoginAgreementEnabled   bool                     // consent prompt availability
-		LoginAgreementMode      string                   // consent presentation mode
-		LoginAgreementUpdatedAt string                   // agreement revision label
-		LoginAgreementRevision  string                   // source consent fingerprint
-		LoginAgreementDocuments []LoginAgreementDocument // selected legal copies
-		TurnstileEnabled        bool                     // Turnstile challenge switch
-		TurnstileSiteKey        string                   // browser Turnstile identifier
-		TencentCaptchaEnabled   bool                     // Tencent challenge switch
-		TencentCaptchaAppID     string                   // browser Tencent identifier
-		TencentCaptchaRegion    string                   // Tencent SDK region
-		AliyunCaptchaEnabled    bool                     // Aliyun challenge switch
-		AliyunCaptchaSceneID    string                   // Aliyun scene identifier
-		AliyunCaptchaPrefix     string                   // Aliyun frontend prefix
-		AliyunCaptchaRegion     string                   // Aliyun SDK region
-		SiteName                string                   // resolved branding name
-		SiteLogo                string                   // branding image location
-		SiteShareTitle          string                   `json:"site_share_title"`        // resolved sharing title
-		SiteShareDescription    string                   `json:"site_share_description"`  // resolved sharing description
-		SiteShareImageURL       string                   `json:"site_share_image_url"`    // public cover resource path
-		SiteShareImageType      string                   `json:"site_share_image_type"`   // validated cover MIME type
-		SiteShareImageWidth     int                      `json:"site_share_image_width"`  // cover width in pixels
-		SiteShareImageHeight    int                      `json:"site_share_image_height"` // cover height in pixels
-		FrontendURL             string                   `json:"frontend_url"`            // configured frontend base URL
-		SiteSubtitle            string                   // resolved branding subtitle
-		APIBaseURL              string                   // advertised API base
-		ContactInfo             string                   // resolved contact details
-		DocURL                  string                   // resolved documentation link
-		HomeContent             string                   // resolved homepage content
-		HideCcsImportButton     bool                     // hide import action
+		LoginAgreementEnabled   bool                             // consent prompt availability
+		LoginAgreementMode      string                           // consent presentation mode
+		LoginAgreementUpdatedAt string                           // agreement revision label
+		LoginAgreementRevision  string                           // source consent fingerprint
+		LoginAgreementDocuments []content.LoginAgreementDocument // selected legal copies
+		TurnstileEnabled        bool                             // Turnstile challenge switch
+		TurnstileSiteKey        string                           // browser Turnstile identifier
+		TencentCaptchaEnabled   bool                             // Tencent challenge switch
+		TencentCaptchaAppID     string                           // browser Tencent identifier
+		TencentCaptchaRegion    string                           // Tencent SDK region
+		AliyunCaptchaEnabled    bool                             // Aliyun challenge switch
+		AliyunCaptchaSceneID    string                           // Aliyun scene identifier
+		AliyunCaptchaPrefix     string                           // Aliyun frontend prefix
+		AliyunCaptchaRegion     string                           // Aliyun SDK region
+		SiteName                string                           // resolved branding name
+		SiteLogo                string                           // branding image location
+		SiteShareTitle          string                           `json:"site_share_title"`        // resolved sharing title
+		SiteShareDescription    string                           `json:"site_share_description"`  // resolved sharing description
+		SiteShareImageURL       string                           `json:"site_share_image_url"`    // public cover resource path
+		SiteShareImageType      string                           `json:"site_share_image_type"`   // validated cover MIME type
+		SiteShareImageWidth     int                              `json:"site_share_image_width"`  // cover width in pixels
+		SiteShareImageHeight    int                              `json:"site_share_image_height"` // cover height in pixels
+		FrontendURL             string                           `json:"frontend_url"`            // configured frontend base URL
+		SiteSubtitle            string                           // resolved branding subtitle
+		APIBaseURL              string                           // advertised API base
+		ContactInfo             string                           // resolved contact details
+		DocURL                  string                           // resolved documentation link
+		HomeContent             string                           // resolved homepage content
+		HideCcsImportButton     bool                             // hide import action
 
 		PurchaseSubscriptionEnabled bool   // subscription purchase switch
 		PurchaseSubscriptionURL     string // resolved purchase destination
@@ -119,13 +115,9 @@ type (
 		// One Tap is enabled with an available Google OAuth configuration.
 		GoogleOneTapEnabled bool   // One Tap availability
 		GoogleOAuthClientID string // browser Google identifier
-		// Version remains empty in GetPublicSettings. The HTTP handler supplies its
-		// own response label, and HTML injection calls PublicSource.PublicVersion for
-		// its separately assembled response.
-		Version           string // service build label field
-		BalanceUnitName   string // localized balance unit
-		BalanceUnitSymbol string // displayed unit symbol
-		BalanceIconSVG    string // configured balance icon
+		BalanceUnitName     string // localized balance unit
+		BalanceUnitSymbol   string // displayed unit symbol
+		BalanceIconSVG      string // configured balance icon
 
 		BalanceLowNotifyEnabled    bool // low-balance email switch
 		ProviderQuotaNotifyEnabled bool // provider quota email switch

@@ -15,6 +15,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/idempotency"
 	idempotencypostgres "github.com/TokenFlux/TokenRouter/internal/idempotency/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
 	"github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	redisinfra "github.com/TokenFlux/TokenRouter/internal/infra/redis"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
@@ -44,6 +45,22 @@ func databaseAdvisoryLease(db *sql.DB) func(context.Context, string) (func(), bo
 	}
 	return func(ctx context.Context, key string) (func(), bool) {
 		return postgres.TryAcquireDBAdvisoryLock(ctx, db, postgres.HashAdvisoryLockID(key))
+	}
+}
+
+// singletonLeaseOptions builds lease options combining the shared Redis leader
+// with an optional PostgreSQL advisory fallback when db is present, falling
+// open when no database pool is configured.
+func singletonLeaseOptions(leader lease.LeaderLocker, db *sql.DB) lease.Options {
+	advisory := databaseAdvisoryLease(db)
+	policy := lease.FailOpen
+	if advisory != nil {
+		policy = lease.FallbackAdvisory
+	}
+	return lease.Options{
+		Leader:   leader,
+		Advisory: advisory,
+		Policy:   policy,
 	}
 }
 
@@ -81,8 +98,8 @@ func provideRedis(ctx context.Context, cfg *config.Config, manager *lifecycle.Ma
 	return client, nil
 }
 
-// provideSettingsStore constructs shared settings storage, version,
-// notifications, and update coordination.
+// provideSettingsStore constructs shared settings storage, notifications, and
+// update coordination.
 // @project-doc docs/interfaces/configuration.md#runtime_settings
 func provideSettingsStore(client *ent.Client) *settings.Store {
 	return settings.New(settingspostgres.NewSettingRepository(client))

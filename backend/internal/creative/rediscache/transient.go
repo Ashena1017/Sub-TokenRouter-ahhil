@@ -2,14 +2,17 @@ package rediscache
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
 	"github.com/TokenFlux/TokenRouter/internal/creative"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 )
 
 // transient.go stores and retrieves temporary creative payloads and image
@@ -22,10 +25,9 @@ import (
 //
 // Each write replaces one temporary value with its configured lifetime, and
 // output writes can choose a positive per-call TTL. Payload replacement uses a
-// Redis transaction for its delete and set. Run cleanup deletes explicitly
-// indexed keys when counts are supplied and discovers keys when counts are
-// unknown; discovery errors are skipped, leaving unreached keys to their
-// existing TTL rather than blocking deletion of known payload and mask keys.
+// Redis transaction for its delete and set. Run cleanup deletes the payload,
+// mask, and explicitly indexed input and output keys without issuing wildcard
+// KEYS scans; any pre-upgrade keys with unknown counts expire via Redis TTL.
 
 // Redis prefixes for expiring Creative Studio payloads and media.
 // Prompts, source images, masks, and output bytes become unavailable when their
@@ -37,10 +39,41 @@ const (
 	defaultCreativeOutputKeyPrefix  = "creative:output:"
 )
 
-// The compile-time assertion checks that this Redis adapter implements every
-// payload, media, and deletion operation required by creative transient
-// storage.
-var _ creative.CreativeTransientStore = (*creativeTransientStore)(nil)
+var (
+	// Refuse gaps, expired staging keys and out-of-order writes. Replaying an
+	// identical range uses the same offset. Expiry is fixed at the first attempt.
+	writeOutputChunk = redis.NewScript(`
+local offset=tonumber(ARGV[1])
+local length=redis.call("STRLEN",KEYS[1])
+if length~=offset and length~=offset+string.len(ARGV[2]) then return -1 end
+local size=redis.call("SETRANGE",KEYS[1],offset,ARGV[2])
+redis.call("PEXPIREAT",KEYS[1],ARGV[3])
+return size`)
+	// RENAME preserves the TTL and makes all bytes visible in one operation.
+	publishOutput = redis.NewScript(`
+local expected=tonumber(ARGV[1])
+local staged=redis.call("STRLEN",KEYS[1])
+if staged~=expected then
+  if staged==0 and redis.call("STRLEN",KEYS[2])==expected then return 1 end
+  return 0
+end
+redis.call("RENAME",KEYS[1],KEYS[2])
+return 1`)
+
+	// The compile-time assertion checks that this Redis adapter implements every
+	// payload, media, and deletion operation required by creative transient
+	// storage.
+	_ creative.CreativeTransientStore = (*creativeTransientStore)(nil)
+)
+
+// outputReader fetches exactly the bytes observed at open.
+type outputReader struct {
+	ctx          context.Context // request cancellation
+	rdb          *redis.Client   // shared Redis client
+	key          string          // authorized output key
+	size, offset int64           // observed length and next fetch offset
+	chunk        []byte          // unread bytes of one range
+}
 
 // creativeTransientStore stores temporary Creative Studio data in Redis.
 // Redis write failures return errors so task creation can reject unsaved inputs.
@@ -88,7 +121,7 @@ func NewCreativeTransientStore(rdb *redis.Client, cfg *TransientOptions) creativ
 // TTL rather than an intermediate missing key between those commands. Media
 // writes belong to the caller provisioning sequence and can fail independently
 // of this payload replacement.
-func (s *creativeTransientStore) SavePayload(ctx context.Context, runID string, payload *creative.CreativeRunPayload) error {
+func (s *creativeTransientStore) SavePayload(ctx context.Context, runID string, payload *image.TaskPayload) error {
 	if s.rdb == nil {
 		return fmt.Errorf("%w: redis client is nil", creative.ErrCreativeTransientUnavailable)
 	}
@@ -114,7 +147,7 @@ func (s *creativeTransientStore) SavePayload(ctx context.Context, runID string, 
 // payload. Missing keys return not-found and legacy transient-failed
 // sentinels, Redis failures return unavailable, and JSON decoding errors
 // return corrupt.
-func (s *creativeTransientStore) LoadPayload(ctx context.Context, runID string) (*creative.CreativeRunPayload, error) {
+func (s *creativeTransientStore) LoadPayload(ctx context.Context, runID string) (*image.TaskPayload, error) {
 	if s.rdb == nil {
 		return nil, fmt.Errorf("%w: redis client is nil", creative.ErrCreativeTransientUnavailable)
 	}
@@ -125,7 +158,7 @@ func (s *creativeTransientStore) LoadPayload(ctx context.Context, runID string) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", creative.ErrCreativeTransientUnavailable, err)
 	}
-	payload := &creative.CreativeRunPayload{}
+	payload := &image.TaskPayload{}
 	if err := json.Unmarshal(body, payload); err != nil {
 		return nil, fmt.Errorf("%w: %v", creative.ErrCreativeTransientCorrupt, err)
 	}
@@ -211,43 +244,107 @@ func (s *creativeTransientStore) LoadMask(ctx context.Context, runID string) ([]
 	return data, nil
 }
 
-// SaveOutput replaces nonempty bytes at the run/output index using a positive
-// supplied TTL. Nonpositive TTL selects the store default, empty bytes fail
-// locally, and Redis errors return the unavailable sentinel.
+// SaveOutput publishes an immutable Redis string. Large transfers write
+// private offsets, so an ambiguous retry cannot duplicate an appended block.
 func (s *creativeTransientStore) SaveOutput(ctx context.Context, runID string, index int, data []byte, ttl time.Duration) error {
-	if s.rdb == nil {
-		return fmt.Errorf("%w: redis client is nil", creative.ErrCreativeTransientUnavailable)
-	}
-	if len(data) == 0 {
-		return errors.New("creative output is empty")
+	if s.rdb == nil || len(data) == 0 {
+		return creative.ErrCreativeTransientUnavailable
 	}
 	if ttl <= 0 {
 		ttl = s.defaultTTL
 	}
-	if err := s.rdb.Set(ctx, s.outputKey(runID, index), data, ttl).Err(); err != nil {
-		return fmt.Errorf("%w: %v", creative.ErrCreativeTransientUnavailable, err)
+	key := s.outputKey(runID, index)
+	if len(data) <= creative.CreativeOutputChunkBytes {
+		if err := s.rdb.Set(ctx, key, data, ttl).Err(); err != nil {
+			return fmt.Errorf("%w: %v", creative.ErrCreativeTransientUnavailable, err)
+		}
+		return nil
 	}
+	tmp := key + ":saving:" + rand.Text()
+	published := false
+	defer func() {
+		if !published {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = s.rdb.Del(cleanup, tmp).Err()
+		}
+	}()
+	deadline := time.Now().Add(ttl).UnixMilli()
+	for offset := 0; offset < len(data); offset += creative.CreativeOutputChunkBytes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(len(data), offset+creative.CreativeOutputChunkBytes)
+		n, err := writeOutputChunk.Run(ctx, s.rdb, []string{tmp}, offset, data[offset:end], deadline).Int64()
+		if err != nil || n != int64(end) {
+			return fmt.Errorf("%w: writing output offset %d: %v", creative.ErrCreativeTransientUnavailable, offset, err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	n, err := publishOutput.Run(ctx, s.rdb, []string{tmp, key}, len(data)).Int64()
+	if err != nil || n != 1 {
+		return fmt.Errorf("%w: publishing temporary output: %v", creative.ErrCreativeTransientUnavailable, err)
+	}
+	published = true
 	return nil
 }
 
-// LoadOutput returns byte data from the indexed output key. Missing values
-// report not-found and legacy transient-failed, existing empty bytes report
-// corrupt and transient-failed, and other Redis errors report unavailable.
-func (s *creativeTransientStore) LoadOutput(ctx context.Context, runID string, index int) ([]byte, error) {
+// OpenOutput observes the size without materializing the image. The reader
+// checks every range because ACK or expiry can race a multi-part download.
+func (s *creativeTransientStore) OpenOutput(ctx context.Context, runID string, index int) (*creative.CreativeOutputContent, error) {
 	if s.rdb == nil {
-		return nil, fmt.Errorf("%w: redis client is nil", creative.ErrCreativeTransientUnavailable)
+		return nil, creative.ErrCreativeTransientUnavailable
 	}
-	data, err := s.rdb.Get(ctx, s.outputKey(runID, index)).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return nil, fmt.Errorf("%w: %w", creative.ErrCreativeTransientNotFound, creative.ErrCreativeTransientFailed)
-	}
+	key := s.outputKey(runID, index)
+	n, err := s.rdb.StrLen(ctx, key).Result()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", creative.ErrCreativeTransientUnavailable, err)
 	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: %w", creative.ErrCreativeTransientCorrupt, creative.ErrCreativeTransientFailed)
+	if n == 0 {
+		exists, err := s.rdb.Exists(ctx, key).Result()
+		if err != nil {
+			return nil, creative.ErrCreativeTransientUnavailable
+		}
+		if exists > 0 {
+			return nil, fmt.Errorf("%w: %w", creative.ErrCreativeTransientCorrupt, creative.ErrCreativeTransientFailed)
+		}
+		return nil, fmt.Errorf("%w: %w", creative.ErrCreativeTransientNotFound, creative.ErrCreativeTransientFailed)
 	}
-	return data, nil
+	reader := &outputReader{ctx: ctx, rdb: s.rdb, key: key, size: n}
+	return &creative.CreativeOutputContent{Size: n, Content: reader}, nil
+}
+
+// Read retains at most one range and never exposes a short Redis reply.
+func (r *outputReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(r.chunk) == 0 {
+		if r.offset >= r.size {
+			return 0, io.EOF
+		}
+		end := min(r.size, r.offset+creative.CreativeOutputChunkBytes)
+		chunk, err := r.rdb.GetRange(r.ctx, r.key, r.offset, end-1).Bytes()
+		if err != nil {
+			return 0, fmt.Errorf("%w: %v", creative.ErrCreativeTransientUnavailable, err)
+		}
+		if int64(len(chunk)) != end-r.offset {
+			return 0, io.ErrUnexpectedEOF
+		}
+		r.chunk = chunk
+		r.offset = end
+	}
+	n := copy(p, r.chunk)
+	r.chunk = r.chunk[n:]
+	if len(r.chunk) == 0 {
+		r.chunk = nil
+	}
+	return n, nil
 }
 
 // DeleteOutput removes the indexed temporary output key and succeeds when it
@@ -266,43 +363,25 @@ func (s *creativeTransientStore) DeleteOutput(ctx context.Context, runID string,
 	return nil
 }
 
-// DeleteRunTransient removes known task payload, mask, input, and output keys.
-// Positive counts enumerate exact indexes; nonpositive counts use wildcard
-// KEYS discovery for their respective media families.
-//
-// Discovery errors are ignored while known keys still reach the deletion call.
-// Consequently a successful result can leave undiscovered input or output keys
-// to expire naturally. The subsequent DEL itself returns an unavailable error
-// on failure, allowing terminal cleanup to retry rather than claiming those
-// known keys were removed.
+// DeleteRunTransient removes the task payload, mask, and explicitly indexed
+// input and output keys in one DEL command. Nonpositive counts omit that media
+// family instead of running blocking wildcard KEYS scans, so any legacy keys
+// whose counts were not persisted expire naturally via Redis TTL. A failed DEL
+// returns ErrCreativeTransientUnavailable so cleanup can retry.
 func (s *creativeTransientStore) DeleteRunTransient(ctx context.Context, runID string, inputCount, outputCount int) error {
 	if s.rdb == nil {
 		return fmt.Errorf("%w: redis client is nil", creative.ErrCreativeTransientUnavailable)
 	}
-	keys := []string{
-		s.payloadPrefix + runID,
-		s.maskPrefix + runID,
-	}
+	keys := make([]string, 0, 2+max(inputCount, 0)+max(outputCount, 0))
+	keys = append(keys,
+		s.payloadPrefix+runID,
+		s.maskPrefix+runID,
+	)
 	for idx := range inputCount {
 		keys = append(keys, s.inputKey(runID, idx))
 	}
 	for index := range outputCount {
 		keys = append(keys, s.outputKey(runID, index))
-	}
-	// Discover keys when counts are unknown; failed lookups are skipped and
-	// TTL expiry remains the backstop.
-	if inputCount <= 0 {
-		if scanned, err := s.rdb.Keys(ctx, s.inputPrefix+runID+":*").Result(); err == nil {
-			keys = append(keys, scanned...)
-		}
-	}
-	if outputCount <= 0 {
-		if scanned, err := s.rdb.Keys(ctx, s.outputPrefix+runID+":*").Result(); err == nil {
-			keys = append(keys, scanned...)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
 	}
 	if err := s.rdb.Del(ctx, keys...).Err(); err != nil {
 		return fmt.Errorf("%w: %v", creative.ErrCreativeTransientUnavailable, err)

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
@@ -41,14 +42,9 @@ type EntryKey struct {
 // EntryGroup supplies the group policy values inherited by per-turn execution
 // hooks.
 type EntryGroup struct {
-	Platform string // group compatible request platform
-	// MaxReasoningEffort, MaxReasoningEffortOverLimit, and ReasoningEffortMappings
-	// define inherited reasoning policy. These values are passed together to each
-	// selected attempt's normalization hooks.
-	MaxReasoningEffort          string                           // group requested effort ceiling
-	MaxReasoningEffortOverLimit string                           // group excessive effort action
-	ReasoningEffortMappings     []routing.ReasoningEffortMapping // group effort rewrite rules
-	ImagesAllowed               bool                             // group Responses image permission
+	OpenAIPersistentDisabled bool                          // deny persistent reasoning
+	EffortPolicy             routing.ReasoningEffortPolicy // fixed effort controls for all platforms
+	ImagesAllowed            bool                          // group Responses image permission
 }
 
 // EntrySubject identifies the admission user and configured user concurrency
@@ -77,12 +73,10 @@ type EntryInput struct {
 	MaxProviderSwitches    int             // allowed provider replacement count
 }
 
-// EntryProvider supplies selected provider eligibility, display name, and
-// shadow status.
+// EntryProvider supplies selected provider eligibility and display name.
 type EntryProvider struct {
 	provider.ProviderSnapshot        // selected provider eligibility snapshot
 	Name                      string // selected provider display name
-	Shadow                    bool   // OAuth shadow provider marker
 }
 
 // EntrySelection carries the selected provider target and its admission
@@ -119,8 +113,9 @@ type EntryFailure struct {
 	// ReportScheduleFailure selects negative feedback before release. RetryNext
 	// separately permits replacement; RunEntry still checks cancellation, the
 	// switch budget, and OAuth 429 stopping policy.
-	ReportScheduleFailure bool // provider health failure feedback
-	RetryNext             bool // replacement provider attempt permitted
+	ReportScheduleFailure bool                  // provider health failure feedback
+	RetryNext             bool                  // replacement provider attempt permitted
+	Policy                *failover.FailureInfo // optional classified failover recovery policy
 }
 
 // EntryClose records a recognized client close instruction for entry error
@@ -144,6 +139,7 @@ type EntryCyberSnapshot struct {
 // EntryHooks supplies the callback sequence used by one selected provider
 // attempt.
 type EntryHooks struct {
+	Chain *ResponseChain // connection-scoped continuation and reasoning state
 	// ContextForTurn shares one logical request's telemetry capture across
 	// retries. The turn number is local to this selected provider attempt.
 	ContextForTurn func(int) context.Context // logical turn context resolver
@@ -151,20 +147,15 @@ type EntryHooks struct {
 	// lease control. Execution adapters can use it to separate response writes
 	// from lease-loss cancellation while entry keeps its control context.
 	ClientLifecycleContext context.Context // client lifetime before lease
-	// InitialRequestModel retains the first entry model after Key redirection.
-	// Adapters can use it for omitted first-frame models before resolving group
-	// and provider mappings.
-	InitialRequestModel string // initial redirected request model
+	// InitialRequestModel is the public client identity. Omitted models
+	// must pass through the same one-hop Key mapping as explicit frames.
+	InitialRequestModel string // initial client model
 	// InitialTurnStartedAt carries first-frame acceptance into dedicated
 	// passthrough. A zero value lets that session record its own initial time;
 	// sequential ingress chooses each loop's start time separately.
-	InitialTurnStartedAt time.Time // first frame acceptance time
-	// MaxReasoningEffort, MaxReasoningEffortOverLimit, and ReasoningEffortMappings
-	// supply the inherited group reasoning rules. Normalization evaluates them
-	// against the client model for each frame.
-	MaxReasoningEffort          string                           // connection group effort ceiling
-	MaxReasoningEffortOverLimit string                           // connection excessive effort action
-	ReasoningEffortMappings     []routing.ReasoningEffortMapping // connection effort rewrite rules
+	InitialTurnStartedAt time.Time                     // first frame acceptance time
+	EffortPolicy         routing.ReasoningEffortPolicy // group policy for explicit frame choices
+	EffortModel          func(string) string           // scope after Key and group mapping
 	// ResolveFastModePolicy supplies the latest usable attempt policy for each
 	// turn. Entry's callback keeps its accepted value when RefreshFast cannot
 	// produce a usable replacement.
@@ -197,8 +188,8 @@ type EntryHooks struct {
 // provider.
 type EntryTarget interface {
 	// MappedModel resolves the provider model used by scheduling and usage
-	// feedback.
-	MappedModel(string) string
+	// feedback under the supplied turn or scheduling context.
+	MappedModel(context.Context, string) string
 	// Report records the outcome for the supplied scheduling model and optional
 	// TTFT milliseconds. Nil denotes unobserved TTFT; RunEntry forwards
 	// the selected turn's result pointer after excluding local warmup completion.
@@ -206,23 +197,17 @@ type EntryTarget interface {
 	// Switched records replacement of this selection in scheduler attempt
 	// statistics.
 	Switched()
-	// Stop429 evaluates whether OAuth 429 state ends the replacement-provider
-	// loop. The caller supplies the incremented switch count and shared request
-	// state after excluding the failed provider from further selection.
-	Stop429(int, int, *failover.OAuth429State) bool
-	// Credential obtains and retains credentials for this selected execution
-	// target. RunEntry calls it after provider admission and before client policy
-	// checks; failures can enter the configured provider failover path.
+	// Credential obtains credentials for the admitted provider.
 	Credential(context.Context) error
 	// EnforceClient checks the selected provider's allowed client and fingerprint
 	// policy against the first request. A failure prevents running that provider
 	// and becomes a local client close response.
 	EnforceClient(context.Context, []byte) error
-	// ResolveRouting validates model eligibility and pricing for this provider and
-	// turn. The context carries the current route plan and image intent;
-	// successful output supplies the group/provider routing model used by
-	// execution.
-	ResolveRouting(context.Context, string, bool) (string, error)
+	// ResolveRouting validates provider eligibility, model pricing, and optional
+	// cost-guard holds for the current turn's payload and mapped model. The
+	// context carries the current route plan and image intent; successful output
+	// supplies the group/provider routing model used by execution.
+	ResolveRouting(context.Context, string, bool, []byte) (string, error)
 	// Warning records upstream risk evidence with the captured prompt and
 	// moderation input for its turn.
 	Warning(context.Context, string, int, []byte, string, EntryCyberSnapshot)
@@ -237,7 +222,7 @@ type EntryTarget interface {
 	// pricing-time data for background settlement. It returns a prepared
 	// completion input whose referenced source values must remain valid until
 	// capture is complete.
-	PrepareCompletion(context.Context, *ForwardResult, TurnCapture, string, routing.GroupMappingResult, []byte, bool) *completion.Input
+	PrepareCompletion(context.Context, *gatewayexecution.Observation, TurnCapture, string, routing.GroupMappingResult, []byte, bool) *completion.Input
 	// BeginPreemption optionally registers ownership for the selected provider and
 	// request session. When armed is true, RunEntry adopts the returned context
 	// and invokes cleanup on connection exit, retaining that registration through
@@ -264,7 +249,7 @@ type EntryCompletion interface {
 	// Record settles and records prepared turn input with the supplied background
 	// context. The boolean selects OpenAI mode; the shared recorder can route
 	// captured native usage through its alternate pricing path.
-	Record(context.Context, *completion.Input, bool) error
+	Record(context.Context, *completion.Input) error
 }
 
 // EntryPorts supplies HTTP and application operations required by upgraded
@@ -462,7 +447,7 @@ type EntryPorts interface {
 	// count to select submission policy. The task already holds its logical
 	// request context and completion input; submission may choose an inline path
 	// under its configured pool policy.
-	SubmitCompletion(context.Context, *ForwardResult, func(context.Context))
+	SubmitCompletion(context.Context, *gatewayexecution.Observation, func(context.Context))
 }
 
 // EntryField identifies a log key and one typed value for the entry logger.
@@ -492,6 +477,25 @@ type EntryLogger interface {
 	Debug(string, ...EntryField)
 	// Error records an error message with the supplied structured log fields.
 	Error(string, ...EntryField)
+}
+
+// AllowsOpenAIPersistent reports whether this entry group permits OpenAI
+// Responses persistent reasoning. Nil groups return true.
+func (g *EntryGroup) AllowsOpenAIPersistent() bool {
+	return g == nil || !g.OpenAIPersistentDisabled
+}
+
+// RetryFailure returns the recovery policy consumed by failover.FailoverState.
+// Nil receivers return nil. When Policy is omitted, StatusCode and RetryNext
+// synthesize a switch-only policy so lightweight fixtures stay concise.
+func (e *EntryFailure) RetryFailure() *failover.FailureInfo {
+	if e == nil {
+		return nil
+	}
+	if e.Policy != nil {
+		return e.Policy
+	}
+	return &failover.FailureInfo{StatusCode: e.StatusCode, RetryNext: e.RetryNext}
 }
 
 // EntryString builds a string field for the structured entry logger adapter.

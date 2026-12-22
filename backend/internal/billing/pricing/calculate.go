@@ -3,6 +3,7 @@ package pricing
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -24,19 +25,10 @@ import (
 // ComputeTokenBreakdown chooses the applicable price record and splits the
 // overlapping image counts before totaling USD component amounts. Catalog tiers
 // or eligible built-in multipliers price the whole usage, while configured
-// intervals suppress those built-in rules. Configured context surcharges compare
-// the charged usage with the same usage at the shortest positive context's prices.
-// Display construction uses the same price selection inputs and preserves
-// unpriced gaps rather than flattening them into free ranges. Time and effort
-// factors are applied to token costs
+// intervals suppress those built-in rules. Display construction uses the same
+// price selection inputs and preserves unpriced gaps rather than flattening
+// them into free ranges. Time and effort factors are applied to token costs
 // separately from request or media-unit charging.
-
-// These OpenAI wire labels identify Fast service tiers for billing consumers;
-// priority is used when querying the calculated Fast display view.
-const (
-	OpenAIFastTierPriority  = openai.ServiceTierPriority  // priority service-tier wire label
-	OpenAIFastTierUltrafast = openai.ServiceTierUltrafast // ultrafast service-tier wire label
-)
 
 // ErrModelPricingUnavailable lets callers identify that the chosen model or
 // requested pricing bucket has no usable amount available.
@@ -230,8 +222,8 @@ func ConfigTierOverridePrice(baseStandard, baseTier, configStandard float64) flo
 // Omitted text and cache buckets retain their selected base values, while
 // replaced standard buckets derive priority amounts from the previous ratio. A
 // cache-write override covers both TTLs unless a separate hourly amount is
-// supplied. Card image rules apply to every resulting tier: absent or zero
-// image input uses text input, and absent image output becomes free.
+// supplied. Each tier uses its text input rate for omitted image input.
+// Explicit zero image input and omitted image output are free.
 func ApplyConfigTokenPriceOverrides(pricing *ModelPricing, configPricing *ModelPricingEntry) {
 	if pricing == nil || configPricing == nil {
 		return
@@ -283,10 +275,7 @@ func ApplyConfigTokenPriceOverrides(pricing *ModelPricing, configPricing *ModelP
 // supply a non-nil resolved record, valid counts whose sum fits int, and finite
 // amounts. Missing effective pricing returns ErrModelPricingUnavailable.
 //
-// Configured intervals suppress built-in long-context charging. Their surcharge
-// marker compares the same usage at the selected prices and at the prices for
-// the smallest positive context, including any configured first interval. An
-// unavailable reference price leaves the marker unset.
+// Configured intervals suppress built-in long-context charging.
 // ComputeTokenBreakdown selects the service tier and applies the user rate;
 // catalog time rules then apply only for catalog-source resolution. Card time
 // rules use their separate instant and location, and final max effort scales
@@ -326,30 +315,6 @@ func CalculateTokenCost(resolved *ResolvedPricing, input CostInput) (*CostBreakd
 	return breakdown, nil
 }
 
-// ComputeTokenBreakdown returns token component costs and a rate-scaled total.
-// Callers supply non-nil prices, nonnegative counts whose context sums fit int,
-// and finite amounts. Context tiers are ordered by ascending threshold with
-// non-nil prices; the last exceeded tier prices the entire usage.
-//
-// A configured Fast factor scales standard buckets; otherwise available
-// priority buckets replace their standard counterparts. Built-in long-context
-// multipliers apply when enabled and eligible, with input-side scaling also
-// passed to cache creation. Absolute context tiers inherit the base
-// service-tier modifiers before recursive calculation.
-//
-// Image input is split from InputTokens and capped there; image output is
-// charged separately while text output is reduced to at least zero. Cache
-// creation is partitioned into billed TTL buckets by SettleCacheWrite. Negative
-// user rates become zero, and LongContextBillingApplied records an increase over
-// the corresponding base-rate charge.
-func ComputeTokenBreakdown(
-	pricing *ModelPricing, tokens UsageTokens,
-	rateMultiplier float64, serviceTier string,
-	applyLongCtx bool,
-) *CostBreakdown {
-	return ComputeTokenBreakdownAt(pricing, tokens, rateMultiplier, serviceTier, applyLongCtx, time.Now())
-}
-
 // ComputeTokenBreakdownAt selects context and dated service pricing before
 // splitting the input and cache buckets. A selected directory tier transforms
 // rates once and leaves no legacy tier adjustment to apply again. Both sides
@@ -358,8 +323,14 @@ func ComputeTokenBreakdownAt(pricing *ModelPricing, tokens UsageTokens, rateMult
 	return ComputeTokenBreakdownAtWithFamily(pricing, tokens, rateMultiplier, serviceTier, applyLongCtx, at, "")
 }
 
-// ComputeTokenBreakdownAtWithFamily runs ComputeTokenBreakdownAt while carrying
-// the caller's fallback cache-write family into SettleCacheWrite.
+// ComputeTokenBreakdownAtWithFamily prices the same usage as ComputeTokenBreakdownAt
+// and passes the caller's fallback cache-write family to SettleCacheWrite.
+// The selected context and service tier determine the text rate before any
+// unpriced image input inherits it.
+//
+// Only uncached image tokens split out of ordinary input. A free image rate
+// still removes that subset from the text charge, while reported image cache
+// hits remain subject to cache pricing.
 func ComputeTokenBreakdownAtWithFamily(
 	pricing *ModelPricing,
 	tokens UsageTokens,
@@ -454,27 +425,13 @@ func ComputeTokenBreakdownAtWithFamily(
 	}
 
 	bd := &CostBreakdown{}
-	// Remove reported cached image input before splitting the uncached aggregate.
-	// Upstream image details can include cached tokens, which the cache bucket
-	// charges separately; retaining them here would also reduce uncached text.
-	if tokens.ImageInputTokens > 0 {
-		imageInputTokens := max(tokens.ImageInputTokens-tokens.ImageCacheReadTokens, 0)
-		textInputTokens := tokens.InputTokens - imageInputTokens
-		// Reported image input can exceed its aggregate; cap the image subset at that
-		// aggregate so splitting cannot create a negative text-input component.
-		if textInputTokens < 0 {
-			textInputTokens = 0
-			imageInputTokens = tokens.InputTokens
-		}
-		imageInputPrice := pricing.ImageInputPricePerToken
-		if imageInputPrice == 0 {
-			imageInputPrice = inputPrice
-		}
-		bd.InputCost = float64(textInputTokens) * inputPrice
-		bd.ImageInputCost = float64(imageInputTokens) * imageInputPrice
-	} else {
-		bd.InputCost = float64(tokens.InputTokens) * inputPrice
+	imageInputPrice := pricing.ImageInputPricePerToken
+	// Defer inheritance until the text rate includes priority and context
+	// adjustments. An explicit zero already prices the entire image subset.
+	if imageInputPrice == 0 && !pricing.ImageInputPriceExplicit {
+		imageInputPrice = inputPrice
 	}
+	bd.InputCost, bd.ImageInputCost = tokens.inputCosts(inputPrice, imageInputPrice)
 
 	// Keep text and image output in distinct recorded buckets; remove the image
 	// count from aggregate output and cap the remaining text count at zero.
@@ -504,8 +461,6 @@ func ComputeTokenBreakdownAtWithFamily(
 	bd.CacheCreationCost = cacheSettlement.Cost
 	bd.CacheWrite = &cacheSettlement
 
-	// Image cache detail subdivides the aggregate cache count. Clamp it to that
-	// aggregate so an overreported detail cannot create a negative text-cache cost.
 	imageCached := min(max(tokens.ImageCacheReadTokens, 0), max(tokens.CacheReadTokens, 0))
 	imageCachePrice := cacheReadPrice
 	if pricing.ImageCacheReadPriceExplicit {
@@ -531,11 +486,20 @@ func ComputeTokenBreakdownAtWithFamily(
 	return bd
 }
 
-// ComputeCacheCreationCost returns cache-creation cost from SettleCacheWrite
-// with multiplier applied to the selected rates. Callers supply non-nil pricing
-// and finite amounts and factors.
-func ComputeCacheCreationCost(pricing *ModelPricing, tokens UsageTokens, price, multiplier float64) float64 {
-	return SettleCacheWrite(modelCacheWriteRates(pricing, price), tokens, "", multiplier).Cost
+// inputCosts returns separate text and image charges at the selected
+// per-token rates. InputTokens already excludes cache hits. ImageInputTokens
+// can include cached images, so only its uncached portion is eligible for
+// the image rate.
+//
+// For example, with ten ordinary inputs, eight images and two image cache
+// hits, six inputs use the image rate and four use the text rate. The
+// caller charges the two cache hits separately.
+func (tokens UsageTokens) inputCosts(textRate, imageRate float64) (textCost, imageCost float64) {
+	// Cap the image subset at ordinary input so excessive modality counts
+	// cannot produce a negative text charge or additional billable tokens.
+	images := min(tokens.InputTokens, max(tokens.ImageInputTokens-tokens.ImageCacheReadTokens, 0))
+	text := tokens.InputTokens - images
+	return float64(text) * textRate, float64(images) * imageRate
 }
 
 // CalculatePerRequestCost returns a unit-priced total for requests or media
@@ -616,23 +580,18 @@ func ShouldApplySessionLongContextPricing(tokens UsageTokens, pricing *ModelPric
 	return totalInputTokens > pricing.LongContextInputThreshold
 }
 
-// DisplayPricingFromResolved uses the current time for all service and calendar
-// rules in one quote. The supplied prices and resulting display use the same
-// availability and ownership rules as DisplayPricingFromResolvedAt.
-func DisplayPricingFromResolved(model string, rateMultiplier float64, resolved *ResolvedPricing) (ModelDisplayPricing, bool) {
-	return DisplayPricingFromResolvedAt(model, rateMultiplier, resolved, time.Now())
-}
-
 // DisplayPricingFromResolvedAt returns a priced display snapshot and whether it
 // is usable. Token mode tries one complete uniform price first, then separate
 // priced intervals; disabled built-in context rules are removed from the
 // displayed base copy. Unpriced gaps are omitted, and configured effort and
 // valid time rules are attached separately.
 //
-// Image and per-request displays require configuration-source prices.
-// Per-request mode also needs explicitly labeled image dimensions, then quotes
-// only fixed available 1K, 2K, and 4K amounts. Video mode exposes configured
-// per-second labels and its optional default; unsupported modes return false. Callers supply a finite rate already normalized for display.
+// Image and per-request displays require configuration-source prices. Image
+// mode and per-request cards carrying 1K, 2K, or 4K dimension tiers quote fixed
+// image dimensions; other per-request cards quote labeled units and uniform
+// default request amounts. Video mode exposes configured per-second labels and
+// its optional default; unsupported modes return false. Callers supply a finite
+// rate already normalized for display.
 func DisplayPricingFromResolvedAt(model string, rateMultiplier float64, resolved *ResolvedPricing, at time.Time) (ModelDisplayPricing, bool) {
 	if resolved == nil {
 		return ModelDisplayPricing{}, false
@@ -654,47 +613,198 @@ func DisplayPricingFromResolvedAt(model string, rateMultiplier float64, resolved
 			return withTokenDisplayModifiers(BuildTokenIntervalDisplayPricing(intervals), resolved), true
 		}
 		return ModelDisplayPricing{}, false
-	case BillingModeImage, BillingModePerRequest:
+	case BillingModeImage:
 		if resolved.Source != PricingSourceConfig {
 			return ModelDisplayPricing{}, false
 		}
-		if resolved.Mode == BillingModePerRequest {
-			imageDimensions := false
-			for _, tier := range resolved.RequestTiers {
-				if slices.ContainsFunc([]string{"512", "1K", "2K", "4K"}, func(size string) bool { return strings.EqualFold(strings.TrimSpace(tier.TierLabel), size) }) {
-					imageDimensions = true
-				}
-			}
-			if !imageDimensions {
-				value, found := ResolveRequestUnitPrice(resolved, "", nil)
-				if !found || !validAmount(value) || !validAmount(value*rateMultiplier) {
-					return ModelDisplayPricing{}, false
-				}
-				// Public quotes have no requested label or context. Every tier must
-				// agree with the default before one amount can describe all request units.
-				for _, tier := range resolved.RequestTiers {
-					if tier.PerRequestPrice != nil && *tier.PerRequestPrice != value {
-						return ModelDisplayPricing{}, false
-					}
-				}
-				scaled := value * rateMultiplier
-				return ModelDisplayPricing{PricingMode: "per_request", PriceStatus: "priced", PerRequestPrice: &scaled}, true
-			}
+		return buildConfiguredImageDisplayPricing(resolved, rateMultiplier)
+	case BillingModePerRequest:
+		if resolved.Source != PricingSourceConfig {
+			return ModelDisplayPricing{}, false
 		}
-		result := ModelDisplayPricing{PricingMode: "image", PriceStatus: "priced"}
-		prices := []*float64{&result.ImagePrice1K, &result.ImagePrice2K, &result.ImagePrice4K}
-		for i, size := range []string{"1K", "2K", "4K"} {
-			value, found := ConfiguredImageUnitPrice(resolved, size)
-			if !found {
-				continue
-			}
-			*prices[i] = value * rateMultiplier
-			result.ImagePriceSizes = append(result.ImagePriceSizes, size)
+		// Cards whose labeled tiers consist solely of 1K, 2K, or 4K image dimensions
+		// keep quoting image output sizes, while mixed or custom unit cards stay in
+		// per_request display so non-image labels are never dropped.
+		if isImageDimensionRequestCard(resolved.RequestTiers) {
+			return buildConfiguredImageDisplayPricing(resolved, rateMultiplier)
 		}
-		return result, len(result.ImagePriceSizes) > 0
+		return BuildPerRequestDisplayPricing(resolved, rateMultiplier)
 	default:
 		return ModelDisplayPricing{}, false
 	}
+}
+
+// isImageDimensionRequestCard reports whether tiers contain at least one 1K,
+// 2K, or 4K label and no other non-empty tier labels that image display would drop.
+func isImageDimensionRequestCard(tiers []PricingInterval) bool {
+	sizes := []string{"1K", "2K", "4K"}
+	hasImageDimension := false
+	for _, tier := range tiers {
+		label := strings.TrimSpace(tier.TierLabel)
+		if label == "" {
+			continue
+		}
+		if !slices.ContainsFunc(sizes, func(size string) bool { return strings.EqualFold(label, size) }) {
+			return false
+		}
+		hasImageDimension = true
+	}
+	return hasImageDimension
+}
+
+// HasExplicitImageTierLabel reports whether resolved carries an explicit
+// RequestTiers entry whose classified image billing tier matches targetTier.
+func HasExplicitImageTierLabel(resolved *ResolvedPricing, targetTier string) bool {
+	if resolved == nil || strings.TrimSpace(targetTier) == "" {
+		return false
+	}
+	for _, tier := range resolved.RequestTiers {
+		if tier.PerRequestPrice == nil {
+			continue
+		}
+		if cardTier, ok := ClassifyImageBillingTier(tier.TierLabel); ok && strings.EqualFold(cardTier, targetTier) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildConfiguredImageDisplayPricing quotes configured 1K, 2K, 4K, and explicit
+// 8K amounts from an image or dimension-labeled per-request card. Declared zero
+// prices remain visible as free dimensions, while negative or nonfinite prices
+// and rates are rejected.
+func buildConfiguredImageDisplayPricing(resolved *ResolvedPricing, rateMultiplier float64) (ModelDisplayPricing, bool) {
+	if resolved == nil || math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) {
+		return ModelDisplayPricing{}, false
+	}
+	if rateMultiplier < 0 {
+		rateMultiplier = 0
+	}
+	result := ModelDisplayPricing{PricingMode: "image", PriceStatus: "priced"}
+	prices := []*float64{&result.ImagePrice1K, &result.ImagePrice2K, &result.ImagePrice4K, &result.ImagePrice8K}
+	sizes := []string{"1K", "2K", "4K"}
+	if HasExplicitImageTierLabel(resolved, ImageBillingSize8K) {
+		sizes = append(sizes, ImageBillingSize8K)
+	}
+	for i, size := range sizes {
+		value, found := ConfiguredImageUnitPrice(resolved, size)
+		if !found {
+			continue
+		}
+		validated, err := ValidateImageUnitPrice(value)
+		if err != nil {
+			continue
+		}
+		scaled := validated * rateMultiplier
+		if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+			continue
+		}
+		*prices[i] = scaled
+		result.ImagePriceSizes = append(result.ImagePriceSizes, size)
+	}
+	return result, len(result.ImagePriceSizes) > 0
+}
+
+// BuildPerRequestDisplayPricing constructs a per_request display snapshot from
+// configured unit tiers and uniform default request amounts.
+//
+// Labeled tiers appear in card order with the first case-insensitive match of
+// each trimmed label winning so display matches GetRequestTierPriceValue. An
+// explicit default price appears with Unit "request" whenever every unlabeled
+// tier matches that default; context-varying unlabeled intervals omit the
+// default row because no single fixed price holds across unknown contexts.
+func BuildPerRequestDisplayPricing(resolved *ResolvedPricing, rateMultiplier float64) (ModelDisplayPricing, bool) {
+	if resolved == nil || math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) {
+		return ModelDisplayPricing{}, false
+	}
+	if rateMultiplier < 0 {
+		rateMultiplier = 0
+	}
+	var fixedPrice *float64
+	units := make([]ModelDisplayRequestUnit, 0, len(resolved.RequestTiers)+1)
+	seen := make(map[string]struct{}, len(resolved.RequestTiers)+1)
+	for _, tier := range resolved.RequestTiers {
+		if tier.PerRequestPrice == nil {
+			continue
+		}
+		tierPrice := *tier.PerRequestPrice
+		if math.IsNaN(tierPrice) || math.IsInf(tierPrice, 0) || tierPrice < 0 {
+			continue
+		}
+		label := strings.TrimSpace(tier.TierLabel)
+		if label == "" {
+			continue
+		}
+		// Match GetRequestTierPriceValue's case-insensitive first-match lookup so
+		// shadowed uppercase/lowercase duplicate labels are not displayed.
+		labelKey := strings.ToLower(label)
+		if _, duplicate := seen[labelKey]; duplicate {
+			continue
+		}
+		scaled := tierPrice * rateMultiplier
+		if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+			continue
+		}
+		seen[labelKey] = struct{}{}
+		units = append(units, ModelDisplayRequestUnit{
+			Label:      label,
+			USDPerUnit: scaled,
+		})
+	}
+	if defaultPrice, present := requestDisplayDefault(resolved); present && !math.IsNaN(defaultPrice) && !math.IsInf(defaultPrice, 0) && defaultPrice >= 0 {
+		contextVarying := false
+		for _, tier := range resolved.RequestTiers {
+			if strings.TrimSpace(tier.TierLabel) != "" || tier.PerRequestPrice == nil {
+				continue
+			}
+			tierPrice := *tier.PerRequestPrice
+			if math.IsNaN(tierPrice) || math.IsInf(tierPrice, 0) || tierPrice < 0 || tierPrice != defaultPrice {
+				contextVarying = true
+			}
+		}
+		scaledDefault := defaultPrice * rateMultiplier
+		if !contextVarying && !math.IsNaN(scaledDefault) && !math.IsInf(scaledDefault, 0) {
+			fixed := true
+			for _, tier := range resolved.RequestTiers {
+				if tier.PerRequestPrice != nil && *tier.PerRequestPrice != defaultPrice {
+					fixed = false
+					break
+				}
+			}
+			if fixed {
+				fixedPrice = &scaledDefault
+			}
+			units = append(units, ModelDisplayRequestUnit{
+				Unit:       "request",
+				USDPerUnit: scaledDefault,
+			})
+		}
+	}
+	if len(units) == 0 {
+		return ModelDisplayPricing{}, false
+	}
+	return ModelDisplayPricing{
+		PricingMode:     "per_request",
+		PerRequestPrice: fixedPrice,
+		PriceStatus:     "priced",
+		RequestUnits:    units,
+	}, true
+}
+
+// requestDisplayDefault returns a card's explicit default per-request price and
+// whether it was declared. Positive DefaultPerRequestPrice values also qualify
+// alongside DefaultPerRequestPricePresent so display matches ResolveRequestUnitPrice.
+func requestDisplayDefault(resolved *ResolvedPricing) (float64, bool) {
+	if resolved == nil {
+		return 0, false
+	}
+	if resolved.DefaultPerRequestPricePresent || resolved.DefaultPerRequestPrice > 0 {
+		return resolved.DefaultPerRequestPrice, true
+	}
+	if resolved.ConfigPricing != nil && resolved.ConfigPricing.PerRequestPrice != nil {
+		return *resolved.ConfigPricing.PerRequestPrice, true
+	}
+	return 0, false
 }
 
 // withTokenDisplayModifiers adds the base effort factor and card schedules with
@@ -844,13 +954,6 @@ func SameDisplayTokenPricing(a *ModelPricing, b *ModelPricing, at time.Time) boo
 	return reflect.DeepEqual(ModelPricingDisplayInterval(0, nil, a, 1, at), ModelPricingDisplayInterval(0, nil, b, 1, at))
 }
 
-// BuildTokenDisplayPricing uses the current time for all service and calendar
-// rules in one quote. The supplied prices and resulting display use the same
-// availability and ownership rules as BuildTokenDisplayPricingAt.
-func BuildTokenDisplayPricing(pricing *ModelPricing, rateMultiplier float64) ModelDisplayPricing {
-	return BuildTokenDisplayPricingAt(pricing, rateMultiplier, time.Now())
-}
-
 // BuildTokenDisplayPricingAt returns active service-tier token amounts scaled by
 // rateMultiplier. Built-in absolute tiers or eligible long-context multipliers
 // produce interval display instead of flat amounts. Callers supply non-nil
@@ -913,13 +1016,6 @@ func CacheCreationDisplayPrices(pricing *ModelPricing) (float64, float64) {
 		return short, 0
 	}
 	return short, pricing.CacheCreation1hPrice
-}
-
-// LongContextDisplayPricingIntervals quotes built-in context bands at the
-// current instant. A model with no absolute bands or eligible long-context
-// multiplier returns an empty slice so the caller can display a flat rate.
-func LongContextDisplayPricingIntervals(pricing *ModelPricing, rateMultiplier float64) []ModelDisplayPricingInterval {
-	return longContextDisplayPricingIntervalsAt(pricing, rateMultiplier, time.Now())
 }
 
 // longContextDisplayPricingIntervalsAt builds displayed ranges for built-in
@@ -1046,27 +1142,12 @@ func ModelPricingDisplayInterval(minTokens int, maxTokens *int, pricing *ModelPr
 	return interval
 }
 
-// FastModeDisplayPricing returns the Fast amount view and whether Fast prices
-// are displayable. Configured Fast factors scale a recursive price copy first,
-// including an explicit zero factor. Otherwise a shallow copy substitutes
-// present or positive legacy priority amounts into corresponding standard
-// buckets.
-//
-// A priority cache-write amount also scales both TTL prices by the ratio of
-// priority amount to standard amount when the standard price is positive.
-// Unavailable buckets retain their selected values, and copied metadata
-// pointers remain shared. The original scalar prices are left available for
-// standard display.
-func FastModeDisplayPricing(pricing *ModelPricing) (*ModelPricing, bool) {
-	return selectFastModeDisplayPricing(pricing, time.Now())
-}
-
 // selectFastModeDisplayPricing chooses the calendar-adjusted Fast rates at a
 // fixed instant. Catalog tier rules compose with date-only calendar adjustments
 // afterward, while manual Fast multipliers and legacy priority overrides apply
 // on top of calendar-adjusted base prices to match ComputeTokenBreakdownAtWithFamily.
 func selectFastModeDisplayPricing(pricing *ModelPricing, at time.Time) (*ModelPricing, bool) {
-	if selected, ok := catalogServiceTierPricing(pricing, OpenAIFastTierPriority, at); ok {
+	if selected, ok := catalogServiceTierPricing(pricing, openai.ServiceTierPriority, at); ok {
 		return applyCatalogCalendarPricing(selected, at), true
 	}
 	if !hasLegacyFastDisplayPricing(pricing) {
@@ -1080,7 +1161,7 @@ func selectFastModeDisplayPricing(pricing *ModelPricing, at time.Time) (*ModelPr
 	}
 
 	fastPricing := *base
-	if UsePriorityServiceTierPricing(OpenAIFastTierPriority, base) {
+	if UsePriorityServiceTierPricing(openai.ServiceTierPriority, base) {
 		if base.InputPricePerTokenPriority > 0 || base.PriorityInputPresent {
 			fastPricing.InputPricePerToken = base.InputPricePerTokenPriority
 		}
@@ -1105,7 +1186,7 @@ func selectFastModeDisplayPricing(pricing *ModelPricing, at time.Time) (*ModelPr
 		return &fastPricing, true
 	}
 
-	multiplier := ConfiguredServiceTierMultiplier(OpenAIFastTierPriority, base)
+	multiplier := ConfiguredServiceTierMultiplier(openai.ServiceTierPriority, base)
 	fastPricing.InputPricePerToken *= multiplier
 	fastPricing.ImageInputPricePerToken *= multiplier
 	fastPricing.ImageCacheReadPricePerToken *= multiplier
@@ -1120,32 +1201,12 @@ func selectFastModeDisplayPricing(pricing *ModelPricing, at time.Time) (*ModelPr
 	return &fastPricing, true
 }
 
-// ResolvedHasFastModeDisplayPricing reports whether a resolved token card offers
-// Fast prices at the current instant. It checks the default and all configured
-// intervals, including interval-only cards, using the same dated-tier selection
-// as public display quotes. Nil and non-token resolutions return false.
-func ResolvedHasFastModeDisplayPricing(resolved *ResolvedPricing) bool {
-	if resolved == nil || resolved.Mode != BillingModeToken {
-		return false
-	}
-	at := time.Now()
-	if _, ok := selectFastModeDisplayPricing(resolved.tokenPricingForInterval(nil), at); ok {
-		return true
-	}
-	for i := range resolved.Intervals {
-		if _, ok := selectFastModeDisplayPricing(resolved.tokenPricingForInterval(&resolved.Intervals[i]), at); ok {
-			return true
-		}
-	}
-	return false
-}
-
 // hasLegacyFastDisplayPricing reports whether a displayable base has a Fast
 // factor or priority bucket independent of the dated directory. An explicit
 // zero factor or a priority presence flag keeps a free Fast price visible.
 func hasLegacyFastDisplayPricing(pricing *ModelPricing) bool {
 	return HasAnyDisplayTokenPricing(pricing) && (pricing.FastModeMultiplier != nil ||
-		pricing.FastMultiplier != nil || UsePriorityServiceTierPricing(OpenAIFastTierPriority, pricing))
+		pricing.FastMultiplier != nil || UsePriorityServiceTierPricing(openai.ServiceTierPriority, pricing))
 }
 
 // BuildTokenIntervalDisplayPricing returns a token display result containing
@@ -1248,6 +1309,39 @@ func CalculateSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier 
 	}
 }
 
+// CalculateScaledOperationCost charges positive units divided by scale against
+// unitPrice. Missing, negative, or nonfinite prices, rates, scales, or
+// quantities return an empty breakdown; explicit zero returns a zero-cost
+// per_request breakdown so declared free operations remain distinguishable from
+// missing prices.
+func CalculateScaledOperationCost(units, scale float64, unitPrice *float64, rateMultiplier float64) *CostBreakdown {
+	if math.IsNaN(units) || math.IsInf(units, 0) || units <= 0 ||
+		math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 ||
+		math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
+		unitPrice == nil || math.IsNaN(*unitPrice) || math.IsInf(*unitPrice, 0) || *unitPrice < 0 {
+		return &CostBreakdown{}
+	}
+	if *unitPrice == 0 {
+		return &CostBreakdown{BillingMode: string(BillingModePerRequest)}
+	}
+	// Normalize a negative user factor before scaling positive operation costs,
+	// retaining the base operation cost with a zero user charge.
+	if rateMultiplier < 0 {
+		rateMultiplier = 0
+	}
+	// Divide measured units by the quoted scale (such as 1,000 pages or 10,000 chars).
+	total := (units / scale) * (*unitPrice)
+	actual := total * rateMultiplier
+	if math.IsNaN(total) || math.IsInf(total, 0) || math.IsNaN(actual) || math.IsInf(actual, 0) {
+		return &CostBreakdown{}
+	}
+	return &CostBreakdown{
+		TotalCost:   total,
+		ActualCost:  actual,
+		BillingMode: string(BillingModePerRequest),
+	}
+}
+
 // CalculateAudioCost charges positive durationOrUnits using the selected audio
 // rate. Realtime units are minutes, TTS units are millions of characters, and
 // STT units are hours. Mode is case-insensitive but untrimmed; unknown modes or
@@ -1336,7 +1430,9 @@ func CalculateCost(resolved *ResolvedPricing, input CostInput) (*CostBreakdown, 
 	if resolved.UsesIndependentPricing() {
 		input.RateMultiplier = 1
 	}
-	// 保存时要求倍率大于 0，计费时将缓存或迁移数据中的负倍率按 0 处理。
+	// Direct calculation also accepts cached records; normalize a negative user
+	// factor before dispatch so every selected billing mode receives the same zero
+	// charge factor.
 	if input.RateMultiplier < 0 {
 		input.RateMultiplier = 0
 	}

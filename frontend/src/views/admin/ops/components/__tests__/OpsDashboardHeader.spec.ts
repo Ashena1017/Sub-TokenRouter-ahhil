@@ -19,7 +19,7 @@ vi.mock('@/api/admin/ops', () => ({
   opsAPI: { getRealtimeTrafficSummary: mocks.getRealtimeTrafficSummary },
 }))
 
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/adminSettings', () => ({
   useAdminSettingsStore: () => ({
     opsRealtimeMonitoringEnabled: true,
     setOpsRealtimeMonitoringEnabledLocal: mocks.setOpsRealtimeMonitoringEnabledLocal,

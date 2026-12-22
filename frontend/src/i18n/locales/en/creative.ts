@@ -20,6 +20,8 @@ export default {
     panel: {
       prompt: 'Prompt',
       outputFormat: 'Output format',
+      outputCompression: 'Compression (0-100)',
+      outputCompressionPlaceholder: 'Default',
       frameCount: 'Frame count',
       frameDuration: 'Frame delay (ms)',
       model: 'Model',
@@ -29,11 +31,39 @@ export default {
       maskHint:
         'Select an image on the canvas first, then paint the area to redraw with the brush.',
       imageSize: 'Image size',
+      quickDimensions: 'Dimensions and presets',
+      customWidth: 'Width (px)',
+      customHeight: 'Height (px)',
+      swapDimensions: 'Swap width and height',
       aspectRatio: 'Aspect ratio',
       quality: 'Quality',
+      complexity: 'Complexity',
       background: 'Background',
+      jpegOpaqueOnly: 'JPEG does not support transparent backgrounds.',
+      gifOpaqueOnly: 'GIF does not support transparent backgrounds.',
+      style: 'Style',
+      inputFidelity: 'Reference fidelity',
       thinkingLevel: 'Thinking level',
       estimatedCost: '{cost} / image',
+      estimatedCostPerRun: '{cost} / run',
+      estimatedCostTotal: '{cost}',
+      estimatedCostToken: 'Est. ~{cost}',
+      tokenPricingNote:
+        'We temporarily reserve the estimated cost on submission and settle the difference based on actual usage.',
+      tokenAutoNote: 'Automatic size or quality may increase or decrease the final cost.',
+      tokenGifNote: 'GIF estimates multiply the cost per frame by the requested frame count.',
+      estimateUnavailable: 'Estimate unavailable. Refresh to retry.',
+      tokenRatesSummary: 'Text in {input}/M · Image in {imageInput}/M · Image out {imageOutput}/M',
+      dimensionBounds: {
+        invalid_number: 'Enter positive integer pixel dimensions.',
+        step_mismatch: 'Width and height must be multiples of {step} px.',
+        width_out_of_range: 'Width must be between {min} and {max} px.',
+        height_out_of_range: 'Height must be between {min} and {max} px.',
+        min_pixels:
+          'Total pixel area must be at least {min} ({square} × {square} minimum for 1:1).',
+        max_pixels: 'Total pixel area cannot exceed {max}.',
+        aspect_ratio: 'Aspect ratio cannot exceed {max}:1.',
+      },
       uploadSource: 'Upload image',
       promptPlaceholder: 'Describe the image you want to create...',
       // Separate empty states describe an administrator-disabled studio and groups lacking image generation.
@@ -50,6 +80,9 @@ export default {
       selectModel: 'Select a model',
       selectModelFirst: 'Select a model first.',
       autoRatio: 'Auto ratio',
+      autoSize: 'Auto size',
+      viewRunDetails: 'Details',
+      dismissStatus: 'Dismiss',
     },
     empty: {
       title: 'Start with a description',
@@ -98,15 +131,35 @@ export default {
       medium: 'Medium',
       high: 'High',
       auto: 'Auto',
+      standard: 'Standard',
+      hd: 'HD',
+    },
+    complexities: {
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
     },
     backgrounds: {
       auto: 'Auto',
       opaque: 'Opaque',
       transparent: 'Transparent',
     },
-    thinkingLevels: {
-      minimal: 'Minimal',
+    styles: {
+      vivid: 'Vivid',
+      natural: 'Natural',
+    },
+    inputFidelities: {
+      low: 'Low',
       high: 'High',
+    },
+    thinkingLevels: {
+      none: 'None',
+      minimal: 'Minimal',
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+      xhigh: 'Extra high',
+      max: 'Maximum',
     },
     canvas: {
       playGIF: 'Play GIF',
@@ -138,6 +191,9 @@ export default {
     },
     result: {
       actualCost: 'Actual cost: {cost}',
+      estimatedUsage: 'Billed using estimated usage',
+      tokenUsage: 'In {input} · Out {output} tokens',
+      downloading: 'Downloading image',
       missing: 'Missing',
     },
     history: {
@@ -158,9 +214,14 @@ export default {
         group: 'Group',
         size: 'Size',
         ratio: 'Ratio',
+        compression: 'Compression',
+        complexity: 'Complexity',
+        style: 'Style',
+        fidelity: 'Fidelity',
         thinking: 'Thinking',
         references: 'References',
         count: 'Images',
+        tokens: 'Tokens',
       },
       clearData: 'Clear local creative data',
       clearSuccess: 'Local creative data cleared.',
@@ -180,6 +241,65 @@ export default {
       result_lost: 'Result lost',
       submitting: 'Submitting',
     },
+    diagnostics: {
+      defaultTitle: 'Generation failed',
+      defaultHint: 'No charge was applied. Check your settings or try again.',
+      editInComposer: 'Edit in composer',
+      codes: {
+        CONTENT_POLICY_BLOCKED: {
+          title: 'Blocked by safety policy',
+          hint: 'Revise the prompt or replace reference images to avoid restricted themes, violence, nudity, or real-person likenesses.',
+        },
+        COPYRIGHT_OR_RECITATION_BLOCKED: {
+          title: 'Blocked by copyright check',
+          hint: 'Describe original subjects and avoid naming copyrighted characters, artworks, or trademarks.',
+        },
+        MODEL_NO_IMAGE_RETURNED: {
+          title: 'Model returned text without an image',
+          hint: 'Make the visual description more concrete with explicit subject, composition, and lighting details.',
+        },
+        UNSUPPORTED_IMAGE_INPUT: {
+          title: 'Unsupported input image',
+          hint: 'Use valid PNG, JPEG, or WebP images with dimensions and aspect ratios supported by this model.',
+        },
+        INVALID_REQUEST_PARAMS: {
+          title: 'Parameters rejected by model',
+          hint: 'Try a standard preset size or default format settings for this model.',
+        },
+        RATE_LIMITED: {
+          title: 'Channel rate limited',
+          hint: 'The model channel is busy right now. No charge was applied; wait a moment and try again.',
+        },
+        UPSTREAM_UNAVAILABLE: {
+          title: 'Upstream service unavailable',
+          hint: 'The upstream provider timed out or returned an error. Your reserved credit was released; retry shortly or pick another model.',
+        },
+        IMAGE_DOWNLOAD_FAILED: {
+          title: 'Failed to retrieve generated image',
+          hint: 'The upstream image URL could not be downloaded. No charge was applied; submit the task again.',
+        },
+        IMAGE_RESPONSE_TOO_LARGE: {
+          title: 'Image response exceeds the platform limit',
+          hint: 'No charge was applied. Choose a lower resolution or a supported compressed format.',
+        },
+        IMAGE_OUTPUT_TOO_LARGE: {
+          title: 'Generated image file is too large',
+          hint: 'The file exceeds the single-image limit. No charge was applied. Try a lower resolution or a compressed format.',
+        },
+        INVALID_IMAGE_RESPONSE: {
+          title: 'Invalid upstream image response',
+          hint: 'The service could not read the image result. No charge was applied. Contact an administrator if this persists.',
+        },
+        INVALID_IMAGE_OUTPUT: {
+          title: 'Corrupted image response',
+          hint: 'The returned image data failed format verification. No charge was applied; please retry.',
+        },
+        RESULT_EXPIRED: {
+          title: 'Temporary result expired',
+          hint: 'The generated image expired before this browser saved it, and the server does not retain permanent copies.',
+        },
+      },
+    },
     cropper: {
       title: 'Crop image',
       hint: 'Drag to adjust the crop area. The cropped image is stored only in this browser.',
@@ -197,6 +317,8 @@ export default {
       maskRequired:
         'Inpaint requires a mask. Select an image and paint the area with the brush first.',
       referenceLimit: 'This model supports at most {max} reference images.',
+      unsupportedTokenPricing:
+        'Grok Imagine requires per-image or per-request pricing. Select another model or contact the administrator.',
       submitFailed: 'Failed to submit the creative run. Please retry.',
       historyFailed: 'Failed to load run history. Check this browser storage permission and retry.',
       workspaceUnavailable:

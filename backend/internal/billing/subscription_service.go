@@ -52,7 +52,7 @@ var (
 	ErrSubscriptionNotRevoked      = apperror.Conflict("SUBSCRIPTION_NOT_REVOKED", "subscription is not revoked")
 	ErrSubscriptionRestoreConflict = apperror.Conflict("SUBSCRIPTION_RESTORE_CONFLICT", "subscription already exists for this user and plan")
 	ErrSubscriptionNotActive       = apperror.Conflict("SUBSCRIPTION_NOT_ACTIVE", "subscription is not active")
-	ErrSubscriptionQuotaAvailable  = apperror.Conflict("SUBSCRIPTION_QUOTA_NOT_EXHAUSTED", "subscription still has available quota")
+	ErrSelfRevokeThreshold         = apperror.Conflict("SUBSCRIPTION_QUOTA_NOT_EXHAUSTED", "self-revocation requires more than 90% usage of the longest capped quota window")
 	ErrInvalidInput                = apperror.BadRequest("INVALID_INPUT", "at least one of resetDaily, resetWeekly, or resetMonthly must be true")
 	ErrDailyLimitExceeded          = apperror.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily usage limit exceeded")
 	ErrWeeklyLimitExceeded         = apperror.TooManyRequests("WEEKLY_LIMIT_EXCEEDED", "weekly usage limit exceeded")
@@ -718,29 +718,29 @@ func (s *SubscriptionService) revokeSubscriptionLocked(ctx context.Context, subs
 	})
 }
 
-// RevokeOwnExhaustedSubscription rejects nonpositive identities, then
-// delegates user-owned exhausted-grant revocation through selected transaction
+// RevokeOwnSubscription rejects nonpositive identities, then
+// delegates quota-based self-revocation through selected transaction
 // work. The inner method handles locks, maintenance, reread, deletion, chain
 // shift and optional Key rebind; an outer transaction retains commit/rollback
 // ownership.
-func (s *SubscriptionService) RevokeOwnExhaustedSubscription(ctx context.Context, userID, subscriptionID int64) (*SelfRevokeSubscriptionResult, error) {
+func (s *SubscriptionService) RevokeOwnSubscription(ctx context.Context, userID, subscriptionID int64) (*SelfRevokeSubscriptionResult, error) {
 	if userID <= 0 || subscriptionID <= 0 {
 		return nil, ErrSubscriptionNotFound
 	}
 	var result *SelfRevokeSubscriptionResult
 	err := s.transactions.Within(ctx, func(txCtx context.Context) error {
 		var e error
-		result, e = s.revokeOwnExhaustedSubscriptionInTx(txCtx, userID, subscriptionID)
+		result, e = s.revokeOwnSubscriptionInTx(txCtx, userID, subscriptionID)
 		return e
 	})
 	return result, err
 }
 
-// revokeOwnExhaustedSubscriptionInTx revokes a present owned grant after
+// revokeOwnSubscriptionInTx revokes a present owned grant after
 // checking current active status and its highest finite quota. It first reads
 // ownership/deletion, then obtains user/subscription locks and evaluates the
 // initial snapshot. Window activation and conditional reset run before a
-// stored reread rechecks ownership, status and exhausted quota.
+// stored reread rechecks ownership, status and the usage threshold.
 //
 // The supplied chain selects the earliest still-pending entry starting at or
 // after the target expiry as a replacement. Delete precedes shifting later
@@ -749,7 +749,7 @@ func (s *SubscriptionService) RevokeOwnExhaustedSubscription(ctx context.Context
 // recover preceding writes. Locks are delegated, returned IDs describe the
 // callback result, and joined callers publish cache effects after their own
 // successful commit.
-func (s *SubscriptionService) revokeOwnExhaustedSubscriptionInTx(ctx context.Context, userID, subscriptionID int64) (*SelfRevokeSubscriptionResult, error) {
+func (s *SubscriptionService) revokeOwnSubscriptionInTx(ctx context.Context, userID, subscriptionID int64) (*SelfRevokeSubscriptionResult, error) {
 	sub, err := s.userSubRepo.GetByIDIncludeDeleted(ctx, subscriptionID)
 	if err != nil || sub == nil || sub.UserID != userID {
 		return nil, ErrSubscriptionNotFound
@@ -783,8 +783,8 @@ func (s *SubscriptionService) revokeOwnExhaustedSubscriptionInTx(ctx context.Con
 	if sub.EffectiveStatus(now) != SubscriptionStatusActive {
 		return nil, ErrSubscriptionNotActive
 	}
-	if !sub.HighestQuotaExhausted() {
-		return nil, ErrSubscriptionQuotaAvailable
+	if !sub.MeetsSelfRevokeThreshold() {
+		return nil, ErrSelfRevokeThreshold
 	}
 
 	chain, err := s.userSubRepo.ListByUserIDAndPlanID(ctx, sub.UserID, sub.PlanID)
@@ -1255,7 +1255,8 @@ func (s *SubscriptionService) GetActiveSubscription(ctx context.Context, userID,
 // GetUsableSubscription returns the first quota-usable grant with its
 // maintenance flag after repository-active selection. Only the first positive
 // optional group ID activates repository-backed coverage filtering. Candidates
-// are stably ordered by expiry then start, preserving exact-time input ties.
+// follow settlement order by expiry, start and ID. The selected snapshot
+// retains later candidates for automatic cost holds against the same group.
 //
 // ValidateAndCheckLimits can locally clear stale usage before selection, so a
 // returned maintenance flag requires stored maintenance and reread before
@@ -1275,19 +1276,28 @@ func (s *SubscriptionService) GetUsableSubscription(ctx context.Context, userID 
 			return nil, false, err
 		}
 	}
-	// Order candidate grants by expiry and then start, preserving input order for
-	// exact timestamp ties. This controls which remaining quota snapshot can be
-	// selected first.
-	sort.SliceStable(subs, func(i, j int) bool {
-		if subs[i].ExpiresAt.Equal(subs[j].ExpiresAt) {
+	// Match settlement's final ID tie-breaker so equal lifetimes never put the
+	// preflight reservation and the committed charge on different grants.
+	sort.Slice(subs, func(i, j int) bool {
+		if !subs[i].ExpiresAt.Equal(subs[j].ExpiresAt) {
+			return subs[i].ExpiresAt.Before(subs[j].ExpiresAt)
+		}
+		if !subs[i].StartsAt.Equal(subs[j].StartsAt) {
 			return subs[i].StartsAt.Before(subs[j].StartsAt)
 		}
-		return subs[i].ExpiresAt.Before(subs[j].ExpiresAt)
+		return subs[i].ID < subs[j].ID
 	})
 	for i := range subs {
 		sub := &subs[i]
 		needsMaintenance, validateErr := s.ValidateAndCheckLimits(sub)
 		if validateErr == nil {
+			// Keep the selection separate from its backing slice. A retry can reuse
+			// later grants without retaining a self-reference or reloading plans.
+			if i+1 < len(subs) && len(groupID) > 0 && groupID[0] > 0 {
+				selected := *sub
+				selected.continuation = &subscriptionContinuation{groupID: groupID[0], grants: subs[i+1:]}
+				return &selected, needsMaintenance, nil
+			}
 			return sub, needsMaintenance, nil
 		}
 		// Skip only the listed quota or lifetime failures and inspect the next
@@ -1344,20 +1354,6 @@ func (s *SubscriptionService) ListUserSubscriptions(ctx context.Context, userID 
 // observations remain independent.
 func (s *SubscriptionService) ListActiveUserSubscriptions(ctx context.Context, userID int64) ([]UserSubscription, error) {
 	subs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	normalizeExpiredWindows(subs, s.clock.calendar())
-	NormalizeSubscriptionStatus(subs)
-	return subs, nil
-}
-
-// ListSubscriptionsBySourceOrderID reads exact order-linked grants and
-// normalizes their returned stale-window and status fields. Read errors
-// propagate, with no order-owner validation or persisted maintenance
-// introduced by these display transformations.
-func (s *SubscriptionService) ListSubscriptionsBySourceOrderID(ctx context.Context, sourceOrderID int64) ([]UserSubscription, error) {
-	subs, err := s.userSubRepo.ListBySourceOrderID(ctx, sourceOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1533,7 +1529,8 @@ func (s *SubscriptionService) CheckAndResetWindowsAt(ctx context.Context, sub *U
 // reset won. The final reread supplies the actual stored usage before those
 // locally cleared values can support admission. Caller-selected repository
 // context governs persistence recovery; an error can follow earlier window
-// writes or local changes, which are not restored by this helper.
+// writes or local changes, which are not restored by this helper. The
+// refreshed row keeps the request's remaining automatic funding candidates.
 func (s *SubscriptionService) EnsureWindowMaintenance(ctx context.Context, sub *UserSubscription) (*UserSubscription, error) {
 	if sub == nil {
 		return nil, ErrSubscriptionNilInput
@@ -1547,7 +1544,15 @@ func (s *SubscriptionService) EnsureWindowMaintenance(ctx context.Context, sub *
 	// Reread after activation and reset requests, including successful
 	// conditional no-ops. Admission must use this stored snapshot instead of the
 	// locally cleared counters that another reset may have superseded.
-	return s.userSubRepo.GetByID(ctx, sub.ID)
+	refreshed, err := s.userSubRepo.GetByID(ctx, sub.ID)
+	if err != nil || refreshed == nil || sub.continuation == nil {
+		return refreshed, err
+	}
+	// Preserve only the request's later candidates on a private copy. The
+	// selected grant's usage and window anchors must come from the reread.
+	selected := *refreshed
+	selected.continuation = sub.continuation
+	return &selected, nil
 }
 
 // CheckUsageLimits delegates overlapping quota checks for a nonnil grant and
@@ -1635,25 +1640,6 @@ func (s *SubscriptionService) ValidateAndCheckLimits(sub *UserSubscription) (nee
 		needsMaintenance = true
 	}
 	return needsMaintenance, s.CheckUsageLimits(context.Background(), sub, 0)
-}
-
-// DoWindowMaintenance performs best-effort activation and reset for a nonnil
-// grant under a fresh five-second background budget. It discards repository
-// errors and leaves any local reset mutations visible; admission uses the
-// separate maintenance-and-reread path.
-func (s *SubscriptionService) DoWindowMaintenance(sub *UserSubscription) {
-	if sub == nil {
-		return
-	}
-	// Run compatibility maintenance under a fresh background budget, separate
-	// from any request cancellation. Discard operation errors here; strict
-	// admission uses the separate stored maintenance-and-reread entry.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if sub.NeedsWindowActivationAt(s.clock.now()) {
-		_ = s.CheckAndActivateWindow(ctx, sub)
-	}
-	_ = s.CheckAndResetWindows(ctx, sub)
 }
 
 // GetSubscriptionProgress reads a grant by ID, mapping any lookup error to

@@ -3,11 +3,13 @@ package pricingcontract
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
@@ -20,6 +22,23 @@ import (
 // difference between an explicit free override and an unavailable cost
 // that returns nil.
 
+// emptyProviderStatsSource supplies an empty group rule set so catalog fallback
+// in ProviderStatsResolver.ResolveWithMode is exercised directly.
+type emptyProviderStatsSource struct{}
+
+func (emptyProviderStatsSource) ProviderStatsGroup(context.Context, int64) (*billing.ProviderStatsPricingConfig, error) {
+	return &billing.ProviderStatsPricingConfig{}, nil
+}
+
+func resolveCatalogProviderStatsCost(bs *billing.Calculator, model string, tokens pricing.UsageTokens, serviceTier, effort string) *float64 {
+	return billing.NewPriceResolver(nil, bs, nil, nil, emptyProviderStatsSource{}).ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		UpstreamModel:   model,
+		Tokens:          tokens,
+		ServiceTier:     serviceTier,
+		ReasoningEffort: effort,
+	})
+}
+
 // TestTryModelFilePricing_Success supplies separate input and output prices
 // for measured token usage. It checks that catalog provider-cost calculation
 // returns the sum of both dollar buckets.
@@ -31,7 +50,7 @@ func TestTryModelFilePricing_Success(t *testing.T) {
 		},
 	})
 	tokens := pricing.UsageTokens{InputTokens: 100, OutputTokens: 50}
-	result := bs.ModelFileStatsCost("claude-sonnet-4", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "claude-sonnet-4", tokens, "", "")
 	require.NotNil(t, result)
 	// The input and output buckets each contribute $0.10. Compare their dollar
 	// sum with a small absolute tolerance for floating-point arithmetic.
@@ -54,7 +73,7 @@ func TestTryModelFilePricing_AppliesLongContextPricing(t *testing.T) {
 	})
 	tokens := pricing.UsageTokens{InputTokens: 101, OutputTokens: 10, CacheReadTokens: 5}
 
-	result := bs.ModelFileStatsCost("gpt-5.6-sol", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "gpt-5.6-sol", tokens, "", "")
 
 	require.NotNil(t, result)
 	// Input and cache reads use the 2x long-context rate; output uses 1.5x.
@@ -99,7 +118,7 @@ func TestTryModelFilePricing_AppliesServiceTierPricing(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := bs.ModelFileStatsCost("gpt-5.6-sol", tokens, tt.serviceTier, "")
+			result := resolveCatalogProviderStatsCost(bs, "gpt-5.6-sol", tokens, tt.serviceTier, "")
 			require.NotNil(t, result)
 			// Compare provider USD amounts with an
 			// absolute rounding tolerance.
@@ -135,7 +154,7 @@ func TestTryModelFilePricing_CombinesPriorityAndLongContextPricing(t *testing.T)
 		CacheReadTokens:     5,
 	}
 
-	result := bs.ModelFileStatsCost("gpt-5.6-sol", tokens, "priority", "")
+	result := resolveCatalogProviderStatsCost(bs, "gpt-5.6-sol", tokens, "priority", "")
 
 	require.NotNil(t, result)
 	// Apply priority prices before the 2x input and 1.5x output long-context
@@ -149,7 +168,7 @@ func TestTryModelFilePricing_CombinesPriorityAndLongContextPricing(t *testing.T)
 func TestTryModelFilePricing_PricingNotFound(t *testing.T) {
 	bs := newTestBillingServiceWithPrices(map[string]*pricing.ModelPricing{})
 	tokens := pricing.UsageTokens{InputTokens: 100, OutputTokens: 50}
-	result := bs.ModelFileStatsCost("nonexistent-model", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "nonexistent-model", tokens, "", "")
 	require.Nil(t, result)
 }
 
@@ -161,7 +180,7 @@ func TestTryModelFilePricing_NilFallback(t *testing.T) {
 		"claude-sonnet-4": nil,
 	})
 	tokens := pricing.UsageTokens{InputTokens: 100}
-	result := bs.ModelFileStatsCost("claude-sonnet-4", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "claude-sonnet-4", tokens, "", "")
 	require.Nil(t, result)
 }
 
@@ -176,7 +195,7 @@ func TestTryModelFilePricing_ZeroCost(t *testing.T) {
 		},
 	})
 	tokens := pricing.UsageTokens{}
-	result := bs.ModelFileStatsCost("claude-sonnet-4", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "claude-sonnet-4", tokens, "", "")
 	require.Nil(t, result)
 }
 
@@ -196,7 +215,7 @@ func TestTryModelFilePricing_WithImageOutput(t *testing.T) {
 		OutputTokens:      50,
 		ImageOutputTokens: 10,
 	}
-	result := bs.ModelFileStatsCost("claude-sonnet-4", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "claude-sonnet-4", tokens, "", "")
 	require.NotNil(t, result)
 	// Reported ImageOutputTokens is included in OutputTokens. Charging only
 	// the remaining output tokens as text makes the image portion contribute
@@ -224,7 +243,7 @@ func TestTryModelFilePricing_WithCacheTokens(t *testing.T) {
 		CacheCreationTokens: 200,
 		CacheReadTokens:     300,
 	}
-	result := bs.ModelFileStatsCost("claude-sonnet-4", tokens, "", "")
+	result := resolveCatalogProviderStatsCost(bs, "claude-sonnet-4", tokens, "", "")
 	require.NotNil(t, result)
 	// Cache creation and reads are separate priced observations here. Their
 	// $0.60 and $0.15 amounts add to the $0.20 input/output total. Compare
@@ -291,10 +310,10 @@ func TestResolveProviderStatsCost_HitsCustomRule(t *testing.T) {
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:          100,
 						Models:      []string{"claude-sonnet-4"},
@@ -464,10 +483,10 @@ func TestResolveProviderStatsCost_QoderCustomRuleCanMatchRequestedAliasAfterRout
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:          100,
 						Models:      []string{"qwen3.7-plus"},
@@ -500,10 +519,10 @@ func TestResolveProviderStatsCost_QoderGroupMappedRuleMatchesBeforeDifferentUpst
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:          100,
 						Models:      []string{"qmodel"},
@@ -535,10 +554,10 @@ func TestResolveProviderStatsCost_QoderGroupMappedRuleMatchesWhenUpstreamFallsBa
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:          100,
 						Models:      []string{"qmodel"},
@@ -570,10 +589,10 @@ func TestResolveProviderStatsCost_QoderRequestedAliasRuleOverridesRouteKeyRule(t
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:          100,
 						Models:      []string{"qmodel"},
@@ -611,10 +630,10 @@ func TestResolveProviderStatsCost_QoderBlankRuleDoesNotMaskLaterAliasRule(t *tes
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:     100,
 						Models: []string{"qwen3.7-plus"},
@@ -623,7 +642,7 @@ func TestResolveProviderStatsCost_QoderBlankRuleDoesNotMaskLaterAliasRule(t *tes
 			},
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:          101,
 						Models:      []string{"qwen3.7-plus"},
@@ -655,10 +674,10 @@ func TestResolveProviderStatsCost_CustomRuleExplicitZeroOverridesTotalCost(t *te
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:         100,
 						Models:     []string{"qwen3.7-plus"},
@@ -776,10 +795,10 @@ func TestResolveProviderStatsCost_CustomRuleDoesNotUseUserPrice(t *testing.T) {
 	pricingConfig := &routingtestkit.Configuration{
 		ID:     1,
 		Status: billing.StatusActive,
-		ProviderStatsPricingRules: []routing.ProviderStatsPricingRule{
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{
 			{
 				GroupIDs: []int64{10},
-				Pricing: []routing.ModelPricingEntry{
+				Pricing: []pricing.ModelPricingEntry{
 					{
 						ID:         100,
 						Models:     []string{"claude-sonnet-4"},
@@ -891,4 +910,152 @@ func applyContractProviderStatsCost(
 // defaults through newCalculatorWithPrices.
 func newTestBillingServiceWithPrices(prices map[string]*pricing.ModelPricing) *billing.Calculator {
 	return newCalculatorWithPrices(nil, prices)
+}
+
+// TestResolveProviderStatsCost_TimePricingExplicitCard configures an
+// explicit-price provider-cost rule with a daily schedule and evaluates it at
+// two instants. It verifies that token costs scale inside the configured window
+// and remain at 1x outside it.
+func TestResolveProviderStatsCost_TimePricingExplicitCard(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	inWindow := time.Date(2026, 8, 17, 2, 0, 0, 0, shanghai)
+	outWindow := time.Date(2026, 8, 17, 12, 0, 0, 0, shanghai)
+
+	pricingConfig := &routingtestkit.Configuration{
+		ID:     1,
+		Status: billing.StatusActive,
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{{
+			GroupIDs: []int64{10},
+			Pricing: []pricing.ModelPricingEntry{{
+				Models:      []string{"claude-sonnet-4"},
+				BillingMode: pricing.BillingModeToken,
+				InputPrice:  testPtrFloat64(0.02),
+				TimePricing: &pricing.TimePricingConfig{
+					Timezone: "Asia/Shanghai",
+					Periods:  []pricing.TimePricingPeriod{{StartTime: "00:00", EndTime: "08:00", Multiplier: 0.5}},
+				},
+			}},
+		}},
+	}
+	cs := newTestPricingConfigServiceForStats(t, pricingConfig, 10, "anthropic")
+	resolver := billing.NewPriceResolver(nil, nil, nil, nil, gatewayprovider.ProviderStatsSource{Service: cs})
+
+	gotIn := resolver.ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		PricingAt:     inWindow,
+		ProviderID:    1,
+		GroupID:       10,
+		UpstreamModel: "claude-sonnet-4",
+		Tokens:        pricing.UsageTokens{InputTokens: 100},
+		RequestCount:  1,
+	})
+	require.NotNil(t, gotIn)
+	require.InDelta(t, 1.0, *gotIn, 1e-12)
+
+	gotOut := resolver.ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		PricingAt:     outWindow,
+		ProviderID:    1,
+		GroupID:       10,
+		UpstreamModel: "claude-sonnet-4",
+		Tokens:        pricing.UsageTokens{InputTokens: 100},
+		RequestCount:  1,
+	})
+	require.NotNil(t, gotOut)
+	require.InDelta(t, 2.0, *gotOut, 1e-12)
+}
+
+// TestResolveProviderStatsCost_TimePricingOnlyInheritsCatalog checks wildcard
+// provider-cost cards that supply only TimePricing without explicit prices. It
+// verifies catalog inheritance with service tier and effort, single-layer
+// replacement of catalog built-in time pricing, and nil return when catalog
+// fallback is unavailable or disabled.
+func TestResolveProviderStatsCost_TimePricingOnlyInheritsCatalog(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	inWindow := time.Date(2026, 8, 17, 2, 0, 0, 0, shanghai)
+	outWindow := time.Date(2026, 8, 17, 12, 0, 0, 0, shanghai)
+
+	pricingConfig := &routingtestkit.Configuration{
+		ID:     1,
+		Status: billing.StatusActive,
+		ProviderStatsPricingRules: []pricing.ProviderStatsPricingRule{{
+			GroupIDs: []int64{10},
+			Pricing: []pricing.ModelPricingEntry{{
+				Models:      []string{"claude-*"},
+				BillingMode: pricing.BillingModeToken,
+				TimePricing: &pricing.TimePricingConfig{
+					Timezone: "Asia/Shanghai",
+					Periods:  []pricing.TimePricingPeriod{{StartTime: "00:00", EndTime: "08:00", Multiplier: 0.8}},
+				},
+			}},
+		}},
+	}
+	cs := newTestPricingConfigServiceForStats(t, pricingConfig, 10, "anthropic")
+	maxEffort := 2.0
+	calc := newTestBillingServiceWithPrices(map[string]*pricing.ModelPricing{
+		"claude-sonnet-4": {
+			InputPricePerToken:           0.001,
+			InputPricePerTokenPriority:   0.002,
+			PriorityInputPresent:         true,
+			MaxReasoningEffortMultiplier: &maxEffort,
+			// Built-in catalog time schedule must be replaced rather than stacked
+			// when the provider stats card supplies its own time schedule.
+			TimePricing: &pricing.TimePricingConfig{
+				Timezone: "Asia/Shanghai",
+				Periods:  []pricing.TimePricingPeriod{{StartTime: "00:00", EndTime: "08:00", Multiplier: 0.5}},
+			},
+		},
+	})
+	resolver := billing.NewPriceResolver(nil, calc, nil, nil, gatewayprovider.ProviderStatsSource{Service: cs})
+
+	// Priority input (0.002) * 100 tokens * max effort (2.0) = 0.4; card 0.8x -> 0.32 (not 0.16).
+	gotIn := resolver.ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		PricingAt:       inWindow,
+		ProviderID:      1,
+		GroupID:         10,
+		UpstreamModel:   "claude-sonnet-4",
+		Tokens:          pricing.UsageTokens{InputTokens: 100},
+		RequestCount:    1,
+		ServiceTier:     "priority",
+		ReasoningEffort: "max",
+	})
+	require.NotNil(t, gotIn)
+	require.InDelta(t, 0.32, *gotIn, 1e-12)
+
+	// Outside card schedule, catalog built-in time pricing stays replaced -> 1x of 0.4 = 0.4.
+	gotOut := resolver.ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		PricingAt:       outWindow,
+		ProviderID:      1,
+		GroupID:         10,
+		UpstreamModel:   "claude-sonnet-4",
+		Tokens:          pricing.UsageTokens{InputTokens: 100},
+		RequestCount:    1,
+		ServiceTier:     "priority",
+		ReasoningEffort: "max",
+	})
+	require.NotNil(t, gotOut)
+	require.InDelta(t, 0.4, *gotOut, 1e-12)
+
+	// Disabled catalog fallback must return nil instead of borrowing catalog prices.
+	gotDisabled := resolver.ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		PricingAt:              inWindow,
+		DisableCatalogFallback: true,
+		ProviderID:             1,
+		GroupID:                10,
+		UpstreamModel:          "claude-sonnet-4",
+		Tokens:                 pricing.UsageTokens{InputTokens: 100},
+		RequestCount:           1,
+	})
+	require.Nil(t, gotDisabled)
+
+	// Unknown model must return nil instead of fabricating a zero cost.
+	gotUnknown := resolver.ResolveProviderStats(context.Background(), billing.ProviderStatsCostInput{
+		PricingAt:     inWindow,
+		ProviderID:    1,
+		GroupID:       10,
+		UpstreamModel: "claude-unlisted",
+		Tokens:        pricing.UsageTokens{InputTokens: 100},
+		RequestCount:  1,
+	})
+	require.Nil(t, gotUnknown)
 }

@@ -17,9 +17,10 @@ import (
 	egressprovider "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
-	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerhttp "github.com/TokenFlux/TokenRouter/internal/provider/httpapi"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
@@ -43,7 +44,7 @@ import (
 // instance-specific singleton coordination. Nil cfg starts from its half-unit
 // balance threshold input; configured intervals and budgets are converted to
 // durations, and SQL advisory acquisition is attached only when db is present.
-func provideUsageMonitor(store *providerpostgres.ProviderStore, queries *provider.UpstreamUsageService, cfg *config.Config, leader provider.LeaderLocker, db *sql.DB) *provider.UsageMonitor {
+func provideUsageMonitor(store *providerpostgres.ProviderStore, queries *provider.UpstreamUsageService, cfg *config.Config, leader lease.LeaderLocker, db *sql.DB) *provider.UsageMonitor {
 	// The default reported-balance cutoff gates usage monitor temporary provider pauses.
 	options := provider.UsageMonitorOptions{Now: time.Now, InstanceID: uuid.NewString(), BalanceThreshold: 0.5, Leader: leader, Warn: slog.Warn, Debug: slog.Debug}
 	if cfg != nil {
@@ -59,11 +60,7 @@ func provideUsageMonitor(store *providerpostgres.ProviderStore, queries *provide
 		h := cfg.Security.URLAllowlist
 		options.HostPolicy = egress.MonitorHostPolicy{Enabled: h.Enabled, AllowInsecureHTTP: h.AllowInsecureHTTP, AllowPrivate: h.AllowPrivateHosts, AllowedHosts: h.UpstreamHosts}
 	}
-	if db != nil {
-		options.Advisory = func(ctx context.Context, key string) (func(), bool) {
-			return postgresinfra.TryAcquireDBAdvisoryLock(ctx, db, postgresinfra.HashAdvisoryLockID(key))
-		}
-	}
+	options.Advisory = databaseAdvisoryLease(db)
 	return provider.NewUsageMonitor(store, queries, options)
 }
 
@@ -81,7 +78,7 @@ func provideOAuthUsageStats(store *usagepostgres.Store, cache *provider.OAuthUsa
 // query activity. Qoder shared session builds can outlive a canceled query
 // waiter and remain owned by the separate token provider. This assembly leaves
 // that provider's StopContext unbound.
-func provideOAuthUsageCore(store *providerpostgres.ProviderStore, usageStore *usagepostgres.Store, cache *provider.OAuthUsageCache, stats *provider.LocalUsageStatistics, gemini *provider.GeminiQuotaService, antigravity *provider.AntigravityQuota, grokView *provider.GrokQuotaView, grok *provider.GrokQuotaService, openAI *provider.OpenAIQuotaService, fetcher provideradapter.ClaudeUsageClient, fingerprints anthropic.FingerprintCache, profiles *egressprovider.TLSProfiles, transport httpclient.UpstreamTransport, settings *provider.QuotaSettingsCache, connections *openaiws.OpenAIWSConnections, manager *lifecycle.Manager, coordinator *provider.OpenAITaskCoordinator, system *provideradapter.SystemUsageTransport) *provider.OAuthUsageService {
+func provideOAuthUsageCore(store *providerpostgres.ProviderStore, usageStore *usagepostgres.Store, cache *provider.OAuthUsageCache, stats *provider.LocalUsageStatistics, gemini *provider.GeminiQuotaService, antigravity *provider.AntigravityQuota, grokView *provider.GrokQuotaView, grok *provider.GrokQuotaService, fetcher provideradapter.ClaudeUsageClient, fingerprints anthropic.FingerprintCache, profiles *egressprovider.TLSProfiles, transport httpclient.UpstreamTransport, settings *provider.QuotaSettingsCache, connections *openaiws.OpenAIWSConnections, manager *lifecycle.Manager, coordinator *provider.OpenAITaskCoordinator, system *provideradapter.SystemUsageTransport) *provider.OAuthUsageService {
 	if system != nil {
 		transport = system
 	}
@@ -92,7 +89,7 @@ func provideOAuthUsageCore(store *providerpostgres.ProviderStore, usageStore *us
 			return provideradapter.RegisterAgentIdentityTask(ctx, value, "https://auth.openai.com/api/accounts")
 		},
 		Persist: func(ctx context.Context, value *provider.Record, credentials map[string]any) error {
-			_, err := provider.PersistCredentials(ctx, store, value, credentials, slog.Warn)
+			_, err := provider.PersistCredentials(ctx, store, value, credentials)
 			return err
 		},
 		Invalidate: connections.InvalidateProvider,
@@ -111,22 +108,15 @@ func provideOAuthUsageCore(store *providerpostgres.ProviderStore, usageStore *us
 	options := provider.OAuthUsageOptions{
 		Now: time.Now, Jitter: rand.Int64N, Log: func(format string, args ...any) { logging.LegacyPrintf("service.oauth_usage", format, args...) }, Warn: slog.Warn,
 		Qoder: qoderOptions,
-		Anthropic: func(ctx context.Context, value *provider.Record) (*provider.ClaudeUsageResponse, error) {
+		Anthropic: func(ctx context.Context, value *provider.Record) (*protocolanthropic.ClaudeUsageResponse, error) {
 			return requests.FetchAnthropic(ctx, value, fetcher)
 		},
 		OpenAI: provider.OpenAIUsageOptions{
 			Probe: requests.ProbeOpenAI,
-			Shadow: func(ctx context.Context, id int64, now time.Time) (map[string]any, error) {
-				value, err := openAI.QueryUsage(ctx, id)
-				if err != nil {
-					return nil, err
-				}
-				return provider.BuildCodexSparkWindowExtraUpdates(value, now), nil
-			},
 		},
 		OpenAIQuotaPause: func(ctx context.Context, value *provider.Record, info *provider.UsageInfo) {
 			if value != nil && info != nil && value.IsOpenAI() {
-				info.QuotaAutoPaused, _ = provider.EvaluateQuotaAutoPause(value.Platform, value.Extra, settings.GetOpenAIQuotaAutoPauseSettings(ctx), time.Now())
+				info.QuotaAutoPaused, _ = provider.EvaluateQuotaAutoPauseForRecord(value, settings.GetOpenAIQuotaAutoPauseSettings(ctx), time.Now())
 			}
 		},
 		Antigravity: provider.AntigravityUsageOptions{
@@ -209,21 +199,16 @@ func geminiQuotaLocation() *time.Location {
 // and optional upstream execution. It supplies one instance identity and
 // singleton lease callback, adding SQL advisory capability when available; the
 // service owns its query and periodic lifetime.
-func provideOllamaUsage(store *providerpostgres.ProviderStore, upstream httpclient.UpstreamTransport, settings *provider.RuntimeSettings, cipher identity.SecretEncryptor, cfg *config.Config, leader provider.LeaderLocker, db *sql.DB) *provider.OllamaCloudUsageService {
+func provideOllamaUsage(store *providerpostgres.ProviderStore, upstream httpclient.UpstreamTransport, settings *provider.RuntimeSettings, cipher identity.SecretEncryptor, cfg *config.Config, leader lease.LeaderLocker, db *sql.DB) *provider.OllamaCloudUsageService {
 	var do func(*http.Request, string, int64, int) (*http.Response, error)
 	if upstream != nil {
 		do = upstream.Do
 	}
-	var advisory func(context.Context, string) (func(), bool)
-	if db != nil {
-		advisory = func(ctx context.Context, key string) (func(), bool) {
-			return postgresinfra.TryAcquireDBAdvisoryLock(ctx, db, postgresinfra.HashAdvisoryLockID(key))
-		}
-	}
+	leaseOpts := singletonLeaseOptions(leader, db)
 	options := provider.OllamaUsageOptions{EncryptionKeyConfigured: cfg != nil && cfg.Security.SecretEncryptionKeyConfigured, Now: time.Now, Jitter: rand.Int64N, InstanceID: uuid.NewString(), Fetch: provideradapter.OllamaUsageFetcher(do), Log: func(format string, args ...any) {
 		logging.LegacyPrintf("service.ollama_cloud_usage", format, args...)
 	}, Lease: func(ctx context.Context, key, owner string, ttl time.Duration) (func(), bool) {
-		return provider.AcquireSingletonLease(ctx, leader, advisory, key, owner, ttl)
+		return lease.AcquireSingletonLease(ctx, key, owner, ttl, leaseOpts)
 	}}
 	return provider.NewOllamaCloudUsageService(store, settings, cipher, options)
 }
@@ -261,5 +246,5 @@ func provideUpstreamUsageHTTP(source *provider.UpstreamUsageService, alerts *pro
 // provideProviderUsage constructs shared quota consumption with provider events
 // and snapshot publication.
 func provideProviderUsage(db *sql.DB, store *providerpostgres.ProviderStore, cache scheduler.SnapshotCache) *billingpostgres.ProviderUsageStore {
-	return billingpostgres.NewProviderUsageStore(db, providerUsageEvents(store, cache, db))
+	return billingpostgres.NewProviderUsageStore(db, providerUsageEvents(store, cache))
 }

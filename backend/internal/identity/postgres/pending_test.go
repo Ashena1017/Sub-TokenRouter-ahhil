@@ -66,9 +66,9 @@ func TestAuthPendingIdentityService_CreatePendingSessionStoresSeparatedState(t *
 		Save(ctx)
 	require.NoError(t, err)
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "bind_current_user",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
 			ProviderKey:     "wechat-open",
 			ProviderSubject: "union-123",
@@ -98,9 +98,9 @@ func TestAuthPendingIdentityService_CompletionCodeIsBrowserBoundAndOneTime(t *te
 	svc, _ := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "login",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "linuxdo",
 			ProviderKey:     "linuxdo-main",
 			ProviderSubject: "subject-1",
@@ -111,7 +111,7 @@ func TestAuthPendingIdentityService_CompletionCodeIsBrowserBoundAndOneTime(t *te
 	})
 	require.NoError(t, err)
 
-	issued, err := svc.IssueCompletionCode(ctx, IssuePendingAuthCompletionCodeInput{
+	issued, err := svc.IssueCompletionCode(ctx, identity.IssuePendingAuthCompletionCodeInput{
 		PendingAuthSessionID: session.ID,
 		BrowserSessionKey:    "browser-expected",
 	})
@@ -119,7 +119,7 @@ func TestAuthPendingIdentityService_CompletionCodeIsBrowserBoundAndOneTime(t *te
 	require.NotEmpty(t, issued.Code)
 
 	_, err = svc.ConsumeCompletionCode(ctx, issued.Code, "browser-other")
-	require.ErrorIs(t, err, ErrPendingAuthBrowserMismatch)
+	require.ErrorIs(t, err, identity.ErrPendingAuthBrowserMismatch)
 
 	consumed, err := svc.ConsumeCompletionCode(ctx, issued.Code, "browser-expected")
 	require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestAuthPendingIdentityService_CompletionCodeIsBrowserBoundAndOneTime(t *te
 	require.Nil(t, consumed.CompletionCodeExpiresAt)
 
 	_, err = svc.ConsumeCompletionCode(ctx, issued.Code, "browser-expected")
-	require.ErrorIs(t, err, ErrPendingAuthCodeInvalid)
+	require.ErrorIs(t, err, identity.ErrPendingAuthCodeInvalid)
 }
 
 // TestAuthPendingIdentityService_CompletionCodeExpires issues a short-lived
@@ -138,9 +138,9 @@ func TestAuthPendingIdentityService_CompletionCodeExpires(t *testing.T) {
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "login",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "oidc",
 			ProviderKey:     "https://issuer.example",
 			ProviderSubject: "subject-1",
@@ -149,7 +149,7 @@ func TestAuthPendingIdentityService_CompletionCodeExpires(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	issued, err := svc.IssueCompletionCode(ctx, IssuePendingAuthCompletionCodeInput{
+	issued, err := svc.IssueCompletionCode(ctx, identity.IssuePendingAuthCompletionCodeInput{
 		PendingAuthSessionID: session.ID,
 		BrowserSessionKey:    "browser-expired",
 		TTL:                  time.Second,
@@ -162,7 +162,7 @@ func TestAuthPendingIdentityService_CompletionCodeExpires(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.ConsumeCompletionCode(ctx, issued.Code, "browser-expired")
-	require.ErrorIs(t, err, ErrPendingAuthCodeExpired)
+	require.ErrorIs(t, err, identity.ErrPendingAuthCodeExpired)
 }
 
 // TestAuthPendingIdentityService_UpsertAdoptionDecision saves one session
@@ -180,7 +180,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	identity, err := client.AuthIdentity.Create().
+	authIdentity, err := client.AuthIdentity.Create().
 		SetUserID(user.ID).
 		SetProviderType("wechat").
 		SetProviderKey("wechat-open").
@@ -189,9 +189,9 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "bind_current_user",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
 			ProviderKey:     "wechat-open",
 			ProviderSubject: "union-adoption",
@@ -199,7 +199,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	first, err := svc.UpsertAdoptionDecision(ctx, PendingIdentityAdoptionDecisionInput{
+	first, err := svc.UpsertAdoptionDecision(ctx, identity.PendingIdentityAdoptionDecisionInput{
 		PendingAuthSessionID: session.ID,
 		AdoptDisplayName:     true,
 		AdoptAvatar:          false,
@@ -209,16 +209,16 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision(t *testing.T) {
 	require.False(t, first.AdoptAvatar)
 	require.Nil(t, first.IdentityID)
 
-	second, err := svc.UpsertAdoptionDecision(ctx, PendingIdentityAdoptionDecisionInput{
+	second, err := svc.UpsertAdoptionDecision(ctx, identity.PendingIdentityAdoptionDecisionInput{
 		PendingAuthSessionID: session.ID,
-		IdentityID:           &identity.ID,
+		IdentityID:           &authIdentity.ID,
 		AdoptDisplayName:     true,
 		AdoptAvatar:          true,
 	})
 	require.NoError(t, err)
 	require.Equal(t, first.ID, second.ID)
 	require.NotNil(t, second.IdentityID)
-	require.Equal(t, identity.ID, *second.IdentityID)
+	require.Equal(t, authIdentity.ID, *second.IdentityID)
 	require.True(t, second.AdoptAvatar)
 }
 
@@ -238,7 +238,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ReassignsExistingIden
 		Save(ctx)
 	require.NoError(t, err)
 
-	identity, err := client.AuthIdentity.Create().
+	authIdentity, err := client.AuthIdentity.Create().
 		SetUserID(user.ID).
 		SetProviderType("wechat").
 		SetProviderKey("wechat-open").
@@ -247,9 +247,9 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ReassignsExistingIden
 		Save(ctx)
 	require.NoError(t, err)
 
-	firstSession, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	firstSession, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "bind_current_user",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
 			ProviderKey:     "wechat-open",
 			ProviderSubject: "union-reassign",
@@ -257,19 +257,19 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ReassignsExistingIden
 	})
 	require.NoError(t, err)
 
-	firstDecision, err := svc.UpsertAdoptionDecision(ctx, PendingIdentityAdoptionDecisionInput{
+	firstDecision, err := svc.UpsertAdoptionDecision(ctx, identity.PendingIdentityAdoptionDecisionInput{
 		PendingAuthSessionID: firstSession.ID,
-		IdentityID:           &identity.ID,
+		IdentityID:           &authIdentity.ID,
 		AdoptDisplayName:     true,
 		AdoptAvatar:          false,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, firstDecision.IdentityID)
-	require.Equal(t, identity.ID, *firstDecision.IdentityID)
+	require.Equal(t, authIdentity.ID, *firstDecision.IdentityID)
 
-	secondSession, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	secondSession, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "bind_current_user",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
 			ProviderKey:     "wechat-open",
 			ProviderSubject: "union-reassign",
@@ -277,15 +277,15 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ReassignsExistingIden
 	})
 	require.NoError(t, err)
 
-	secondDecision, err := svc.UpsertAdoptionDecision(ctx, PendingIdentityAdoptionDecisionInput{
+	secondDecision, err := svc.UpsertAdoptionDecision(ctx, identity.PendingIdentityAdoptionDecisionInput{
 		PendingAuthSessionID: secondSession.ID,
-		IdentityID:           &identity.ID,
+		IdentityID:           &authIdentity.ID,
 		AdoptDisplayName:     false,
 		AdoptAvatar:          true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, secondDecision.IdentityID)
-	require.Equal(t, identity.ID, *secondDecision.IdentityID)
+	require.Equal(t, authIdentity.ID, *secondDecision.IdentityID)
 
 	reloadedFirst, err := client.IdentityAdoptionDecision.Get(ctx, firstDecision.ID)
 	require.NoError(t, err)
@@ -308,7 +308,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_IsIdempotentUnderConc
 		Save(ctx)
 	require.NoError(t, err)
 
-	identity, err := client.AuthIdentity.Create().
+	authIdentity, err := client.AuthIdentity.Create().
 		SetUserID(user.ID).
 		SetProviderType("wechat").
 		SetProviderKey("wechat-main").
@@ -317,9 +317,9 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_IsIdempotentUnderConc
 		Save(ctx)
 	require.NoError(t, err)
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "bind_current_user",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
 			ProviderKey:     "wechat-main",
 			ProviderSubject: "union-concurrent",
@@ -356,9 +356,9 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_IsIdempotentUnderConc
 		err      error                           // returned adoption persistence failure
 	}
 
-	input := PendingIdentityAdoptionDecisionInput{
+	input := identity.PendingIdentityAdoptionDecisionInput{
 		PendingAuthSessionID: session.ID,
-		IdentityID:           &identity.ID,
+		IdentityID:           &authIdentity.ID,
 		AdoptDisplayName:     true,
 		AdoptAvatar:          true,
 	}
@@ -402,7 +402,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_IsIdempotentUnderConc
 		Only(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, loaded.IdentityID)
-	require.Equal(t, identity.ID, *loaded.IdentityID)
+	require.Equal(t, authIdentity.ID, *loaded.IdentityID)
 }
 
 // TestAuthPendingIdentityService_UpsertAdoptionDecision_ClearsLegacyNullSessionReference
@@ -423,7 +423,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ClearsLegacyNullSessi
 		Save(ctx)
 	require.NoError(t, err)
 
-	identity, err := client.AuthIdentity.Create().
+	authIdentity, err := client.AuthIdentity.Create().
 		SetUserID(user.ID).
 		SetProviderType("wechat").
 		SetProviderKey("wechat-main").
@@ -437,7 +437,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ClearsLegacyNullSessi
 		`INSERT INTO identity_adoption_decisions
 			(identity_id, adopt_display_name, adopt_avatar, decided_at, created_at, updated_at, pending_auth_session_id)
 		VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-		identity.ID,
+		authIdentity.ID,
 		true,
 		false,
 		time.Now().UTC(),
@@ -446,14 +446,14 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ClearsLegacyNullSessi
 	)
 	require.NoError(t, err)
 	legacyDecision, err := client.IdentityAdoptionDecision.Query().
-		Where(identityadoptiondecision.IdentityIDEQ(identity.ID)).
+		Where(identityadoptiondecision.IdentityIDEQ(authIdentity.ID)).
 		Only(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, legacyDecision.IdentityID)
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "bind_current_user",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
 			ProviderKey:     "wechat-main",
 			ProviderSubject: "legacy-null-session",
@@ -461,15 +461,15 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ClearsLegacyNullSessi
 	})
 	require.NoError(t, err)
 
-	decision, err := svc.UpsertAdoptionDecision(ctx, PendingIdentityAdoptionDecisionInput{
+	decision, err := svc.UpsertAdoptionDecision(ctx, identity.PendingIdentityAdoptionDecisionInput{
 		PendingAuthSessionID: session.ID,
-		IdentityID:           &identity.ID,
+		IdentityID:           &authIdentity.ID,
 		AdoptDisplayName:     false,
 		AdoptAvatar:          true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, decision.IdentityID)
-	require.Equal(t, identity.ID, *decision.IdentityID)
+	require.Equal(t, authIdentity.ID, *decision.IdentityID)
 
 	reloadedLegacy, err := client.IdentityAdoptionDecision.Get(ctx, legacyDecision.ID)
 	require.NoError(t, err)
@@ -484,9 +484,9 @@ func TestAuthPendingIdentityService_ConsumeBrowserSession(t *testing.T) {
 	svc, _ := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "login",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "linuxdo",
 			ProviderKey:     "linuxdo",
 			ProviderSubject: "subject-session-token",
@@ -501,14 +501,14 @@ func TestAuthPendingIdentityService_ConsumeBrowserSession(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.ConsumeBrowserSession(ctx, session.SessionToken, "browser-other")
-	require.ErrorIs(t, err, ErrPendingAuthBrowserMismatch)
+	require.ErrorIs(t, err, identity.ErrPendingAuthBrowserMismatch)
 
 	consumed, err := svc.ConsumeBrowserSession(ctx, session.SessionToken, "browser-session")
 	require.NoError(t, err)
 	require.NotNil(t, consumed.ConsumedAt)
 
 	_, err = svc.ConsumeBrowserSession(ctx, session.SessionToken, "browser-session")
-	require.ErrorIs(t, err, ErrPendingAuthSessionConsumed)
+	require.ErrorIs(t, err, identity.ErrPendingAuthSessionConsumed)
 }
 
 // TestAuthPendingIdentityService_ConsumeBrowserSessionRejectsStaleLoadedSessionReplay
@@ -519,9 +519,9 @@ func TestAuthPendingIdentityService_ConsumeBrowserSessionRejectsStaleLoadedSessi
 	svc, _ := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "login",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "linuxdo",
 			ProviderKey:     "linuxdo",
 			ProviderSubject: "stale-replay-subject",
@@ -533,12 +533,12 @@ func TestAuthPendingIdentityService_ConsumeBrowserSessionRejectsStaleLoadedSessi
 	loaded, err := svc.getBrowserSession(ctx, session.SessionToken)
 	require.NoError(t, err)
 
-	consumed, err := svc.consumeSession(ctx, loaded, "browser-session", ErrPendingAuthSessionExpired, ErrPendingAuthSessionConsumed)
+	consumed, err := svc.consumeSession(ctx, loaded, "browser-session", identity.ErrPendingAuthSessionExpired, identity.ErrPendingAuthSessionConsumed)
 	require.NoError(t, err)
 	require.NotNil(t, consumed.ConsumedAt)
 
-	_, err = svc.consumeSession(ctx, loaded, "browser-session", ErrPendingAuthSessionExpired, ErrPendingAuthSessionConsumed)
-	require.ErrorIs(t, err, ErrPendingAuthSessionConsumed)
+	_, err = svc.consumeSession(ctx, loaded, "browser-session", identity.ErrPendingAuthSessionExpired, identity.ErrPendingAuthSessionConsumed)
+	require.ErrorIs(t, err, identity.ErrPendingAuthSessionConsumed)
 }
 
 // TestAuthPendingIdentityService_ConsumeBrowserSessionScrubsLegacyCompletionTokens
@@ -549,9 +549,9 @@ func TestAuthPendingIdentityService_ConsumeBrowserSessionScrubsLegacyCompletionT
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+	session, err := svc.CreatePendingSession(ctx, identity.CreatePendingAuthSessionInput{
 		Intent: "login",
-		Identity: PendingAuthIdentityKey{
+		Identity: identity.PendingAuthIdentityKey{
 			ProviderType:    "linuxdo",
 			ProviderKey:     "linuxdo",
 			ProviderSubject: "legacy-token-subject",

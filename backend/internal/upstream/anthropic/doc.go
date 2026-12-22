@@ -8,6 +8,8 @@
 // construction; stream.go owns streaming response and usage handling.
 //
 // File groups:
+//   - compatible_*.go: third-party request headers and direct output.
+//   - response_converted.go: shared streaming and buffered Messages conversion.
 //   - count_tokens_request.go, request_passthrough.go, and exchange_passthrough.go
 //     prepare counting and passthrough exchanges alongside the Messages path.
 //   - beta.go, claude_oauth_body.go, message_cache.go, and tool_rewrite.go prepare
@@ -16,6 +18,6 @@
 //     request identity and its wire representations.
 //   - oauth_client.go and usage_client.go perform authorization and usage calls;
 //     request_fingerprint.go maintains identity stored through package rediscache.
-//   - session_digest.go, dateline.go, signature_errors.go, and thinking_budget.go
-//     interpret conversation history, date text, and recoverable request errors.
+//   - dateline.go, signature_errors.go, and thinking_budget.go
+//     interpret date text, and recoverable request errors.
 package anthropic

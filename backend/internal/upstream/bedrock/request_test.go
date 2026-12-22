@@ -8,14 +8,19 @@ import (
 	"github.com/tidwall/gjson"
 
 	claude "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 )
+
+func prepareBedrockRequestBody(body []byte, modelID, betaHeader string) ([]byte, error) {
+	return PrepareBedrockRequestBodyWithTokens(body, modelID, ResolveBedrockBetaTokens(betaHeader, body, modelID), false)
+}
 
 // TestPrepareBedrockRequestBody_BasicFields supplies model and streaming
 // fields in a direct Messages body. It checks Invoke version injection,
 // URL-carried field removal, and retention of the requested output limit.
 func TestPrepareBedrockRequestBody_BasicFields(t *testing.T) {
 	input := `{"model":"claude-opus-4-6","stream":true,"max_tokens":1024,"messages":[{"role":"user","content":"hi"}]}`
-	result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
+	result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
 	require.NoError(t, err)
 
 	assert.Equal(t, "bedrock-2023-05-31", gjson.GetBytes(result, "anthropic_version").String())
@@ -31,7 +36,7 @@ func TestPrepareBedrockRequestBody_BasicFields(t *testing.T) {
 func TestPrepareBedrockRequestBody_OutputFormatInlineSchema(t *testing.T) {
 	t.Run("schema inlined into last user message array content", func(t *testing.T) {
 		input := `{"model":"claude-sonnet-4-5","output_format":{"type":"json","schema":{"name":"string"}},"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
 		require.NoError(t, err)
 
 		assert.False(t, gjson.GetBytes(result, "output_format").Exists())
@@ -44,7 +49,7 @@ func TestPrepareBedrockRequestBody_OutputFormatInlineSchema(t *testing.T) {
 
 	t.Run("schema inlined into string content", func(t *testing.T) {
 		input := `{"model":"claude-sonnet-4-5","output_format":{"type":"json","schema":{"result":"number"}},"messages":[{"role":"user","content":"compute this"}]}`
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
 		require.NoError(t, err)
 
 		assert.False(t, gjson.GetBytes(result, "output_format").Exists())
@@ -56,7 +61,7 @@ func TestPrepareBedrockRequestBody_OutputFormatInlineSchema(t *testing.T) {
 
 	t.Run("no schema field just removes output_format", func(t *testing.T) {
 		input := `{"model":"claude-sonnet-4-5","output_format":{"type":"json"},"messages":[{"role":"user","content":"hi"}]}`
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
 		require.NoError(t, err)
 
 		assert.False(t, gjson.GetBytes(result, "output_format").Exists())
@@ -64,7 +69,7 @@ func TestPrepareBedrockRequestBody_OutputFormatInlineSchema(t *testing.T) {
 
 	t.Run("no messages just removes output_format", func(t *testing.T) {
 		input := `{"model":"claude-sonnet-4-5","output_format":{"type":"json","schema":{"name":"string"}}}`
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
 		require.NoError(t, err)
 
 		assert.False(t, gjson.GetBytes(result, "output_format").Exists())
@@ -76,7 +81,7 @@ func TestPrepareBedrockRequestBody_OutputFormatInlineSchema(t *testing.T) {
 // that object before the body is sent using the Invoke dialect.
 func TestPrepareBedrockRequestBody_RemoveOutputConfig(t *testing.T) {
 	input := `{"model":"claude-sonnet-4-5","output_config":{"max_tokens":100},"messages":[]}`
-	result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
+	result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-sonnet-4-5-v1", "")
 	require.NoError(t, err)
 
 	assert.False(t, gjson.GetBytes(result, "output_config").Exists())
@@ -251,7 +256,7 @@ func TestIsBedrockClaude45OrNewer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.modelID, func(t *testing.T) {
-			assert.Equal(t, tt.expect, IsBedrockClaude45OrNewer(tt.modelID))
+			assert.Equal(t, tt.expect, len(bedrockExecutionRules(tt.modelID, nil).CacheTTL) > 0)
 		})
 	}
 }
@@ -279,7 +284,7 @@ func TestPrepareBedrockRequestBody_FullIntegration(t *testing.T) {
 	}`
 
 	betaHeader := "context-1m-2025-08-07, compact-2026-01-12"
-	result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", betaHeader)
+	result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", betaHeader)
 	require.NoError(t, err)
 
 	assert.Equal(t, "bedrock-2023-05-31", gjson.GetBytes(result, "anthropic_version").String())
@@ -318,13 +323,13 @@ func TestPrepareBedrockRequestBody_BetaHeader(t *testing.T) {
 	input := `{"messages":[{"role":"user","content":"hi"}],"max_tokens":100}`
 
 	t.Run("empty beta header", func(t *testing.T) {
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
 		require.NoError(t, err)
 		assert.False(t, gjson.GetBytes(result, "anthropic_beta").Exists())
 	})
 
 	t.Run("single beta token", func(t *testing.T) {
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "context-1m-2025-08-07")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "context-1m-2025-08-07")
 		require.NoError(t, err)
 		arr := gjson.GetBytes(result, "anthropic_beta").Array()
 		require.Len(t, arr, 1)
@@ -332,7 +337,7 @@ func TestPrepareBedrockRequestBody_BetaHeader(t *testing.T) {
 	})
 
 	t.Run("multiple beta tokens with spaces", func(t *testing.T) {
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "context-1m-2025-08-07 , compact-2026-01-12 ")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "context-1m-2025-08-07 , compact-2026-01-12 ")
 		require.NoError(t, err)
 		arr := gjson.GetBytes(result, "anthropic_beta").Array()
 		require.Len(t, arr, 2)
@@ -341,7 +346,7 @@ func TestPrepareBedrockRequestBody_BetaHeader(t *testing.T) {
 	})
 
 	t.Run("json array beta header", func(t *testing.T) {
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", `["context-1m-2025-08-07","compact-2026-01-12"]`)
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", `["context-1m-2025-08-07","compact-2026-01-12"]`)
 		require.NoError(t, err)
 		arr := gjson.GetBytes(result, "anthropic_beta").Array()
 		require.Len(t, arr, 2)
@@ -354,12 +359,12 @@ func TestPrepareBedrockRequestBody_BetaHeader(t *testing.T) {
 // JSON-array header forms. It checks delegation to the shared parser returns
 // the expected ordered token values.
 func TestParseAnthropicBetaHeader(t *testing.T) {
-	assert.Nil(t, ParseAnthropicBetaHeader(""))
-	assert.Equal(t, []string{"a"}, ParseAnthropicBetaHeader("a"))
-	assert.Equal(t, []string{"a", "b"}, ParseAnthropicBetaHeader("a,b"))
-	assert.Equal(t, []string{"a", "b"}, ParseAnthropicBetaHeader("a , b "))
-	assert.Equal(t, []string{"a", "b", "c"}, ParseAnthropicBetaHeader("a,b,c"))
-	assert.Equal(t, []string{"a", "b"}, ParseAnthropicBetaHeader(`["a","b"]`))
+	assert.Nil(t, claude.ParseAnthropicBetaHeader(""))
+	assert.Equal(t, []string{"a"}, claude.ParseAnthropicBetaHeader("a"))
+	assert.Equal(t, []string{"a", "b"}, claude.ParseAnthropicBetaHeader("a,b"))
+	assert.Equal(t, []string{"a", "b"}, claude.ParseAnthropicBetaHeader("a , b "))
+	assert.Equal(t, []string{"a", "b", "c"}, claude.ParseAnthropicBetaHeader("a,b,c"))
+	assert.Equal(t, []string{"a", "b"}, claude.ParseAnthropicBetaHeader(`["a","b"]`))
 }
 
 // TestFilterBedrockBetaTokens combines accepted, rejected, duplicate, and
@@ -430,7 +435,7 @@ func TestPrepareBedrockRequestBody_BetaFiltering(t *testing.T) {
 	input := `{"messages":[{"role":"user","content":"hi"}],"max_tokens":100}`
 
 	t.Run("unsupported beta tokens are filtered", func(t *testing.T) {
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1",
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1",
 			"compact-2026-01-12, output-128k-2025-02-19, files-api-2025-04-14")
 		require.NoError(t, err)
 		arr := gjson.GetBytes(result, "anthropic_beta").Array()
@@ -439,7 +444,7 @@ func TestPrepareBedrockRequestBody_BetaFiltering(t *testing.T) {
 	})
 
 	t.Run("advanced-tool-use transformed in full pipeline", func(t *testing.T) {
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1",
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1",
 			"advanced-tool-use-2025-11-20")
 		require.NoError(t, err)
 		arr := gjson.GetBytes(result, "anthropic_beta").Array()
@@ -495,13 +500,13 @@ func TestPrepareBedrockRequestBodyWithTokens_ContextManagementRequiresSupportedB
 		result, err := PrepareBedrockRequestBodyWithTokens(
 			[]byte(input),
 			modelID,
-			[]string{BedrockContextManagementBetaToken, "context-1m-2025-08-07"},
+			[]string{claude.BetaContextManagement, "context-1m-2025-08-07"},
 			false,
 		)
 		require.NoError(t, err)
 
 		assert.True(t, gjson.GetBytes(result, "context_management").Exists())
-		assert.Equal(t, []string{BedrockContextManagementBetaToken, "context-1m-2025-08-07"}, bedrockAnthropicBetaNames(result))
+		assert.Equal(t, []string{claude.BetaContextManagement, "context-1m-2025-08-07"}, bedrockAnthropicBetaNames(result))
 	})
 }
 
@@ -618,7 +623,7 @@ func TestResolveBedrockBetaTokens(t *testing.T) {
 func TestPrepareBedrockRequestBody_AutoBetaInjection(t *testing.T) {
 	t.Run("thinking in body does not auto-inject beta (not supported)", func(t *testing.T) {
 		input := `{"messages":[{"role":"user","content":"hi"}],"max_tokens":100,"thinking":{"type":"enabled","budget_tokens":10000}}`
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
 		require.NoError(t, err)
 		// No supported beta is inferred from thinking alone.
 		assert.False(t, gjson.GetBytes(result, "anthropic_beta").Exists())
@@ -626,7 +631,7 @@ func TestPrepareBedrockRequestBody_AutoBetaInjection(t *testing.T) {
 
 	t.Run("header tokens preserved without auto-injection", func(t *testing.T) {
 		input := `{"messages":[{"role":"user","content":"hi"}],"max_tokens":100,"thinking":{"type":"enabled","budget_tokens":10000}}`
-		result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "context-1m-2025-08-07")
+		result, err := prepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "context-1m-2025-08-07")
 		require.NoError(t, err)
 		arr := gjson.GetBytes(result, "anthropic_beta").Array()
 		names := make([]string, len(arr))
@@ -636,31 +641,6 @@ func TestPrepareBedrockRequestBody_AutoBetaInjection(t *testing.T) {
 		assert.Contains(t, names, "context-1m-2025-08-07")
 		assert.NotContains(t, names, "interleaved-thinking-2025-05-14")
 	})
-}
-
-// TestIsBedrockOpus47OrNewer compares adaptive Opus entries with budget,
-// other-family, unknown-version, and other-vendor IDs. It checks both
-// catalogue mode and model-family conditions determine the result.
-func TestIsBedrockOpus47OrNewer(t *testing.T) {
-	tests := []struct {
-		modelID string // catalogue lookup model identifier
-		expect  bool   // expected capability predicate result
-	}{
-		{"us.anthropic.claude-opus-4-8", true},
-		{"us.anthropic.claude-opus-4-7", true},
-		{"us.anthropic.claude-opus-4-6-v1", false},
-		{"us.anthropic.claude-opus-4-5-20251101-v1:0", false},
-		{"us.anthropic.claude-opus-5-0-v1", false},
-		{"us.anthropic.claude-sonnet-4-7-v1", false},
-		{"us.anthropic.claude-sonnet-4-6", false},
-		{"us.anthropic.claude-haiku-4-5-20251001-v1:0", false},
-		{"amazon.nova-pro-v1", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.modelID, func(t *testing.T) {
-			assert.Equal(t, tt.expect, IsBedrockOpus47OrNewer(tt.modelID))
-		})
-	}
 }
 
 // TestSanitizeBedrockThinking supplies Fable/Opus/Sonnet thinking shapes with
@@ -833,31 +813,6 @@ func TestSanitizeBedrockThinking_EdgeCases(t *testing.T) {
 		assert.Equal(t, "enabled", gjson.GetBytes(result, "thinking.type").String())
 		assert.Equal(t, int64(10000), gjson.GetBytes(result, "thinking.budget_tokens").Int())
 	})
-}
-
-// TestIsBedrockOpus47OrNewer_EdgeCases compares exact registered IDs and
-// standard names with an unknown dated suffix. It checks empty and unsupported
-// identities do not inherit another entry adaptive capability.
-func TestIsBedrockOpus47OrNewer_EdgeCases(t *testing.T) {
-	tests := []struct {
-		modelID string // catalogue lookup model identifier
-		expect  bool   // expected capability predicate result
-	}{
-		{"anthropic.claude-opus-4-8", true},
-		{"anthropic.claude-opus-4-7", true},
-		{"us.anthropic.claude-opus-4-7-20270101-v1:0", false},
-		{"", false},
-		// Standard model names are valid capability lookup inputs.
-		{"claude-opus-4-8", true},
-		{"claude-opus-4-7", true},
-		{"claude-opus-4-6", false},
-		{"claude-sonnet-4-7", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.modelID, func(t *testing.T) {
-			assert.Equal(t, tt.expect, IsBedrockOpus47OrNewer(tt.modelID))
-		})
-	}
 }
 
 // TestPrepareBedrockRequestBodyWithTokens_CCCompat supplies thinking and
@@ -1122,4 +1077,31 @@ func TestBuildBedrockURL(t *testing.T) {
 		url := BuildBedrockURL("us-east-1", "us.anthropic.claude-sonnet-4-6", true)
 		assert.Equal(t, "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-6/invoke-with-response-stream", url)
 	})
+}
+
+// TestBedrockHelpersHonorResolvedExecutionRulesAndFable52 verifies that Fable
+// 5.2, in. regional prefixes, and explicit ExecutionRules overrides control
+// cache TTL, tool search, and adaptive Fable budget stripping consistently.
+func TestBedrockHelpersHonorResolvedExecutionRulesAndFable52(t *testing.T) {
+	fableRules := bedrockExecutionRules("us.anthropic.claude-fable-5-2", nil)
+	assert.NotEmpty(t, fableRules.CacheTTL)
+	assert.NotEmpty(t, bedrockExecutionRules("in.anthropic.claude-opus-5", nil).CacheTTL)
+	assert.True(t, IsBedrockFable5("us.anthropic.claude-fable-5-2"))
+	assert.False(t, fableRules.ToolSearch != nil && *fableRules.ToolSearch)
+
+	override := modelrules.ExecutionRules{
+		ThinkingMode: "adaptive",
+		CacheTTL:     []string{"5m", "1h"},
+		ToolSearch:   new(false),
+	}
+	assert.NotEmpty(t, bedrockExecutionRules("us.anthropic.claude-fable-future", []modelrules.ExecutionRules{override}).CacheTTL)
+	assert.True(t, IsBedrockFable5("us.anthropic.claude-fable-future", override))
+
+	sanitized := SanitizeBedrockThinking(
+		[]byte(`{"thinking":{"type":"adaptive","budget_tokens":4096}}`),
+		"us.anthropic.claude-fable-future",
+		override,
+	)
+	assert.Equal(t, "adaptive", gjson.GetBytes(sanitized, "thinking.type").String())
+	assert.False(t, gjson.GetBytes(sanitized, "thinking.budget_tokens").Exists())
 }

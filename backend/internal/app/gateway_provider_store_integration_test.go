@@ -3,7 +3,6 @@
 package app
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -11,9 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dbent "github.com/TokenFlux/TokenRouter/ent"
-	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
-	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Configuration edits must not overwrite quota consumption accumulated after an
@@ -25,17 +23,17 @@ import (
 // persistent provider and funding-state scenarios.
 var NewExecutionProviderStoreForTest = provideExecutionProviderStore
 
-// TestExecutionStoreUsesNativeStateAndOuterTransaction edits a stale execution
-// target after a quota increment. It checks credential isolation and name-only
-// persistence, then confirms an outer transaction can read its change and roll
-// it back while retaining prior quota state.
+// TestExecutionStoreUsesNativeStateAndOuterTransaction edits a stale provider
+// record after a quota increment. It checks execution-store credential
+// isolation and name-only configuration persistence, then confirms an outer
+// transaction can read its change and roll it back while retaining prior quota
+// state.
 func TestExecutionStoreUsesNativeStateAndOuterTransaction(t *testing.T) {
 	f := newDatabaseFixture(t)
 	ctx := t.Context()
 	data := NewProviderStoreForTest(f.client, f.db, nil)
-	funds := billingpostgres.NewProviderUsageStore(f.db, billingpostgres.ProviderUsageOptions{})
-	store := NewExecutionProviderStoreForTest(data, funds)
-	row, err := f.client.Provider.Create().SetName("execution-store").SetPlatform(provider.PlatformOpenAI).SetType(provider.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "fixture-key"}).SetExtra(map[string]any{"quota_limit": 100.0, "quota_used": 0.0}).Save(ctx)
+	store := NewExecutionProviderStoreForTest(data)
+	row, err := f.client.Provider.Create().SetName("execution-store").SetPlatform(capability.PlatformOpenAI).SetType(capability.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "fixture-key"}).SetExtra(map[string]any{"quota_limit": 100.0, "quota_used": 0.0}).Save(ctx)
 	require.NoError(t, err)
 	value, err := store.GetByID(ctx, row.ID)
 	require.NoError(t, err)
@@ -44,15 +42,10 @@ func TestExecutionStoreUsesNativeStateAndOuterTransaction(t *testing.T) {
 	another, err := store.GetByID(ctx, row.ID)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-key", another.View().GetCredential("api_key"))
-	require.NoError(t, store.IncrementQuotaUsed(ctx, row.ID, 2.5))
-	writer, ok := store.(interface {
-		// UpdateConfiguration participates in the supplied Ent transaction while
-		// merging only declared configuration fields, retaining current credentials and funding counters.
-		UpdateConfiguration(context.Context, *gatewayadapter.ExecutionProvider, provider.ConfigurationChange) error
-	})
-	require.True(t, ok, "保留执行边界原配置参与能力")
+	_, err = f.db.ExecContext(ctx, `UPDATE providers SET extra = COALESCE(extra, '{}'::jsonb) || jsonb_build_object('quota_used', 2.5) WHERE id = $1`, row.ID)
+	require.NoError(t, err)
 	value.Record.Name = "renamed"
-	require.NoError(t, writer.UpdateConfiguration(ctx, value, provider.ConfigurationChange{Fields: provider.ConfigName}))
+	require.NoError(t, data.UpdateConfiguration(ctx, &value.Record, provider.ConfigurationChange{Fields: provider.ConfigName}))
 	persisted, err := data.GetByID(ctx, row.ID)
 	require.NoError(t, err)
 	require.Equal(t, "renamed", persisted.Name)
@@ -70,7 +63,7 @@ func TestExecutionStoreUsesNativeStateAndOuterTransaction(t *testing.T) {
 	})
 	txctx := dbent.NewTxContext(ctx, tx)
 	value.Record.Name = "uncommitted"
-	require.NoError(t, writer.UpdateConfiguration(txctx, value, provider.ConfigurationChange{Fields: provider.ConfigName}))
+	require.NoError(t, data.UpdateConfiguration(txctx, &value.Record, provider.ConfigurationChange{Fields: provider.ConfigName}))
 	// Read through the transaction client to observe its uncommitted name.
 	// The later ordinary store read happens after rollback and must retain the prior committed name.
 	within, err := tx.Client().Provider.Get(txctx, row.ID)

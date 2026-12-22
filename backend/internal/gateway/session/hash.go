@@ -20,8 +20,8 @@ import (
 // includes client-source fields when SessionContext is present. A supplied
 // context can therefore produce a hash even when there is no message text.
 //
-// Messages and Gemini fallback hashing includes all extracted message text, so
-// a longer transcript can change the hash. Responses uses leading instruction
+// Messages uses all readable text. Gemini stops at the first model turn so
+// a returned thought signature keeps the original affinity. Responses uses leading instruction
 // text and the first user or input-text anchor when no message text was
 // appended, keeping later turns out of that seed. Text is concatenated without
 // delimiters between content pieces, and roles or nontext media do not enter
@@ -177,16 +177,11 @@ func ExtractCacheableContent(parsed *requeststate.ParsedRequest) string {
 	return systemText
 }
 
-// ParseRawJSONView returns a gjson view over the supplied raw byte storage.
-// Empty input yields an empty view; callers keep bytes unchanged while the view
-// or derived strings are used, and validate JSON separately.
-func ParseRawJSONView(raw []byte) gjson.Result { return wirejson.ParseView(raw) }
-
 // ExtractTextFromSystemRaw reads a system string or concatenates array text fields.
 // Other representations return empty. Array parts need no particular type label;
 // text fields use gjson string conversion and are joined without separators.
 func ExtractTextFromSystemRaw(raw []byte) string {
-	system := ParseRawJSONView(raw)
+	system := wirejson.ParseView(raw)
 	switch system.Type {
 	case gjson.String:
 		return system.String()
@@ -239,7 +234,7 @@ func AppendMessageTextsFromRaw(builder *strings.Builder, raw []byte) {
 	if builder == nil || len(raw) == 0 {
 		return
 	}
-	messages := ParseRawJSONView(raw)
+	messages := wirejson.ParseView(raw)
 	if !messages.IsArray() {
 		return
 	}
@@ -251,6 +246,11 @@ func AppendMessageTextsFromRaw(builder *strings.Builder, raw []byte) {
 		// Gemini stores content in parts. Use those text fields when content is
 		// absent so the shared fallback can read that protocol's parsed message range.
 		parts := msg.Get("parts")
+		// The first model turn and all following tool responses carry
+		// provider-bound signatures. Keep the same key as the opening prompt.
+		if parts.IsArray() && msg.Get("role").String() == "model" {
+			return false
+		}
 		if parts.IsArray() {
 			parts.ForEach(func(_, part gjson.Result) bool {
 				if text := part.Get("text").String(); text != "" {
@@ -277,7 +277,7 @@ func AppendResponsesSessionAnchorFromRaw(builder *strings.Builder, raw []byte) {
 	if builder == nil || len(raw) == 0 {
 		return
 	}
-	input := ParseRawJSONView(raw)
+	input := wirejson.ParseView(raw)
 	if input.Type == gjson.String {
 		_, _ = builder.WriteString(input.String())
 		return
@@ -341,7 +341,7 @@ func AppendResponsesContentText(builder *strings.Builder, content gjson.Result) 
 // an exact ephemeral cache-control label. String systems and other representations
 // return empty; marked part text uses gjson conversion and is joined without separators.
 func ExtractCacheableTextFromSystemRaw(raw []byte) string {
-	system := ParseRawJSONView(raw)
+	system := wirejson.ParseView(raw)
 	if !system.IsArray() {
 		return ""
 	}
@@ -368,7 +368,7 @@ func ExtractCacheableTextFromSystemRaw(raw []byte) string {
 // text after this empty result, so selection and text availability remain separate
 // decisions that affect the chosen cache identity.
 func ExtractCacheableTextFromMessagesRaw(raw []byte) string {
-	messages := ParseRawJSONView(raw)
+	messages := wirejson.ParseView(raw)
 	if !messages.IsArray() {
 		return ""
 	}
@@ -417,7 +417,7 @@ func MessagesMetadataSession(claudeSessionID, sessionHash, promptCacheKey, reqMo
 	// affinity and cache input separate.
 	if promptCacheKey == "" {
 		if claudeSessionID != "" {
-			return currentSessionHash(claudeSessionID), promptCacheKey
+			return scheduler.DeriveSessionHash(claudeSessionID), promptCacheKey
 		}
 	}
 	if sessionHash != "" {
@@ -425,15 +425,7 @@ func MessagesMetadataSession(claudeSessionID, sessionHash, promptCacheKey, reqMo
 	}
 	if userID := strings.TrimSpace(gjson.GetBytes(body, "metadata.user_id").String()); userID != "" {
 		seed := reqModel + "-" + userID
-		sessionHash = currentSessionHash(seed)
+		sessionHash = scheduler.DeriveSessionHash(seed)
 	}
 	return sessionHash, promptCacheKey
-}
-
-// currentSessionHash returns the scheduler's current hash for the supplied seed.
-// The scheduler trims input and returns empty for blank text; this helper discards
-// the legacy hash because MessagesMetadataSession consumes the current value.
-func currentSessionHash(seed string) string {
-	current, _ := scheduler.DeriveSessionHashes(seed)
-	return current
 }

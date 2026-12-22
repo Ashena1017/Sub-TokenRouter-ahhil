@@ -9,6 +9,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // TestExtractGrokResponsesReasoningEffortSupportsOpenAICompatibleField supplies
@@ -86,35 +87,6 @@ func TestExtractOpenAIReasoningEffortFromBodyModelCandidates(t *testing.T) {
 			require.Equal(t, tt.want, *got)
 		})
 	}
-}
-
-// TestExtractOpenAIReasoningEffortModelCandidates decodes a model with a high
-// suffix and no effort field. Reporting extraction must return nil rather than
-// synthesizing effort from the supplied model spelling.
-func TestExtractOpenAIReasoningEffortModelCandidates(t *testing.T) {
-	reqBody := map[string]any{"model": "gpt-5.3-codex-high", "input": "hello"}
-
-	got := ExtractOpenAIReasoningEffort(reqBody)
-
-	require.Nil(t, got)
-}
-
-// TestExtractOpenAIReasoningEffortMapPreservesExplicitThirdPartyMax supplies
-// padded uppercase nested effort beside a DeepSeek model. Map reporting must
-// normalize the explicit max value independently of model-capability
-// qualification.
-func TestExtractOpenAIReasoningEffortMapPreservesExplicitThirdPartyMax(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "deepseek-v4-flash",
-		"reasoning": map[string]any{
-			"effort": " MAX ",
-		},
-	}
-
-	got := ExtractOpenAIReasoningEffort(reqBody)
-
-	require.NotNil(t, got)
-	require.Equal(t, "max", *got)
 }
 
 // TestExtractEffectiveOpenAIReasoningEffortFromBody reads an explicit outgoing
@@ -291,6 +263,8 @@ func TestValidateOpenAIReasoningEffort(t *testing.T) {
 		{name: "拒绝 Responses ultra", body: []byte(`{"reasoning":{"effort":"ultra"}}`), model: "gpt-5.6-sol", wantErr: true},
 		{name: "拒绝 Chat Completions ultra", body: []byte(`{"reasoning_effort":"ULTRA"}`), model: "gpt-5.6-terra", wantErr: true},
 		{name: "拒绝 Anthropic ultra", body: []byte(`{"output_config":{"effort":" ultra "}}`), model: "gpt-5.6-luna", wantErr: true},
+		{name: "拒绝 Gemini camelCase thinkingLevel ultra", body: []byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"ULTRA"}}}`), model: "gemini-2.5-pro", wantErr: true},
+		{name: "拒绝 Gemini snake_case thinking_level ultra", body: []byte(`{"generation_config":{"thinking_config":{"thinking_level":" ultra "}}}`), model: "gemini-2.5-pro", wantErr: true},
 		{name: "保留请求模型 ultra 后缀", body: []byte(`{"input":"hi"}`), model: "openai/gpt-5.6-sol-ultra", wantErr: false},
 		{name: "保留请求体模型 ultra 后缀", body: []byte(`{"model":"gpt-5.6-terra_ultra"}`), wantErr: false},
 		{name: "保留 WS 会话模型 ultra 后缀", body: []byte(`{"type":"session.update","session":{"model":"gpt-5.6-luna-ultra"}}`), wantErr: false},
@@ -381,52 +355,6 @@ func TestExtractGeminiReasoningEffortFromBody(t *testing.T) {
 	}
 }
 
-// TestCanonicalRequestedReasoningEffortFromReqBodyPreservesNone supplies padded
-// none and Gemini thinkingLevel choices in decoded request maps. Pre-policy
-// capture must retain canonical none, minimal, and high labels across both
-// OpenAI and Gemini field spellings.
-func TestCanonicalRequestedReasoningEffortFromReqBodyPreservesNone(t *testing.T) {
-	got := CanonicalRequestedReasoningEffortFromReqBody(map[string]any{
-		"reasoning": map[string]any{"effort": " none "},
-	})
-	require.NotNil(t, got)
-	require.Equal(t, "none", *got)
-
-	gotGeminiCamel := CanonicalRequestedReasoningEffortFromReqBody(map[string]any{
-		"generationConfig": map[string]any{
-			"thinkingConfig": map[string]any{
-				"thinkingLevel": "HIGH",
-			},
-		},
-	})
-	require.NotNil(t, gotGeminiCamel)
-	require.Equal(t, "high", *gotGeminiCamel)
-
-	gotGeminiSnake := CanonicalRequestedReasoningEffortFromReqBody(map[string]any{
-		"generation_config": map[string]any{
-			"thinking_config": map[string]any{
-				"thinking_level": "MINIMAL",
-			},
-		},
-	})
-	require.NotNil(t, gotGeminiSnake)
-	require.Equal(t, "minimal", *gotGeminiSnake)
-}
-
-// TestExtractOpenAIServiceTier supplies recognized map tiers, a fast alias, a
-// numeric field, and a nil map. Extraction must normalize the alias, retain
-// supported labels, and return nil for unsupported input types.
-func TestExtractOpenAIServiceTier(t *testing.T) {
-	require.Equal(t, "priority", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "fast"}))
-	require.Nil(t, ExtractOpenAIServiceTier(map[string]any{"service_tier": "flex"}))
-	require.Equal(t, "auto", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "auto"}))
-	require.Equal(t, "default", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "default"}))
-	require.Equal(t, "scale", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "scale"}))
-	require.Equal(t, "ultrafast", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "ultrafast"}))
-	require.Nil(t, ExtractOpenAIServiceTier(map[string]any{"service_tier": 1}))
-	require.Nil(t, ExtractOpenAIServiceTier(nil))
-}
-
 // TestExtractOpenAIServiceTierFromBody supplies each supported byte-field tier
 // and empty input. Extraction must normalize fast, retain the known tier
 // labels, and return nil when no usable body evidence exists.
@@ -510,8 +438,8 @@ func TestResolveAttemptForEffortClearsPriorEffort(t *testing.T) {
 	})
 	snapshot := provider.ProviderSnapshot{
 		ID:               42,
-		Platform:         provider.PlatformAnthropic,
-		Type:             provider.ProviderTypeAPIKey,
+		Platform:         capability.PlatformAnthropic,
+		Type:             capability.ProviderTypeAPIKey,
 		EnabledProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages},
 		ModelPolicy: provider.NewModelRoutingSnapshotWithEffort(
 			map[string]string{"claude-opus-5-5": "claude-opus-5-5-default"},
@@ -536,4 +464,23 @@ func TestResolveAttemptForEffortClearsPriorEffort(t *testing.T) {
 	require.True(t, plannedCleared)
 	require.Equal(t, "claude-opus-5-5-default", candCleared.Models.ProviderMappedModel)
 	require.False(t, cleared.EffortMappingMatched())
+}
+
+// TestStripActiveUpdate removes the mapped selection from its update item.
+// The pinned control, earlier updates, unrelated metadata and user messages
+// must survive the outbound-only edit.
+func TestStripActiveUpdate(t *testing.T) {
+	body := []byte(`{"reasoning":{"effort":"low"},"input":[
+  {"type":"configuration_update","reasoning":{"effort":"medium"}},
+  {"type":"configuration_update","reasoning":{"effort":"high"}},
+  {"role":"user","content":"go"}]}`)
+	require.Equal(t, "high", ExtractRoutingReasoningEffort(body, protocol.ProtocolOpenAIResponses))
+	for _, id := range []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket, protocol.ProtocolResponsesCompact} {
+		out := StripWireReasoningEffort(body, id)
+		require.JSONEq(t, `{"reasoning":{"effort":"low"},"input":[
+   {"type":"configuration_update","reasoning":{"effort":"medium"}},
+   {"role":"user","content":"go"}]}`, string(out))
+	}
+	require.JSONEq(t, `{"input":[{"type":"configuration_update","reasoning":{"summary":"auto"}}]}`,
+		string(StripWireReasoningEffort([]byte(`{"input":[{"type":"configuration_update","reasoning":{"summary":"auto","effort":"high"}}]}`), protocol.ProtocolOpenAIResponses)))
 }

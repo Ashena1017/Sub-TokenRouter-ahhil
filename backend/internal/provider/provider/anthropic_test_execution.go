@@ -16,6 +16,7 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/routing/modelmap"
 	claude "github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/bedrock"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/vertex"
@@ -63,8 +64,7 @@ type AnthropicProviderTest struct {
 }
 
 // Execute selects the provider's Anthropic transport and emits probe events for
-// the selected model. An empty model uses the Claude test default, and API-key
-// records apply one provider mapping before request preparation.
+// the selected model. API-key records apply one provider mapping before request preparation.
 //
 // Bedrock and service-account records delegate to their dedicated request
 // paths. Ordinary OAuth reads the stored access token, while API keys use a
@@ -76,9 +76,6 @@ func (s *AnthropicProviderTest) Execute(c *TestRun, value *providercore.Record, 
 	ctx := c.Context
 
 	testModelID := modelID
-	if testModelID == "" {
-		testModelID = claude.DefaultTestModel
-	}
 
 	// Apply the API-key mapping before sampling and payload construction, so the
 	// test observes the configured upstream target under the same alias rules as
@@ -207,7 +204,7 @@ func (s *AnthropicProviderTest) Execute(c *TestRun, value *providercore.Record, 
 // method closes its response and attempts provider error persistence for
 // forbidden replies before emitting the probe failure.
 func (s *AnthropicProviderTest) executeVertex(c *TestRun, ctx context.Context, value *providercore.Record, testModelID string, prompt string) error {
-	if mappedModel, matched := providercore.ResolveMappedModel(providercore.ResolveModelMapping(value, ModelDefaults()), testModelID); matched {
+	if mappedModel, matched := modelmap.ResolveTrimmedFallback(providercore.ResolveModelMapping(value, ModelDefaults()), testModelID); matched {
 		testModelID = mappedModel
 	} else {
 		// An unmapped Claude ID needs Vertex's service spelling for its resource URL.
@@ -446,7 +443,7 @@ func (s *AnthropicProviderTest) resolveTLSProfile(value *providercore.Record) *t
 // Unmatched input is retained, and mapped targets are returned directly so
 // alias chains are not applied repeatedly during preparation.
 func mappedTestModel(value *providercore.Record, model string) string {
-	mapped, _ := providercore.ResolveMappedModel(providercore.ResolveModelMapping(value, ModelDefaults()), model)
+	mapped, _ := modelmap.ResolveTrimmedFallback(providercore.ResolveModelMapping(value, ModelDefaults()), model)
 	return mapped
 }
 
@@ -473,11 +470,10 @@ func (s *AnthropicProviderTest) applyModelAttributes(ctx context.Context, value 
 	// The selected service model supplies these sampling permissions. Remove
 	// explicitly disallowed fields while unknown flags retain the probe builder's
 	// defaults for that target.
-	if resolved.Attributes.Temperature != nil && !*resolved.Attributes.Temperature {
-		delete(payload, "temperature")
-	}
-	if resolved.Attributes.TopP != nil && !*resolved.Attributes.TopP {
-		delete(payload, "top_p")
+	for _, field := range []string{"temperature", "top_p"} {
+		if !resolved.AllowsSampling(field) {
+			delete(payload, field)
+		}
 	}
 	return nil
 }

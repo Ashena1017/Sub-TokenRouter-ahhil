@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,8 +13,8 @@ import (
 
 	sharedhttp "github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
-	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	wiregrok "github.com/TokenFlux/TokenRouter/internal/protocol/grok"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/internal/responsebody"
 )
 
 // oauth_client.go exchanges Grok OAuth grants, obtains password-login SSO
@@ -75,7 +74,7 @@ func NewOAuthClient() *OAuthClient {
 // EffectiveClientID; redirect selection uses EffectiveRedirectURI. Callers
 // verify authorization state and retain the matching code verifier before
 // invoking this exchange.
-func (c *OAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*TokenResponse, error) {
+func (c *OAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*wiregrok.TokenResponse, error) {
 	clientID = strings.TrimSpace(clientID)
 	if clientID == "" {
 		clientID = EffectiveClientID()
@@ -95,7 +94,7 @@ func (c *OAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redi
 // and caller context/proxy. Blank clientID selects EffectiveClientID. The
 // returned token fields are decoded exchange data; callers coordinate refresh
 // races and persist successful credential rotation.
-func (c *OAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL, clientID string) (*TokenResponse, error) {
+func (c *OAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL, clientID string) (*wiregrok.TokenResponse, error) {
 	clientID = strings.TrimSpace(clientID)
 	if clientID == "" {
 		clientID = EffectiveClientID()
@@ -111,7 +110,7 @@ func (c *OAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL, 
 
 // postTokenGrant sends formData to the pinned tokenURL through the shared HTTP
 // client pool and decodes a successful TokenResponse.
-func (c *OAuthClient) postTokenGrant(ctx context.Context, formData url.Values, proxyURL, errorCode, errorMessage string) (*TokenResponse, error) {
+func (c *OAuthClient) postTokenGrant(ctx context.Context, formData url.Values, proxyURL, errorCode, errorMessage string) (*wiregrok.TokenResponse, error) {
 	client, err := createGrokOAuthHTTPClient(proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
@@ -129,15 +128,16 @@ func (c *OAuthClient) postTokenGrant(ctx context.Context, formData url.Values, p
 		return nil, infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_REQUEST_FAILED", "request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Cap Grok OAuth token replies at 4 MiB to bound buffered error or JSON reads.
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		bodyBytes, _, _ := responsebody.ReadPrefix(resp.Body, responsebody.DefaultMaxBytes)
+		return nil, grokOAuthStatusError(errorCode, errorMessage, resp.StatusCode, string(bodyBytes))
+	}
+	// Cap Grok OAuth token replies at 4 MiB with overflow detection.
+	bodyBytes, err := responsebody.ReadLimited(resp.Body, responsebody.DefaultMaxBytes)
 	if err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_REQUEST_FAILED", "request failed: %v", err)
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, grokOAuthStatusError(errorCode, errorMessage, resp.StatusCode, string(bodyBytes))
-	}
-	var tokenResp TokenResponse
+	var tokenResp wiregrok.TokenResponse
 	if err := json.Unmarshal(bodyBytes, &tokenResp); err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_REQUEST_FAILED", "decode token response: %v", err)
 	}
@@ -175,7 +175,7 @@ func (c *OAuthClient) LoginWithPassword(ctx context.Context, email, password, pr
 // and an overall SSOConversionTimeout child context. It maps device-flow
 // errors into application categories; callers consume returned token fields
 // and coordinate any provider credential persistence.
-func (c *OAuthClient) ConvertSSOToBuild(ctx context.Context, ssoToken, proxyURL string) (*TokenResponse, error) {
+func (c *OAuthClient) ConvertSSOToBuild(ctx context.Context, ssoToken, proxyURL string) (*wiregrok.TokenResponse, error) {
 	client, err := createGrokSSOHTTPClient(proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_SSO_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
@@ -251,11 +251,11 @@ func grokSSOConversionError(err error) error {
 func grokOAuthStatusError(code, message string, upstreamStatus int, rawBody string) error {
 	statusCode := http.StatusBadGateway
 	errorCode := code
-	body := logredact.RedactText(rawBody)
-	if upstreamStatus == http.StatusForbidden && grokOAuthHasExplicitEntitlementDenial(body) {
+	if upstreamStatus == http.StatusForbidden && grokOAuthHasExplicitEntitlementDenial(rawBody) {
 		statusCode = http.StatusForbidden
 		errorCode = "GROK_OAUTH_ENTITLEMENT_DENIED"
 	}
+	body := responsebody.FormatErrorBody([]byte(rawBody), responsebody.DefaultErrorBodyMaxBytes)
 	return infraerrors.Newf(infraerrors.Category(statusCode), errorCode, "%s: status %d, body: %s", message, upstreamStatus, body)
 }
 
@@ -298,26 +298,25 @@ func grokOAuthHasExplicitEntitlementDenial(body string) bool {
 		strings.Contains(lower, "no active grok subscription")
 }
 
-// createGrokHTTPClient constructs a fresh HTTP client with a parsed optional
-// proxy and a 120-second request timeout. noRedirect exposes redirect
-// responses to the caller; when false, normal client redirect handling
-// remains enabled for that client.
+// createGrokHTTPClient returns a pooled HTTP client with an optional proxy and
+// a 120-second request timeout. When noRedirect is true, it returns a shallow
+// copy whose CheckRedirect exposes redirect responses without mutating the pool.
 func createGrokHTTPClient(proxyURL string, noRedirect bool) (*http.Client, error) {
-	transport := &http.Transport{}
-	if strings.TrimSpace(proxyURL) != "" {
-		parsed, err := url.Parse(proxyURL)
-		if err != nil {
-			return nil, err
-		}
-		transport.Proxy = http.ProxyURL(parsed)
+	baseClient, err := sharedhttp.GetClient(sharedhttp.Options{
+		ProxyURL: proxyURL,
+		Timeout:  120 * time.Second,
+	})
+	if err != nil {
+		return nil, err
 	}
-	client := &http.Client{Timeout: 120 * time.Second, Transport: transport}
-	if noRedirect {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
+	if !noRedirect {
+		return baseClient, nil
 	}
-	return client, nil
+	cloned := *baseClient
+	cloned.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned, nil
 }
 
 // solveTurnstile creates a proxyless CAPTCHA task using the first nonblank
@@ -352,8 +351,12 @@ func solveTurnstile(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_CAPTCHA_FAILED", "build captcha create request failed: %v", err)
 	}
+	httpClient, err := sharedhttp.GetClient(sharedhttp.Options{Timeout: 30 * time.Second})
+	if err != nil {
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_CAPTCHA_FAILED", "create captcha http client failed: %v", err)
+	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_CAPTCHA_FAILED", "create captcha task failed: %v", err)
 	}
@@ -365,7 +368,7 @@ func solveTurnstile(ctx context.Context) (string, error) {
 		TaskID           string `json:"taskId"`           // created CAPTCHA task identifier
 		ErrorDescription string `json:"errorDescription"` // CAPTCHA service error text
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&createResp); err != nil {
+	if err := responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &createResp); err != nil {
 		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_CAPTCHA_FAILED", "decode captcha create response failed: %v", err)
 	}
 	if createResp.ErrorID != 0 || strings.TrimSpace(createResp.TaskID) == "" {
@@ -391,7 +394,7 @@ func solveTurnstile(ctx context.Context) (string, error) {
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			// A transient poll exchange supplies no task outcome. Keep polling until
 			// readiness, explicit task error, caller cancellation, or the local deadline decides completion.
@@ -408,7 +411,7 @@ func solveTurnstile(ctx context.Context) (string, error) {
 				Token string `json:"token"` // solved Turnstile token text
 			} `json:"solution"`
 		}
-		err = json.NewDecoder(resp.Body).Decode(&pollResp)
+		err = responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &pollResp)
 		_ = resp.Body.Close()
 		if err != nil {
 			// An undecodable poll body supplies no usable status; the task can still
@@ -446,11 +449,11 @@ func createGrokPasswordSession(ctx context.Context, client *http.Client, email, 
 		},
 	})
 	if err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusInternalServerError), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "encode password login request failed: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusInternalServerError), wiregrok.ErrCodeOAuthPasswordLoginFailed, "encode password login request failed: %v", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, loginRPCEndpoint, bytes.NewReader(payload))
 	if err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "build password login request failed: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "build password login request failed: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", providersBaseURL)
@@ -459,27 +462,28 @@ func createGrokPasswordSession(ctx context.Context, client *http.Client, email, 
 	req.Header.Set("Accept", "*/*")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login request failed: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "password login request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Discard read errors and retain available bytes for status diagnostics or
-	// JSON decoding. A successful status still needs decodable login fields below.
-	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login returned status %d: %s", resp.StatusCode, logredact.RedactText(string(body)))
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "password login returned status %d: %s", resp.StatusCode, responsebody.ReadErrorBody(resp.Body, responsebody.DefaultErrorBodyMaxBytes))
+	}
+	body, err := responsebody.ReadLimited(resp.Body, responsebody.DefaultMaxBytes)
+	if err != nil {
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "read password login response failed: %v", err)
 	}
 	var loginResp struct {
 		CookieSetterURL string `json:"cookieSetterUrl"` // accounts cookie setter URL
 		Error           string `json:"error"`           // accounts login error text
 	}
 	if err := json.Unmarshal(body, &loginResp); err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "decode password login response failed: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "decode password login response failed: %v", err)
 	}
 	if strings.TrimSpace(loginResp.Error) != "" {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login error: %s", logredact.RedactText(loginResp.Error))
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "password login error: %s", responsebody.FormatErrorBody([]byte(loginResp.Error), responsebody.DefaultErrorBodyMaxBytes))
 	}
 	if strings.TrimSpace(loginResp.CookieSetterURL) == "" {
-		return "", infraerrors.New(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login did not return cookieSetterUrl")
+		return "", infraerrors.New(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "password login did not return cookieSetterUrl")
 	}
 	return loginResp.CookieSetterURL, nil
 }
@@ -492,18 +496,18 @@ func createGrokPasswordSession(ctx context.Context, client *http.Client, email, 
 func extractGrokSSOToken(ctx context.Context, client *http.Client, cookieSetterURL string) (string, error) {
 	safeURL, err := validateGrokCookieSetterURL(cookieSetterURL)
 	if err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "invalid cookie setter url: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "invalid cookie setter url: %v", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, safeURL.String(), nil)
 	if err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "build cookie setter request: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "build cookie setter request: %v", err)
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Referer", providersBaseURL+"/")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "follow cookie setter url failed: %v", err)
+		return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "follow cookie setter url failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	for _, cookie := range resp.Header.Values("Set-Cookie") {
@@ -514,7 +518,7 @@ func extractGrokSSOToken(ctx context.Context, client *http.Client, cookieSetterU
 			return strings.TrimSpace(token), nil
 		}
 	}
-	return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "no sso cookie found in response (status=%d)", resp.StatusCode)
+	return "", infraerrors.Newf(infraerrors.Category(http.StatusBadGateway), wiregrok.ErrCodeOAuthPasswordLoginFailed, "no sso cookie found in response (status=%d)", resp.StatusCode)
 }
 
 // validateGrokCookieSetterURL requires an HTTPS accounts.x.ai URL with no

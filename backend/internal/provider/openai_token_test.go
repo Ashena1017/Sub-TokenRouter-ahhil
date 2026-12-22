@@ -947,78 +947,6 @@ func TestOpenAITokenProvider_Real_LockRace_ContextCanceled(t *testing.T) {
 	require.Less(t, time.Since(start), 50*time.Millisecond)
 }
 
-// TestOpenAITokenProvider_RuntimeMetrics_LockWaitHitAndSnapshot returns a
-// delayed winning cache token after configured contention. Snapshot assertions
-// observe refresh-path entry, contention, completed wait samples, a polling
-// hit and a populated observation timestamp.
-func TestOpenAITokenProvider_RuntimeMetrics_LockWaitHitAndSnapshot(t *testing.T) {
-	cache := newOpenAITokenCacheStub()
-	cache.lockAcquired = false
-
-	expiresAt := time.Now().Add(1 * time.Minute).Format(time.RFC3339)
-	provider := &Record{
-		ID:       209,
-		Platform: capability.PlatformOpenAI,
-		Type:     capability.ProviderTypeOAuth,
-		Credentials: map[string]any{
-			"access_token":  "fallback-token",
-			"refresh_token": "refresh-token",
-			"expires_at":    expiresAt,
-		},
-	}
-	// Delay publication under the cache guard so the source can enter polling;
-	// the metric assertions require a wait sample and a hit on this published value.
-	cacheKey := OpenAITokenCacheKey(provider)
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		cache.mu.Lock()
-		cache.tokens[cacheKey] = "winner-token"
-		cache.mu.Unlock()
-	}()
-
-	tokenSource := newOpenAITokenSourceContract(cache)
-	token, err := tokenSource.GetAccessToken(context.Background(), provider)
-	require.NoError(t, err)
-	require.Equal(t, "winner-token", token)
-
-	metrics := tokenSource.SnapshotRuntimeMetrics()
-	require.GreaterOrEqual(t, metrics.RefreshRequests, int64(1))
-	require.GreaterOrEqual(t, metrics.LockContention, int64(1))
-	require.GreaterOrEqual(t, metrics.LockWaitSamples, int64(1))
-	require.GreaterOrEqual(t, metrics.LockWaitHit, int64(1))
-	require.GreaterOrEqual(t, metrics.LockWaitTotalMs, int64(0))
-	require.GreaterOrEqual(t, metrics.LastObservedUnixMs, int64(1))
-}
-
-// TestOpenAITokenProvider_RuntimeMetrics_LockAcquireFailure supplies renewable
-// near-expiry credentials and an injected acquisition error. Retrieval
-// returns no error, while the metric snapshot records direct acquisition
-// failure and refresh-path entry. The returned token is discarded by this case.
-func TestOpenAITokenProvider_RuntimeMetrics_LockAcquireFailure(t *testing.T) {
-	cache := newOpenAITokenCacheStub()
-	cache.lockErr = errors.New("redis lock error")
-
-	expiresAt := time.Now().Add(1 * time.Minute).Format(time.RFC3339)
-	provider := &Record{
-		ID:       210,
-		Platform: capability.PlatformOpenAI,
-		Type:     capability.ProviderTypeOAuth,
-		Credentials: map[string]any{
-			"access_token":  "fallback-token",
-			"refresh_token": "refresh-token",
-			"expires_at":    expiresAt,
-		},
-	}
-
-	tokenSource := newOpenAITokenSourceContract(cache)
-	_, err := tokenSource.GetAccessToken(context.Background(), provider)
-	require.NoError(t, err)
-
-	metrics := tokenSource.SnapshotRuntimeMetrics()
-	require.GreaterOrEqual(t, metrics.LockAcquireFailure, int64(1))
-	require.GreaterOrEqual(t, metrics.RefreshRequests, int64(1))
-}
-
 // TestOpenAITokenProvider_NoRefreshTokenExpired_DisablesProvider forces a
 // cache miss for known expired access-only credentials. It observes the
 // requested runtime block, error-write message and one cache-delete invocation
@@ -1093,7 +1021,7 @@ func (r *openAITokenBlockRecorder) record(value *Record, _ time.Time, reason str
 func newOpenAIRefreshSourceFixture(repo *openAIProviderRepoStub, cache *openAITokenCacheStub, authorization *openAIOAuthServiceStub) *OpenAITokenSource {
 	source := &OpenAITokenSource{Repository: repo, Cache: cache, Metrics: &OpenAITokenMetricsStore{}, Policy: OpenAIProviderRefreshPolicy(), Debug: slog.Debug, Warn: slog.Warn}
 	if authorization != nil {
-		api := NewOAuthRefreshAPI(repo, cache, RefreshOptions{Platform: ProviderRefreshPlatformPolicy()})
+		api := NewOAuthRefreshAPI(repo, cache, RefreshOptions{})
 		executor := &OpenAITokenRefresher{Authorization: authorization}
 		source.Refresh = func(ctx context.Context, value *Record, window time.Duration) (*OAuthRefreshResult, error) {
 			return api.RefreshIfNeeded(ctx, value, executor, window)
@@ -1187,7 +1115,7 @@ func TestOpenAITokenProvider_PersonalAccessTokenDoesNotExpireLikeOAuth(t *testin
 		Type:     capability.ProviderTypeOAuth,
 		Credentials: map[string]any{
 			"access_token":       "at-expired-metadata",
-			"auth_mode":          OpenAIAuthModePersonalAccessToken,
+			"auth_mode":          capability.OpenAIAuthModePersonalAccessToken,
 			"openai_auth_mode":   "personal_access_token",
 			"expires_at":         expiresAt,
 			"chatgpt_account_id": "acct-123",

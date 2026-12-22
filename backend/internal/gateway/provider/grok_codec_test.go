@@ -549,7 +549,7 @@ func TestPrepareGrokImageEditNormalizesOfficialImageObjects(t *testing.T) {
 		"mask":{"image_url":"https://example.com/mask.png"}
 	}`)
 
-	out, contentType, err := GrokMediaCodec().PrepareGrokMediaForwardBody(grok.GrokMediaEndpointImagesEdits, body, "application/json")
+	out, contentType, err := GrokMediaCodec().NormalizeGrokMediaForwardBody(grok.GrokMediaEndpointImagesEdits, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, "application/json", contentType)
 	for _, path := range []string{"image", "images.0", "mask"} {
@@ -565,7 +565,7 @@ func TestPrepareGrokImageEditNormalizesOfficialImageObjects(t *testing.T) {
 func TestPrepareGrokImageEditRejectsMoreThanThreeSources(t *testing.T) {
 	body := []byte(`{"images":["https://example.com/1.png","https://example.com/2.png","https://example.com/3.png","https://example.com/4.png"]}`)
 
-	out, _, err := GrokMediaCodec().PrepareGrokMediaForwardBody(grok.GrokMediaEndpointImagesEdits, body, "application/json")
+	out, _, err := GrokMediaCodec().NormalizeGrokMediaForwardBody(grok.GrokMediaEndpointImagesEdits, body, "application/json")
 	require.Error(t, err)
 	require.Nil(t, out)
 	require.Contains(t, err.Error(), "maximum of 3 source images")
@@ -794,4 +794,22 @@ func TestGrokVideoCustomResolutionAndLongDuration(t *testing.T) {
 	info = codec.ParseGrokMediaRequest(writer.FormDataContentType(), body.Bytes())
 	require.Equal(t, "768p", info.Resolution)
 	require.Equal(t, 999, info.DurationSeconds)
+}
+
+// TestGrokQualityAndResolutionRoundTrip retains the caller's auto selection
+// and prices the same intermediate tier after multipart conversion.
+func TestGrokQualityAndResolutionRoundTrip(t *testing.T) {
+	codec := GrokMediaCodec()
+	var data bytes.Buffer
+	w := multipart.NewWriter(&data)
+	for name, value := range map[string]string{"model": "grok-imagine-image-2.0", "quality": "auto", "resolution": "1.5K", "image": "https://images.example/a.png"} {
+		require.NoError(t, w.WriteField(name, value))
+	}
+	require.NoError(t, w.Close())
+	info := codec.ParseGrokMediaRequest(w.FormDataContentType(), data.Bytes())
+	require.Equal(t, "1.5k", info.ImageResolution)
+	require.Equal(t, "auto", info.Quality)
+	require.Len(t, info.InputImageURLs, 1)
+	require.Equal(t, "medium", grok.ServedImageQuality([]byte(`{"data":[{"quality":"medium"}]}`)))
+	require.Empty(t, grok.ServedImageQuality([]byte(`{"data":[{"quality":"medium"},{"quality":"low"}]}`)))
 }

@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/TokenFlux/TokenRouter/internal/idempotency"
+	infra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/ops/maintenance"
 )
 
 // fakeErr supplies custom error text for the missing-relation classifier's
@@ -70,6 +74,31 @@ func TestDeleteOldRowsByCTIDBatchesAndThrottles(t *testing.T) {
 	}
 }
 
+// TestDeleteOldRowsByCTIDUsesJobNameForHeartbeats verifies ops_job_heartbeats
+// orders batches by updated_at and its job_name primary key rather than id.
+func TestDeleteOldRowsByCTIDUsesJobNameForHeartbeats(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cutoff := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
+	query := `(?s)WITH batch AS MATERIALIZED.*WHERE updated_at < \$1.*ORDER BY updated_at ASC, job_name ASC.*DELETE FROM ops_job_heartbeats AS target`
+	mock.ExpectExec(query).WithArgs(cutoff, 100).WillReturnResult(sqlmock.NewResult(0, 1))
+
+	result, err := deleteOldRowsByCTID(context.Background(), db, "ops_job_heartbeats", "updated_at", cutoff, 100, time.Millisecond, false)
+	if err != nil {
+		t.Fatalf("delete heartbeat rows: %v", err)
+	}
+	if result.Deleted != 1 || result.Batches != 1 {
+		t.Fatalf("result = %#v, want deleted=1 batches=1", result)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 // TestTruncateOpsTableUsesStatisticsInsteadOfFullCount supplies a pg_class
 // estimate followed by a successful TRUNCATE expectation. It checks the
 // returned accounting value uses that estimate rather than an exact row-count
@@ -114,3 +143,90 @@ func TestSleepOpsCleanupWithContextHonorsCancellation(t *testing.T) {
 
 // Error returns the fixture string as its custom error description.
 func (e fakeErr) Error() string { return string(e) }
+
+// TestTryAcquireDatabaseHeavyLockChecksSystemOperationLock verifies the shared
+// database-heavy lock checks for active global system operation leases and
+// releases the advisory lock when busy or when the check fails.
+func TestTryAcquireDatabaseHeavyLockChecksSystemOperationLock(t *testing.T) {
+	lockID := infra.HashAdvisoryLockID(maintenance.DatabaseHeavyLockName)
+	keyHash := idempotency.HashIdempotencyKey(maintenance.SystemOperationLockKey)
+
+	t.Run("acquired when idle", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock\(\$1\)`).
+			WithArgs(lockID).
+			WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
+		mock.ExpectQuery(`(?s)SELECT EXISTS.*FROM idempotency_records.*status = 'processing'`).
+			WithArgs(maintenance.SystemOperationLockScope, keyHash, sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectExec(`SELECT pg_advisory_unlock\(\$1\)`).
+			WithArgs(lockID).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		release, acquired, err := TryAcquireDatabaseHeavyLock(context.Background(), db)
+		if err != nil || !acquired || release == nil {
+			t.Fatalf("got acquired=%v err=%v releaseNil=%v, want acquired=true", acquired, err, release == nil)
+		}
+		release()
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sql expectations: %v", err)
+		}
+	})
+
+	t.Run("rejected when system operation lock active", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock\(\$1\)`).
+			WithArgs(lockID).
+			WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
+		mock.ExpectQuery(`(?s)SELECT EXISTS.*FROM idempotency_records.*status = 'processing'`).
+			WithArgs(maintenance.SystemOperationLockScope, keyHash, sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectExec(`SELECT pg_advisory_unlock\(\$1\)`).
+			WithArgs(lockID).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		release, acquired, err := TryAcquireDatabaseHeavyLock(context.Background(), db)
+		if err != nil || acquired || release != nil {
+			t.Fatalf("got acquired=%v err=%v releaseNil=%v, want acquired=false nil err", acquired, err, release == nil)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sql expectations: %v", err)
+		}
+	})
+
+	t.Run("releases advisory lock on query error", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock\(\$1\)`).
+			WithArgs(lockID).
+			WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
+		mock.ExpectQuery(`(?s)SELECT EXISTS.*FROM idempotency_records.*status = 'processing'`).
+			WithArgs(maintenance.SystemOperationLockScope, keyHash, sqlmock.AnyArg()).
+			WillReturnError(errors.New("query failed"))
+		mock.ExpectExec(`SELECT pg_advisory_unlock\(\$1\)`).
+			WithArgs(lockID).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		release, acquired, err := TryAcquireDatabaseHeavyLock(context.Background(), db)
+		if err == nil || acquired || release != nil {
+			t.Fatalf("got acquired=%v err=%v releaseNil=%v, want error", acquired, err, release == nil)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sql expectations: %v", err)
+		}
+	})
+}

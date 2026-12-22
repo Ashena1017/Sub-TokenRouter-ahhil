@@ -11,7 +11,7 @@ import (
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -453,8 +453,7 @@ func (p *OpenAIResponseOutput) TerminalProviderEffects(
 		providerHeaders := headers
 		if statusCode == http.StatusTooManyRequests {
 			// A streaming 429 for ordinary models must not inherit the HTTP 200 global quota snapshot.
-			// OAuth and Setup Token Spark quota failures need the explicit reset window.
-			providerHeaders = gatewayprovider.OpenAISemantic429Headers(provider, model, headers)
+			providerHeaders = nil
 		}
 		return statusCode, gatewayprovider.ApplyOpenAIResponseHealth(ctx, p.Health, provider, statusCode, providerHeaders, payload, false, model).StopScheduling
 	default:
@@ -560,7 +559,7 @@ func (p *OpenAIResponseOutput) NewStreamFailure(
 	payload []byte,
 	message string,
 	responseHeaders ...http.Header,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	return p.NewStreamFailureWithModel(c, provider, passthrough, upstreamRequestID, payload, message, "", responseHeaders...)
 }
 
@@ -577,7 +576,7 @@ func (p *OpenAIResponseOutput) NewStreamFailureWithModel(
 	message string,
 	canonicalModel string,
 	responseHeaders ...http.Header,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	var headers http.Header
 	if len(responseHeaders) > 0 && responseHeaders[0] != nil {
 		headers = responseHeaders[0]
@@ -599,7 +598,7 @@ func (p *OpenAIResponseOutput) NewStreamPolicyFailure(
 	responseHeaders http.Header,
 	payload []byte,
 	message string,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	return p.NewStreamPolicyFailureWithModel(c, provider, passthrough, upstreamRequestID, responseHeaders, payload, message, nil)
 }
 
@@ -626,7 +625,7 @@ func (p *OpenAIResponseOutput) NewStreamPolicyFailureWithModel(
 	message string,
 	appliedEffects *AppliedOpenAIResponseEffects,
 	canonicalModel ...string,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	message = logredact.SanitizeUpstreamQueries(strings.TrimSpace(message))
 	if message == "" {
 		message = "OpenAI stream disconnected before completion"
@@ -701,7 +700,7 @@ func (p *OpenAIResponseOutput) nonStreamingTerminalFailure(
 	payload []byte,
 	message string,
 	canonicalModel ...string,
-) *forwardcore.UpstreamFailoverError {
+) *failover.UpstreamFailoverError {
 	if provider == nil || IsResponseCommitted(c) {
 		return nil
 	}

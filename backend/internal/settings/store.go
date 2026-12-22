@@ -16,7 +16,7 @@ import (
 // store delegates persistence and lets those modules decide defaults, validation,
 // and runtime cache changes; successful writes themselves do not invoke subscribers.
 // The same store also exposes a coordinator for combined updates spanning several
-// modules and a version value for public settings responses.
+// modules.
 //
 // Notification takes a snapshot of registrations while holding the store mutex,
 // then executes selected callbacks outside it. Unsubscribe can remove pending
@@ -94,6 +94,14 @@ type ConfigurationRepository interface {
 	GetConfigurationValues(context.Context) (map[string]string, error)
 }
 
+// ExpiringRepository removes stale operational rows sharing a key prefix in
+// bounded batches so tables do not accumulate unbounded history.
+type ExpiringRepository interface {
+	// DeleteExpiredByPrefix deletes up to limit rows whose key starts with prefix
+	// and whose updated_at timestamp is strictly before cutoff.
+	DeleteExpiredByPrefix(ctx context.Context, prefix string, cutoff time.Time, limit int) (int64, error)
+}
+
 // subscription holds a registered callback and its notification admission state.
 type subscription struct {
 	// active is read before fn is selected outside the store lock. Unsubscribe
@@ -113,11 +121,10 @@ type Store struct {
 	// repo is retained from New. Persistence methods require this dependency;
 	// application assembly owns its lifecycle through shutdown of active update sessions.
 	repo Repository
-	// mu protects version, nextID, and subscribers. Notifications copy the
+	// mu protects nextID and subscribers. Notifications copy the
 	// subscriber slice under mu and release it before callback execution; each
 	// subscription's active flag remains atomic for those unlocked checks.
-	mu          sync.RWMutex    // version and registration lock
-	version     string          // application version display text
+	mu          sync.RWMutex    // registration lock
 	nextID      uint64          // next registration sequence counter
 	subscribers []*subscription // callbacks in registration order
 }
@@ -135,7 +142,7 @@ func IsNonConfigurationKey(key string) bool {
 
 // New wraps a repository with setting reads, update coordination, and local
 // subscriptions, or returns an existing Store directly. A nil repository supports
-// version and subscription operations; persistence calls require an installed
+// subscription operations; persistence calls require an installed
 // repository owned by application assembly.
 func New(repo Repository) *Store {
 	if store, ok := repo.(*Store); ok {
@@ -206,18 +213,19 @@ func (s *Store) GetConfigurationValues(ctx context.Context) (map[string]string, 
 // refresh and subscriber notification for that change.
 func (s *Store) Delete(ctx context.Context, key string) error { return s.repo.Delete(ctx, key) }
 
-// SetVersion publishes the supplied application-version text under the store lock.
-func (s *Store) SetVersion(version string) {
-	s.mu.Lock()
-	s.version = version
-	s.mu.Unlock()
-}
-
-// Version returns the application-version text currently protected by the store lock.
-func (s *Store) Version() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.version
+// DeleteExpiredByPrefix removes up to limit stale rows matching prefix with
+// updated_at strictly before cutoff when the underlying repository implements
+// ExpiringRepository. Nil stores, empty prefixes, nonpositive limits, and
+// repositories without batch expiration return zero and a nil error.
+func (s *Store) DeleteExpiredByPrefix(ctx context.Context, prefix string, cutoff time.Time, limit int) (int64, error) {
+	if s == nil || s.repo == nil || prefix == "" || limit <= 0 {
+		return 0, nil
+	}
+	expiring, ok := s.repo.(ExpiringRepository)
+	if !ok {
+		return 0, nil
+	}
+	return expiring.DeleteExpiredByPrefix(ctx, prefix, cutoff, limit)
 }
 
 // Subscribe registers a synchronous callback and returns an idempotent removal

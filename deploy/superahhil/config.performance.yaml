@@ -6,11 +6,10 @@ gateway:
     max_concurrent: 3750
     max_per_tenant: 3000
     # Median observed bodies near 1.1 MiB require about 12 GiB at 3750 requests
-    # with the threefold allowance; large requests also share a 4 GiB sublimit.
+    # with the threefold allowance. All sizes share this working-set budget.
     working_set_bytes: 15032385536
-    large_concurrent: 32
+    # Additional concurrent request limit only for decoded bodies over 32 MiB.
     huge_concurrent: 8
-    parse_concurrent: 4
   transport:
     max_conns_per_host: 4096
     max_idle_conns: 4096

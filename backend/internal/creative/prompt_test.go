@@ -113,7 +113,7 @@ func (f *promptFixture) Save(_ context.Context, id string, r *PromptExpansionRec
 // Ordinary configured failures return before either state changes; matching
 // committed identities return Applied false while their cached text remains
 // available to the caller for response recovery.
-func (f *promptFixture) Settle(_ context.Context, c *billing.UsageBillingCommand) (*billing.UsageBillingApplyResult, error) {
+func (f *promptFixture) Apply(_ context.Context, c *billing.UsageBillingCommand) (*billing.UsageBillingApplyResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.settlementError != nil {

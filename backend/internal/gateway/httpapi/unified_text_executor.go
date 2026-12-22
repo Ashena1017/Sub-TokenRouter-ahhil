@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
@@ -19,8 +21,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	openaiwire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
-	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/qoder"
 )
 
@@ -28,7 +31,7 @@ import (
 // executors and converts native results for completion.
 // Compatible text entry points can execute providers whose native token
 // accounting differs from OpenAI total input. Shared preparation checks pricing
-// and reasoning before dispatching the selected platform; conversion retains
+// against the admitted route before dispatching the selected platform; conversion retains
 // native usage alongside the common result so completion can apply the
 // appropriate cache interpretation.
 //
@@ -42,10 +45,14 @@ import (
 
 // UnifiedTextExecutor executes one exchange on the selected provider; the caller owns selection and failover.
 type UnifiedTextExecutor struct {
+	Images *ImageConversion // image-producing GenerateContent routes
 	// Pricing optionally checks the effective billing model for every selected
 	// text attempt. Nil skips this preflight, allowing execution to use the
 	// configured platform binding directly.
 	Pricing *admission.ModelPricing
+	// CostGuard optionally enforces global single-request cost caps and acquires
+	// per-request soft holds right after Pricing resolves the model price card.
+	CostGuard *admission.ChatCostGuard
 	// OpenAI-compatible single exchange executor
 	OpenAI      *OpenAIResponsesExecutor
 	Anthropic   *MessagesExecutor            // native Messages and conversion executor
@@ -67,6 +74,26 @@ type UnifiedTextExecutor struct {
 	MessageQueueWait time.Duration // native message queue wait budget
 }
 
+// TextPreparationError retains local validation, routing, or pricing failures
+// before platform dispatch, with an optional safe client-facing message. The
+// client response may already have been committed.
+type TextPreparationError struct {
+	Cause   error
+	Message string
+}
+
+// TextExchange describes one immutable, group-prepared client request.
+// Native Gemini actions borrow a request-local callback for signature replay
+// and session ownership. All other routes are resolved by the same dispatcher.
+type TextExchange struct {
+	Source                             protocol.ProtocolID
+	Body                               []byte
+	CacheKey, ClientModel, MappedModel string
+	Stream                             bool
+	TLS                                []egress.TLSFingerprintRouterMatchResult
+	NativeGemini                       func(context.Context, *gatewayadapter.ExecutionProvider) (*gatewayexecution.NativeResult, error)
+}
+
 // EnforceClient installs the supplied execution context and checks
 // OpenAI-compatible client policy. Other provider kinds proceed with no
 // client-policy call here; callers provide the compatible request binding
@@ -79,97 +106,85 @@ func (e *UnifiedTextExecutor) EnforceClient(ctx context.Context, c *gin.Context,
 	return nil
 }
 
-// Responses executes one selected exchange after pricing and reasoning
-// preparation. It installs the supplied context in Gin, then uses any
-// preparation-updated context for compatible or native dispatch. Failed
-// attempts restore the incoming routing context while retaining any captured
-// client-requested effort; provider selection, switching and completion remain
-// with its caller.
-func (e *UnifiedTextExecutor) Responses(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte) (result *forward.OpenAIResult, failure error) {
-	baseCtx := ctx
+func (e *TextPreparationError) Error() string { return e.Cause.Error() }
+func (e *TextPreparationError) Unwrap() error { return e.Cause }
+
+// ClientMessage returns the safe caller-facing failure message for this
+// preparation stage, falling back to a generic preparation error when unset.
+func (e *TextPreparationError) ClientMessage() string {
+	if e != nil && strings.TrimSpace(e.Message) != "" {
+		return e.Message
+	}
+	return "Failed to prepare request"
+}
+
+// Exchange owns target preparation, pricing, timing and context restoration.
+// An upstream failure must not leak a provider's endpoint or request changes
+// into the next selection. Counts have a separate, unpriced entry.
+func (e *UnifiedTextExecutor) Exchange(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, in TextExchange) (result *gatewayexecution.Observation, failure error) {
+	if in.Source == protocol.ProtocolGeminiGenerateContent {
+		ctx = requeststate.WithClientProtocol(ctx, in.Source)
+		ctx = requeststate.WithClientModel(ctx, in.ClientModel)
+		ctx = requeststate.WithMappedModel(ctx, in.MappedModel)
+		ctx = requeststate.WithClientStream(ctx, in.Stream)
+		if in.MappedModel == "" {
+			in.MappedModel = in.ClientModel
+		}
+	}
+	base := ctx
 	defer func() {
 		captureTextPerformance(c.Request.Context(), result, failure)
 		if failure != nil {
-			restoreFailedAttemptContext(c, baseCtx)
+			restoreFailedAttemptContext(c, base)
 		}
 	}()
 	c.Request = c.Request.WithContext(ctx)
-	var err error
-	target, body, err = e.prepare(c, target, body, protocol.ProtocolOpenAIResponses)
+	if in.Source == protocol.ProtocolAnthropicMessages {
+		c.Set(nativeMessageInterceptedKey, false)
+	}
+	target, err := e.prepare(c, target, in.Body, in.Source)
 	if err != nil {
 		return nil, err
 	}
 	ctx = c.Request.Context()
-	if usesOpenAIExecutor(target) {
-		return e.OpenAI.Forward(ctx, c, target, body)
+	if in.NativeGemini != nil {
+		native, err := in.NativeGemini(ctx, target)
+		return NativeTextResult(native, GetUpstreamEndpoint(c, target.Record.Platform)), err
 	}
-	return e.native(ctx, c, target, body, protocol.ProtocolOpenAIResponses)
-}
-
-// Messages clears the current interception marker and executes one selected
-// exchange after common preparation. Compatible targets receive cache/model and
-// optional TLS inputs; native targets use native preparation and return nil
-// result for handled local probes. Failed attempts restore the caller's
-// baseline routing context while retaining any captured client-requested
-// effort.
-func (e *UnifiedTextExecutor) Messages(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, cacheKey, model string, tls ...egress.TLSFingerprintRouterMatchResult) (result *forward.OpenAIResult, failure error) {
-	baseCtx := ctx
-	defer func() {
-		captureTextPerformance(c.Request.Context(), result, failure)
-		if failure != nil {
-			restoreFailedAttemptContext(c, baseCtx)
+	if in.Source == protocol.ProtocolGeminiGenerateContent && gatewayadapter.IsImageAttempt(ctx, target) && target.Route.Protocol() != protocol.ProtocolGeminiGenerateContent {
+		return e.Images.FromGemini(ctx, c, target, in.Body, in.ClientModel, in.Stream)
+	}
+	if !compatibleTextTarget(target) {
+		result, failure = e.native(ctx, c, target, in.Body, in.Source)
+	} else {
+		switch in.Source {
+		case protocol.ProtocolAnthropicMessages:
+			result, failure = e.OpenAI.Text.Messages(ctx, c, target, in.Body, in.CacheKey, in.MappedModel, in.TLS...)
+		case protocol.ProtocolOpenAIChatCompletions:
+			result, failure = e.OpenAI.Text.Chat(ctx, c, target, in.Body, in.CacheKey, in.MappedModel, in.TLS...)
+		case protocol.ProtocolOpenAIResponses:
+			result, failure = e.OpenAI.Forward(ctx, c, target, in.Body)
+		case protocol.ProtocolGeminiGenerateContent:
+			result, failure = e.OpenAI.Text.GenerateContent(ctx, c, target, in.Body, in.CacheKey, in.MappedModel, in.TLS...)
+		default:
+			return nil, fmt.Errorf("unsupported client protocol %q", in.Source)
 		}
-	}()
-	c.Request = c.Request.WithContext(ctx)
-	c.Set(nativeMessageInterceptedKey, false)
-	var err error
-	target, body, err = e.prepare(c, target, body, protocol.ProtocolAnthropicMessages)
-	if err != nil {
-		return nil, err
 	}
-	ctx = c.Request.Context()
-	if usesOpenAIExecutor(target) {
-		return e.OpenAI.Text.Messages(ctx, c, target, body, cacheKey, model, tls...)
-	}
-	return e.native(ctx, c, target, body, protocol.ProtocolAnthropicMessages)
-}
-
-// Chat executes one selected exchange after pricing and reasoning preparation
-// in the supplied context. Compatible targets receive cache/model and optional
-// TLS inputs, while native targets use their platform bindings; failed attempts
-// restore the caller's baseline routing context while retaining any captured
-// client-requested effort, and callers own selection and completion.
-func (e *UnifiedTextExecutor) Chat(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, cacheKey, model string, tls ...egress.TLSFingerprintRouterMatchResult) (result *forward.OpenAIResult, failure error) {
-	baseCtx := ctx
-	defer func() {
-		captureTextPerformance(c.Request.Context(), result, failure)
-		if failure != nil {
-			restoreFailedAttemptContext(c, baseCtx)
+	if result != nil && in.Source == protocol.ProtocolGeminiGenerateContent && in.MappedModel != "" {
+		// Retain the actual billing identity when the client model came from a URL.
+		if strings.TrimSpace(result.BillingModel) == "" && target.View().IsOpenAICompatible() {
+			result.BillingModel, _ = gatewayadapter.ExecutionModelPolicy(target).WithContext(ctx).ForwardMappedModels(in.MappedModel, false)
 		}
-	}()
-	c.Request = c.Request.WithContext(ctx)
-	var err error
-	target, body, err = e.prepare(c, target, body, protocol.ProtocolOpenAIChatCompletions)
-	if err != nil {
-		return nil, err
+		result.Model = in.MappedModel
 	}
-	ctx = c.Request.Context()
-	if usesOpenAIExecutor(target) {
-		return e.OpenAI.Text.Chat(ctx, c, target, body, cacheKey, model, tls...)
-	}
-	return e.native(ctx, c, target, body, protocol.ProtocolOpenAIChatCompletions)
+	return result, failure
 }
 
-// prepare records actual selected-provider attribution, applies platform
-// reasoning policy, resolves the attempt route, and checks price before
-// dispatch. Applying platform effort policy ahead of attempt-route resolution
-// ensures group downgrades or rewrites update the routing effort seen by
-// provider effort_model_mapping and pricing preflight. Anthropic and OpenAI
-// policy failures write local permission output in the inbound format; caller
-// context changes remain in Gin.
-func (e *UnifiedTextExecutor) prepare(c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*gatewayadapter.ExecutionProvider, []byte, error) {
+// prepare revalidates a selected provider and its price against the admitted
+// route. Retries and conversions must not reapply the group's effort mapping.
+func (e *UnifiedTextExecutor) prepare(c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*gatewayadapter.ExecutionProvider, error) {
 	if target == nil {
-		return nil, nil, fmt.Errorf("provider is nil")
+		return nil, &TextPreparationError{Cause: fmt.Errorf("provider is nil"), Message: "Failed to prepare provider route"}
 	}
 	// Failover can move to a provider served by the other executor family.
 	// Clear both observation slots so a failed attempt cannot attribute its
@@ -177,51 +192,31 @@ func (e *UnifiedTextExecutor) prepare(c *gin.Context, target *gatewayadapter.Exe
 	ClearActualOpenAIUpstreamEndpoint(c)
 	SetActualUpstreamEndpoint(c, "")
 	SetOpsSelectedProvider(c, target.Record.RoutingSnapshot())
-	key, _ := EffectiveAPIKey(c)
-	result := body
-	var policyChanged bool
-	var policyErr error
-	switch target.Record.Platform {
-	case provider.PlatformAnthropic:
-		result, policyChanged, policyErr = ApplyAnthropicReasoningEffortPolicyForRequest(c, key, body)
-	case provider.PlatformOpenAI:
-		result, policyChanged, policyErr = ApplyOpenAIReasoningEffortPolicyForRequest(c, key, body)
-	}
-	if policyErr != nil {
-		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-		MarkResponseCommitted(c)
-		if source == protocol.ProtocolAnthropicMessages {
-			DefaultOpenAIErrorOutput().WriteAnthropicStreamingError(c, http.StatusForbidden, "permission_error", policyErr.Error(), CommittedSSE(c))
-		} else {
-			DefaultOpenAIErrorOutput().WriteStreamingErrorWithCode(c, http.StatusForbidden, "permission_error", "reasoning_effort_limit", policyErr.Error(), CommittedSSE(c), false)
-		}
-		return nil, nil, policyErr
-	}
-	// Synchronize routing effort and route plan after a platform effort policy
-	// rewrite so attempt resolution and pricing evaluate the effective effort.
-	if policyChanged {
-		effectiveEffort := requeststate.ExtractRoutingReasoningEffort(result, source)
-		updatedCtx := requeststate.WithRoutingReasoningEffort(c.Request.Context(), effectiveEffort)
-		if plan, ok := requeststate.RoutePlanFromContext(updatedCtx); ok {
-			updatedCtx = requeststate.WithRoutePlan(updatedCtx, plan.WithReasoningEffort(effectiveEffort))
-		}
-		c.Request = c.Request.WithContext(updatedCtx)
-	}
-	target, err := gatewayadapter.ProviderForProtocolAttempt(c.Request.Context(), target)
+	target, err := gatewayadapter.BindTextAttempt(c.Request.Context(), target)
 	if err != nil {
-		return nil, nil, err
+		return nil, &TextPreparationError{Cause: err, Message: "Failed to prepare provider route"}
 	}
-	if err := e.checkPricing(c, target, result, source); err != nil {
-		return nil, nil, err
+	// @project-doc docs/domains/routing_and_billing.md#missing_model_pricing
+	if err := e.checkPricing(c, target, body, source); err != nil {
+		return nil, &TextPreparationError{Cause: err, Message: "Failed to check model pricing"}
 	}
-	return target, result, nil
+	return target, nil
 }
 
-// usesOpenAIExecutor reports whether the OpenAI-compatible executor serves the
-// target's attempt. Compatible platforms use it for every text protocol except
-// a Gemini route, whose request encoding belongs to the Gemini executor.
-func usesOpenAIExecutor(target *gatewayadapter.ExecutionProvider) bool {
-	return target.View().IsOpenAICompatible() && target.Route.Protocol() != protocol.ProtocolGeminiGenerateContent
+// compatibleTextTarget selects a wire adapter before consulting platform
+// credentials. Third-party Messages implementations retain their endpoint
+// policy. The fallback is for callers without a protocol plan.
+func compatibleTextTarget(target *gatewayadapter.ExecutionProvider) bool {
+	switch target.Route.Protocol() {
+	case protocol.ProtocolOpenAIResponses, protocol.ProtocolOpenAIChatCompletions, protocol.ProtocolResponsesCompact:
+		return true
+	case protocol.ProtocolAnthropicMessages:
+		return target.Record.Platform != capability.PlatformAnthropic
+	case protocol.ProtocolGeminiGenerateContent, protocol.ProtocolQoderChat:
+		return false
+	default:
+		return target.View().IsOpenAICompatible()
+	}
 }
 
 // native dispatches one native-platform exchange and converts its retained
@@ -236,8 +231,8 @@ func usesOpenAIExecutor(target *gatewayadapter.ExecutionProvider) bool {
 // heartbeats changes -1 to zero and prevents this retry. A successful refresh replaces the target record before
 // retry; failed refresh leaves the first execution error. No provider selection
 // is repeated by this function.
-func (e *UnifiedTextExecutor) native(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*forward.OpenAIResult, error) {
-	var result *forward.MessagesResult
+func (e *UnifiedTextExecutor) native(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*gatewayexecution.Observation, error) {
+	var result *gatewayexecution.NativeResult
 	var err error
 	// Clear the previous native endpoint before dispatch so a failed attempt
 	// cannot retain attribution from a different platform or earlier exchange.
@@ -257,17 +252,17 @@ func (e *UnifiedTextExecutor) native(ctx context.Context, c *gin.Context, target
 		ctx = c.Request.Context()
 	}
 	switch target.Record.Platform {
-	case provider.PlatformAnthropic:
+	case capability.PlatformAnthropic:
 		if source == protocol.ProtocolAnthropicMessages {
 			result, err = e.Anthropic.Forward(ctx, c, target, parsed)
 		} else {
 			result, err = e.Anthropic.ForwardConverted(ctx, c, target, source, body)
 		}
-	case provider.PlatformGemini:
+	case capability.PlatformGemini:
 		result, err = e.forwardGemini(ctx, c, target, body, source)
-	case provider.PlatformAntigravity:
+	case capability.PlatformAntigravity:
 		result, err = e.forwardAntigravity(ctx, c, target, body, source)
-	case provider.PlatformQoder:
+	case capability.PlatformQoder:
 		result, err = e.forwardQoderConverted(ctx, c, target, body, source)
 	default:
 		// A compatible platform can route a model through Gemini encoding; that
@@ -277,25 +272,24 @@ func (e *UnifiedTextExecutor) native(ctx context.Context, c *gin.Context, target
 		}
 		result, err = e.forwardGemini(ctx, c, target, body, source)
 	}
-	return nativeTextResult(result, GetUpstreamEndpoint(c, target.Record.Platform)), err
+	return NativeTextResult(result, GetUpstreamEndpoint(c, target.Record.Platform)), err
 }
 
 // forwardGemini runs one Gemini-encoded exchange for the client source and
 // records the Gemini endpoint before dispatching through ForwardConverted;
 // partial results remain available alongside errors for caller conversion.
-func (e *UnifiedTextExecutor) forwardGemini(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*forward.MessagesResult, error) {
+func (e *UnifiedTextExecutor) forwardGemini(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*gatewayexecution.NativeResult, error) {
 	SetActualUpstreamEndpoint(c, EndpointGeminiModels)
 	return e.Gemini.ForwardConverted(ctx, c, target, source, body)
 }
 
 // forwardAntigravity runs one Antigravity OAuth exchange for source and records
 // the Antigravity GenerateContent endpoint before dispatching through
-// ForwardConverted with sticky-session state.
-func (e *UnifiedTextExecutor) forwardAntigravity(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*forward.MessagesResult, error) {
+// ForwardConverted with the caller's original protocol. The outer request
+// loop handles any provider-switch error returned by this attempt.
+func (e *UnifiedTextExecutor) forwardAntigravity(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, body []byte, source protocol.ProtocolID) (*gatewayexecution.NativeResult, error) {
 	SetActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
-	sticky, ok := requeststate.PrefetchedStickyProviderIDFromContext(ctx)
-	isSticky := ok && sticky == target.Record.ID
-	return e.Antigravity.ForwardConverted(ctx, c, target, source, body, isSticky)
+	return e.Antigravity.ForwardConverted(ctx, c, target, source, body)
 }
 
 // forwardQoderConverted executes one Qoder exchange through protocol/convert
@@ -315,12 +309,12 @@ func (e *UnifiedTextExecutor) forwardQoderConverted(
 	target *gatewayadapter.ExecutionProvider,
 	body []byte,
 	source protocol.ProtocolID,
-) (*forward.MessagesResult, error) {
+) (*gatewayexecution.NativeResult, error) {
 	before := HeartbeatAdjustedWrittenSize(c)
 	result, err := forwardQoderAttempt(ctx, c, e.Qoder, &target.Record, body, source, true)
 	// Retry once on the same Qoder provider when credentials can refresh and no
 	// non-heartbeat client bytes were written during the initial attempt.
-	if err != nil && result == nil && HeartbeatAdjustedWrittenSize(c) == before && qoder.MayRefreshAttempt(err) && e.QoderRefresh != nil {
+	if err != nil && result == nil && HeartbeatAdjustedWrittenSize(c) == before && qoder.MayRefreshAttempt(err) && e.QoderRefresh != nil && upstream.TakeRepair(ctx, upstream.RepairCredentials) {
 		fresh, refreshErr := e.QoderRefresh.RefreshProviderSession(ctx, &target.Record)
 		if refreshErr == nil && fresh != nil {
 			target.Record = *fresh
@@ -355,12 +349,15 @@ func (e *UnifiedTextExecutor) forwardQoderConverted(
 		model, _ := qoder.ExtractTopLevelModelJSON(body)
 		if view := gatewayadapter.DescribeQoderError(err); view.Recognized {
 			SetOpsUpstreamError(c, view.SourceStatus, view.Message, "")
-			if CommittedSSE(c) || c.Writer.Written() {
+			switch {
+			case source == protocol.ProtocolGeminiGenerateContent:
+				WriteGoogleError(c, view.Status, view.Message)
+			case CommittedSSE(c) || c.Writer.Written():
 				writeQoderCommittedTerminalError(c, source, view.Status, view.Kind, "", view.Message, model)
-			} else if source == protocol.ProtocolAnthropicMessages {
+			case source == protocol.ProtocolAnthropicMessages:
 				WriteAnthropicError(c, view.Status, view.Kind, "", view.Message)
 				MarkResponseCommitted(c)
-			} else {
+			default:
 				DefaultOpenAIErrorOutput().WriteError(c, view.Status, view.Kind, view.Message)
 				MarkResponseCommitted(c)
 			}
@@ -375,7 +372,7 @@ func (e *UnifiedTextExecutor) forwardQoderConverted(
 // UpstreamFailoverError carrying classified source and client HTTP metadata.
 // Unrecognized transport failures default to HTTP 502 Bad Gateway under the
 // provider inference scope.
-func buildQoderFailoverError(err error) *forward.UpstreamFailoverError {
+func buildQoderFailoverError(err error) *failover.UpstreamFailoverError {
 	view := gatewayadapter.DescribeQoderError(err)
 	statusCode := http.StatusBadGateway
 	clientStatus := 0
@@ -396,18 +393,18 @@ func buildQoderFailoverError(err error) *forward.UpstreamFailoverError {
 		clientStatus = view.Status
 		clientMessage = view.Message
 	}
-	return &forward.UpstreamFailoverError{
-		Platform:         provider.PlatformQoder,
+	return &failover.UpstreamFailoverError{
+		Platform:         capability.PlatformQoder,
 		StatusCode:       statusCode,
 		ResponseBody:     respBody,
-		Stage:            forward.GatewayFailureStageInference,
-		Scope:            forward.GatewayFailureScopeProvider,
+		Stage:            failover.GatewayFailureStageInference,
+		Scope:            failover.GatewayFailureScopeProvider,
 		ClientStatusCode: clientStatus,
 		ClientMessage:    clientMessage,
 	}
 }
 
-// nativeTextResult converts retained native observations into the common text
+// NativeTextResult converts retained native observations into the common text
 // result while copying its token usage value. Nil input returns nil. Headers,
 // image collections and optional timing, effort, tier and audio pointers remain
 // shared with the supplied result.
@@ -418,7 +415,7 @@ func buildQoderFailoverError(err error) *forward.UpstreamFailoverError {
 // preventing subtraction intended for OpenAI total-input counts from changing
 // native billed input. Callers capture the result before mutating shared
 // metadata or handing work to an asynchronous recorder.
-func nativeTextResult(value *forward.MessagesResult, endpoint string) *forward.OpenAIResult {
+func NativeTextResult(value *gatewayexecution.NativeResult, endpoint string) *gatewayexecution.Observation {
 	if value == nil {
 		return nil
 	}
@@ -426,24 +423,22 @@ func nativeTextResult(value *forward.MessagesResult, endpoint string) *forward.O
 	// their source interpretation for completion while other metadata references
 	// remain shared.
 	usage := value.Usage
-	return &forward.OpenAIResult{
-		RequestID: value.RequestID, UpstreamHeaders: value.UpstreamHeaders,
-		Model: value.Model, UpstreamModel: value.UpstreamModel, UpstreamEndpoint: endpoint,
-		NativeUsage:        &usage,
-		Usage:              openaiwire.ForwardUsage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CacheCreationInputTokens: usage.CacheCreationInputTokens, CacheReadInputTokens: usage.CacheReadInputTokens, ImageOutputTokens: usage.ImageOutputTokens},
+	return &gatewayexecution.Observation{
+		RequestID:        value.RequestID,
+		UpstreamHeaders:  value.UpstreamHeaders,
+		ModelIdentity:    gatewayexecution.ModelIdentity{Model: value.Model, UpstreamModel: value.UpstreamModel, UpstreamResponseModel: value.UpstreamResponseModel},
+		UpstreamEndpoint: endpoint,
+		Accounting:       protocol.InputDisjoint, UsageState: value.UsageState, NativeUsage: &usage,
+		Usage:              openaiwire.ForwardUsage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CacheCreationInputTokens: usage.CacheCreationInputTokens, CacheReadInputTokens: usage.CacheReadInputTokens, ImageInputTokens: usage.ImageInputTokens, ImageCacheReadTokens: usage.ImageCacheReadTokens, ImageOutputTokens: usage.ImageOutputTokens},
 		Stream:             value.Stream,
 		Duration:           value.Duration,
 		Timings:            value.Timings,
 		ProtocolConversion: value.ProtocolConversion,
 		ClientDisconnect:   value.ClientDisconnect,
-		ReasoningEffort:    value.ReasoningEffort, RequestedReasoningEffort: value.RequestedReasoningEffort,
-		ServiceTier:                 value.ServiceTier,
-		UpstreamResponseServiceTier: value.UpstreamResponseServiceTier,
-		UpstreamResponseModel:       value.UpstreamResponseModel,
-		ImageCount:                  value.ImageCount,
-		ImageFrameCount:             value.ImageFrameCount, ImageSize: value.ImageSize, ImageInputSize: value.ImageInputSize, ImageOutputSize: value.ImageOutputSize,
-		ImageOutputSizes: value.ImageOutputSizes, ImageSizeSource: value.ImageSizeSource, ImageSizeBreakdown: value.ImageSizeBreakdown,
-		SearchCount: value.SearchCount, AudioUsage: value.AudioUsage,
+		ConversationResult: gatewayexecution.ConversationResult{ReasoningEffort: value.ReasoningEffort, RequestedReasoningEffort: value.RequestedReasoningEffort, ServiceTier: value.ServiceTier, UpstreamResponseServiceTier: value.UpstreamResponseServiceTier},
+		ImageResult:        gatewayexecution.ImageResult{ImageCount: value.ImageCount, ImageFrameCount: value.ImageFrameCount, ImageSize: value.ImageSize, ImageInputSize: value.ImageInputSize, ImageOutputSize: value.ImageOutputSize, ImageOutputSizes: value.ImageOutputSizes, ImageSizeSource: value.ImageSizeSource, ImageSizeBreakdown: value.ImageSizeBreakdown},
+		ToolResult:         gatewayexecution.ToolResult{SearchCount: value.SearchCount},
+		AudioResult:        gatewayexecution.AudioResult{AudioUsage: value.AudioUsage},
 	}
 }
 
@@ -456,7 +451,7 @@ func nativeTextResult(value *forward.MessagesResult, endpoint string) *forward.O
 // present before asynchronous capture. A completed disconnect drain keeps its
 // upstream completeness evidence; ordinary execution errors can retain partial
 // usage for accounting while leaving throughput unavailable.
-func captureTextPerformance(ctx context.Context, result *forward.OpenAIResult, failure error) {
+func captureTextPerformance(ctx context.Context, result *gatewayexecution.Observation, failure error) {
 	if result == nil {
 		return
 	}
@@ -474,22 +469,8 @@ func captureTextPerformance(ctx context.Context, result *forward.OpenAIResult, f
 	result.Timings = p
 }
 
-// restoreFailedAttemptContext restores baseCtx onto c.Request after a failed
-// attempt so platform effort rewrites do not leak into subsequent failover
-// candidates. When baseCtx had no requested-effort observation, any client
-// choice captured from the inbound payload before group policy evaluation is
-// carried forward for local-denial and failure attribution.
+// restoreFailedAttemptContext discards failed provider observations while
+// retaining the admitted route, effective effort and client attribution.
 func restoreFailedAttemptContext(c *gin.Context, baseCtx context.Context) {
-	if c == nil || c.Request == nil {
-		return
-	}
-	restored := baseCtx
-	// Carry forward the immutable client effort captured before group policy
-	// evaluation so local 403 denials and Ops diagnostics retain the raw choice.
-	if requeststate.RequestedReasoningEffortFromContext(restored) == nil {
-		if requested := requeststate.RequestedReasoningEffortFromContext(c.Request.Context()); requested != nil {
-			restored = requeststate.WithRequestedReasoningEffort(restored, *requested)
-		}
-	}
-	c.Request = c.Request.WithContext(restored)
+	c.Request = c.Request.WithContext(baseCtx)
 }

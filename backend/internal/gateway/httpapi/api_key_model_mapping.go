@@ -49,11 +49,26 @@ type ApiKeyModelResponseWriter struct {
 // uninstalled; tool rewrite errors are ignored so the protocol handler can
 // validate the remaining request. Callers run this after prefix selection so
 // a key alias cannot change which composite group was chosen.
-// @project-doc docs/domains/api_key_model_redirects.md#redirect_order
+// @project-doc docs/domains/api_key_routing.md#redirect_order
 func ApplyAPIKeyModelRedirect(c *gin.Context, apiKey *apikey.APIKey) {
 	if c == nil || c.Request == nil || apiKey == nil || len(apiKey.ModelMapping) == 0 {
 		return
 	}
+	if c.Request.URL != nil && c.Request.Method == http.MethodGet && IsRealtimeEndpoint(c.Request.URL.Path) {
+		sourceModel := strings.TrimSpace(c.Request.URL.Query().Get("model"))
+		if sourceModel == "" {
+			return
+		}
+		ctx, targetModel := APIKeyModelRedirectContext(c.Request.Context(), apiKey, sourceModel)
+		if targetModel != sourceModel {
+			query := c.Request.URL.Query()
+			query.Set("model", targetModel)
+			c.Request.URL.RawQuery = query.Encode()
+			c.Request = c.Request.WithContext(ctx)
+		}
+		return
+	}
+	ensureRequestValidationMemo(c)
 
 	sourceModel, geminiModel, ok := ApiKeyRequestModel(c)
 	if !ok {
@@ -92,6 +107,10 @@ func ApiKeyRequestModel(c *gin.Context) (string, bool, bool) {
 	if IsGeminiNativeModelEndpoint(c.Request.URL.Path) {
 		model, err := CompositeGeminiModelFromParams(c)
 		return model, true, err == nil && strings.TrimSpace(model) != ""
+	}
+	if c.Request.Method == http.MethodGet && IsRealtimeEndpoint(c.Request.URL.Path) {
+		model := strings.TrimSpace(c.Request.URL.Query().Get("model"))
+		return model, false, model != ""
 	}
 	model, err := CompositeModelFromRequest(c.Request)
 	return model, false, err == nil && strings.TrimSpace(model) != ""
@@ -172,7 +191,7 @@ func (w *ApiKeyModelResponseWriter) Write(data []byte) (int, error) {
 	w.trace.RegisterResponsePayload(data)
 	rewritten := data
 	for _, model := range w.trace.ResponseModels() {
-		rewritten = ReplaceCompositeResponseModel(rewritten, model, w.clientModel)
+		rewritten = modeltrace.ReplaceModelMetadata(rewritten, model, w.clientModel)
 	}
 	_, err := w.ResponseWriter.Write(rewritten)
 	return len(data), err

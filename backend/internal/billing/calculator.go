@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -24,46 +25,18 @@ import (
 // per-request tiers remain intact, and display reports which image sizes have
 // available prices.
 
-const (
-	// CacheWriteFamilyClaude and CacheWriteFamilyOpenAI identify the two-tier
-	// cache-write lifetime families used when settling cache-creation tokens.
-	CacheWriteFamilyClaude = purepricing.CacheWriteFamilyClaude // five-minute and one-hour lifetimes
-	CacheWriteFamilyOpenAI = purepricing.CacheWriteFamilyOpenAI // thirty-minute and twelve-hour lifetimes
-)
-
-// ModelPricing aliases normalized model rates consumed by pure billing
-// calculations.
-type ModelPricing = purepricing.ModelPricing
-
-// UsageTokens aliases reported token buckets used by the billing calculator.
-type UsageTokens = purepricing.UsageTokens
-
-// CostBreakdown aliases component costs, base amount and user charge results.
-type CostBreakdown = purepricing.CostBreakdown
-
-// CacheWriteFamily aliases the two-tier cache-write lifetime scheme.
-type CacheWriteFamily = purepricing.CacheWriteFamily
-
-// CacheWriteRates aliases resolved USD-per-token cache-write rates.
-type CacheWriteRates = purepricing.CacheWriteRates
-
-// CacheWriteAnomaly aliases raw upstream cache-write diagnostic counters.
-type CacheWriteAnomaly = purepricing.CacheWriteAnomaly
-
-// CacheWriteSettlement aliases settled cache-write charges and bucket counts.
-type CacheWriteSettlement = purepricing.CacheWriteSettlement
-
 // CostInput combines reported usage with model, funding-rate and schedule
 // inputs.
 type CostInput struct {
+	ImageUsage *purepricing.ImageUsage // Per-image dimensions for catalog billing.
 	// Ctx is passed to price resolution when Resolver exists and Resolved is
 	// absent. The configuration reader requires a usable context for that lookup.
 	Ctx   context.Context // shared price lookup context
 	Model string          // full billing model identity
 	// GroupID selects shared pricing configuration during resolution. Nil skips
 	// the configuration lookup, leaving the chosen full model to catalog pricing.
-	GroupID *int64      // shared pricing configuration group
-	Tokens  UsageTokens // reported token category counts
+	GroupID *int64                  // shared pricing configuration group
+	Tokens  purepricing.UsageTokens // reported token category counts
 	// RequestCount supplies per-request, image or video quantity when UsageUnits
 	// is nonpositive. A nonpositive count then becomes one in resolved-mode
 	// calculation; catalog-only token calculation ignores this field.
@@ -78,10 +51,10 @@ type CostInput struct {
 	// PricingAt supplies configured schedule time; zero leaves configured time
 	// pricing inactive. ProjectCostInput separately supplies an injected
 	// observation for catalog schedules in that case.
-	PricingAt               time.Time        // configured schedule observation time
-	ServiceTier             string           // forwarded billing service tier
-	ReasoningEffort         string           // forwarded billing reasoning effort
-	DefaultCacheWriteFamily CacheWriteFamily // protocol fallback cache-write TTL family
+	PricingAt               time.Time                    // configured schedule observation time
+	ServiceTier             string                       // forwarded billing service tier
+	ReasoningEffort         string                       // forwarded billing reasoning effort
+	DefaultCacheWriteFamily purepricing.CacheWriteFamily // protocol fallback cache-write TTL family
 	// Resolver and Resolved govern reuse together: unified calculation consults
 	// Resolved only when Resolver is present. Reused pricing belongs to this
 	// request's full model and group.
@@ -91,16 +64,8 @@ type CostInput struct {
 	Resolver *PriceResolver // shared card and catalog resolver
 	// Resolved reuses a prior price selection when Resolver is present. Callers
 	// match it to this model and group; image preparation changes a shallow copy.
-	Resolved *ResolvedPricing // previously resolved request pricing
+	Resolved *purepricing.ResolvedPricing // previously resolved request pricing
 }
-
-// ModelDisplayPricing aliases price availability and unit amounts returned for
-// display.
-type ModelDisplayPricing = purepricing.ModelDisplayPricing
-
-// audioPriceConfig aliases optional rates for realtime, TTS and STT
-// operations.
-type audioPriceConfig = purepricing.AudioPriceConfig
 
 // PriceCatalog supplies catalog model amounts and an optional live refresh
 // implementation.
@@ -136,29 +101,14 @@ type Calculator struct {
 	options CalculatorOptions // calculation clock and zone options
 }
 
-type (
-	// CatalogModelPricing aliases raw catalog amounts before token calculation
-	// normalization.
-	CatalogModelPricing = purepricing.CatalogModelPricing
-	// ModelPricingEntry aliases one configured model card with amounts and
-	// modifiers.
-	ModelPricingEntry = purepricing.ModelPricingEntry
-)
-
-// applyCostBreakdownMultiplier scales component costs and both totals in
-// place. Nil breakdowns and a unit factor remain unchanged; callers supply
-// finite factors, while billing mode and long-context flags retain their
-// values.
-func applyCostBreakdownMultiplier(cost *CostBreakdown, multiplier float64) {
-	purepricing.ApplyCostBreakdownMultiplier(cost, multiplier)
-}
-
-// maxReasoningEffortBillingMultiplier returns the positive configured factor
-// for normalized max effort. Missing prices/factors, other efforts and
-// nonpositive factors select one; the model name does not participate in this
-// delegated selection.
-func maxReasoningEffortBillingMultiplier(model, effort string, pricing *ModelPricing) float64 {
-	return purepricing.MaxReasoningEffortBillingMultiplier(model, effort, pricing)
+// DeepSeekToolUsage aggregates billable standalone DeepSeek tool quantities for
+// catalog base-cost and system-probe accounting.
+type DeepSeekToolUsage struct {
+	SearchCalls int     // billable DeepSeek Search operations
+	FetchCalls  int     // billable DeepSeek Fetch operations
+	OCRPages    int     // billable DeepSeek OCR pages
+	TTSChars    int     // billable DeepSeek TTS characters
+	ASRHours    float64 // billable DeepSeek ASR audio hours
 }
 
 // NewCalculator binds a catalog and calculation runtime without loading
@@ -179,9 +129,9 @@ func NewCalculator(catalog PriceCatalog, options CalculatorOptions) *Calculator 
 // model identity. Catalog absence or an unusable selected entry returns the
 // pricing unavailable error; resolution applies the pricing package's catalog
 // conversion rules.
-func (s *Calculator) GetModelPricing(model string) (*ModelPricing, error) {
+func (s *Calculator) GetModelPricing(model string) (*purepricing.ModelPricing, error) {
 	model = strings.ToLower(model)
-	var raw *CatalogModelPricing
+	var raw *purepricing.CatalogModelPricing
 	if s.catalog != nil {
 		raw = s.catalog.GetModelPricing(model)
 	}
@@ -192,7 +142,7 @@ func (s *Calculator) GetModelPricing(model string) (*ModelPricing, error) {
 // the supplied card overrides. Catalog errors return before override
 // application, so this helper requires a catalog base even when a configured
 // card contains standalone amounts.
-func (s *Calculator) GetModelPricingWithConfig(model string, configPricing *ModelPricingEntry) (*ModelPricing, error) {
+func (s *Calculator) GetModelPricingWithConfig(model string, configPricing *purepricing.ModelPricingEntry) (*purepricing.ModelPricing, error) {
 	pricing, err := s.GetModelPricing(model)
 	if err != nil {
 		return nil, err
@@ -210,7 +160,7 @@ func (s *Calculator) GetModelPricingWithConfig(model string, configPricing *Mode
 // clears its request tiers before pure calculation. Per-request mode retains
 // label, context and default-price selection. This copy keeps the caller's
 // resolved tier slice available for later uses.
-func (s *Calculator) CalculateCostUnified(input CostInput) (*CostBreakdown, error) {
+func (s *Calculator) CalculateCostUnified(input CostInput) (*purepricing.CostBreakdown, error) {
 	if input.Resolver == nil {
 		breakdown, err := s.calculateCostInternalAtWithFamily(input.Model, input.Tokens, input.RateMultiplier, input.ServiceTier, nil, input.PricingAt, input.DefaultCacheWriteFamily)
 		if err == nil {
@@ -218,7 +168,7 @@ func (s *Calculator) CalculateCostUnified(input CostInput) (*CostBreakdown, erro
 			// effort selection with the unit factor rather than discarding that
 			// successful charge.
 			price, _ := s.GetModelPricing(input.Model)
-			applyCostBreakdownMultiplier(breakdown, maxReasoningEffortBillingMultiplier(input.Model, input.ReasoningEffort, price))
+			purepricing.ApplyCostBreakdownMultiplier(breakdown, purepricing.MaxReasoningEffortBillingMultiplier(input.Model, input.ReasoningEffort, price))
 		}
 		return breakdown, err
 	}
@@ -236,6 +186,22 @@ func (s *Calculator) CalculateCostUnified(input CostInput) (*CostBreakdown, erro
 	// Image charging needs one selected size amount, so update a shallow result
 	// copy and remove its request tiers; per-request selection retains those
 	// tiers.
+	if input.ImageUsage != nil && purepricing.AllowsCatalogCompositeImageFallback(resolved) {
+		if _, custom := purepricing.ConfiguredImageUnitPrice(resolved, input.SizeTier); !custom {
+			model := input.Model
+			if resolved.LookupModel != nil {
+				model = *resolved.LookupModel
+			}
+			raw := s.RawModelPricing(model)
+			if raw != nil && (len(raw.ImagePricesByQuality) > 0 || raw.InputPricePerImage != nil) {
+				count := input.RequestCount
+				if input.UsageUnits > 0 {
+					count = int(math.Round(input.UsageUnits))
+				}
+				return purepricing.CatalogImageCost(raw, *input.ImageUsage, count, input.RateMultiplier)
+			}
+		}
+	}
 	if resolved.Mode == purepricing.BillingModeImage {
 		price, err := s.resolvedImageUnitPrice(input.Model, input.SizeTier, resolved)
 		if err != nil {
@@ -250,53 +216,10 @@ func (s *Calculator) CalculateCostUnified(input CostInput) (*CostBreakdown, erro
 	return purepricing.CalculateCost(resolved, s.ProjectCostInput(input, resolved))
 }
 
-// ComputeTokenBreakdown delegates token component arithmetic using the
-// supplied non-nil prices. Callers provide nonnegative counts with
-// representable context sums and finite amounts; service-tier and eligible
-// long-context rules apply when requested, while a negative user rate becomes
-// zero.
-func (s *Calculator) ComputeTokenBreakdown(
-	pricing *ModelPricing, tokens UsageTokens,
-	rateMultiplier float64, serviceTier string,
-	applyLongCtx bool,
-) *CostBreakdown {
-	return purepricing.ComputeTokenBreakdown(pricing, tokens, rateMultiplier, serviceTier, applyLongCtx)
-}
-
-// CalculateCost charges catalog token usage with the supplied user rate and
-// ordinary service tier. Catalog schedules use the injected current time,
-// long-context rules are enabled, and unavailable model pricing returns an
-// error.
-func (s *Calculator) CalculateCost(model string, tokens UsageTokens, rateMultiplier float64) (*CostBreakdown, error) {
-	return s.CalculateCostInternal(model, tokens, rateMultiplier, "", nil)
-}
-
-// CalculateCostWithServiceTier charges catalog token usage for the supplied
-// service tier and user rate. Catalog schedules use the injected current time;
-// long-context rules are enabled, and missing model rates return an error.
-func (s *Calculator) CalculateCostWithServiceTier(model string, tokens UsageTokens, rateMultiplier float64, serviceTier string) (*CostBreakdown, error) {
-	return s.CalculateCostInternal(model, tokens, rateMultiplier, serviceTier, nil)
-}
-
-// CalculateCostInternal resolves catalog token rates, optionally applying a
-// supplied card, and computes component charges. Catalog lookup errors return
-// before overrides; the catalog time schedule runs only when configPricing is
-// nil. Callers supply finite rates and representable nonnegative token counts.
-func (s *Calculator) CalculateCostInternal(model string, tokens UsageTokens, rateMultiplier float64, serviceTier string, configPricing *ModelPricingEntry) (*CostBreakdown, error) {
-	return s.calculateCostInternalAt(model, tokens, rateMultiplier, serviceTier, configPricing, time.Time{})
-}
-
-// calculateCostInternalAt resolves the catalog for the supplied pricing instant.
-// A missing instant uses the calculator clock. Calendar tier conditions and
-// catalog time multipliers both see the same instant for a single charge.
-func (s *Calculator) calculateCostInternalAt(model string, tokens UsageTokens, rateMultiplier float64, serviceTier string, configPricing *ModelPricingEntry, at time.Time) (*CostBreakdown, error) {
-	return s.calculateCostInternalAtWithFamily(model, tokens, rateMultiplier, serviceTier, configPricing, at, "")
-}
-
 // calculateCostInternalAtWithFamily resolves catalog token rates for the
 // supplied instant and forwards defaultFamily into cache-write settlement.
-func (s *Calculator) calculateCostInternalAtWithFamily(model string, tokens UsageTokens, rateMultiplier float64, serviceTier string, configPricing *ModelPricingEntry, at time.Time, defaultFamily CacheWriteFamily) (*CostBreakdown, error) {
-	var pricing *ModelPricing
+func (s *Calculator) calculateCostInternalAtWithFamily(model string, tokens purepricing.UsageTokens, rateMultiplier float64, serviceTier string, configPricing *purepricing.ModelPricingEntry, at time.Time, defaultFamily purepricing.CacheWriteFamily) (*purepricing.CostBreakdown, error) {
+	var pricing *purepricing.ModelPricing
 	var err error
 	if configPricing != nil {
 		pricing, err = s.GetModelPricingWithConfig(model, configPricing)
@@ -316,12 +239,6 @@ func (s *Calculator) calculateCostInternalAtWithFamily(model string, tokens Usag
 	return purepricing.ComputeTokenBreakdownAtWithFamily(pricing, tokens, rateMultiplier, serviceTier, true, at, defaultFamily), nil
 }
 
-// SettleCacheWrite partitions cache-creation tokens into billed TTL buckets and
-// computes optional anomaly diagnostics through the shared pricing engine.
-func SettleCacheWrite(rates CacheWriteRates, tokens UsageTokens, defaultFamily CacheWriteFamily, multiplier float64) CacheWriteSettlement {
-	return purepricing.SettleCacheWrite(rates, tokens, defaultFamily, multiplier)
-}
-
 // ForceUpdatePricing asks the bound catalog to refresh its pricing data. A
 // missing catalog returns an initialization error; a present catalog's refresh
 // result is returned directly to the administrator caller.
@@ -336,7 +253,7 @@ func (s *Calculator) ForceUpdatePricing() error {
 // catalog token display. A negative user rate becomes zero; unavailable token
 // lookup or buckets yield an unpriced display result, while catalog time rules
 // use the injected clock.
-func (s *Calculator) DisplayPricing(model string, rateMultiplier float64) ModelDisplayPricing {
+func (s *Calculator) DisplayPricing(model string, rateMultiplier float64) purepricing.ModelDisplayPricing {
 	// A negative effective rate produces zero displayed amounts while keeping
 	// model price availability as a separate display decision.
 	if rateMultiplier < 0 {
@@ -350,10 +267,10 @@ func (s *Calculator) DisplayPricing(model string, rateMultiplier float64) ModelD
 	}
 
 	pricing, err := s.GetModelPricing(model)
-	if err != nil || pricing == nil || !hasAnyDisplayTokenPricing(pricing) {
+	if err != nil || pricing == nil || !purepricing.HasAnyDisplayTokenPricing(pricing) {
 		// Lookup failure or absent token buckets leaves no usable token display;
 		// return the unpriced marker so callers do not show fabricated free amounts.
-		return unknownDisplayPricing()
+		return purepricing.UnknownDisplayPricing()
 	}
 
 	at := s.options.Now()
@@ -371,7 +288,7 @@ func (s *Calculator) DisplayPricing(model string, rateMultiplier float64) ModelD
 // their time multiplier on a shallow result copy before display. Other
 // unsuccessful resolved display attempts return to the ordinary catalog
 // lookup.
-func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMultiplier float64, resolved *ResolvedPricing) ModelDisplayPricing {
+func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMultiplier float64, resolved *purepricing.ResolvedPricing) purepricing.ModelDisplayPricing {
 	if resolved != nil && resolved.LookupModel != nil {
 		model = *resolved.LookupModel
 	}
@@ -390,13 +307,13 @@ func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMul
 		if quote, ok := s.imageDisplayPricingWithResolved(model, rateMultiplier, resolved); ok {
 			return quote
 		}
-		return unknownDisplayPricing()
+		return purepricing.UnknownDisplayPricing()
 	}
 	if resolved != nil && (resolved.Mode == purepricing.BillingModePerRequest || resolved.Mode == purepricing.BillingModeVideo) {
 		if quote, ok := purepricing.DisplayPricingFromResolvedAt(model, rateMultiplier, resolved, s.options.Now()); ok {
 			return quote
 		}
-		return unknownDisplayPricing()
+		return purepricing.UnknownDisplayPricing()
 	}
 	if resolved == nil {
 		return s.DisplayPricing(model, rateMultiplier)
@@ -415,10 +332,10 @@ func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMul
 				return mediaPricing
 			}
 		}
-		return unknownDisplayPricing()
+		return purepricing.UnknownDisplayPricing()
 	}
 	at := s.options.Now()
-	if resolved.Source == PricingSourceCatalog && resolved.BasePricing != nil {
+	if resolved.Source == purepricing.PricingSourceCatalog && resolved.BasePricing != nil {
 		copy := *resolved
 		copy.BasePricing = s.applyCatalogTimePricing(resolved.BasePricing, at)
 		resolved = &copy
@@ -432,7 +349,7 @@ func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMul
 // imageDisplayPricing delegates catalog image display and reports whether any
 // supported size has a price. It uses the supplied multiplier and the same
 // image classification and size availability rules as the resolved helper.
-func (s *Calculator) imageDisplayPricing(model string, rateMultiplier float64) (ModelDisplayPricing, bool) {
+func (s *Calculator) imageDisplayPricing(model string, rateMultiplier float64) (purepricing.ModelDisplayPricing, bool) {
 	return s.imageDisplayPricingWithResolved(model, rateMultiplier, nil)
 }
 
@@ -445,16 +362,25 @@ func (s *Calculator) imageDisplayPricing(model string, rateMultiplier float64) (
 // ImagePriceSizes while its numeric slot stays zero. At least one successful
 // size makes found true, including a known free amount. Callers supply a
 // finite multiplier; the helper reads pricing inputs without changing them.
-func (s *Calculator) imageDisplayPricingWithResolved(model string, rateMultiplier float64, resolved *ResolvedPricing) (ModelDisplayPricing, bool) {
+func (s *Calculator) imageDisplayPricingWithResolved(model string, rateMultiplier float64, resolved *purepricing.ResolvedPricing) (purepricing.ModelDisplayPricing, bool) {
 	raw := s.RawModelPricing(model)
-	knownImage := raw != nil && len(raw.ImagePrices) > 0
-	if resolved == nil && !knownImage && !hasExplicitImageGenerationPricing(raw) && (raw == nil || !raw.TokenPricingAbsent) {
-		return ModelDisplayPricing{}, false
+	knownImage := raw != nil && (len(raw.ImagePrices) > 0 || len(raw.ImagePricesByQuality) > 0)
+	if resolved == nil && !knownImage && !purepricing.HasExplicitImageGenerationPricing(raw) && (raw == nil || !raw.TokenPricingAbsent) {
+		return purepricing.ModelDisplayPricing{}, false
 	}
-	prices := make([]float64, 3)
+	prices := make([]float64, 4)
 	found := false
 	var sizes []string
-	for i, size := range []string{"1K", "2K", "4K"} {
+	probeSizes := []string{"1K", "2K", "4K"}
+	if raw != nil {
+		if _, has8K := raw.ImagePrices[purepricing.ImageBillingSize8K]; has8K {
+			probeSizes = append(probeSizes, purepricing.ImageBillingSize8K)
+		}
+	}
+	if len(probeSizes) == 3 && purepricing.HasExplicitImageTierLabel(resolved, purepricing.ImageBillingSize8K) {
+		probeSizes = append(probeSizes, purepricing.ImageBillingSize8K)
+	}
+	for i, size := range probeSizes {
 		price, err := purepricing.ResolveImageUnitPrice(resolved, raw, size)
 		if err != nil {
 			// A failed size lookup omits that dimension from ImagePriceSizes, while
@@ -466,26 +392,21 @@ func (s *Calculator) imageDisplayPricingWithResolved(model string, rateMultiplie
 		sizes = append(sizes, size)
 		prices[i] = price * rateMultiplier
 	}
-	result := buildImageDisplayPricing(prices[0], prices[1], prices[2])
+	result := purepricing.BuildImageDisplayPricing(prices[0], prices[1], prices[2])
+	result.ImagePrice8K = prices[3]
 	result.ImagePriceSizes = sizes
+	if purepricing.AllowsCatalogCompositeImageFallback(resolved) {
+		result.ImagePricesByQuality, result.InputPricePerImage = purepricing.ImageRateTable(raw, rateMultiplier)
+		found = found || len(result.ImagePricesByQuality) > 0
+	}
 	return result, found
 }
-
-// buildImageDisplayPricing delegates 1K, 2K and 4K image-unit display
-// construction.
-func buildImageDisplayPricing(price1K, price2K, price4K float64) ModelDisplayPricing {
-	return purepricing.BuildImageDisplayPricing(price1K, price2K, price4K)
-}
-
-// unknownDisplayPricing returns unknown mode and unpriced status for display
-// consumers.
-func unknownDisplayPricing() ModelDisplayPricing { return purepricing.UnknownDisplayPricing() }
 
 // CalculateWebSearchCost charges positive calls using a configured
 // USD-per-call amount or catalog default. A present zero is known free;
 // missing rates or nonpositive counts return an empty breakdown. Callers
 // validate finite nonnegative prices and rates.
-func (s *Calculator) CalculateWebSearchCost(callCount int, groupPrice *float64, rateMultiplier float64) *CostBreakdown {
+func (s *Calculator) CalculateWebSearchCost(callCount int, groupPrice *float64, rateMultiplier float64) *purepricing.CostBreakdown {
 	return purepricing.CalculateWebSearchCost(callCount, operationPrice("web_search", groupPrice, s.operationPrices().WebSearchPricePerCall), rateMultiplier)
 }
 
@@ -493,55 +414,151 @@ func (s *Calculator) CalculateWebSearchCost(callCount int, groupPrice *float64, 
 // USD-per-thousand-call amount. Missing, negative or zero selected prices and
 // nonpositive counts return an empty breakdown; a negative user rate becomes
 // zero, and callers supply finite inputs.
-func (s *Calculator) CalculateSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {
+func (s *Calculator) CalculateSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *purepricing.CostBreakdown {
 	return purepricing.CalculateSearchCost(numCalls, operationPrice("search", groupPricePer1k, s.operationPrices().SearchPricePer1k), rateMultiplier)
 }
 
 // CalculateDeepSeekSearchCost charges DeepSeek search calls using a configured
 // or catalog USD-per-thousand-call amount. Explicit zero produces a zero-cost
 // breakdown; missing rates log an unavailability warning and return empty.
-func (s *Calculator) CalculateDeepSeekSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {
-	return purepricing.CalculateSearchCost(numCalls, operationPrice("deepseek_search", groupPricePer1k, s.operationPrices().DeepSeekSearchPricePer1k), rateMultiplier)
+func (s *Calculator) CalculateDeepSeekSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *purepricing.CostBreakdown {
+	return purepricing.CalculateScaledOperationCost(float64(numCalls), 1000.0, operationPrice("deepseek_search", groupPricePer1k, s.operationPrices().DeepSeekSearchPricePer1k), rateMultiplier)
 }
 
 // CalculateDeepSeekFetchCost charges DeepSeek fetch calls using a configured
 // or catalog USD-per-thousand-call amount. Explicit zero produces a zero-cost
 // breakdown; missing rates log an unavailability warning and return empty.
-func (s *Calculator) CalculateDeepSeekFetchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {
-	return purepricing.CalculateSearchCost(numCalls, operationPrice("deepseek_fetch", groupPricePer1k, s.operationPrices().DeepSeekFetchPricePer1k), rateMultiplier)
+func (s *Calculator) CalculateDeepSeekFetchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *purepricing.CostBreakdown {
+	return purepricing.CalculateScaledOperationCost(float64(numCalls), 1000.0, operationPrice("deepseek_fetch", groupPricePer1k, s.operationPrices().DeepSeekFetchPricePer1k), rateMultiplier)
+}
+
+// CalculateDeepSeekOCRCost charges DeepSeek OCR pages using a configured or
+// catalog USD-per-thousand-page amount. Explicit zero produces a zero-cost
+// per_request breakdown; missing rates log an unavailability warning and return empty.
+func (s *Calculator) CalculateDeepSeekOCRCost(pages int, groupPricePer1kPages *float64, rateMultiplier float64) *purepricing.CostBreakdown {
+	return purepricing.CalculateScaledOperationCost(float64(pages), 1000.0, operationPrice("deepseek_ocr", groupPricePer1kPages, s.operationPrices().DeepSeekOCRPricePer1kPages), rateMultiplier)
+}
+
+// CalculateDeepSeekTTSCost charges DeepSeek TTS input runes using a configured
+// or catalog USD-per-10k-character amount. Explicit zero produces a zero-cost
+// per_request breakdown; missing rates log an unavailability warning and return empty.
+func (s *Calculator) CalculateDeepSeekTTSCost(chars int, groupPricePer10kChars *float64, rateMultiplier float64) *purepricing.CostBreakdown {
+	return purepricing.CalculateScaledOperationCost(float64(chars), 10000.0, operationPrice("deepseek_tts", groupPricePer10kChars, s.operationPrices().DeepSeekTTSPricePer10kChars), rateMultiplier)
+}
+
+// CalculateDeepSeekASRCost charges DeepSeek ASR audio hours using a configured
+// or catalog USD-per-hour amount. Explicit zero produces a zero-cost per_request
+// breakdown; missing rates log an unavailability warning and return empty.
+func (s *Calculator) CalculateDeepSeekASRCost(hours float64, groupPricePerHour *float64, rateMultiplier float64) *purepricing.CostBreakdown {
+	return purepricing.CalculateScaledOperationCost(hours, 1.0, operationPrice("deepseek_asr", groupPricePerHour, s.operationPrices().DeepSeekASRPricePerHour), rateMultiplier)
 }
 
 // DefaultDeepSeekToolBaseCost computes the catalog base USD cost for standalone
-// DeepSeek search and fetch operations without applying group overrides or user
-// multipliers. Returns nil when neither catalog default is available for positive
-// counts, or zero when catalog defaults explicitly declare free usage.
-func (s *Calculator) DefaultDeepSeekToolBaseCost(searchCalls, fetchCalls int) *float64 {
-	if searchCalls <= 0 && fetchCalls <= 0 {
+// DeepSeek Search, Fetch, OCR, TTS, and ASR usage without applying group
+// overrides or user multipliers. Returns zero when no positive quantities are
+// present, or nil when ASRHours is nonfinite or any positive quantity lacks a
+// finite nonnegative catalog default.
+func (s *Calculator) DefaultDeepSeekToolBaseCost(usage DeepSeekToolUsage) *float64 {
+	if math.IsNaN(usage.ASRHours) || math.IsInf(usage.ASRHours, 0) {
+		return nil
+	}
+	if usage.SearchCalls <= 0 && usage.FetchCalls <= 0 && usage.OCRPages <= 0 && usage.TTSChars <= 0 && usage.ASRHours <= 0 {
 		zero := 0.0
 		return &zero
 	}
 	defaults := s.operationPrices()
 	total := 0.0
-	priced := false
-	if searchCalls > 0 && defaults.DeepSeekSearchPricePer1k != nil {
-		total += purepricing.CalculateSearchCost(searchCalls, defaults.DeepSeekSearchPricePer1k, 1).TotalCost
-		priced = true
+	addComponent := func(units, scale float64, unitPrice *float64) bool {
+		if units <= 0 {
+			return true
+		}
+		if unitPrice == nil || math.IsNaN(*unitPrice) || math.IsInf(*unitPrice, 0) || *unitPrice < 0 {
+			return false
+		}
+		cost := purepricing.CalculateScaledOperationCost(units, scale, unitPrice, 1)
+		if cost.BillingMode == "" || math.IsNaN(cost.TotalCost) || math.IsInf(cost.TotalCost, 0) {
+			return false
+		}
+		total += cost.TotalCost
+		return true
 	}
-	if fetchCalls > 0 && defaults.DeepSeekFetchPricePer1k != nil {
-		total += purepricing.CalculateSearchCost(fetchCalls, defaults.DeepSeekFetchPricePer1k, 1).TotalCost
-		priced = true
-	}
-	if !priced {
+	if !addComponent(float64(usage.SearchCalls), 1000.0, defaults.DeepSeekSearchPricePer1k) ||
+		!addComponent(float64(usage.FetchCalls), 1000.0, defaults.DeepSeekFetchPricePer1k) ||
+		!addComponent(float64(usage.OCRPages), 1000.0, defaults.DeepSeekOCRPricePer1kPages) ||
+		!addComponent(float64(usage.TTSChars), 10000.0, defaults.DeepSeekTTSPricePer10kChars) ||
+		!addComponent(usage.ASRHours, 1.0, defaults.DeepSeekASRPricePerHour) ||
+		math.IsNaN(total) || math.IsInf(total, 0) {
 		return nil
 	}
 	return &total
+}
+
+// DeepSeekToolDisplayPricing quotes one standalone DeepSeek tool's effective
+// operation rate for Marketplace display using settings overrides or catalog
+// defaults scaled by rateMultiplier. Explicit zero produces a free per_request
+// quote, while absent, negative, or nonfinite rates return unknownDisplayPricing.
+func (s *Calculator) DeepSeekToolDisplayPricing(tool string, settings purepricing.BillingSettings, rateMultiplier float64) purepricing.ModelDisplayPricing {
+	if s == nil || math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) {
+		return purepricing.UnknownDisplayPricing()
+	}
+	defaults := s.operationPrices()
+	var selected *float64
+	var unitCode string
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "search", "deepseek_search", "deepseek-search":
+		selected = selectSilentOperationPrice(settings.DeepSeekSearchPricePer1k, defaults.DeepSeekSearchPricePer1k)
+		unitCode = "1k_calls"
+	case "fetch", "deepseek_fetch", "deepseek-fetch":
+		selected = selectSilentOperationPrice(settings.DeepSeekFetchPricePer1k, defaults.DeepSeekFetchPricePer1k)
+		unitCode = "1k_calls"
+	case "ocr", "deepseek_ocr", "deepseek-ocr":
+		selected = selectSilentOperationPrice(settings.DeepSeekOCRPricePer1kPages, defaults.DeepSeekOCRPricePer1kPages)
+		unitCode = "1k_pages"
+	case "tts", "deepseek_tts", "deepseek-tts":
+		selected = selectSilentOperationPrice(settings.DeepSeekTTSPricePer10kChars, defaults.DeepSeekTTSPricePer10kChars)
+		unitCode = "10k_chars"
+	case "asr", "deepseek_asr", "deepseek-asr":
+		selected = selectSilentOperationPrice(settings.DeepSeekASRPricePerHour, defaults.DeepSeekASRPricePerHour)
+		unitCode = "hour"
+	default:
+		return purepricing.UnknownDisplayPricing()
+	}
+	if selected == nil || math.IsNaN(*selected) || math.IsInf(*selected, 0) || *selected < 0 {
+		return purepricing.UnknownDisplayPricing()
+	}
+	if rateMultiplier < 0 {
+		rateMultiplier = 0
+	}
+	usdPerUnit := *selected * rateMultiplier
+	if math.IsNaN(usdPerUnit) || math.IsInf(usdPerUnit, 0) {
+		return purepricing.UnknownDisplayPricing()
+	}
+	return purepricing.ModelDisplayPricing{
+		PricingMode: "per_request",
+		PriceStatus: "priced",
+		RequestUnits: []purepricing.ModelDisplayRequestUnit{
+			{
+				Unit:       unitCode,
+				USDPerUnit: usdPerUnit,
+			},
+		},
+	}
+}
+
+// selectSilentOperationPrice prefers an explicit configured pointer over the
+// catalog default without emitting missing-price log warnings during public quoting.
+func selectSilentOperationPrice(configured, catalog *float64) *float64 {
+	if configured != nil {
+		return configured
+	}
+	return catalog
 }
 
 // CalculateAudioCost charges selected realtime minutes, TTS millions of
 // characters or STT hours. Configured mode rates precede catalog defaults;
 // unknown modes, nonpositive usage or nonpositive selected prices return an
 // empty breakdown. Mode comparison ignores case but keeps whitespace.
-func (s *Calculator) CalculateAudioCost(mode string, durationOrUnits float64, groupConfig *audioPriceConfig, rateMultiplier float64) *CostBreakdown {
+func (s *Calculator) CalculateAudioCost(mode string, durationOrUnits float64, groupConfig *purepricing.AudioPriceConfig, rateMultiplier float64) *purepricing.CostBreakdown {
 	return purepricing.CalculateAudioCost(mode, durationOrUnits, s.audioPrices(mode, groupConfig), rateMultiplier)
 }
 
@@ -549,7 +566,7 @@ func (s *Calculator) CalculateAudioCost(mode string, durationOrUnits float64, gr
 // normalized image size. Nonpositive counts return an empty breakdown before
 // lookup; positive counts require a validated finite price, including known
 // zero, and a negative user rate becomes zero.
-func (s *Calculator) CalculateImageCost(model, imageSize string, imageCount int, rateMultiplier float64) (*CostBreakdown, error) {
+func (s *Calculator) CalculateImageCost(model, imageSize string, imageCount int, rateMultiplier float64) (*purepricing.CostBreakdown, error) {
 	if imageCount <= 0 {
 		return purepricing.CalculateImageCost(0, imageCount, rateMultiplier), nil
 	}
@@ -565,7 +582,7 @@ func (s *Calculator) CalculateImageCost(model, imageSize string, imageCount int,
 // duration. Nonpositive counts return an empty breakdown before lookup;
 // positive counts normalize resolution and duration, validate the unit amount,
 // and use zero for a negative user rate.
-func (s *Calculator) CalculateVideoCost(model, resolution string, videoCount, durationSeconds int, rateMultiplier float64) (*CostBreakdown, error) {
+func (s *Calculator) CalculateVideoCost(model, resolution string, videoCount, durationSeconds int, rateMultiplier float64) (*purepricing.CostBreakdown, error) {
 	if videoCount <= 0 {
 		return purepricing.CalculateVideoCost(0, videoCount, durationSeconds, rateMultiplier), nil
 	}
@@ -583,7 +600,7 @@ func (s *Calculator) CalculateVideoCost(model, resolution string, videoCount, du
 // unavailable, while an explicitly present zero remains free; nonempty size
 // maps define the allowed dimensions.
 func (s *Calculator) DefaultImagePrice(model, imageSize string) (float64, error) {
-	var raw *CatalogModelPricing
+	var raw *purepricing.CatalogModelPricing
 	if s.catalog != nil {
 		raw = s.catalog.GetModelPricing(model)
 	}
@@ -597,23 +614,11 @@ func (s *Calculator) DefaultImagePrice(model, imageSize string) (float64, error)
 // RawModelPricing returns the selected raw catalog entry or nil when
 // unavailable. Nil receivers and missing catalogs return nil; callers follow
 // the catalog's ownership rules for the returned entry and its nested data.
-func (s *Calculator) RawModelPricing(model string) *CatalogModelPricing {
+func (s *Calculator) RawModelPricing(model string) *purepricing.CatalogModelPricing {
 	if s == nil || s.catalog == nil {
 		return nil
 	}
 	return s.catalog.GetModelPricing(model)
-}
-
-// hasExplicitImageGenerationPricing delegates recognition of explicit catalog
-// image-generation unit amounts.
-func hasExplicitImageGenerationPricing(pricing *CatalogModelPricing) bool {
-	return purepricing.HasExplicitImageGenerationPricing(pricing)
-}
-
-// hasAnyDisplayTokenPricing delegates recognition of available normalized
-// token display amounts.
-func hasAnyDisplayTokenPricing(pricing *ModelPricing) bool {
-	return purepricing.HasAnyDisplayTokenPricing(pricing)
 }
 
 // DefaultVideoPrice returns a validated catalog amount per output second for
@@ -637,7 +642,7 @@ func (s *Calculator) DefaultVideoPrice(model string, resolution string) (float64
 // the unit time multiplier. Callers who want load failures to leave amounts
 // unscaled supply a loader that returns nil with its error. Usage and scalar
 // fields retain the supplied request values for mode dispatch and arithmetic.
-func (s *Calculator) ProjectCostInput(input CostInput, resolved *ResolvedPricing) purepricing.CostInput {
+func (s *Calculator) ProjectCostInput(input CostInput, resolved *purepricing.ResolvedPricing) purepricing.CostInput {
 	var location *time.Location
 	if resolved != nil && resolved.ConfigPricing != nil && resolved.ConfigPricing.TimePricing != nil {
 		// Configured matching uses the companion location even when loading

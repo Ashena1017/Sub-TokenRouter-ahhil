@@ -11,6 +11,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 )
 
 // checkout_test.go verifies checkout input, provider snapshots, and payment amount
@@ -356,84 +357,6 @@ func TestCalculateCreateOrderPayAmountForSubscriptionKeepsDirectPriceWithFixedFe
 	}
 }
 
-// TestCalculateCreateOrderPayAmountForSubscriptionConvertsCNYPriceWhenRateConfigured
-// applies a positive USD-to-CNY rate to the subscription fixture. The
-// formatted and numeric result must equal the expected currency-rounded
-// converted amount.
-func TestCalculateCreateOrderPayAmountForSubscriptionConvertsCNYPriceWhenRateConfigured(t *testing.T) {
-	t.Parallel()
-
-	_, amountStr, amount, err := CalculateCreateOrderPayAmountForOrderType(9.99, FeeConfig{}, "CNY", OrderTypeSubscription, 7.15)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if amountStr != "71.43" || amount != 71.43 {
-		t.Fatalf("subscription CNY pay amount = (%q, %v), want (71.43, 71.43)", amountStr, amount)
-	}
-}
-
-// TestCalculateCreateOrderPayAmountForSubscriptionAppliesFeeAfterCNYConversion
-// combines the conversion fixture with percentage fees. It requires the
-// expected converted-then-fee total in string and float forms, protecting
-// their calculation order.
-func TestCalculateCreateOrderPayAmountForSubscriptionAppliesFeeAfterCNYConversion(t *testing.T) {
-	t.Parallel()
-
-	_, amountStr, amount, err := CalculateCreateOrderPayAmountForOrderType(9.99, FeeConfig{FeeRate: 2.5}, "CNY", OrderTypeSubscription, 7.15)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if amountStr != "73.22" || amount != 73.22 {
-		t.Fatalf("subscription CNY pay amount with fee = (%q, %v), want (73.22, 73.22)", amountStr, amount)
-	}
-}
-
-// TestCalculateCreateOrderPayAmountForSubscriptionKeepsNonCNYPrice supplies a
-// positive conversion rate for a USD subscription. The result must keep its
-// direct price in both forms, protecting conversion's CNY condition.
-func TestCalculateCreateOrderPayAmountForSubscriptionKeepsNonCNYPrice(t *testing.T) {
-	t.Parallel()
-
-	_, amountStr, amount, err := CalculateCreateOrderPayAmountForOrderType(9.99, FeeConfig{}, "USD", OrderTypeSubscription, 7.15)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if amountStr != "9.99" || amount != 9.99 {
-		t.Fatalf("subscription USD pay amount = (%q, %v), want (9.99, 9.99)", amountStr, amount)
-	}
-}
-
-// TestCalculateCreateOrderPayAmountForSubscriptionKeepsDirectPriceWhenRateDisabled
-// supplies zero conversion rate for a CNY subscription. The result must retain
-// the direct price, protecting the explicitly disabled conversion case.
-func TestCalculateCreateOrderPayAmountForSubscriptionKeepsDirectPriceWhenRateDisabled(t *testing.T) {
-	t.Parallel()
-
-	_, amountStr, amount, err := CalculateCreateOrderPayAmountForOrderType(9.99, FeeConfig{}, "CNY", OrderTypeSubscription, 0)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if amountStr != "9.99" || amount != 9.99 {
-		t.Fatalf("subscription CNY pay amount without rate = (%q, %v), want (9.99, 9.99)", amountStr, amount)
-	}
-}
-
-// TestCalculateCreateOrderPayAmountForBalanceIgnoresSubscriptionRate supplies
-// balance order type with a positive subscription rate. The gateway result
-// must retain the balance principal, protecting the order-type conversion
-// condition.
-func TestCalculateCreateOrderPayAmountForBalanceIgnoresSubscriptionRate(t *testing.T) {
-	t.Parallel()
-
-	_, amountStr, amount, err := CalculateCreateOrderPayAmountForOrderType(50, FeeConfig{}, "CNY", OrderTypeBalance, 7.15)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if amountStr != "50.00" || amount != 50 {
-		t.Fatalf("balance CNY pay amount = (%q, %v), want (50.00, 50)", amountStr, amount)
-	}
-}
-
 // TestCalculateCreateOrderPayAmountKeepsCurrencyPrecisionWithoutRechargeMultiplier
 // passes JPY principal and percentage fee directly to the fee helper. It
 // requires the whole-unit result; no recharge multiplier is supplied by this
@@ -472,7 +395,6 @@ func TestCalculateCreateOrderPayAmountRejectsFractionalZeroDecimal(t *testing.T)
 func TestBuildPaymentSubjectAppliesAffixToSubscriptionPlanProductName(t *testing.T) {
 	t.Parallel()
 
-	svc := NewCheckout(nil, nil, nil, nil, CheckoutRuntime{})
 	cfg := &PaymentConfig{
 		ProductNamePrefix: "PRE",
 		ProductNameSuffix: "SUF",
@@ -482,9 +404,9 @@ func TestBuildPaymentSubjectAppliesAffixToSubscriptionPlanProductName(t *testing
 		ProductName: "Claude Pro",
 	}
 
-	got := svc.BuildPaymentSubject(plan, 0, cfg, nil)
+	got := PaymentSubject(plan, 0, cfg, nil, locale.Default())
 	if got != "PRE Claude Pro SUF" {
-		t.Fatalf("buildPaymentSubject() = %q, want %q", got, "PRE Claude Pro SUF")
+		t.Fatalf("PaymentSubject() = %q, want %q", got, "PRE Claude Pro SUF")
 	}
 }
 
@@ -495,16 +417,15 @@ func TestBuildPaymentSubjectAppliesAffixToSubscriptionPlanProductName(t *testing
 func TestBuildPaymentSubjectAppliesAffixToSubscriptionPlanDefaultName(t *testing.T) {
 	t.Parallel()
 
-	svc := NewCheckout(nil, nil, nil, nil, CheckoutRuntime{})
 	cfg := &PaymentConfig{
 		ProductNamePrefix: "PRE",
 		ProductNameSuffix: "SUF",
 	}
 	plan := &billing.SubscriptionPlan{Name: "Team Monthly"}
 
-	got := svc.BuildPaymentSubject(plan, 0, cfg, nil)
+	got := PaymentSubject(plan, 0, cfg, nil, locale.Default())
 	if got != "PRE TokenRouter Subscription Team Monthly SUF" {
-		t.Fatalf("buildPaymentSubject() = %q, want %q", got, "PRE TokenRouter Subscription Team Monthly SUF")
+		t.Fatalf("PaymentSubject() = %q, want %q", got, "PRE TokenRouter Subscription Team Monthly SUF")
 	}
 }
 

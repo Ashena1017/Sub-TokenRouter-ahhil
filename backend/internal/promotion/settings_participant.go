@@ -8,8 +8,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
-// settings_participant.go prepares partial administrator promotion settings
-// for persistence.
+// settings_participant.go reads stored promotion settings for administrator
+// views and prepares partial promotion updates for persistence.
 // Partial administrator requests distinguish an omitted promotion setting
 // from an explicitly supplied zero or false value. Decoding into
 // AdminSettings supplies zero values for omitted fields, so normalization and
@@ -23,8 +23,8 @@ import (
 // defaults, and decimal rates and caps use eight fractional places in saved
 // text.
 
-// AdminSettings carries administrator-editable promotion switches and numeric
-// rebate policy.
+// AdminSettings carries administrator promotion switches and numeric rebate
+// policy for combined reads and updates.
 type AdminSettings struct {
 	// registration Promo grant switch
 	PromoCodeEnabled bool `json:"promo_code_enabled"`
@@ -87,14 +87,14 @@ func PrepareAdminSettings(value AdminSettings) (AdminSettings, map[string]string
 	// A cap of 0.000000001 formats as zero at eight places, and runtime
 	// interprets that saved zero as unlimited.
 	return value, map[string]string{
-		SettingKeyPromoCodeEnabled:              strconv.FormatBool(value.PromoCodeEnabled),
-		SettingKeyInvitationCodeEnabled:         strconv.FormatBool(value.InvitationCodeEnabled),
-		SettingKeyAffiliateEnabled:              strconv.FormatBool(value.AffiliateEnabled),
-		SettingKeyAffiliateRebateRate:           strconv.FormatFloat(value.AffiliateRebateRate, 'f', 8, 64),
-		SettingKeyAffiliateRebateFreezeHours:    strconv.Itoa(value.AffiliateRebateFreezeHours),
-		SettingKeyAffiliateRebateDurationDays:   strconv.Itoa(value.AffiliateRebateDurationDays),
-		SettingKeyAffiliateRebatePerInviteeCap:  strconv.FormatFloat(value.AffiliateRebatePerInviteeCap, 'f', 8, 64),
-		SettingKeyAffiliateAdminRechargeEnabled: strconv.FormatBool(value.AdminRechargeRebateEnabled),
+		settings.SettingKeyPromoCodeEnabled:      strconv.FormatBool(value.PromoCodeEnabled),
+		settings.SettingKeyInvitationCodeEnabled: strconv.FormatBool(value.InvitationCodeEnabled),
+		settings.SettingKeyAffiliateEnabled:      strconv.FormatBool(value.AffiliateEnabled),
+		SettingKeyAffiliateRebateRate:            strconv.FormatFloat(value.AffiliateRebateRate, 'f', 8, 64),
+		SettingKeyAffiliateRebateFreezeHours:     strconv.Itoa(value.AffiliateRebateFreezeHours),
+		SettingKeyAffiliateRebateDurationDays:    strconv.Itoa(value.AffiliateRebateDurationDays),
+		SettingKeyAffiliateRebatePerInviteeCap:   strconv.FormatFloat(value.AffiliateRebatePerInviteeCap, 'f', 8, 64),
+		SettingKeyAffiliateAdminRechargeEnabled:  strconv.FormatBool(value.AdminRechargeRebateEnabled),
 	}
 }
 
@@ -114,7 +114,7 @@ func PrepareAdminSettings(value AdminSettings) (AdminSettings, map[string]string
 // while the callback retains those captured originals.
 func SettingsParticipant() settings.Participant {
 	fields := []string{"promo_code_enabled", "invitation_code_enabled", "affiliate_enabled", "affiliate_rebate_rate", "affiliate_rebate_freeze_hours", "affiliate_rebate_duration_days", "affiliate_rebate_per_invitee_cap", "affiliate_admin_recharge_enabled"}
-	keys := []string{SettingKeyPromoCodeEnabled, SettingKeyInvitationCodeEnabled, SettingKeyAffiliateEnabled, SettingKeyAffiliateRebateRate, SettingKeyAffiliateRebateFreezeHours, SettingKeyAffiliateRebateDurationDays, SettingKeyAffiliateRebatePerInviteeCap, SettingKeyAffiliateAdminRechargeEnabled}
+	keys := []string{settings.SettingKeyPromoCodeEnabled, settings.SettingKeyInvitationCodeEnabled, settings.SettingKeyAffiliateEnabled, SettingKeyAffiliateRebateRate, SettingKeyAffiliateRebateFreezeHours, SettingKeyAffiliateRebateDurationDays, SettingKeyAffiliateRebatePerInviteeCap, SettingKeyAffiliateAdminRechargeEnabled}
 	return settings.Participant{Module: "promotion", Fields: fields, Keys: keys, Prepare: func(_ context.Context, input settings.Fields, _ map[string]string) (settings.PreparedChange, error) {
 		if len(input) == 0 {
 			return settings.PreparedChange{}, nil
@@ -137,4 +137,45 @@ func SettingsParticipant() settings.Participant {
 		}
 		return settings.PreparedChange{Values: values}, nil
 	}}
+}
+
+// ReadAdminSettings returns a new administrator view from supplied settings
+// text.
+//
+// Missing keys follow the same rules as empty strings. Boolean checks use
+// exact text: PromoCodeEnabled stays true unless stored as "false", while other
+// switches require "true". Numeric parsing does not trim surrounding
+// whitespace, caps positive periods, and substitutes AffiliateRebateRateDefault
+// when the saved rate cannot be parsed.
+func ReadAdminSettings(values map[string]string) *AdminSettings {
+	result := &AdminSettings{}
+	result.PromoCodeEnabled = values[settings.SettingKeyPromoCodeEnabled] != "false"
+	result.InvitationCodeEnabled = values[settings.SettingKeyInvitationCodeEnabled] == "true"
+	result.AffiliateEnabled = values[settings.SettingKeyAffiliateEnabled] == "true"
+	if rebateRate, err := strconv.ParseFloat(values[SettingKeyAffiliateRebateRate], 64); err == nil {
+		result.AffiliateRebateRate = ClampRebateRate(rebateRate)
+	} else {
+		// Unparseable saved rate text receives the display default, allowing
+		// administrators to read the remaining promotion settings together.
+		result.AffiliateRebateRate = AffiliateRebateRateDefault
+	}
+	if freezeHours, err := strconv.Atoi(values[SettingKeyAffiliateRebateFreezeHours]); err == nil && freezeHours >= 0 {
+		if freezeHours > AffiliateRebateFreezeHoursMax {
+			// Share the runtime reader's thirty-day freeze ceiling.
+			freezeHours = AffiliateRebateFreezeHoursMax
+		}
+		result.AffiliateRebateFreezeHours = freezeHours
+	}
+	if durationDays, err := strconv.Atoi(values[SettingKeyAffiliateRebateDurationDays]); err == nil && durationDays >= 0 {
+		if durationDays > AffiliateRebateDurationDaysMax {
+			// Share the runtime reader's 3,650-day lifetime ceiling.
+			durationDays = AffiliateRebateDurationDaysMax
+		}
+		result.AffiliateRebateDurationDays = durationDays
+	}
+	if perInviteeCap, err := strconv.ParseFloat(values[SettingKeyAffiliateRebatePerInviteeCap], 64); err == nil && perInviteeCap >= 0 {
+		result.AffiliateRebatePerInviteeCap = perInviteeCap
+	}
+	result.AdminRechargeRebateEnabled = values[SettingKeyAffiliateAdminRechargeEnabled] == "true"
+	return result
 }

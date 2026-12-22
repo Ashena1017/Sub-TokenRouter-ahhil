@@ -7,6 +7,7 @@ import type {
   PluginInstallation,
 } from '@/api/admin/plugins.types'
 import Disclosure from '@/components/common/Disclosure.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -87,9 +88,7 @@ function choose(release: PluginCatalogVersion): void {
 
 <template>
   <section class="card overflow-hidden">
-    <header
-      class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-3 dark:border-dark-700"
-    >
+    <header class="card-header mx-5 flex flex-wrap items-center justify-between gap-3 py-3.5">
       <h3 class="text-sm font-semibold text-gray-900 dark:text-dark-50">{{
         t('admin.plugins.detail.tabs.versions')
       }}</h3>
@@ -109,8 +108,8 @@ function choose(release: PluginCatalogVersion): void {
       >
     </header>
 
-    <ul v-if="loading" class="divide-y divide-gray-100 dark:divide-dark-700" aria-busy="true">
-      <li v-for="row in 3" :key="row" class="flex items-center gap-4 px-5 py-4">
+    <ul v-if="loading" class="divide-y divide-black/6 px-5 dark:divide-dark-700" aria-busy="true">
+      <li v-for="row in 3" :key="row" class="flex items-center gap-4 py-4">
         <Skeleton width="72px" height="16px" />
         <Skeleton width="120px" height="12px" />
         <span class="flex-1" />
@@ -118,13 +117,13 @@ function choose(release: PluginCatalogVersion): void {
       </li>
     </ul>
 
-    <ul v-else-if="entry" class="divide-y divide-gray-100 dark:divide-dark-700">
-      <li v-for="release in releases" :key="release.version" class="px-5 py-4">
+    <ul v-else-if="entry" class="divide-y divide-black/6 px-5 dark:divide-dark-700">
+      <li v-for="release in releases" :key="release.version" class="py-4">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span class="font-mono text-sm font-semibold text-gray-900 dark:text-dark-50"
             >v{{ release.version }}</span
           >
-          <span v-if="release.version === installation?.version" class="badge badge-primary">{{
+          <span v-if="release.version === installation?.version" class="badge badge-gray">{{
             t('admin.plugins.versions.current')
           }}</span>
           <span
@@ -190,11 +189,9 @@ function choose(release: PluginCatalogVersion): void {
           <PluginReleaseNotes class="mt-2" :markdown="release.changelog" />
         </Disclosure>
       </li>
-      <li
-        v-if="!releases.length"
-        class="px-5 py-10 text-center text-sm text-gray-500 dark:text-dark-400"
-        >{{ t('admin.plugins.market.noReleases') }}</li
-      >
+      <li v-if="!releases.length">
+        <EmptyState compact :title="t('admin.plugins.market.noReleases')" />
+      </li>
     </ul>
 
     <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
@@ -206,7 +203,7 @@ function choose(release: PluginCatalogVersion): void {
         <span class="font-mono text-sm font-semibold text-gray-900 dark:text-dark-50"
           >v{{ version }}</span
         >
-        <span class="badge" :class="position === 0 ? 'badge-primary' : 'badge-gray'">{{
+        <span class="badge badge-gray">{{
           t(position === 0 ? 'admin.plugins.versions.current' : 'admin.plugins.versions.previous')
         }}</span>
         <span class="flex-1" />

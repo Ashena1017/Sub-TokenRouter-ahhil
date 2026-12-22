@@ -14,7 +14,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -82,7 +83,7 @@ func (s *OpenAIWebSocketExecutor) buildOpenAIResponsesWSURL(provider *gatewaypro
 			if err != nil {
 				return "", err
 			}
-			targetURL = forward.ResponsesEndpoint(provider.Record.Platform, validatedURL)
+			targetURL = gatewayresponses.ResponsesEndpoint(provider.Record.Platform, validatedURL)
 		}
 	default:
 		targetURL = gatewayhttp.OpenaiPlatformAPIURL
@@ -173,10 +174,11 @@ func (s *OpenAIWebSocketExecutor) buildOpenAIWSHeaders(
 			},
 			ApplyFingerprint: func(headers http.Header) { gatewayhttp.ApplyStagedCodexFingerprintHeaders(c, provider.View(), headers) },
 			ProviderHeaders: func(ctx context.Context, headers http.Header) error {
-				return gatewayprovider.CredentialChatGPTHeaders(ctx, s.Requests.Providers, headers, provider)
+				provideradapter.SetChatGPTAccountHeaders(headers, provider.View())
+				return nil
 			},
 			Originator:      func() string { return gatewayhttp.ResolveOpenAIUpstreamOriginator(c, isCodexCLI, routerMatch...) },
-			OverrideHeaders: gatewayprovider.BindExecutionHeaders(provider),
+			OverrideHeaders: gatewayprovider.BindExecutionHeadersWithModel(ctx, provider, routingModel),
 			BetaFeatures: func(headers http.Header) {
 				gatewayhttp.ApplyOpenAICodexBetaFeatures(c, provider != nil && provider.View().IsOpenAIOAuthLike(), headers)
 			},
@@ -184,7 +186,7 @@ func (s *OpenAIWebSocketExecutor) buildOpenAIWSHeaders(
 				gatewayhttp.SetOpenAICodexRoutingHint(headers, provider, routingModel, routingServiceTier)
 			},
 			Diagnostics: func(headers http.Header, _ []byte) {
-				gatewayhttp.LogOpenAIRoutingDiagnostics(ctx, provider, string(decision.Transport), routingModel, routingServiceTier, strings.TrimSpace(headers.Get(gatewayhttp.OpenAICodexRoutingHintHeader)) != "", "soft_routing_hint")
+				gatewayhttp.LogOpenAIRoutingDiagnostics(ctx, provider, string(decision.Transport), routingModel, routingServiceTier, strings.TrimSpace(headers.Get(openai.CodexRoutingHintHeader)) != "", "soft_routing_hint")
 			},
 		},
 	})

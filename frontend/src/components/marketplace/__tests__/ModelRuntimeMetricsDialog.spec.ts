@@ -12,6 +12,13 @@ import type { MarketplaceGroup, MarketplaceModel } from '@/api/marketplace.types
 const getPublicMock = vi.fn()
 const getAvailableMock = vi.fn()
 const copyToClipboardMock = vi.fn()
+const authState = {
+  user: { id: 1 } as { id: number } | null,
+}
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => authState,
+}))
 
 vi.mock('@/api/marketplace', () => ({
   getMarketplaceModelMetrics: (...args: unknown[]) => getPublicMock(...args),
@@ -46,6 +53,7 @@ const i18n = createI18n({
           expandTo30d: 'View last 30 days',
           loadFailed: 'Failed to load',
           lowSampleHint: 'Low sample warning',
+          lowSampleLegend: 'Limited data',
           rangeTooLong: 'Range cannot exceed 90 days',
           footnote: 'Footnote',
           metrics: {
@@ -144,6 +152,7 @@ describe('ModelRuntimeMetricsDialog', () => {
     getPublicMock.mockReset()
     getAvailableMock.mockReset()
     copyToClipboardMock.mockReset()
+    authState.user = { id: 1 }
   })
 
   // Verifies closed dialogs trigger zero HTTP requests so opening the
@@ -198,6 +207,70 @@ describe('ModelRuntimeMetricsDialog', () => {
     expect(getPublicMock).toHaveBeenCalledTimes(2)
   })
 
+  // A single sparse cache bucket must not affect another metric or the
+  // independently weighted summary. A measured zero remains selectable.
+  it('scopes sample hints to the selected metric and range', async () => {
+    getPublicMock.mockImplementation((_id, params) => ({
+      enabled_metrics: ['ttft', 'cache_hit_rate'],
+      low_sample: false,
+      summary: { avg_ttft_ms: 520, avg_cache_hit_rate: 94.4, low_sample_metrics: ['ttft'] },
+      points: [
+        {
+          bucket: params.start_time.slice(0, 13).replace('T', ' ') + ':00',
+          avg_ttft_ms: 520,
+          avg_cache_hit_rate: 0,
+          low_sample_metrics: ['cache_hit_rate'],
+        },
+      ],
+    }))
+    const wrapper = mountDialog()
+    await flushPromises()
+    const legend = '[data-testid="runtime-metrics-low-sample-legend"]'
+    const hint = '[data-testid="runtime-metrics-low-sample"]'
+    expect(wrapper.find(legend).exists()).toBe(false)
+    expect(wrapper.find(hint).exists()).toBe(true)
+    await wrapper.get('[data-testid="runtime-metric-card-cache_hit_rate"]').trigger('click')
+    expect(wrapper.get(legend).text()).toBe('Limited data')
+    expect(wrapper.find(hint).exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chart-stub"]').attributes('data-average')).toBe('94.4')
+  })
+
+  // A failed manual refresh must not leave stale annotations on the error
+  // panel or restore the failed snapshot from the cache on the next open.
+  it('drops the chart legend and sample warning after refresh fails and reloads on reopen', async () => {
+    getPublicMock.mockImplementation((_id, params) => ({
+      enabled_metrics: ['ttft'],
+      low_sample: true,
+      summary: { avg_ttft_ms: 520, low_sample_metrics: ['ttft'] },
+      points: [
+        {
+          bucket: params.start_time.slice(0, 13).replace('T', ' ') + ':00',
+          avg_ttft_ms: 520,
+          low_sample_metrics: ['ttft'],
+        },
+      ],
+    }))
+    const wrapper = mountDialog()
+    await flushPromises()
+    const legend = '[data-testid="runtime-metrics-low-sample-legend"]'
+    const hint = '[data-testid="runtime-metrics-low-sample"]'
+    expect(wrapper.find(legend).exists()).toBe(true)
+    expect(wrapper.find(hint).exists()).toBe(true)
+    getPublicMock.mockRejectedValueOnce(new Error('Unavailable'))
+    await wrapper.get('[data-testid="runtime-metrics-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="runtime-metrics-error"]').text()).toContain('Unavailable')
+    expect(wrapper.find(legend).exists()).toBe(false)
+    expect(wrapper.find(hint).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Period average')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(getPublicMock).toHaveBeenCalledTimes(3)
+    expect(wrapper.find(legend).exists()).toBe(true)
+    expect(wrapper.find(hint).exists()).toBe(true)
+  })
+
   // Verifies authenticated users query the personal available metrics endpoint
   // and custom ranges exceeding 90 days surface a warning without querying.
   it('uses personal endpoint for authenticated users and rejects >90d custom range', async () => {
@@ -226,5 +299,39 @@ describe('ModelRuntimeMetricsDialog', () => {
 
     expect(wrapper.find('[data-testid="runtime-metrics-range-warning"]').exists()).toBe(true)
     expect(getAvailableMock).toHaveBeenCalledTimes(1)
+  })
+
+  // Isolates authenticated runtime metrics cache entries by userId so switching
+  // accounts after unmounting never serves user A's cached metrics to user B.
+  it('isolates authenticated metrics cache entries per userId', async () => {
+    getAvailableMock
+      .mockResolvedValueOnce({
+        group_id: 10,
+        model: 'claude-sonnet-4',
+        enabled_metrics: ['ttft'],
+        low_sample: false,
+        summary: { avg_ttft_ms: 111 },
+        points: [],
+      })
+      .mockResolvedValueOnce({
+        group_id: 10,
+        model: 'claude-sonnet-4',
+        enabled_metrics: ['ttft'],
+        low_sample: false,
+        summary: { avg_ttft_ms: 222 },
+        points: [],
+      })
+
+    authState.user = { id: 10 }
+    const first = mountDialog({ isAuthenticated: true })
+    await flushPromises()
+    expect(getAvailableMock).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    authState.user = { id: 20 }
+    const second = mountDialog({ isAuthenticated: true })
+    await flushPromises()
+    expect(getAvailableMock).toHaveBeenCalledTimes(2)
+    second.unmount()
   })
 })

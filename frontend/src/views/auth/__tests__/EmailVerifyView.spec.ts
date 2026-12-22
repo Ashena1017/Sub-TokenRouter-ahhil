@@ -98,7 +98,7 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/auth', () => ({
   // useAuthStore exposes the mocked session state and authentication actions
   // consumed by the component.
   useAuthStore: () => ({
@@ -116,6 +116,9 @@ vi.mock('@/stores', () => ({
     // continuation.
     clearPendingAuthSession: (...args: any[]) => clearPendingAuthSessionMock(...args),
   }),
+}))
+
+vi.mock('@/stores/app', () => ({
   // useAppStore exposes the toast and settings fixtures consumed by the component.
   useAppStore: () => ({
     // fetchPublicSettings supplies the shared loader result for this component case.
@@ -559,12 +562,16 @@ describe('EmailVerifyView', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/pending/create-account', {
-      email: 'fresh@example.com',
-      password: 'secret-123',
-      verify_code: '123456',
-      aff_code: 'AFF123',
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/pending/create-account',
+      {
+        email: 'fresh@example.com',
+        password: 'secret-123',
+        verify_code: '123456',
+        aff_code: 'AFF123',
+      },
+      { skipAuthRefresh: true },
+    )
     expect(persistOAuthTokenContextMock).toHaveBeenCalledWith({
       access_token: 'oauth-access-token',
       refresh_token: 'oauth-refresh-token',
@@ -644,12 +651,16 @@ describe('EmailVerifyView', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/pending/create-account', {
-      email: 'fresh@example.com',
-      password: 'secret-123',
-      verify_code: '123456',
-      turnstile_token: 'create-token',
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/pending/create-account',
+      {
+        email: 'fresh@example.com',
+        password: 'secret-123',
+        verify_code: '123456',
+        turnstile_token: 'create-token',
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setTokenMock).toHaveBeenCalledWith('oauth-access-token')
   })
 
@@ -704,12 +715,16 @@ describe('EmailVerifyView', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/pending/create-account', {
-      email: 'fresh@example.com',
-      password: 'secret-123',
-      verify_code: '123456',
-      turnstile_token: 'create-token',
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/pending/create-account',
+      {
+        email: 'fresh@example.com',
+        password: 'secret-123',
+        verify_code: '123456',
+        turnstile_token: 'create-token',
+      },
+      { skipAuthRefresh: true },
+    )
     expect(createTurnstileResetMock).toHaveBeenCalled()
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
   })
@@ -763,11 +778,15 @@ describe('EmailVerifyView', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(apiClientPostMock).toHaveBeenCalledWith('/auth/oauth/pending/create-account', {
-      email: 'fresh@example.com',
-      password: 'secret-123',
-      verify_code: '123456',
-    })
+    expect(apiClientPostMock).toHaveBeenCalledWith(
+      '/auth/oauth/pending/create-account',
+      {
+        email: 'fresh@example.com',
+        password: 'secret-123',
+        verify_code: '123456',
+      },
+      { skipAuthRefresh: true },
+    )
     expect(setPendingAuthSessionMock).toHaveBeenCalledWith({
       token: '',
       token_field: 'pending_oauth_token',

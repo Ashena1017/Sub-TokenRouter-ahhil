@@ -1,6 +1,6 @@
 <template>
   <div :class="props.embedded ? '' : 'card'">
-    <div v-if="!props.embedded" class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+    <div v-if="!props.embedded" class="card-header">
       <h2 class="text-lg font-medium text-gray-900 dark:text-white">
         {{ t('profile.avatar.title') }}
       </h2>
@@ -68,7 +68,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { userAPI } from '@/api'
+import { userAPI } from '@/api/user'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { User } from '@/api/identity.types'

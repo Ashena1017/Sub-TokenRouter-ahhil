@@ -14,7 +14,8 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -22,7 +23,7 @@ import (
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	openaicore "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -91,9 +92,9 @@ func (p *wsPassthroughAdapter) ModelAttributes(ctx context.Context, turn int, mo
 // rules under the openai_responses wire family so protocol-scoped rules do not
 // fall back to Chat Completions, and specializes conditional attributes against
 // body before constructing the dialect.
-func (p *wsPassthroughAdapter) ResolveNativeReplayDialect(ctx context.Context, model string, body []byte) (convert.Dialect, error) {
+func (p *wsPassthroughAdapter) ResolveNativeReplayDialect(ctx context.Context, model string, body []byte) (ir.Dialect, error) {
 	if p == nil || p.provider == nil {
-		return convert.Dialect{}, nil
+		return ir.Dialect{}, nil
 	}
 	resolvedCtx := p.attributeContext
 	if resolvedCtx == nil {
@@ -114,7 +115,7 @@ func (p *wsPassthroughAdapter) ResolveNativeReplayDialect(ctx context.Context, m
 	}
 	result, err := gatewayprovider.ResolveModelAttributes(resolvedCtx, p.provider, model, service, string(protocol.ProtocolOpenAIResponses))
 	if err != nil {
-		return convert.Dialect{}, err
+		return ir.Dialect{}, err
 	}
 	resolved := result.ForRequest(gatewayprovider.ModelRequestState(body))
 	return gatewayprovider.ConversionDialect(resolvedCtx, p.provider, resolved, protocol.ProtocolResponsesWebSocket), nil
@@ -129,7 +130,12 @@ func (p *wsPassthroughAdapter) StripOutboundEffort(ctx context.Context, routingM
 	if p == nil || p.provider == nil || len(body) == 0 {
 		return body
 	}
-	effort := requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolResponsesWebSocket)
+	// An inherited update is already encoded by the parent response. The
+	// delta contains only its pinned root, which is not the mapped control.
+	if p.InheritsEffort(body) {
+		return body
+	}
+	effort := p.RoutingEffort(body)
 	sourceModel := strings.TrimSpace(routingModel)
 	if sourceModel == "" {
 		if plan, ok := requeststate.RoutePlanFromContext(ctx); ok {
@@ -146,7 +152,8 @@ func (p *wsPassthroughAdapter) StripOutboundEffort(ctx context.Context, routingM
 	if !gatewayprovider.ExecutionModelPolicy(p.provider).WithEffort(effort).ShouldStripWireEffort(ctx, sourceModel) {
 		return body
 	}
-	return requeststate.StripWireReasoningEffort(body, protocol.ProtocolResponsesWebSocket)
+	stripCtx := requeststate.WithResponsesFeatures(ctx, openaicore.ResponsesFeatures{Codex: p.Codex})
+	return requeststate.StripWireReasoningEffortForContext(stripCtx, body, protocol.ProtocolResponsesWebSocket)
 }
 
 // IsLite reports whether this client frame requests Responses Lite handling.
@@ -290,7 +297,7 @@ func (p *wsPassthroughAdapter) PrepareDial(ctx context.Context, body []byte, pro
 
 	isCodexCLI := false
 	if p.request != nil {
-		isCodexCLI = openai.IsCodexOfficialClientByHeaders(p.request.GetHeader("User-Agent"), p.request.GetHeader("originator"))
+		isCodexCLI = clientmeta.IsCodexOfficialClientByHeaders(p.request.GetHeader("User-Agent"), p.request.GetHeader("originator"))
 	}
 	if p.service.Options != nil && p.service.Requests.Options.ForceCLI {
 		isCodexCLI = true
@@ -298,8 +305,8 @@ func (p *wsPassthroughAdapter) PrepareDial(ctx context.Context, body []byte, pro
 	turnState := ""
 	turnMetadata := ""
 	if p.request != nil {
-		turnState = strings.TrimSpace(p.request.GetHeader(openAIWSTurnStateHeader))
-		turnMetadata = strings.TrimSpace(p.request.GetHeader(openai.WSTurnMetadataHeader))
+		turnState = strings.TrimSpace(p.request.GetHeader(openaicore.CodexTurnStateHeader))
+		turnMetadata = strings.TrimSpace(p.request.GetHeader(clientmeta.CodexTurnMetadataHeader))
 	}
 	headers, _, buildHdrErr := p.service.buildOpenAIWSHeaders(
 		ctx,
@@ -460,18 +467,18 @@ func (p *wsPassthroughAdapter) NormalizeTerminal(event string) string {
 // completion. It follows ResponseObserver's accepted labels, maps fast to
 // priority, and returns empty for absent or unrecognized tier evidence.
 func (p *wsPassthroughAdapter) NormalizeTier(tier string) string {
-	return forwardcore.NormalizeObservedOpenAIServiceTier(tier)
+	return requeststate.NormalizeObservedOpenAIServiceTier(tier)
 }
 
 // Warning returns copied-body observations for error, failed and incomplete
 // event frames. Other labels or empty bytes return nil; callers retain the
 // warning before any later client model or capacity-code presentation.
-func (p *wsPassthroughAdapter) Warning(event string, body []byte) *forwardcore.UpstreamWarning {
+func (p *wsPassthroughAdapter) Warning(event string, body []byte) *gatewayexecution.UpstreamWarning {
 	warning := buildOpenAIWSUpstreamWarning(event, body)
 	if warning == nil {
 		return nil
 	}
-	return &forwardcore.UpstreamWarning{StatusCode: warning.StatusCode, Message: warning.Message, ResponseBody: warning.ResponseBody}
+	return &gatewayexecution.UpstreamWarning{StatusCode: warning.StatusCode, Message: warning.Message, ResponseBody: warning.ResponseBody}
 }
 
 // BeforeWrite inspects provider failure policy before a relay frame is
@@ -574,7 +581,7 @@ func (p *wsPassthroughAdapter) FirstOutputFailure(ctx context.Context, d gateway
 
 // FirstOutputTimeout returns the shared output service's budget for this
 // reasoning effort label. Unconfigured or nonpositive base settings return
-// zero; high, xhigh and max use a positive high-effort override when available.
+// zero; high, xhigh, max and persistent use a positive high-effort override when available.
 func (p *wsPassthroughAdapter) FirstOutputTimeout(effort string) time.Duration {
 	return p.service.Output.FirstOutputTimeout(effort)
 }

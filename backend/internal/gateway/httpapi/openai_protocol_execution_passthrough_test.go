@@ -17,16 +17,16 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/compact"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
-	upstreamopenai "github.com/TokenFlux/TokenRouter/internal/upstream/openai"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // cancelledPassthroughPorts injects cancellation during request preparation and
@@ -51,7 +51,7 @@ type headerTimeoutPassthroughPorts struct {
 // ResponseOptions uses a short first-output deadline and a distinguishable error.
 // The surrounding runner must apply this budget before headers arrive, while
 // retaining the real adapter's request preparation and response policy hooks.
-func (p *headerTimeoutPassthroughPorts) ResponseOptions(ctx context.Context) upstreamopenai.PassthroughOptions {
+func (p *headerTimeoutPassthroughPorts) ResponseOptions(ctx context.Context) openai.PassthroughOptions {
 	options := p.openAIPassthroughExecutionAdapter.ResponseOptions(ctx)
 	options.FirstOutputTimeout = 20 * time.Millisecond
 	options.Failover = func(string, []byte, string) error { return context.DeadlineExceeded }
@@ -89,7 +89,7 @@ func TestOpenAIPassthroughFirstOutputBudgetIncludesHeaders(t *testing.T) {
 		},
 		body: &testkit.CloseTrackingReader{Reader: bytes.NewReader(body)},
 	}}
-	result, err := openaiforward.RunPassthrough(t.Context(), openaiforward.PassthroughInput{
+	result, err := responses.RunPassthrough(t.Context(), responses.PassthroughInput{
 		Body: body, CanonicalImageIntentBody: body, Model: "gpt-5.4", Stream: true, StartedAt: time.Now(),
 	}, ports)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -127,7 +127,7 @@ func TestOpenAIPassthroughCancellationBeforeDispatch(t *testing.T) {
 			if stage == "before_build" {
 				cancel()
 			}
-			result, err := openaiforward.RunPassthrough(ctx, openaiforward.PassthroughInput{
+			result, err := responses.RunPassthrough(ctx, responses.PassthroughInput{
 				Body: body, CanonicalImageIntentBody: body, Model: "gpt-5.4", StartedAt: time.Now(),
 			}, ports)
 
@@ -191,8 +191,8 @@ func TestOpenAIPassthroughCompactFallbackSecondStreamFailureUsesStandardErrorPat
 		},
 	}
 
-	result, err := svc.Text.Passthrough(
-		context.Background(), c, provider, body, body, "gpt-5.5", false, nil, true, time.Now(),
+	result, err := svc.Text.passthroughWithPreludeState(
+		context.Background(), c, provider, body, body, "gpt-5.5", false, nil, true, time.Now(), "", false, false,
 	)
 
 	require.Error(t, err)
@@ -232,7 +232,7 @@ func TestOpenAIPassthroughAPIKeyPreservesNativeCustomToolsNonStreaming(t *testin
 	svc := openAIClientToolsTestService(upstream)
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5659, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}}
 
-	result, err := svc.Text.Passthrough(context.Background(), c, provider, body, body, "gpt-5.4", false, nil, false, time.Now())
+	result, err := svc.Text.passthroughWithPreludeState(context.Background(), c, provider, body, body, "gpt-5.4", false, nil, false, time.Now(), "", false, false)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -264,7 +264,7 @@ func TestOpenAIPassthroughAPIKeyPreservesCustomToolOutputContentParts(t *testing
 	svc := openAIClientToolsTestService(upstream)
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 6240, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}}
 
-	result, err := svc.Text.Passthrough(context.Background(), c, provider, body, body, "gpt-5.4", false, nil, false, time.Now())
+	result, err := svc.Text.passthroughWithPreludeState(context.Background(), c, provider, body, body, "gpt-5.4", false, nil, false, time.Now(), "", false, false)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -297,7 +297,7 @@ func TestOpenAIPassthroughAPIKeyPreservesNativeCustomToolsStreaming(t *testing.T
 	svc := openAIClientToolsTestService(upstream)
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5660, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}}
 
-	result, err := svc.Text.Passthrough(context.Background(), c, provider, body, body, "gpt-5.4", false, nil, true, time.Now())
+	result, err := svc.Text.passthroughWithPreludeState(context.Background(), c, provider, body, body, "gpt-5.4", false, nil, true, time.Now(), "", false, false)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -333,7 +333,7 @@ func TestOpenAIUpstreamAccessStateClassification(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := []byte(tt.body)
-			require.Equal(t, tt.want, gatewayprovider.IsOpenAIUpstreamAccessStateError("", body))
+			require.Equal(t, tt.want, openai.IsOpenAIUpstreamAccessStateError("", body))
 			if !tt.want {
 				return
 			}
@@ -342,9 +342,9 @@ func TestOpenAIUpstreamAccessStateClassification(t *testing.T) {
 
 			err := gatewayprovider.NewOpenAIUpstreamFailure(http.StatusForbidden, nil, body, "", true)
 			require.True(t, err.IsCredentialFailure())
-			require.Equal(t, forwardcore.GatewayFailureScopeProvider, err.Scope)
-			require.Equal(t, forwardcore.OpenAIUpstreamAccessStateReason, err.Reason)
-			require.Equal(t, forwardcore.NextProviderRetry, err.NextProviderAction)
+			require.Equal(t, failover.GatewayFailureScopeProvider, err.Scope)
+			require.Equal(t, failover.OpenAIUpstreamAccessStateReason, err.Reason)
+			require.Equal(t, failover.NextProviderRetry, err.NextProviderAction)
 			require.False(t, err.RetryableOnSameProvider)
 			require.False(t, err.RequestScopedTransient)
 			require.Equal(t, http.StatusBadGateway, err.ClientStatusCode)
@@ -359,7 +359,7 @@ func TestOpenAIUpstreamAccessStateClassification(t *testing.T) {
 // text.
 func TestOpenAIUpstreamAccessStateDoesNotScanEchoedJSON(t *testing.T) {
 	body := []byte(`{"error":{"code":"invalid_request_error","message":"Invalid input"},"echo":{"prompt":"my provider is disabled"}}`)
-	require.False(t, gatewayprovider.IsOpenAIUpstreamAccessStateError("", body))
+	require.False(t, openai.IsOpenAIUpstreamAccessStateError("", body))
 	require.False(t, shouldFailoverOpenAIPassthroughResponse(&gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Type: capability.ProviderTypeOAuth}}, http.StatusBadRequest, body))
 }
 
@@ -370,7 +370,7 @@ func TestOpenAIUpstreamAccessStateDoesNotScanEchoedJSON(t *testing.T) {
 func TestOpenAIHTTPAccessStateDoesNotTrustBadRequestMessage(t *testing.T) {
 	body := []byte(`{"error":{"type":"invalid_request_error","code":"unknown_parameter","message":"Unknown parameter: account disabled"}}`)
 
-	require.False(t, gatewayprovider.IsOpenAIUpstreamAccessStateError("", body), "free-form stream messages are not durable provider evidence")
+	require.False(t, openai.IsOpenAIUpstreamAccessStateError("", body), "free-form stream messages are not durable provider evidence")
 	require.False(t, gatewayprovider.IsOpenAIHTTPUpstreamAccessStateError(http.StatusBadRequest, "", body))
 	require.False(t, gatewayprovider.ShouldFailoverOpenAIResponse(http.StatusBadRequest, "", body))
 	require.False(t, shouldFailoverOpenAIPassthroughResponse(&gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Type: capability.ProviderTypeOAuth}}, http.StatusBadRequest, body))
@@ -460,7 +460,7 @@ func TestOpenAIPassthroughAPIKey_IRClientToolsStreamingBufferedAndLocalRejection
 		}}
 		svc := openAIClientToolsTestService(up)
 
-		res, pErr := svc.Text.Passthrough(context.Background(), c, makeProvider(), body, body, "gpt-5.4", false, nil, false, time.Now())
+		res, pErr := svc.Text.passthroughWithPreludeState(context.Background(), c, makeProvider(), body, body, "gpt-5.4", false, nil, false, time.Now(), "", false, false)
 		require.NoError(t, pErr)
 		require.NotNil(t, res)
 		require.Equal(t, "function", gjson.GetBytes(up.lastBody, "tools.0.type").String())
@@ -508,7 +508,7 @@ func TestOpenAIPassthroughAPIKey_IRClientToolsStreamingBufferedAndLocalRejection
 		}}
 		svc := openAIClientToolsTestService(up)
 
-		res, pErr := svc.Text.Passthrough(context.Background(), c, makeProvider(), body, body, "gpt-5.4", false, nil, true, time.Now())
+		res, pErr := svc.Text.passthroughWithPreludeState(context.Background(), c, makeProvider(), body, body, "gpt-5.4", false, nil, true, time.Now(), "", false, false)
 		require.NoError(t, pErr)
 		require.NotNil(t, res)
 		require.Equal(t, "gpt-5.4-2026", res.UpstreamResponseModel)
@@ -538,11 +538,11 @@ func TestOpenAIPassthroughAPIKey_IRClientToolsStreamingBufferedAndLocalRejection
 		up := &auxiliaryHTTPRecorder{}
 		svc := openAIClientToolsTestService(up)
 
-		res, pErr := svc.Text.Passthrough(context.Background(), c, makeProvider(), conflictBody, conflictBody, "gpt-5.4", false, nil, false, time.Now())
+		res, pErr := svc.Text.passthroughWithPreludeState(context.Background(), c, makeProvider(), conflictBody, conflictBody, "gpt-5.4", false, nil, false, time.Now(), "", false, false)
 		require.Error(t, pErr)
 		require.Nil(t, res)
 		require.True(t, routing.IsModelAttributeError(pErr), "tool conflict must be marked as a local model-capability error to skip schedule penalty")
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.False(t, errors.As(pErr, &failoverErr))
 		require.True(t, IsResponseCommitted(c))
 		require.Equal(t, http.StatusBadRequest, rec.Code)

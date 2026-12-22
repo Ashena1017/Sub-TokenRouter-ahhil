@@ -11,8 +11,11 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 )
+
+// model_attribute_resolution_test.go checks retained attribute sessions and image admission.
 
 // Attribute sessions hold one catalogue and group profile across repeated route
 // checks. The fixtures test concurrent cache reads, retained repository
@@ -56,6 +59,9 @@ func TestModelAttributeSessionSnapshotAndConcurrentReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 100, *first.Attributes.OutputLimit)
 	limit = 200
+	display, err := session.DisplayModels(ctx, 1, []RequestableModel{{ID: "alias", Routes: []RequestableRoute{{Target: target}}}})
+	require.NoError(t, err)
+	require.Equal(t, 100, *display["alias"].OutputLimit)
 	var workers sync.WaitGroup
 	// Concurrent callers reuse the captured profile and receive detached cache
 	// results, so their mutations must not affect each other or the retained
@@ -237,4 +243,75 @@ func TestModelAttributeSessionPrimeGroupsAndBatchFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 360, *fallbackRes.Attributes.OutputLimit)
 	require.Equal(t, 1, repo.singleCalls)
+}
+
+// TestRequireImageOperation applies the same minimum counts to an unbound
+// catalogue entry, a preselected task and a fully decoded request.
+func TestRequireImageOperation(t *testing.T) {
+	attrs := modelcatalog.Attributes{OutputModalities: new([]string{"image"})}
+	generate, edit := protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits
+	empty := protocol.ImageIntent{}
+	require.NoError(t, RequireImageOperation(attrs, edit, empty))
+	attrs.InputModalities = new([]string{"text"})
+	require.NoError(t, RequireImageOperation(attrs, generate, empty))
+	require.Error(t, RequireImageOperation(attrs, edit, empty))
+	require.Error(t, RequireImageOperation(attrs, protocol.ProtocolGeminiGenerateContent, protocol.ImageIntent{Edit: true}))
+	require.Error(t, RequireImageOperation(attrs, edit, protocol.ImageIntent{Mask: true}))
+	attrs.InputModalities = new([]string{"text", "image"})
+	attrs.Media = &modelcatalog.MediaCapabilities{MaxReferenceImages: new(0)}
+	require.NoError(t, RequireImageOperation(attrs, generate, empty))
+	require.Error(t, RequireImageOperation(attrs, edit, empty))
+	attrs.Media.MaxReferenceImages = new(2)
+	require.NoError(t, RequireImageOperation(attrs, edit, protocol.ImageIntent{References: 2}))
+	require.Error(t, RequireImageOperation(attrs, edit, protocol.ImageIntent{References: 3}))
+	attrs.Media.MaxOutputCount = new(0)
+	require.Error(t, RequireImageOperation(attrs, generate, empty))
+}
+
+// TestCatalogResolutionSharedAcrossPresentations checks that one request
+// resolves a route once across eligibility, standard, export and market views.
+func TestCatalogResolutionSharedAcrossPresentations(t *testing.T) {
+	calls := 0
+	s := &ModelAttributeService{Catalog: ModelAttributeCatalog{Lookup: func(string) modelcatalog.Attributes { calls++; return modelcatalog.Attributes{Context: new(64000)} }}}
+	session := s.NewSession()
+	ctx := session.WithContext(t.Context())
+	target := modelrules.Target{Platform: "openai", Model: "m", ClientProtocol: "openai_responses", UpstreamProtocol: "openai_responses"}
+	rows := []RequestableModel{{ID: "m", Routes: []RequestableRoute{{Target: target}}}}
+	_, err := session.Resolve(ctx, 7, target)
+	require.NoError(t, err)
+	_, err = session.DisplayModels(ctx, 7, rows)
+	require.NoError(t, err)
+	_, err = resolveAttributeGroupsForTest(s, ctx, map[int64][]RequestableModel{7: rows})
+	require.NoError(t, err)
+	_, err = s.ResolveMarketplaceGroups(ctx, map[int64][]RequestableModel{7: rows})
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
+}
+
+// TestAttributeSessionEquivalentRoutes verifies that shared capabilities do
+// not substitute another provider's address or pricing header observations.
+func TestAttributeSessionEquivalentRoutes(t *testing.T) {
+	calls := 0
+	service := &ModelAttributeService{Catalog: ModelAttributeCatalog{Lookup: func(string) modelcatalog.Attributes {
+		calls++
+		return modelcatalog.Attributes{Context: new(1000)}
+	}}}
+	session := service.NewSession()
+	route := modelrules.Target{Platform: "openai", ProviderType: "apikey", BaseURL: "https://one.example/v1", Model: "alias"}
+	first, err := session.Resolve(t.Context(), 1, route)
+	require.NoError(t, err)
+	*first.Attributes.Context = 42
+	route.BaseURL = "https://two.example/v1"
+	route.FastBetaHeaderSet = true
+	route.FastBetaHeaderEnabled = true
+	second, err := session.Resolve(t.Context(), 1, route)
+	require.NoError(t, err)
+	require.Equal(t, route.BaseURL, second.Target.BaseURL)
+	require.True(t, second.Target.FastBetaHeaderSet)
+	require.True(t, second.Target.FastBetaHeaderEnabled)
+	require.Equal(t, 1000, *second.Attributes.Context)
+	require.Equal(t, 1, calls)
+	_, err = session.Resolve(t.Context(), 2, route)
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
 }

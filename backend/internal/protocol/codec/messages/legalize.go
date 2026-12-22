@@ -27,21 +27,6 @@ import (
 // signed, emit unsigned ahead of tool_use under passback dialects, or drop with
 // LossReasoningTextDropped before a final same-role merge enforces alternating turns.
 
-const (
-	// customToolInputSchemaJSON defines the {"input": "..."} wrapper schema used
-	// when a standalone Messages request encodes an unlowered custom tool.
-	customToolInputSchemaJSON = `{"type":"object","properties":{"input":{"type":"string","description":"The raw input for this tool, passed through verbatim."}},"required":["input"]}`
-
-	// toolSearchProxyName and toolSearchProxySchemaJSON define the function proxy
-	// used when a standalone Messages request encodes an unlowered tool_search tool.
-	toolSearchProxyName       = "tool_search"
-	toolSearchProxySchemaJSON = `{"type":"object","properties":{"query":{"type":"string","description":"Search query for tools or connectors to load."},"limit":{"type":"integer","description":"Maximum number of tool groups to return."}},"required":["query"]}`
-
-	// defaultMessagesToolNameMaxBytes bounds flattened namespace tool names to
-	// Anthropic Messages' 128-byte tool name limit when Dialect leaves it unset.
-	defaultMessagesToolNameMaxBytes = 128
-)
-
 // trackedReqPart pairs one source ir.Part with its original IR path coordinate.
 type trackedReqPart struct {
 	part      ir.Part // source IR part value
@@ -495,7 +480,7 @@ func prepareMessagesToolCall(
 		lowered = true
 
 	case ir.ToolClientSearch:
-		name = toolSearchProxyName
+		name = ir.ToolSearchProxyName
 		if strings.TrimSpace(args) == "" {
 			args = "{}"
 		}
@@ -1474,30 +1459,26 @@ func needsActiveToolLoopThinkingDowngrade(messages []wireOutMessage) bool {
 	return lastAsstIdx >= 0 && lastAsstIdx == len(messages)-2 && !lastAsstStartsWithThinking
 }
 
-// flattenMessagesToolName flattens a scoped namespace and bare tool name into a
-// deterministic Messages-compatible tool identifier bounded by maxBytes.
-// Default "functions" namespaces keep bare names when already within maxBytes.
+// flattenMessagesToolName flattens a scoped namespace and bare tool name via
+// ir.FlattenNamespaceToolName and sanitizes the result for Anthropic Messages'
+// character set and maxBytes ceiling. Nonpositive maxBytes defaults to 128.
 func flattenMessagesToolName(namespace, name string, maxBytes int) string {
 	if maxBytes <= 0 {
-		maxBytes = defaultMessagesToolNameMaxBytes
+		maxBytes = ir.DefaultMessagesToolNameMaxBytes
 	}
-	combined := name
-	if namespace != "" && namespace != "functions" {
-		combined = namespace + "__" + name
-	}
-	sanitized := sanitizeMessagesToolChars(combined)
+	flattened := ir.FlattenNamespaceToolName(namespace, name, maxBytes)
+	sanitized := sanitizeMessagesToolChars(flattened)
 	if len(sanitized) <= maxBytes {
 		return sanitized
 	}
-	// Append an 8-hex-digit SHA-256 suffix over namespace and name when truncating
-	// oversized tool names so distinct long names never collide after shortening.
-	sum := sha256.Sum256([]byte(namespace + "\x00" + name))
+	// Bare or default-scope names returned verbatim by FlattenNamespaceToolName
+	// (or empty names mapped to "tool" under tiny caps) can still exceed maxBytes.
+	sum := sha256.Sum256([]byte(flattened))
 	suffix := "__" + hex.EncodeToString(sum[:4])
 	if maxBytes <= len(suffix) {
-		return hex.EncodeToString(sum[:])[:maxBytes]
+		return suffix[len(suffix)-maxBytes:]
 	}
-	prefixLen := maxBytes - len(suffix)
-	return sanitized[:prefixLen] + suffix
+	return sanitized[:maxBytes-len(suffix)] + suffix
 }
 
 // sanitizeMessagesToolChars replaces bytes outside [a-zA-Z0-9_-] with '_' so

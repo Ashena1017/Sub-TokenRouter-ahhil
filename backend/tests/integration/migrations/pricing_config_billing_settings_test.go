@@ -8,12 +8,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	routingpostgres "github.com/TokenFlux/TokenRouter/internal/routing/postgres"
 	"github.com/TokenFlux/TokenRouter/migrations"
 )
 
+// pricing_config_billing_settings_test.go verifies historical migration 281
+// billing defaults alongside current shared price-config settings persistence.
 // Price-config billing settings start with defaults even when an associated
 // group has different legacy values. The historical fixture checks those
 // defaults alongside shared price rows and links; a current-store fixture then
@@ -81,7 +84,7 @@ func TestPricingConfigBillingSettingsRoundTrip(t *testing.T) {
 	config, err := svc.Create(ctx, &routing.CreatePricingConfigInput{
 		Name:                 "billing-settings-roundtrip",
 		BillingSettingsPatch: routing.BillingSettingsPatch{WebSearchPricePerCall: routing.PriceUpdate{Set: true, Value: &zero}},
-		ModelPricing:         []routing.ModelPricingEntry{{Models: []string{"custom-image"}, BillingMode: routing.BillingModeImage, PerRequestPrice: &price}},
+		ModelPricing:         []pricing.ModelPricingEntry{{Models: []string{"custom-image"}, BillingMode: pricing.BillingModeImage, PerRequestPrice: &price}},
 	})
 	require.NoError(t, err)
 	// This service test commits through the shared repository, so cleanup
@@ -89,7 +92,7 @@ func TestPricingConfigBillingSettingsRoundTrip(t *testing.T) {
 	// before completion.
 	t.Cleanup(func() { require.NoError(t, repo.Delete(ctx, config.ID)) })
 	require.True(t, config.LongContextPricingEnabled)
-	require.Equal(t, 0.5, config.BatchImageDiscountMultiplier)
+	require.Equal(t, 1.0, config.PeakRateMultiplier)
 	require.NotNil(t, config.WebSearchPricePerCall)
 	require.Zero(t, *config.WebSearchPricePerCall)
 	require.Equal(t, price, *config.ModelPricing[0].PerRequestPrice)

@@ -14,7 +14,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
@@ -24,6 +23,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/jev"
 )
@@ -136,7 +136,7 @@ func (s *SystemOneExecutor) Forward(ctx context.Context, c *gin.Context, target 
 		Token: selected.View().GetCredential("api_key"), ReadLimit: s.ReadLimit, Enter: s.Enter,
 		ContentType: contentType, ImagesOptIn: c.GetHeader(systemone.ImagesHeader),
 		ApplyHeaders: func(h http.Header) {
-			gatewayprovider.BindExecutionHeaders(selected)(h)
+			gatewayprovider.ApplyExecutionHeadersWithModel(ctx, selected, mapped, h)
 			gatewayprovider.FinalizeRequestHeaders(selected, jev.EndpointURL(base, "systemone"), clientHeaderReader(c), h)
 		},
 		Do: func(req *http.Request) (*http.Response, error) {
@@ -180,7 +180,7 @@ func (s *SystemOneExecutor) Forward(ctx context.Context, c *gin.Context, target 
 		}
 		retry := failure.Status == 401 || failure.Status == 403 || failure.Status == 429 || failure.Status >= 500
 		if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(selected), failure.Status, retry) && !decision.ShouldReturnGenericError() {
-			retryFailure := &forward.UpstreamFailoverError{Platform: selected.Record.Platform, StatusCode: failure.Status, ResponseBody: failure.Body, ResponseHeaders: failure.Header.Clone(), RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(selected), failure.Status)}
+			retryFailure := &failover.UpstreamFailoverError{Platform: selected.Record.Platform, StatusCode: failure.Status, ResponseBody: failure.Body, ResponseHeaders: failure.Header.Clone(), RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(selected), failure.Status)}
 			// Preserve a longer upstream reset interval for same-provider retry, so
 			// the outer loop does not resend before that provider's requested wait has elapsed.
 			if retryFailure.RetryableOnSameProvider {
@@ -200,7 +200,7 @@ func (s *SystemOneExecutor) Forward(ctx context.Context, c *gin.Context, target 
 	// A transport failure with an active request has supplied no served answer;
 	// expose failover eligibility while cancellation keeps its ordinary error path.
 	if result.FailureClass == "transport" && ctx.Err() == nil {
-		return result, &forward.UpstreamFailoverError{Platform: selected.Record.Platform, StatusCode: http.StatusBadGateway}
+		return result, &failover.UpstreamFailoverError{Platform: selected.Record.Platform, StatusCode: http.StatusBadGateway}
 	}
 	return result, err
 }
@@ -234,7 +234,7 @@ func (s *SystemOneExecutor) writeUpstreamError(c *gin.Context, platform string, 
 // while the response is unwritten. It retains Retry-After, applies
 // status/message defaults then administrator response rules, and records the
 // original upstream failure for Ops.
-func WriteSystemOneFailoverExhausted(c *gin.Context, failure *forward.UpstreamFailoverError) {
+func WriteSystemOneFailoverExhausted(c *gin.Context, failure *failover.UpstreamFailoverError) {
 	if c.Writer.Written() {
 		return
 	}
@@ -252,7 +252,7 @@ func WriteSystemOneFailoverExhausted(c *gin.Context, failure *forward.UpstreamFa
 	case 500, 502, 503, 504:
 		message = "Upstream service temporarily unavailable"
 	}
-	status, kind, message, _ = ApplyErrorPassthroughRule(c, failure.ProviderPlatform(provider.PlatformJev), failure.StatusCode, failure.ResponseBody, status, kind, message)
+	status, kind, message, _ = ApplyErrorPassthroughRule(c, failure.ProviderPlatform(capability.PlatformJev), failure.StatusCode, failure.ResponseBody, status, kind, message)
 	SetOpsUpstreamError(c, failure.StatusCode, upstream.ExtractErrorMessage(failure.ResponseBody), "")
 	WriteSystemOneError(c, status, kind, "", "", message)
 }

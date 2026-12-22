@@ -95,6 +95,12 @@
       </div>
 
       <div class="card p-4">
+        <UsageDetailTabs
+          v-if="errorViewEnabled"
+          :tabs="detailTabs"
+          :active="activeTab"
+          @select="selectTab"
+        />
         <div class="flex flex-wrap items-end gap-2" data-testid="usage-filter-toolbar">
           <FilterDropdown
             :active-count="activeFilterCount"
@@ -262,6 +268,7 @@
             <div class="relative" ref="columnDropdownRef">
               <button
                 type="button"
+                :aria-expanded="showColumnDropdown"
                 @click="showColumnDropdown = !showColumnDropdown"
                 class="btn btn-secondary shrink-0 btn-icon"
                 :title="t('admin.users.columnSettings')"
@@ -288,7 +295,7 @@
                       v-if="isCurrentColumnVisible(col.key)"
                       name="check"
                       size="sm"
-                      class="text-primary-500"
+                      class="text-primary-700 dark:text-primary-500"
                       :animate-on-hover="false"
                     />
                   </button>
@@ -334,23 +341,6 @@
             </button>
           </div>
         </div>
-      </div>
-
-      <div v-if="errorViewEnabled" class="flex gap-2 border-b border-gray-200 dark:border-dark-700">
-        <button
-          class="tab"
-          :class="{ 'tab-active': activeTab === 'usage' }"
-          @click="activeTab = 'usage'"
-        >
-          {{ t('usage.tabs.usage') }}
-        </button>
-        <button
-          class="tab"
-          :class="{ 'tab-active': activeTab === 'errors' }"
-          @click="switchToErrors"
-        >
-          {{ t('usage.tabs.errors') }}
-        </button>
       </div>
 
       <!-- The shared card owns table and pagination borders and corner clipping. -->
@@ -429,7 +419,25 @@ import { vContentReveal } from '@/directives/contentReveal'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
+import { keysAPI } from '@/api/keys'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import {
+  formatLocalDate,
+  getGranularityForRange,
+  isDateOnlyRangeValue,
+  rangeEndpointToRFC3339,
+  isRollingRangePreset,
+  resolveRollingRange,
+  type RollingRangePreset,
+} from '@/utils/dateRange'
+import {
+  USAGE_ERROR_CATEGORIES,
+  type DistributionMetric,
+  type EndpointSource,
+} from '@/api/usage.types'
+import { usageAPI } from '@/api/usage'
+import { userGroupsAPI } from '@/api/groups'
+import { isAbortError } from '@/utils/abortError'
 import {
   teamAPI,
   type TeamAPIKey,
@@ -439,7 +447,8 @@ import {
 } from '@/api/team'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
-import Select, { type SelectOption } from '@/components/common/Select.vue'
+import Select from '@/components/common/Select.vue'
+import type { SelectOption, UsageExportFilterLabel } from '@/types/ui'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
@@ -464,6 +473,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import TeamMemberUsageCharts from '@/components/charts/TeamMemberUsageCharts.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
+import UsageDetailTabs from '@/components/usage/UsageDetailTabs.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffortMapping } from '@/utils/format'
@@ -488,7 +498,6 @@ import type {
   UserErrorRequest,
 } from '@/api/usage.types'
 import type { Column } from '@/components/common/table/types'
-import type { UsageExportFilterLabel } from '@/types/ui'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 // UsageView.vue loads personal and team usage with summaries, charts, error records, and
@@ -506,14 +515,10 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 // Translation and application notifications provide labels and request feedback for usage
 // records, filters, and export actions.
 const { t } = useI18n()
+const activeRollingPreset = ref<RollingRangePreset | null>(null)
 // CSV headers use the configured balance unit alongside standard USD costs.
 const { balanceUnitName, usdUnitName } = useBalanceDisplay()
 const appStore = useAppStore()
-
-// DistributionMetric selects token count or actual charge for distribution charts.
-type DistributionMetric = 'tokens' | 'actual_cost'
-// EndpointSource selects normalized inbound, upstream, or raw-path endpoint statistics.
-type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 // Usage display state stores the current summary and page separately from trend and
 // distribution responses used by charts.
@@ -614,26 +619,16 @@ const errorModelOptions = computed<SelectOption[]>(() => {
   return opts
 })
 
-// errorCategoryCodes lists queryable server error categories used to build translated
-// filter options for the error tab.
-const errorCategoryCodes = [
-  'auth',
-  'rate_limit',
-  'quota',
-  'invalid_request',
-  'service_unavailable',
-  'upstream',
-  'internal',
-  'cyber',
-]
-
 // errorCategoryOptions translates queryable error categories and supplies the empty string
 // that clears the selected category predicate.
 const errorCategoryOptions = computed<SelectOption[]>(() =>
   withOptionIcons(
     [
       { value: '', label: t('usage.errors.allCategories') },
-      ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+      ...USAGE_ERROR_CATEGORIES.map((c) => ({
+        value: c,
+        label: t('usage.errors.categories.' + c),
+      })),
     ],
     ERROR_CATEGORY_ICONS,
   ),
@@ -661,22 +656,9 @@ let statsReqSeq = 0
 let modelStatsReqSeq = 0
 let teamStatsReqSeq = 0
 
-// formatLocalDate formats browser-local calendar components for date input fields.
-const formatLocalDate = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-
 const getTodayRangeDates = () => {
   const today = formatLocalDate(new Date())
   return { start: today, end: today }
-}
-
-// getGranularityForRange uses hourly buckets for local-midnight endpoints at most one day
-// apart. Longer or invalid ranges select daily buckets through the final comparison result
-// used by the chart.
-const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  const startTime = new Date(start.length === 10 ? `${start}T00:00:00` : start).getTime()
-  const endTime = new Date(end.length === 10 ? `${end}T00:00:00` : end).getTime()
-  return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
 }
 
 const defaultRange = getTodayRangeDates()
@@ -733,11 +715,11 @@ const filters = ref<UsageFilterState>({
   native_compaction_v2: null,
 })
 
-// pagination holds the current one-based page, persisted page size, and most recently
+// pagination holds the current one-based page, configured page size, and most recently
 // returned matching-record total.
 const pagination = reactive({
   page: 1,
-  page_size: getPersistedPageSize(),
+  page_size: normalizeTablePageSize(),
   total: 0,
 })
 // sortState holds the server sort column and direction used by displayed usage pages.
@@ -759,7 +741,6 @@ const requestTypeOptions = computed<SelectOption[]>(() =>
     [
       { value: null, label: t('admin.usage.allTypes') },
       { value: 'ws_v2', label: t('usage.ws') },
-      { value: 'live', label: t('usage.live') },
       { value: 'stream', label: t('usage.stream') },
       { value: 'sync', label: t('usage.sync') },
     ],
@@ -905,7 +886,7 @@ const loadLogs = async () => {
   } catch (error: any) {
     // AbortError and client cancellation codes identify superseded work; other failures
     // notify the user while retaining the previously displayed usage records.
-    if (error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
+    if (!isAbortError(error)) {
       appStore.showError(t('usage.failedToLoad'))
     }
   } finally {
@@ -1075,10 +1056,17 @@ const resetCurrentFilters = () => {
   applyFilters()
 }
 
-// refreshData reloads usage records and statistics under the current selection. It also
-// requests owner member charts and active error rows; each loader owns its visibility guard
-// and completion state.
+// refreshData resamples an active rolling preset, then reloads usage records and statistics
+// under the current selection. It also requests owner member charts and active error rows;
+// each loader owns its visibility guard and completion state.
 const refreshData = () => {
+  if (activeRollingPreset.value) {
+    const refreshed = resolveRollingRange(activeRollingPreset.value)
+    startDate.value = refreshed.startDate
+    endDate.value = refreshed.endDate
+    filters.value.start_date = refreshed.startDate
+    filters.value.end_date = refreshed.endDate
+  }
   void loadLogs()
   void loadStats()
   void loadModelStats()
@@ -1087,14 +1075,15 @@ const refreshData = () => {
   if (activeTab.value === 'errors') void loadErrors()
 }
 
-// onDateRangeChange synchronizes the displayed dates with query filters and chooses trend
-// granularity. It then applies filters, resetting record pagination before dependent usage
-// requests start using the new range.
+// onDateRangeChange synchronizes the displayed dates with query filters, tracks whether a
+// rolling preset is active, and chooses trend granularity. It then applies filters,
+// resetting record pagination before dependent usage requests start using the new range.
 const onDateRangeChange = (range: {
-  startDate: string // beginning calendar date
-  endDate: string // ending calendar date
+  startDate: string // beginning local date or timestamp
+  endDate: string // ending local date or timestamp
   preset: string | null // optional date preset identifier
 }) => {
+  activeRollingPreset.value = isRollingRangePreset(range.preset) ? range.preset : null
   startDate.value = range.startDate
   endDate.value = range.endDate
   filters.value.start_date = range.startDate
@@ -1711,9 +1700,17 @@ const loadTeamMemberUsage = async () => {
   const seq = ++teamStatsReqSeq
   teamChartsLoading.value = true
   try {
+    // Keep date-only endpoints as calendar dates for the team calendar contract; serialize
+    // timestamp endpoints as explicit-offset RFC3339 so browser and server timezones match.
+    const fromParam = isDateOnlyRangeValue(startDate.value)
+      ? startDate.value
+      : (rangeEndpointToRFC3339(startDate.value) ?? startDate.value)
+    const toParam = isDateOnlyRangeValue(endDate.value)
+      ? endDate.value
+      : (rangeEndpointToRFC3339(endDate.value) ?? endDate.value)
     const series = await teamAPI.memberUsage({
-      from: startDate.value,
-      to: endDate.value,
+      from: fromParam,
+      to: toParam,
     })
     if (seq !== teamStatsReqSeq || ownerScopeKey(teamContext.value) !== targetOwnerKey) return
     teamMemberSeries.value = series.map((member) => ({
@@ -1800,12 +1797,18 @@ const onErrorPageSize = (pageSize: number) => {
   void loadErrors()
 }
 
-// switchToErrors activates the error tab and loads when its rows are empty. The loader
+// detailTabs lists the usage and error tabs shown when error visibility is enabled.
+const detailTabs = computed(() => [
+  { key: 'usage' as const, label: t('usage.tabs.usage'), icon: 'document' as const },
+  { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
+])
+
+// selectTab activates a tab; opening errors loads when its rows are empty. The loader
 // still checks the public visibility setting before sending any request for this
 // interaction.
-const switchToErrors = () => {
-  activeTab.value = 'errors'
-  if (errorRows.value.length === 0) void loadErrors()
+const selectTab = (tab: 'usage' | 'errors') => {
+  activeTab.value = tab
+  if (tab === 'errors' && errorRows.value.length === 0) void loadErrors()
 }
 
 onMounted(() => {

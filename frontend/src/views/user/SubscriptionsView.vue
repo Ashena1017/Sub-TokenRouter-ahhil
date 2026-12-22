@@ -16,7 +16,7 @@
           aria-hidden="true"
         >
           <header
-            class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-end sm:justify-between sm:px-6"
+            class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
           >
             <div class="min-w-0 flex-1 space-y-2">
               <div class="flex items-center gap-2">
@@ -60,7 +60,7 @@
       <div v-else-if="planChains.length === 0" class="card">
         <EmptyState :title="t('userSubscriptions.noActiveSubscriptions')">
           <template #icon>
-            <Icon name="creditCard" class="empty-state-icon h-10 w-10" />
+            <Icon name="creditCard" size="lg" class="empty-state-icon" />
           </template>
         </EmptyState>
       </div>
@@ -73,7 +73,7 @@
           class="card flex flex-col overflow-hidden"
         >
           <header
-            class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-end sm:justify-between sm:px-6"
+            class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
           >
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -106,7 +106,7 @@
 
             <div class="flex shrink-0 items-center gap-2">
               <button
-                v-if="canRevokeChain(chain)"
+                v-if="chain.active?.can_self_revoke"
                 type="button"
                 data-testid="revoke-subscription"
                 class="btn btn-danger btn-sm flex-1 sm:flex-none"
@@ -179,7 +179,7 @@
                 <span
                   v-for="group in chain.plan.applicable_groups"
                   :key="group.id"
-                  class="rounded-compact bg-gray-100 px-2 py-0.5 text-xs text-gray-700 dark:bg-dark-700 dark:text-dark-200"
+                  class="rounded-compact bg-surface-badge px-2 py-0.5 text-xs text-gray-700 dark:text-dark-200"
                 >
                   {{ group.name || `#${group.id}` }}
                 </span>
@@ -218,9 +218,7 @@
                     </span>
                   </span>
                 </div>
-                <div
-                  class="relative mt-2 h-1.5 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700"
-                >
+                <div class="relative mt-2 h-1.5 overflow-hidden rounded-full bg-surface-strong">
                   <div
                     class="absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-layout"
                     :class="getProgressBarClass(window.used, window.limit)"
@@ -234,7 +232,7 @@
                     window.window_start ? formatUsageWindow(chain.active, window) : ''
                   }}</span>
                   <span class="tabular-nums">{{
-                    getUsagePercentLabel(window.used, window.limit)
+                    formatQuotaUsagePercent(window.used, window.limit)
                   }}</span>
                 </div>
               </div>
@@ -291,7 +289,7 @@ import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
 import subscriptionsAPI, { type RevokeSubscriptionResponse } from '@/api/subscriptions'
 import type { SubscriptionPlan } from '@/api/payment.types'
-import type { UserSubscription } from '@/api/subscriptions.types'
+import type { SubscriptionListItem, UserSubscription } from '@/api/subscriptions.types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -299,10 +297,10 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { formatDateOnly, formatDateTimeToMinute } from '@/utils/format'
 import {
+  formatQuotaUsagePercent,
   getExpirationDateRelation,
   getRemainingDurationParts,
   isOneTimeDailyQuota,
-  highestQuotaExhausted,
   type RemainingDurationParts,
 } from '@/utils/subscriptionQuota'
 
@@ -312,7 +310,7 @@ import {
 // quota consumption.
 //
 // Quota labels choose between the next window reset and subscription expiration using the
-// window duration and remaining lifetime. Exhausted active subscriptions can be revoked
+// window duration and remaining lifetime. Eligible active subscriptions can be revoked
 // after confirmation, with the server response determining replacement and rebound-key
 // feedback. Mutation failures and later refresh failures have separate handling because
 // reloading state cannot undo an already completed revocation.
@@ -325,7 +323,7 @@ type PlanChain = {
   status: 'active' | 'pending' // Presence of an active record.
   starts_at: string // Earliest queued start timestamp.
   expires_at: string // Last queued expiry timestamp.
-  active?: UserSubscription // Active quota-bearing subscription record.
+  active?: SubscriptionListItem // Active quota-bearing subscription record.
   pending_count: number // Queued subscription record count.
   expiration: {
     primary: string // Relative expiration summary text.
@@ -342,8 +340,8 @@ const subscriptionStore = useSubscriptionStore()
 const { formatBalanceAmount } = useBalanceDisplay()
 
 // subscriptions retains fetched plan records; loading tracks list retrieval while
-// revokeTarget and revoking own the exhausted-subscription confirmation flow.
-const subscriptions = ref<UserSubscription[]>([])
+// revokeTarget and revoking own the self-revocation confirmation flow.
+const subscriptions = ref<SubscriptionListItem[]>([])
 const loading = ref(true)
 const revokeTarget = ref<PlanChain | null>(null)
 const revoking = ref(false)
@@ -351,7 +349,7 @@ const revoking = ref(false)
 // planChains groups active and pending records by plan, orders their starts, and displays
 // the last queued expiry alongside the active subscription's usage.
 const planChains = computed<PlanChain[]>(() => {
-  const map = new Map<number, UserSubscription[]>()
+  const map = new Map<number, SubscriptionListItem[]>()
   for (const subscription of subscriptions.value) {
     if (subscription.status !== 'active' && subscription.status !== 'pending') continue
     const items = map.get(subscription.plan_id)
@@ -431,12 +429,6 @@ function usageWindows(subscription: UserSubscription) {
   ].filter((window) => window.limit != null && window.limit > 0)
 }
 
-// canRevokeChain checks whether an active subscription has exhausted its highest configured
-// quota.
-function canRevokeChain(chain: PlanChain): boolean {
-  return chain.active != null && highestQuotaExhausted(chain.active)
-}
-
 // revokeDialogMessage distinguishes chains with queued replacements so confirmation
 // describes whether another subscription can take over after revocation.
 const revokeDialogMessage = computed(() => {
@@ -452,7 +444,7 @@ const revokeDialogMessage = computed(() => {
 // revocation. Busy revocations ignore new selections, keeping the confirmation target stable
 // during the server operation.
 function openRevokeDialog(chain: PlanChain) {
-  if (revoking.value || !canRevokeChain(chain)) return
+  if (revoking.value || !chain.active?.can_self_revoke) return
   revokeTarget.value = chain
 }
 
@@ -464,7 +456,7 @@ function closeRevokeDialog() {
   revokeTarget.value = null
 }
 
-// confirmRevoke revokes the selected exhausted active subscription and coordinates
+// confirmRevoke revokes the selected active subscription and coordinates
 // subsequent list and store refreshes. A mutation failure closes the target, reports
 // failure, and reloads the list to reflect current server eligibility. Success reports the
 // returned replacement information before reloading records and refreshing active
@@ -479,7 +471,7 @@ async function confirmRevoke() {
   try {
     let result: RevokeSubscriptionResponse
     try {
-      result = await subscriptionsAPI.revokeExhaustedSubscription(subscriptionID)
+      result = await subscriptionsAPI.revokeOwnSubscription(subscriptionID)
     } catch (error) {
       console.error('Failed to revoke subscription:', error)
       revokeTarget.value = null
@@ -523,15 +515,6 @@ function getProgressWidth(used: number, limit: number | null): string {
   if (!limit || limit === 0) return '0%'
   // Clamp over-limit usage so the bar stays inside its track.
   return `${Math.min((used / limit) * 100, 100)}%`
-}
-
-// getUsagePercentLabel returns the floored quota percentage capped at one hundred. Missing
-// or zero limits omit the text label, matching the card's treatment of unconfigured usage
-// windows.
-function getUsagePercentLabel(used: number, limit: number | null): string {
-  if (!limit || limit === 0) return ''
-  // Floor the capped percentage to avoid rounding nearly full usage upward.
-  return `${Math.floor(Math.min((used / limit) * 100, 100))}%`
 }
 
 // getProgressBarClass colors quota usage by seventy and ninety percent thresholds. Missing

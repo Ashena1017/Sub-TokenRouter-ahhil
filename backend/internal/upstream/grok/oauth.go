@@ -26,7 +26,7 @@ import (
 // validation. Official base hosts use /v1, while custom prefixes remain
 // usable; query, fragment, and userinfo are rejected by known-path
 // normalization. Authorization callback parsing retains whether state must be
-// checked, and random helpers provide state, nonce, session, and PKCE values.
+// checked, and random helpers provide state, nonce, and session values.
 // Validation and generation here do not consume authorization sessions or
 // persist credentials; the authorization caller owns those steps and
 // redirect/state verification.
@@ -90,14 +90,6 @@ type RuntimeSanityReport struct {
 	PublicGatewayScope    string             `json:"public_gateway_scope"`    // fixed gateway diagnostic label
 	ProxyPolicy           string             `json:"proxy_policy"`            // fixed proxy diagnostic description
 }
-
-// AuthorizationInput aliases parsed authorization code and state information
-// used by provider authorization.
-type AuthorizationInput = wiregrok.AuthorizationInput
-
-// TokenResponse aliases the xAI OAuth token fields used by credential
-// exchange callers.
-type TokenResponse = wiregrok.TokenResponse
 
 // EffectiveAuthorizeURL returns the trimmed authorization endpoint
 // configuration override or DefaultAuthorizeURL. This selection performs no URL
@@ -438,18 +430,10 @@ func overrideOrDefault(raw, fallback string) string {
 	return fallback
 }
 
-// GenerateRandomBytes obtains n cryptographic bytes through oauthpkce.
-// Zero returns an empty slice and negative n panics during allocation. The
-// underlying Go crypto/rand.Read fills the slice with nil error or terminates
-// the process when its random reader reports an error.
-func GenerateRandomBytes(n int) ([]byte, error) {
-	return oauthpkce.RandomBytes(n)
-}
-
 // GenerateState returns lowercase hexadecimal text from thirty-two random
 // bytes for OAuth session correlation.
 func GenerateState() (string, error) {
-	bytes, err := GenerateRandomBytes(32)
+	bytes, err := oauthpkce.RandomBytes(32)
 	if err != nil {
 		return "", err
 	}
@@ -459,7 +443,7 @@ func GenerateState() (string, error) {
 // GenerateNonce returns lowercase hexadecimal text from sixteen random bytes
 // for OAuth nonce correlation.
 func GenerateNonce() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
+	bytes, err := oauthpkce.RandomBytes(16)
 	if err != nil {
 		return "", err
 	}
@@ -469,25 +453,11 @@ func GenerateNonce() (string, error) {
 // GenerateSessionID returns lowercase hexadecimal text from sixteen random
 // bytes for authorization session identification.
 func GenerateSessionID() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
+	bytes, err := oauthpkce.RandomBytes(16)
 	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(bytes), nil
-}
-
-// GenerateCodeVerifier returns an unpadded base64url PKCE verifier derived
-// from thirty-two random bytes. Callers retain the verifier with the session
-// for code exchange. The underlying Go crypto/rand.Read finishes with nil
-// error or terminates the process when its random reader reports an error.
-func GenerateCodeVerifier() (string, error) {
-	return oauthpkce.Verifier()
-}
-
-// GenerateCodeChallenge returns the unpadded base64url SHA-256 digest of the
-// supplied PKCE verifier text.
-func GenerateCodeChallenge(verifier string) string {
-	return oauthpkce.Challenge(verifier)
 }
 
 // BuildAuthorizationURL appends encoded grant parameters to the validated
@@ -534,16 +504,16 @@ func BuildAuthorizationURL(state, codeChallenge, redirectURI, nonce string) (str
 // than silently treating a missing state as an ordinary bare code. Parsing
 // itself verifies no state, code validity, redirect destination, or session
 // ownership.
-func ParseAuthorizationInput(raw string) AuthorizationInput {
+func ParseAuthorizationInput(raw string) wiregrok.AuthorizationInput {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return AuthorizationInput{}
+		return wiregrok.AuthorizationInput{}
 	}
 
 	if parsed, err := url.Parse(trimmed); err == nil && parsed != nil {
 		values := parsed.Query()
 		if code := strings.TrimSpace(values.Get("code")); code != "" {
-			return AuthorizationInput{
+			return wiregrok.AuthorizationInput{
 				Code:          code,
 				State:         strings.TrimSpace(values.Get("state")),
 				RequiresState: true,
@@ -555,7 +525,7 @@ func ParseAuthorizationInput(raw string) AuthorizationInput {
 	if strings.Contains(queryCandidate, "=") {
 		if values, err := url.ParseQuery(queryCandidate); err == nil {
 			if code := strings.TrimSpace(values.Get("code")); code != "" {
-				return AuthorizationInput{
+				return wiregrok.AuthorizationInput{
 					Code:          code,
 					State:         strings.TrimSpace(values.Get("state")),
 					RequiresState: true,
@@ -564,7 +534,7 @@ func ParseAuthorizationInput(raw string) AuthorizationInput {
 		}
 	}
 
-	return AuthorizationInput{Code: trimmed}
+	return wiregrok.AuthorizationInput{Code: trimmed}
 }
 
 // BuildResponsesURLWithValidator appends /responses after selecting and

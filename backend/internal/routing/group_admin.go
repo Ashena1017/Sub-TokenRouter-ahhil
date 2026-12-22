@@ -12,6 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	wireprotocol "github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
@@ -121,6 +122,9 @@ func SanitizeGroupOpenAIFast(group *Group) {
 	group.OpenAIFastDisallowedAction = group.EffectiveOpenAIFastDisallowedAction()
 	group.AnthropicFastPolicy = group.EffectiveAnthropicFastPolicy()
 	group.AnthropicContext1MPolicy = group.EffectiveAnthropicContext1MPolicy()
+	group.AnthropicCacheBreakpointPolicy = group.EffectiveAnthropicCacheBreakpointPolicy()
+	group.AnthropicCacheBreakpointMode = group.EffectiveAnthropicCacheBreakpointMode()
+	group.AnthropicCacheTTLPolicy = group.EffectiveAnthropicCacheTTLPolicy()
 }
 
 // CreateGroup builds and saves an active group after validating routing,
@@ -135,7 +139,8 @@ func SanitizeGroupOpenAIFast(group *Group) {
 // applied after original protocol validation, and returned configuration uses
 // the normalized working value.
 func (s *GroupAdmin) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
-	if err := ValidateGroupRoutingPolicy(input.RoutingPolicy); err != nil {
+	routingPolicy := normalizeGroupRoutingPolicy(input.RoutingPolicy)
+	if err := ValidateGroupRoutingPolicy(routingPolicy); err != nil {
 		return nil, err
 	}
 	fastPolicy, policyErr := ResolveGroupOpenAIFastPolicyInput(input.OpenAIFastPolicy, input.ForceOpenAIFast)
@@ -167,6 +172,18 @@ func (s *GroupAdmin) CreateGroup(ctx context.Context, input *CreateGroupInput) (
 	if anthropicContext1MErr != nil {
 		return nil, anthropicContext1MErr
 	}
+	anthropicCacheBreakpointPolicy, anthropicCacheBreakpointErr := NormalizeGroupAnthropicCacheBreakpointPolicy(input.AnthropicCacheBreakpointPolicy)
+	if anthropicCacheBreakpointErr != nil {
+		return nil, anthropicCacheBreakpointErr
+	}
+	anthropicCacheBreakpointMode, anthropicCacheModeErr := NormalizeGroupAnthropicCacheBreakpointMode(input.AnthropicCacheBreakpointMode)
+	if anthropicCacheModeErr != nil {
+		return nil, anthropicCacheModeErr
+	}
+	anthropicCacheTTLPolicy, anthropicCacheTTLErr := NormalizeGroupAnthropicCacheTTLPolicy(input.AnthropicCacheTTLPolicy)
+	if anthropicCacheTTLErr != nil {
+		return nil, anthropicCacheTTLErr
+	}
 	if input.RateMultiplier <= 0 {
 		return nil, errors.New("rate_multiplier must be > 0")
 	}
@@ -184,17 +201,33 @@ func (s *GroupAdmin) CreateGroup(ctx context.Context, input *CreateGroupInput) (
 		allowedClientProtocols = capability.DefaultGroupClientProtocols(platform)
 	}
 
-	maxReasoningEffort, err := NormalizeMaxReasoningEffortForPlatform(PlatformOpenAI, input.MaxReasoningEffort)
+	maxReasoningEffort, err := ParseMaxReasoningEffort(input.MaxReasoningEffort)
 	if err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_MAX_REASONING_EFFORT", "%v", err)
 	}
-	maxReasoningEffortOverLimit, err := NormalizeMaxReasoningEffortOverLimitForPlatform(PlatformOpenAI, input.MaxReasoningEffortOverLimit)
+	maxReasoningEffortOverLimit, err := ParseReasoningEffortOverLimit(input.MaxReasoningEffortOverLimit)
 	if err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_MAX_REASONING_EFFORT_OVER_LIMIT", "%v", err)
 	}
-	reasoningEffortMappings, err := NormalizeReasoningEffortMappings(PlatformOpenAI, input.ReasoningEffortMappings)
+	reasoningEffortMappings, err := NormalizeReasoningEffortMappings(input.ReasoningEffortMappings)
 	if err != nil {
 		return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_REASONING_EFFORT_MAPPING", "%v", err)
+	}
+
+	claudeCodeAllowedClients := wireprotocol.AllClaudeCodeClientTypes()
+	if input.ClaudeCodeAllowedClients != nil {
+		normalizedClients, normalizeErr := wireprotocol.NormalizeClaudeCodeClientTypes(input.ClaudeCodeAllowedClients)
+		if normalizeErr != nil {
+			return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_CLAUDE_CODE_ALLOWED_CLIENTS", "%v", normalizeErr)
+		}
+		claudeCodeAllowedClients = normalizedClients
+	}
+	if input.ClaudeCodeOnly && len(claudeCodeAllowedClients) == 0 {
+		return nil, infraerrors.Newf(
+			infraerrors.Category(400),
+			"INVALID_CLAUDE_CODE_ALLOWED_CLIENTS",
+			"claude_code_allowed_clients must select at least one client type when claude_code_only is enabled",
+		)
 	}
 
 	if input.FallbackGroupID != nil {
@@ -211,15 +244,6 @@ func (s *GroupAdmin) CreateGroup(ctx context.Context, input *CreateGroupInput) (
 			return nil, err
 		}
 	}
-	fallbackOnInvalidRequest := input.FallbackGroupIDOnInvalidRequest
-	if fallbackOnInvalidRequest != nil && *fallbackOnInvalidRequest <= 0 {
-		fallbackOnInvalidRequest = nil
-	}
-	if fallbackOnInvalidRequest != nil {
-		if err := s.ValidateFallbackGroupOnInvalidRequest(ctx, 0, platform, *fallbackOnInvalidRequest); err != nil {
-			return nil, err
-		}
-	}
 
 	mcpXMLInject := true
 	if input.MCPXMLInject != nil {
@@ -227,7 +251,6 @@ func (s *GroupAdmin) CreateGroup(ctx context.Context, input *CreateGroupInput) (
 	}
 
 	allowImageGeneration := input.AllowImageGeneration
-	allowBatchImageGeneration := input.AllowBatchImageGeneration && allowImageGeneration
 
 	// Read source membership before opening the mutation so validation and
 	// copy-read failures return before allocating or writing the destination
@@ -249,63 +272,67 @@ func (s *GroupAdmin) CreateGroup(ctx context.Context, input *CreateGroupInput) (
 		Name:        input.Name,
 		Description: input.Description,
 
-		SchedulerType:                   schedulerType,
-		AdvancedSchedulerOverrides:      policy.CloneGroupAdvancedSchedulerOverrides(input.AdvancedSchedulerOverrides),
-		DisplayBrand:                    strings.TrimSpace(input.DisplayBrand),
-		SortOrder:                       sortOrder,
-		RateMultiplier:                  input.RateMultiplier,
-		IdentityDiscountExempt:          input.IdentityDiscountExempt,
-		IsExclusive:                     input.IsExclusive,
-		SessionIsolationEnabled:         input.SessionIsolationEnabled,
-		Status:                          StatusActive,
-		RoutingPolicy:                   input.RoutingPolicy.Clone(),
-		AllowImageGeneration:            allowImageGeneration,
-		AllowBatchImageGeneration:       allowBatchImageGeneration,
-		ClaudeCodeOnly:                  input.ClaudeCodeOnly,
-		FallbackGroupID:                 input.FallbackGroupID,
-		FallbackGroupIDOnInvalidRequest: fallbackOnInvalidRequest,
-		UnavailableFallbackGroupID:      unavailableFallbackGroupID,
-		ModelRouting:                    input.ModelRouting,
-		MCPXMLInject:                    mcpXMLInject,
-		SupportedModelScopes:            input.SupportedModelScopes,
-		AllowedProtocols:                allowedClientProtocols,
-		ProtocolFallbacks:               input.ProtocolFallbacks,
-		ResponsesImagePolicy:            input.ResponsesImagePolicy,
-		AllowLive:                       input.AllowLive,
-		ForceOpenAIFast:                 input.ForceOpenAIFast,
-		OpenAIFastPolicy:                fastPolicy,
-		OpenAIFastAllowedTiers:          fastAllowedTiers,
-		OpenAIFastDisallowedAction:      fastDisallowedAction,
-		AnthropicFastPolicy:             anthropicFastPolicy,
-		AnthropicContext1MPolicy:        anthropicContext1MPolicy,
-		RequireOAuthOnly:                input.RequireOAuthOnly,
-		RequirePrivacySet:               input.RequirePrivacySet,
-		DefaultMappedModel:              input.DefaultMappedModel,
-		ModelsListConfig:                NormalizeGroupModelsListConfig(input.ModelsListConfig),
-		AvailabilityProbeConfig:         availabilityProbeConfig,
-		RPMLimit:                        input.RPMLimit,
-		MaxReasoningEffort:              maxReasoningEffort,
-		MaxReasoningEffortOverLimit:     maxReasoningEffortOverLimit,
-		ReasoningEffortMappings:         reasoningEffortMappings,
+		SchedulerType:                  schedulerType,
+		AdvancedSchedulerOverrides:     policy.CloneGroupAdvancedSchedulerOverrides(input.AdvancedSchedulerOverrides),
+		DisplayBrand:                   strings.TrimSpace(input.DisplayBrand),
+		SortOrder:                      sortOrder,
+		RateMultiplier:                 input.RateMultiplier,
+		IdentityDiscountExempt:         input.IdentityDiscountExempt,
+		IsExclusive:                    input.IsExclusive,
+		SessionIsolationEnabled:        input.SessionIsolationEnabled,
+		Status:                         StatusActive,
+		RoutingPolicy:                  routingPolicy,
+		AllowImageGeneration:           allowImageGeneration,
+		ClaudeCodeOnly:                 input.ClaudeCodeOnly,
+		ClaudeCodeAllowedClients:       claudeCodeAllowedClients,
+		FallbackGroupID:                input.FallbackGroupID,
+		UnavailableFallbackGroupID:     unavailableFallbackGroupID,
+		ModelRouting:                   normalizeGroupModelRouting(input.ModelRouting),
+		MCPXMLInject:                   mcpXMLInject,
+		SupportedModelScopes:           input.SupportedModelScopes,
+		AllowedProtocols:               allowedClientProtocols,
+		ProtocolFallbacks:              input.ProtocolFallbacks,
+		ResponsesImagePolicy:           input.ResponsesImagePolicy,
+		DefaultImageModel:              input.DefaultImageModel,
+		ForceOpenAIFast:                input.ForceOpenAIFast,
+		OpenAIFastPolicy:               fastPolicy,
+		OpenAIFastAllowedTiers:         fastAllowedTiers,
+		OpenAIFastDisallowedAction:     fastDisallowedAction,
+		AnthropicFastPolicy:            anthropicFastPolicy,
+		AnthropicContext1MPolicy:       anthropicContext1MPolicy,
+		AnthropicCacheBreakpointPolicy: anthropicCacheBreakpointPolicy,
+		AnthropicCacheBreakpointMode:   anthropicCacheBreakpointMode,
+		AnthropicCacheTTLPolicy:        anthropicCacheTTLPolicy,
+		RequireOAuthOnly:               input.RequireOAuthOnly,
+		RequirePrivacySet:              input.RequirePrivacySet,
+		DefaultMappedModel:             input.DefaultMappedModel,
+		ModelsListConfig:               NormalizeGroupModelsListConfig(input.ModelsListConfig),
+		AvailabilityProbeConfig:        availabilityProbeConfig,
+		RPMLimit:                       input.RPMLimit,
+		MaxReasoningEffort:             maxReasoningEffort,
+		MaxReasoningEffortOverLimit:    maxReasoningEffortOverLimit,
+		ReasoningEffortMappings:        reasoningEffortMappings,
 	}
-	SanitizeGroupMessagesDispatchFields(group)
+	if input.OpenAIPersistentEnabled != nil {
+		group.SetOpenAIPersistentEnabled(*input.OpenAIPersistentEnabled)
+	}
 	SanitizeGroupOpenAIFast(group)
 	SanitizeGroupReasoningEffortPolicy(group)
 	if group.ProtocolFallbacks == nil {
 		group.ProtocolFallbacks = capability.DefaultProtocolFallbacks(platform)
 	}
 	if input.Localization != nil {
-		next, err := locale.Prepare(locale.Original(GroupCopy{DisplayName: group.Name, Description: group.Description}), *input.Localization, ValidateGroupCopy)
+		next, err := locale.Prepare(locale.Original(accessview.GroupCopy{DisplayName: group.Name, Description: group.Description}), *input.Localization, ValidateGroupCopy)
 		if err != nil {
 			return nil, err
 		}
-		group.Localization = GroupLocalization(next)
+		group.Localization = accessview.GroupLocalization(next)
 	} else {
-		group.Localization = GroupLocalization(GroupContent(group))
+		group.Localization = accessview.GroupLocalization(GroupContent(group))
 	}
 	var legacy *LegacyGroupProtocolPatch
 	if input.AllowedProtocols == nil || input.LegacyProtocolInput {
-		legacy = &LegacyGroupProtocolPatch{Image: &group.AllowImageGeneration, Batch: &group.AllowBatchImageGeneration, Live: &group.AllowLive}
+		legacy = &LegacyGroupProtocolPatch{Image: &group.AllowImageGeneration}
 	}
 	if err := NormalizeGroupProtocolPolicy(group, legacy); err != nil {
 		return nil, err
@@ -399,15 +426,14 @@ func (s *GroupAdmin) NextGroupSortOrder(ctx context.Context) (int, error) {
 }
 
 // ValidateFallbackGroup checks the configured client-restriction chain before
-// it is saved. Pass zero for currentGroupID during creation; the immediate
-// target must accept clients beyond Claude Code, and every reachable reference
-// must exist.
+// it is saved. Pass zero for currentGroupID during creation; every reachable
+// reference must exist without forming a self-reference or fallback loop.
 //
 // The visited-ID set detects repeated targets and a path that returns to the
 // current group. Traversal follows saved FallbackGroupID links until a target
-// has none, so validation considers the entire chain rather than only direct
-// self-reference. Group activity and request-time permissions are checked by
-// their consuming routing paths.
+// has none, allowing restricted groups to chain across distinct Claude Code
+// surface allowlists before reaching an unrestricted terminal group. Group
+// activity and request-time permissions are checked by consuming routing paths.
 func (s *GroupAdmin) ValidateFallbackGroup(ctx context.Context, currentGroupID, fallbackGroupID int64) error {
 	if currentGroupID > 0 && currentGroupID == fallbackGroupID {
 		return fmt.Errorf("cannot set self as fallback group")
@@ -429,34 +455,11 @@ func (s *GroupAdmin) ValidateFallbackGroup(ctx context.Context, currentGroupID, 
 			return fmt.Errorf("fallback group not found: %w", err)
 		}
 
-		if nextID == fallbackGroupID && fallbackGroup.ClaudeCodeOnly {
-			return fmt.Errorf("fallback group cannot have claude_code_only enabled")
-		}
-
 		if fallbackGroup.FallbackGroupID == nil {
 			return nil
 		}
 		nextID = *fallbackGroup.FallbackGroupID
 	}
-}
-
-// ValidateFallbackGroupOnInvalidRequest checks an existing invalid-request
-// target with no invalid-request fallback of its own. Pass zero for creation;
-// self-reference is rejected for a saved group, and the retained platform
-// parameter does not restrict the target.
-func (s *GroupAdmin) ValidateFallbackGroupOnInvalidRequest(ctx context.Context, currentGroupID int64, platform string, fallbackGroupID int64) error {
-	if currentGroupID > 0 && currentGroupID == fallbackGroupID {
-		return fmt.Errorf("cannot set self as invalid request fallback group")
-	}
-
-	fallbackGroup, err := s.groupRepo.GetByIDLite(ctx, fallbackGroupID)
-	if err != nil {
-		return fmt.Errorf("fallback group not found: %w", err)
-	}
-	if fallbackGroup.FallbackGroupIDOnInvalidRequest != nil {
-		return fmt.Errorf("fallback group cannot have invalid request fallback configured")
-	}
-	return nil
 }
 
 // UpdateGroup applies supplied settings to a loaded working group, validates
@@ -486,7 +489,7 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 		if err != nil {
 			return nil, err
 		}
-		group.Localization = GroupLocalization(next)
+		group.Localization = accessview.GroupLocalization(next)
 	}
 	previousAllowedProtocols := group.EffectiveAllowedProtocols()
 
@@ -539,23 +542,34 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 		group.Status = input.Status
 	}
 	if input.RoutingPolicy != nil {
-		if err := ValidateGroupRoutingPolicy(*input.RoutingPolicy); err != nil {
+		routingPolicy := normalizeGroupRoutingPolicy(*input.RoutingPolicy)
+		if err := ValidateGroupRoutingPolicy(routingPolicy); err != nil {
 			return nil, err
 		}
-		group.RoutingPolicy = input.RoutingPolicy.Clone()
+		group.RoutingPolicy = routingPolicy
 	}
 	if input.AllowImageGeneration != nil {
 		group.AllowImageGeneration = *input.AllowImageGeneration
 	}
-	if input.AllowBatchImageGeneration != nil {
-		group.AllowBatchImageGeneration = *input.AllowBatchImageGeneration
-	}
-	if !group.AllowImageGeneration {
-		group.AllowBatchImageGeneration = false
-	}
 	if input.ClaudeCodeOnly != nil {
 		group.ClaudeCodeOnly = *input.ClaudeCodeOnly
 	}
+	claudeCodeAllowedClients := group.EffectiveClaudeCodeAllowedClients()
+	if input.ClaudeCodeAllowedClients != nil {
+		normalizedClients, normalizeErr := wireprotocol.NormalizeClaudeCodeClientTypes(*input.ClaudeCodeAllowedClients)
+		if normalizeErr != nil {
+			return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_CLAUDE_CODE_ALLOWED_CLIENTS", "%v", normalizeErr)
+		}
+		claudeCodeAllowedClients = normalizedClients
+	}
+	if group.ClaudeCodeOnly && len(claudeCodeAllowedClients) == 0 {
+		return nil, infraerrors.Newf(
+			infraerrors.Category(400),
+			"INVALID_CLAUDE_CODE_ALLOWED_CLIENTS",
+			"claude_code_allowed_clients must select at least one client type when claude_code_only is enabled",
+		)
+	}
+	group.ClaudeCodeAllowedClients = claudeCodeAllowedClients
 	if input.FallbackGroupID != nil {
 		if *input.FallbackGroupID > 0 {
 			if err := s.ValidateFallbackGroup(ctx, id, *input.FallbackGroupID); err != nil {
@@ -566,20 +580,6 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 			group.FallbackGroupID = nil
 		}
 	}
-	fallbackOnInvalidRequest := group.FallbackGroupIDOnInvalidRequest
-	if input.FallbackGroupIDOnInvalidRequest != nil {
-		if *input.FallbackGroupIDOnInvalidRequest > 0 {
-			fallbackOnInvalidRequest = input.FallbackGroupIDOnInvalidRequest
-		} else {
-			fallbackOnInvalidRequest = nil
-		}
-	}
-	if fallbackOnInvalidRequest != nil {
-		if err := s.ValidateFallbackGroupOnInvalidRequest(ctx, id, "", *fallbackOnInvalidRequest); err != nil {
-			return nil, err
-		}
-	}
-	group.FallbackGroupIDOnInvalidRequest = fallbackOnInvalidRequest
 	unavailableFallbackGroupID := group.UnavailableFallbackGroupID
 	if input.UnavailableFallbackGroupID != nil {
 		if *input.UnavailableFallbackGroupID > 0 {
@@ -596,7 +596,7 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 	group.UnavailableFallbackGroupID = unavailableFallbackGroupID
 
 	if input.ModelRouting != nil {
-		group.ModelRouting = input.ModelRouting
+		group.ModelRouting = normalizeGroupModelRouting(input.ModelRouting)
 	}
 	if input.ModelRoutingEnabled != nil {
 		group.ModelRoutingEnabled = *input.ModelRoutingEnabled
@@ -609,9 +609,6 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 		group.SupportedModelScopes = *input.SupportedModelScopes
 	}
 
-	if input.AllowLive != nil {
-		group.AllowLive = *input.AllowLive
-	}
 	if input.OpenAIFastPolicy != nil || input.ForceOpenAIFast != nil {
 		legacyForce := input.ForceOpenAIFast != nil && *input.ForceOpenAIFast
 		policy, err := ResolveGroupOpenAIFastPolicyInput(input.OpenAIFastPolicy, legacyForce)
@@ -653,6 +650,27 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 		}
 		group.AnthropicContext1MPolicy = policy
 	}
+	if input.AnthropicCacheBreakpointPolicy != nil {
+		policy, err := NormalizeGroupAnthropicCacheBreakpointPolicy(*input.AnthropicCacheBreakpointPolicy)
+		if err != nil {
+			return nil, err
+		}
+		group.AnthropicCacheBreakpointPolicy = policy
+	}
+	if input.AnthropicCacheBreakpointMode != nil {
+		mode, err := NormalizeGroupAnthropicCacheBreakpointMode(*input.AnthropicCacheBreakpointMode)
+		if err != nil {
+			return nil, err
+		}
+		group.AnthropicCacheBreakpointMode = mode
+	}
+	if input.AnthropicCacheTTLPolicy != nil {
+		policy, err := NormalizeGroupAnthropicCacheTTLPolicy(*input.AnthropicCacheTTLPolicy)
+		if err != nil {
+			return nil, err
+		}
+		group.AnthropicCacheTTLPolicy = policy
+	}
 	if input.RequireOAuthOnly != nil {
 		group.RequireOAuthOnly = *input.RequireOAuthOnly
 	}
@@ -675,28 +693,30 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 	if input.RPMLimit != nil {
 		group.RPMLimit = *input.RPMLimit
 	}
+	if input.OpenAIPersistentEnabled != nil {
+		group.SetOpenAIPersistentEnabled(*input.OpenAIPersistentEnabled)
+	}
 	if input.MaxReasoningEffort != nil {
-		maxReasoningEffort, err := NormalizeMaxReasoningEffortForPlatform(PlatformOpenAI, *input.MaxReasoningEffort)
+		maxReasoningEffort, err := ParseMaxReasoningEffort(*input.MaxReasoningEffort)
 		if err != nil {
 			return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_MAX_REASONING_EFFORT", "%v", err)
 		}
 		group.MaxReasoningEffort = maxReasoningEffort
 	}
 	if input.MaxReasoningEffortOverLimit != nil {
-		maxReasoningEffortOverLimit, err := NormalizeMaxReasoningEffortOverLimitForPlatform(PlatformOpenAI, *input.MaxReasoningEffortOverLimit)
+		maxReasoningEffortOverLimit, err := ParseReasoningEffortOverLimit(*input.MaxReasoningEffortOverLimit)
 		if err != nil {
 			return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_MAX_REASONING_EFFORT_OVER_LIMIT", "%v", err)
 		}
 		group.MaxReasoningEffortOverLimit = maxReasoningEffortOverLimit
 	}
 	if input.ReasoningEffortMappings != nil {
-		reasoningEffortMappings, err := NormalizeReasoningEffortMappings(PlatformOpenAI, *input.ReasoningEffortMappings)
+		reasoningEffortMappings, err := NormalizeReasoningEffortMappings(*input.ReasoningEffortMappings)
 		if err != nil {
 			return nil, infraerrors.Newf(infraerrors.Category(400), "INVALID_REASONING_EFFORT_MAPPING", "%v", err)
 		}
 		group.ReasoningEffortMappings = reasoningEffortMappings
 	}
-	SanitizeGroupMessagesDispatchFields(group)
 	SanitizeGroupOpenAIFast(group)
 	SanitizeGroupReasoningEffortPolicy(group)
 	// A legacy text-only selection cannot express media entries, so carry forward
@@ -712,15 +732,15 @@ func (s *GroupAdmin) UpdateGroup(ctx context.Context, id int64, input *UpdateGro
 	if input.ProtocolFallbacks != nil {
 		group.ProtocolFallbacks = input.ProtocolFallbacks
 	}
+	if input.DefaultImageModel != nil {
+		group.DefaultImageModel = *input.DefaultImageModel
+	}
 	if input.ResponsesImagePolicy != "" {
 		group.ResponsesImagePolicy = input.ResponsesImagePolicy
 	}
 	var legacy *LegacyGroupProtocolPatch
 	if input.AllowedProtocols == nil || input.LegacyProtocolInput {
-		legacy = &LegacyGroupProtocolPatch{Image: input.AllowImageGeneration, Live: input.AllowLive}
-		if input.AllowBatchImageGeneration != nil {
-			legacy.Batch = &group.AllowBatchImageGeneration
-		}
+		legacy = &LegacyGroupProtocolPatch{Image: input.AllowImageGeneration}
 		if input.AllowedProtocols == nil {
 			legacy.Messages = input.AllowMessagesDispatch
 		}
@@ -871,7 +891,7 @@ func (s *GroupAdmin) DeleteGroup(ctx context.Context, id int64) error {
 	// Credential eviction follows a successful cascade result. Returning a
 	// cascade error skips that phase, leaving the caller to resolve the storage
 	// outcome before another deletion attempt.
-	_, err := s.groupRepo.DeleteCascade(ctx, id)
+	err := s.groupRepo.DeleteCascade(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -888,4 +908,56 @@ func (s *GroupAdmin) DeleteGroup(ctx context.Context, id int64) error {
 // repository.
 func (s *GroupAdmin) UpdateGroupSortOrders(ctx context.Context, updates []GroupSortOrderUpdate) error {
 	return s.groupRepo.UpdateSortOrders(ctx, updates)
+}
+
+// normalizeGroupModelRouting trims pattern keys, drops blank entries, and
+// clones provider-ID slices in deterministic key order so already-trimmed keys
+// win if untrimmed variants collide.
+func normalizeGroupModelRouting(input map[string][]int64) map[string][]int64 {
+	if input == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(input))
+	for k := range input {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string][]int64, len(input))
+	for _, raw := range keys {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := out[trimmed]; exists && raw != trimmed {
+			continue
+		}
+		out[trimmed] = slices.Clone(input[raw])
+	}
+	return out
+}
+
+// normalizeGroupRoutingPolicy clones policy and trims ModelMapping keys in
+// deterministic order so whitespace-padded patterns cannot bypass exact or
+// wildcard matching after save. Blank trimmed keys are preserved for
+// ValidateGroupRoutingPolicy to reject.
+func normalizeGroupRoutingPolicy(policy accessview.GroupRoutingPolicy) accessview.GroupRoutingPolicy {
+	cloned := policy.Clone()
+	if len(cloned.ModelMapping) == 0 {
+		return cloned
+	}
+	keys := make([]string, 0, len(cloned.ModelMapping))
+	for k := range cloned.ModelMapping {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	normalized := make(map[string]string, len(cloned.ModelMapping))
+	for _, raw := range keys {
+		trimmed := strings.TrimSpace(raw)
+		if _, exists := normalized[trimmed]; exists && raw != trimmed {
+			continue
+		}
+		normalized[trimmed] = cloned.ModelMapping[raw]
+	}
+	cloned.ModelMapping = normalized
+	return cloned
 }

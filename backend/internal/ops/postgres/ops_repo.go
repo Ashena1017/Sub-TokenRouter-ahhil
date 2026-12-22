@@ -790,8 +790,8 @@ LIMIT 1`
 	out.APIKeyDeleted = detailAPIKeyDeletedAt.Valid
 
 	// Translate the legacy credential phase for current readers before normalizing
-	// attempt JSON. A stored JSON null becomes empty so ParseOpsUpstreamErrors
-	// sees no attempts.
+	// attempt JSON. A stored JSON null becomes empty so downstream readers see no
+	// attempts.
 	if out.Phase == "account_auth" {
 		out.Phase = "provider_auth"
 	}
@@ -843,7 +843,7 @@ WHERE id = $1`
 		errorID,
 		resolved,
 		at,
-		nullInt64(resolvedByUserID),
+		infra.NullableInt64(resolvedByUserID),
 	)
 	return err
 }
@@ -1618,8 +1618,3 @@ func opsNullInt16(v *int16) any {
 
 // itoa returns decimal text for repository SQL parameter indexes.
 func itoa(v int) string { return strconv.Itoa(v) }
-
-// nullInt64 encodes a supplied integer as nullable SQL data. Nil becomes NULL,
-// while zero and negative values remain present for resolution actor fields
-// through infra.NullableInt64.
-func nullInt64(v *int64) sql.NullInt64 { return infra.NullableInt64(v) }

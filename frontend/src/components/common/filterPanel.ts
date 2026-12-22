@@ -1,6 +1,6 @@
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { IconName } from '@/components/icons/registry'
-import type { SelectOption } from './Select.vue'
+import type { SelectOption } from '@/types/ui'
 
 // filterPanel.ts defines the injected connections between a filter panel, its
 // collapsible fields, and the option lists inside those fields, plus the value and
@@ -46,8 +46,9 @@ export interface FilterPanelContext {
   registerField: () => () => void
 }
 
-// FilterFieldContext connects a nested control with its field reset value and summary.
+// FilterFieldContext connects a nested control with its field icon, reset value and summary.
 export interface FilterFieldContext {
+  icon: () => IconName // Identifies choices in lists without per-option artwork.
   // emptyValue returns the field reset value for its nested control. Undefined tells
   // the control to infer it from the first available option, while other values
   // override that inference.

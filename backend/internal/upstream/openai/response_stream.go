@@ -15,6 +15,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -156,7 +157,8 @@ type StreamOptions struct {
 	// client error trimming; caller storage/redaction policy remains outside the
 	// reader.
 	MarkCyber func(CyberObservation)
-	// ToolCorrector runs after native image/search observation; mapped renames
+	// ToolCorrector runs after native image/search observation only on Codex
+	// streams (CodexFailureTerminal) for non-"response." events; mapped renames
 	// require a usable constructor-initialized corrector and its statistics
 	// storage.
 	ToolCorrector *CodexToolCorrector
@@ -214,6 +216,7 @@ type StreamOptions struct {
 // StreamingResult records independently observed content, usage, commitment,
 // and reader-specific completion metadata.
 type StreamingResult struct {
+	UsageState protocol.UsageState // token evidence independent of served output
 	// Served records visible-payload evidence, which can precede delivery. HasUsage
 	// records successful usage parsing. HttpCommitted reads physical writer state.
 	// RetryCommitted reads caller retry commitment. ClientDisconnected records output
@@ -365,16 +368,14 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 
 	usage := &wire.ForwardUsage{}
 	hasObservedUsage := false
+	var usageState protocol.UsageState
 	semanticOutputSeen := false
 	imageCounter := wire.NewOpenAIImageOutputCounter()
-	var firstOutputScanGuard atomic.Bool
-	firstOutputScanGuard.Store(stageFirstOutput)
+	var acknowledgeFirstOutput atomic.Bool
+	acknowledgeFirstOutput.Store(stageFirstOutput)
 	scanner := bufio.NewScanner(resp.Body)
 	scanBuf := httpclient.GetSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
-	if stageFirstOutput {
-		scanner.Split(OpenAIFirstOutputDynamicScanLines(&firstOutputScanGuard))
-	}
 	documentScanner := wire.NewSSEJSONDocumentScanner(scanner)
 
 	streamInterval := options.StreamInterval
@@ -483,7 +484,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			}
 		}
 		if completedProgressEvent && !firstOutputProgressObserved {
-			firstOutputScanGuard.Store(false)
+			acknowledgeFirstOutput.Store(false)
 			firstOutputProgressObserved = true
 			stopFirstOutputTimer()
 		}
@@ -530,8 +531,8 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 	streamSearchSeen := make(map[string]struct{})
 	resultWithUsage := func() *StreamingResult {
 		return &StreamingResult{
-			Served:             semanticOutputSeen,
-			HasUsage:           hasObservedUsage,
+			Served:   semanticOutputSeen,
+			HasUsage: hasObservedUsage, UsageState: usageState,
 			HttpCommitted:      c.Writer.Written(),
 			RetryCommitted:     options.IsCommitted(),
 			ClientDisconnected: clientDisconnected,
@@ -626,18 +627,10 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 		if scanErr == nil {
 			return nil, nil, false
 		}
-		if errors.Is(scanErr, ErrOpenAIFirstOutputScannerLimit) && !firstOutputProgressObserved {
-			options.Logf("SSE token exceeded guarded first-output limit: provider=%d limit=%d error=%v", options.ProviderID, OpenAIFirstOutputStageMaxBytes+OpenAIFirstOutputScannerFramingAllowance, scanErr)
-			failoverErr := options.Failover(upstreamRequestID, nil,
-				"OpenAI SSE line exceeds guarded first-output limit",
-			)
-			options.MarkSafeFailover(failoverErr)
-			return resultWithUsage(), failoverErr, true
-		}
 		if errors.Is(scanErr, bufio.ErrTooLong) && stageFirstOutput && !firstOutputProgressObserved {
 			options.Logf("SSE line too long before first output: provider=%d max_size=%d error=%v", options.ProviderID, maxLineSize, scanErr)
 			failoverErr := options.Failover(upstreamRequestID, nil,
-				"OpenAI SSE line exceeds guarded first-output limit",
+				"OpenAI SSE line exceeds configured limit",
 			)
 			options.MarkSafeFailover(failoverErr)
 			return resultWithUsage(), failoverErr, true
@@ -721,7 +714,9 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 				failedMessage := lifecycle.BeginFailureEvent(eventType, dataBytes)
 				// Snapshot failure usage before policy recording and client trimming;
 				// the later delivery copy can lose usage while monitoring retains consumed-token evidence.
-				hasObservedUsage = wire.ParseSSEUsageBytesWithType(dataBytes, eventType, usage) || hasObservedUsage
+				state, observed := wire.ObserveSSEUsageWithType(dataBytes, eventType, usage)
+				hasObservedUsage = observed || hasObservedUsage
+				usageState = max(usageState, state)
 				if hit, code, msg := DetectOpenAICyberPolicy(dataBytes); hit {
 					cyberHit = true
 					options.MarkCyber(CyberObservation{
@@ -795,13 +790,17 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			}
 
 			// Observe native image/search counters before tool repair, then apply
-			// Codex names/arguments before client tool and namespace restoration sees
-			// those output nodes.
-			if correctedData, corrected := options.ToolCorrector.CorrectToolCallsInSSEBytes(dataBytes); corrected {
-				dataBytes = correctedData
-				data = string(correctedData)
-				line = "data: " + data
-				eventType = wire.EffectiveOpenAISSEEventType(dataBytes, eventType)
+			// Codex names/arguments only on Codex streams for non-"response."
+			// events (CodexToolCorrector targets Chat Completions shapes and would
+			// otherwise falsely trigger on standard Responses "function_call" frames)
+			// before client tool and namespace restoration sees those output nodes.
+			if options.CodexFailureTerminal && options.ToolCorrector != nil && !strings.HasPrefix(eventType, "response.") {
+				if correctedData, corrected := options.ToolCorrector.CorrectToolCallsInSSEBytes(dataBytes); corrected {
+					dataBytes = correctedData
+					data = string(correctedData)
+					line = "data: " + data
+					eventType = wire.EffectiveOpenAISSEEventType(dataBytes, eventType)
+				}
 			}
 			if imageOutput, ok := wire.ExtractImageGenerationOutputFromSSEData(dataBytes, streamSeenImages); ok {
 				streamImageOutputs = append(streamImageOutputs, imageOutput)
@@ -821,7 +820,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			}
 			restoredData, restoreErr := options.RestoreClientTools(dataBytes)
 			if restoreErr != nil {
-				streamEarlyErr = fmt.Errorf("restore Grok Responses client tool response: %w", restoreErr)
+				streamEarlyErr = fmt.Errorf("restore OpenAI Responses client tool response: %w", restoreErr)
 				return
 			}
 			restoredData, restoreErr = options.RestoreNamespace(restoredData)
@@ -859,7 +858,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 				eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
 				eventStartsFirstFlush = eventStartsFirstFlush || startsFirstFlush
 				if startsClientOutput {
-					firstOutputScanGuard.Store(false)
+					acknowledgeFirstOutput.Store(false)
 				}
 			}
 			if startsClientOutput && !wire.OpenAIStreamEventTypeIsTerminal(eventType) {
@@ -902,7 +901,9 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 				firstOutputFlushed = true
 				stopFirstOutputTimer()
 			}
-			hasObservedUsage = wire.ParseSSEUsageBytesWithType(dataBytes, eventType, usage) || hasObservedUsage
+			state, observed := wire.ObserveSSEUsageWithType(dataBytes, eventType, usage)
+			hasObservedUsage = observed || hasObservedUsage
+			usageState = max(usageState, state)
 			return
 		}
 
@@ -1012,7 +1013,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 	events := make(chan scanEvent, OpenAIFirstOutputEventQueueSize(guardFirstOutput))
 	done := make(chan struct{})
 	sendEvent := func(ev scanEvent) bool {
-		if firstOutputScanGuard.Load() {
+		if acknowledgeFirstOutput.Load() {
 			ev.processed = make(chan struct{})
 		}
 		select {

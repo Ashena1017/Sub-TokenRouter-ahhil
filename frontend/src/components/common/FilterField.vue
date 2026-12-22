@@ -96,9 +96,10 @@ const animateExpansion = ref(true)
 // controlState retains the computed state most recently registered by a nested control.
 const controlState = shallowRef<ComputedRef<FilterControlState> | null>(null)
 
-// Give the nested control this field's reset value and heading id, and let it register
+// Give the nested control this field's icon, reset value and heading id, and let it register
 // the state shown in the collapsed summary.
 provide(FILTER_FIELD_KEY, {
+  icon: () => props.icon,
   emptyValue: () => props.emptyValue,
   labelId,
   bindControl: (state) => {
@@ -162,9 +163,9 @@ onBeforeUnmount(() => unregister?.())
 */
 .filter-field-heading {
   @apply flex h-9 w-full items-center gap-2.5 rounded-compact px-2.5 text-left text-sm font-medium;
-  @apply text-primary-900 dark:text-dark-100;
+  @apply text-ink-ui;
   @apply transition-colors duration-fast;
-  @apply hover:bg-gray-100 dark:hover:bg-dark-800;
+  @apply hover:bg-surface-hover;
   @apply outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/50;
 }
 

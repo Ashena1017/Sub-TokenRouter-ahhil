@@ -11,9 +11,9 @@
 //
 // File groups:
 //   - public*.go, queries.go, run.go: public provisioning, model catalog, request validation, queries, and run data types.
-//   - model_*.go, operation_protocol.go: model settings, group policy, and operation protocols.
+//   - model_*.go: model settings and group policy.
 //   - executor.go, execution_*.go: execution preparation, output normalization, and retry classification.
 //   - worker.go, runtime.go, queue.go: queue consumption and worker lifecycle.
-//   - billing.go, results.go, result_delivery.go: funding, settlement, and temporary output delivery.
-//   - runtime_settings.go, settings_participant.go, admin_settings_read.go: configuration parsing and validation.
+//   - billing.go, token_*.go, results.go, result_delivery.go: funding, token estimation, pricing, settlement, and temporary output delivery.
+//   - runtime_settings.go, settings_participant.go: runtime configuration parsing, administrator projections, and validation.
 package creative

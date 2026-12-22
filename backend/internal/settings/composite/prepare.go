@@ -21,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/server/runtimeconfig"
+	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/site"
 	"github.com/TokenFlux/TokenRouter/internal/team"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -88,7 +89,7 @@ func Prepare(ctx context.Context, settings *Snapshot, options PrepareOptions) (m
 		if err != nil {
 			return nil, fmt.Errorf("marshal ops advanced settings: %w", err)
 		}
-		updates["ops_advanced_settings"] = string(raw)
+		updates[settingscore.SettingKeyOpsAdvancedSettings] = string(raw)
 	}
 	return updates, nil
 }
@@ -111,7 +112,10 @@ func prepareSnapshot(settings *Snapshot, gatewayRules gateway.AdminSettingsRules
 	settings.ApplyBillingAdminSettings(billingInput)
 
 	routingInput := settings.RoutingAdminSettings()
-	routingValues := routing.PrepareAdminSettings(&routingInput)
+	routingValues, err := routing.PrepareAdminSettings(&routingInput)
+	if err != nil {
+		return nil, err
+	}
 	settings.ApplyRoutingAdminSettings(routingInput)
 
 	forwardedInput, forwardedValues, err := runtimeconfig.PrepareForwardedSettings(runtimeconfig.ForwardedInput{APIKeyACLTrustForwardedIP: settings.APIKeyACLTrustForwardedIP, ForwardedClientIPHeaders: settings.ForwardedClientIPHeaders})
@@ -165,20 +169,12 @@ func prepareSnapshot(settings *Snapshot, gatewayRules gateway.AdminSettingsRules
 	if err != nil {
 		return nil, err
 	}
-	settings.CreativeModelSettings = creativeSettings.CreativeModelSettings
-	settings.CreativeWorkerCount = creativeSettings.CreativeWorkerCount
 	settings.CreativePromptGroupID = creativeSettings.CreativePromptGroupID
 	settings.CreativePromptModel = creativeSettings.CreativePromptModel
+	settings.ApplyCreativeAdminSettings(creativeSettings)
 
 	promotionValues, preparedPromotion := promotion.PrepareAdminSettings(promotion.AdminSettings{PromoCodeEnabled: settings.PromoCodeEnabled, InvitationCodeEnabled: settings.InvitationCodeEnabled, AffiliateEnabled: settings.AffiliateEnabled, AffiliateRebateRate: settings.AffiliateRebateRate, AffiliateRebateFreezeHours: settings.AffiliateRebateFreezeHours, AffiliateRebateDurationDays: settings.AffiliateRebateDurationDays, AffiliateRebatePerInviteeCap: settings.AffiliateRebatePerInviteeCap, AdminRechargeRebateEnabled: settings.AdminRechargeRebateEnabled})
-	settings.PromoCodeEnabled = promotionValues.PromoCodeEnabled
-	settings.InvitationCodeEnabled = promotionValues.InvitationCodeEnabled
-	settings.AffiliateEnabled = promotionValues.AffiliateEnabled
-	settings.AffiliateRebateRate = promotionValues.AffiliateRebateRate
-	settings.AffiliateRebateFreezeHours = promotionValues.AffiliateRebateFreezeHours
-	settings.AffiliateRebateDurationDays = promotionValues.AffiliateRebateDurationDays
-	settings.AffiliateRebatePerInviteeCap = promotionValues.AffiliateRebatePerInviteeCap
-	settings.AdminRechargeRebateEnabled = promotionValues.AdminRechargeRebateEnabled
+	settings.ApplyPromotionAdminSettings(promotionValues)
 
 	gatewayInput := settings.GatewayAdminSettings()
 	gatewayValues, err := gateway.PrepareAdminSettings(&gatewayInput, gatewayRules)
@@ -223,7 +219,7 @@ func prepareSnapshot(settings *Snapshot, gatewayRules gateway.AdminSettingsRules
 	_, moderationValues, _ := moderation.PrepareAdminSettings(moderation.AdminSettings{RiskControlEnabled: settings.RiskControlEnabled, CyberSessionBlockEnabled: settings.CyberSessionBlockEnabled, CyberSessionBlockTTLSeconds: settings.CyberSessionBlockTTLSeconds})
 	maps.Copy(updates, moderationValues)
 	maps.Copy(updates, providerValues)
-	updates[usage.SettingKeyAllowUserViewErrorRequests] = strconv.FormatBool(settings.AllowUserViewErrorRequests)
+	updates[settingscore.SettingKeyAllowUserViewErrorRequests] = strconv.FormatBool(settings.AllowUserViewErrorRequests)
 	maps.Copy(updates, settings.BStatsConfig().Values())
 	return updates, nil
 }
@@ -237,5 +233,5 @@ func prepareQuotaMerge(ctx context.Context, options PrepareOptions, quota provid
 	if err != nil {
 		return nil, fmt.Errorf("get settings for ops advanced merge: %w", err)
 	}
-	return ops.MergeQuotaAutoPauseSettings(values["ops_advanced_settings"], quota)
+	return ops.MergeQuotaAutoPauseSettings(values[settingscore.SettingKeyOpsAdvancedSettings], quota)
 }

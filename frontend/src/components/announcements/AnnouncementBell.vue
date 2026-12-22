@@ -41,7 +41,8 @@
               :inert="selectedAnnouncement ? true : undefined"
             >
               <header
-                class="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-primary-900/10 px-6 dark:border-dark-600"
+                class="scroll-divider-b flex h-14 shrink-0 items-center justify-between gap-3 px-6"
+                :data-clipped="listHiddenAbove || undefined"
               >
                 <div class="flex min-w-0 items-center gap-2.5">
                   <h2 class="truncate text-base font-semibold text-gray-900 dark:text-white">
@@ -62,7 +63,7 @@
                     type="button"
                     data-testid="announcement-list-mark-all-read"
                     :disabled="loading"
-                    class="inline-flex h-8 items-center gap-1.5 rounded-control px-2.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:bg-dark-700 dark:hover:text-white dark:focus-visible:ring-primary-500/50"
+                    class="inline-flex h-8 items-center gap-1.5 rounded-control px-2.5 text-xs font-medium text-gray-600 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white dark:focus-visible:ring-primary-500/50"
                     @click="markAllAsRead"
                   >
                     <Icon name="checkCircle" size="sm" :animate-on-hover="false" />
@@ -72,7 +73,7 @@
                   <button
                     type="button"
                     data-testid="announcement-list-close"
-                    class="btn-icon-sm -mr-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-dark-100 dark:focus-visible:ring-primary-500/50"
+                    class="btn-icon-sm -mr-2 text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:text-dark-400 dark:hover:text-dark-100 dark:focus-visible:ring-primary-500/50"
                     :aria-label="t('common.close')"
                     @click="closeModal"
                   >
@@ -81,7 +82,7 @@
                 </div>
               </header>
 
-              <div class="min-h-0 flex-1 overflow-y-auto">
+              <div ref="listScrollRef" class="min-h-0 flex-1 overflow-y-auto">
                 <!-- Placeholder rows repeat the title, date, and summary geometry of loaded rows. -->
                 <div
                   v-if="loading && listRows.length === 0"
@@ -118,7 +119,7 @@
                       data-testid="announcement-list-item"
                       :data-announcement-id="row.announcement.id"
                       :data-unread="!row.announcement.read_at"
-                      class="group block w-full rounded-control px-4 py-3 text-left transition-colors duration-fast hover:bg-primary-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-black/10 dark:hover:bg-dark-800 dark:focus-visible:ring-primary-500/50"
+                      class="group block w-full rounded-control px-4 py-3 text-left transition-colors duration-fast hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-black/10 dark:focus-visible:ring-primary-500/50"
                       @click="openDetail(row.announcement)"
                     >
                       <span class="relative flex items-baseline gap-3">
@@ -133,7 +134,7 @@
                           aria-hidden="true"
                         ></span>
                         <span
-                          class="min-w-0 flex-1 truncate text-sm leading-5 group-hover:text-primary-700 dark:group-hover:text-primary-500"
+                          class="min-w-0 flex-1 truncate text-sm leading-5 group-hover:text-gray-900 dark:group-hover:text-white"
                           :class="
                             row.announcement.read_at
                               ? 'font-medium text-gray-900 dark:text-dark-100'
@@ -160,22 +161,12 @@
                   </li>
                 </ul>
 
-                <div
+                <EmptyState
                   v-else
-                  class="flex h-full flex-col items-center justify-center px-6 text-center"
-                >
-                  <div
-                    class="flex h-10 w-10 items-center justify-center rounded-control bg-gray-100 text-gray-400 dark:bg-dark-800 dark:text-dark-400"
-                  >
-                    <Icon name="inbox" size="md" />
-                  </div>
-                  <p class="mt-3 text-sm font-medium text-gray-900 dark:text-white">
-                    {{ t('announcements.empty') }}
-                  </p>
-                  <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">
-                    {{ t('announcements.emptyDescription') }}
-                  </p>
-                </div>
+                  class="h-full"
+                  :title="t('announcements.empty')"
+                  :description="t('announcements.emptyDescription')"
+                />
               </div>
             </div>
 
@@ -184,17 +175,15 @@
               <div
                 v-if="selectedAnnouncement"
                 data-testid="announcement-detail-view"
-                class="absolute inset-0 flex flex-col bg-white dark:bg-dark-900"
+                class="absolute inset-0 flex flex-col bg-surface"
               >
-                <header
-                  class="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-primary-900/10 px-6 dark:border-dark-600"
-                >
+                <header class="flex h-14 shrink-0 items-center justify-between gap-3 px-6">
                   <!-- The negative margin puts the arrow on the 24px inset used by the article. -->
                   <button
                     ref="backButtonRef"
                     type="button"
                     data-testid="announcement-detail-back"
-                    class="-ml-2 inline-flex h-8 items-center gap-1.5 rounded-control px-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:text-dark-300 dark:hover:bg-dark-700 dark:hover:text-white dark:focus-visible:ring-primary-500/50"
+                    class="-ml-2 inline-flex h-8 items-center gap-1.5 rounded-control px-2 text-sm font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:text-dark-300 dark:hover:text-white dark:focus-visible:ring-primary-500/50"
                     :aria-label="t('common.back')"
                     @click="showList"
                   >
@@ -204,7 +193,7 @@
                   <button
                     type="button"
                     data-testid="announcement-detail-close"
-                    class="btn-icon-sm -mr-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-dark-100 dark:focus-visible:ring-primary-500/50"
+                    class="btn-icon-sm -mr-2 text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/10 dark:text-dark-400 dark:hover:text-dark-100 dark:focus-visible:ring-primary-500/50"
                     :aria-label="t('common.close')"
                     @click="closeModal"
                   >
@@ -222,6 +211,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/common/EmptyState.vue'
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
@@ -237,6 +227,7 @@ import {
   summarizeAnnouncementRecord,
 } from '@/components/announcements/announcementDisplay'
 import Icon from '@/components/icons/Icon.vue'
+import { useScrollEdges } from '@/composables/useScrollEdges'
 
 // AnnouncementBell.vue renders the header announcement entry, its list dialog, and the
 // selected announcement inside that same dialog. The announcement store supplies
@@ -295,7 +286,7 @@ const triggerClass = computed(() => {
   if (props.variant === 'status') {
     return 'relative flex h-9 w-9 items-center justify-center rounded-control text-primary-900 transition-colors hover:bg-primary-100 dark:text-dark-100 dark:hover:bg-dark-700 dark:hover:text-white'
   }
-  return 'relative flex h-9 w-9 items-center justify-center rounded-control text-gray-600 transition hover:bg-gray-100 hover:scale-105 dark:text-gray-400 dark:hover:bg-dark-800'
+  return 'relative flex h-9 w-9 items-center justify-center rounded-control text-gray-600 transition hover:bg-surface-hover hover:scale-105 dark:text-gray-400'
 })
 
 // isModalOpen controls the dialog, and selectedAnnouncement decides whether the
@@ -308,6 +299,11 @@ const selectedAnnouncement = ref<UserAnnouncement | null>(null)
 // backButtonRef receives focus when the detail opens.
 const listViewRef = ref<HTMLElement | null>(null)
 const backButtonRef = ref<HTMLButtonElement | null>(null)
+
+// listScrollRef owns list scrolling; the list header divider appears only while rows
+// are scrolled beneath it.
+const listScrollRef = ref<HTMLElement | null>(null)
+const { hiddenAbove: listHiddenAbove } = useScrollEdges(() => listScrollRef.value)
 
 // formatRowDate returns elapsed time for announcements published within the last
 // seven days and a calendar date for older ones. Future and invalid timestamps take

@@ -1,9 +1,11 @@
 import { readSemanticErrorPolicy } from '@/utils/semanticErrorPolicy'
 import { readImageStreamModes } from '@/components/provider/form/imageStreamModes'
+import { ALL_CLAUDE_CODE_CLIENT_TYPES, normalizeClaudeCodeClientTypes } from '@/api/groups.types'
 import type { Provider, OpenAIOAuthClientPolicy } from '@/api/admin/providers.types'
 import type { ProtocolID } from '@/api/protocols.types'
 import {
   GROK_CLIENT_TOOL_CACHE_EXTRA_KEY,
+  DEEPSEEK_USER_ID_ENABLED_EXTRA_KEY,
   PROVIDER_SCHEDULING_THRESHOLD_CREDENTIAL_KEY,
   supportsProviderSchedulingThresholdOverridePlatform,
   supportsTLSFingerprint,
@@ -36,6 +38,7 @@ import {
   type EndpointSlotAddresses,
 } from '@/components/provider/form/providerEndpoints'
 import { readUpstreamBalanceAlert } from '@/utils/upstreamBalanceAlert'
+import { isManualUpstreamUsageAdapter } from '@/utils/upstreamUsage'
 import { readCodexImageToolMode, readCodexImageResponsesModel } from '@/utils/codexImageToolMode'
 import { RESPONSES_WS_POOLED, readResponsesWSConnectionMode } from '@/utils/responsesWsConnection'
 import { normalizeOpenAICompactMode } from '@/utils/openaiLegacyConfiguration'
@@ -58,8 +61,6 @@ import {
 // whitelist. CN addresses restore protocol-specific slots before falling back
 // to the legacy forwarding URL, while the caller suppresses endpoint watchers
 // through the next Vue tick so custom URLs are not overwritten by presets.
-
-export { supportsTLSFingerprint, supportsProviderSchedulingThresholdOverridePlatform }
 
 // HydrationNotifications connects quota drafts owned by the notification composable.
 export interface HydrationNotifications {
@@ -171,11 +172,11 @@ export function hydrateProviderFormDraft(
     savedBalanceAlert,
     upstreamUsageAdapter,
     upstreamUsageBaseUrl,
+    geTokenBalanceQueryKey,
     upstreamUsageWalletAccessToken,
     upstreamUsageWalletUserId,
     geminiProviderType,
     geminiAIStudioTier,
-    editApiProtocol,
     editProviderMode,
     editZhipuOrganization,
     editZhipuProject,
@@ -216,6 +217,9 @@ export function hydrateProviderFormDraft(
     autoPause5hDisabled,
     autoPause7dDisabled,
     upstreamRequestIdHeader,
+    claudeCodeOnlyEnabled,
+    claudeCodeAllowedClients,
+    deepseekUserIdEnabled,
     allowOverages,
     antigravityProjectId,
     antigravityModelRestrictionMode,
@@ -241,8 +245,6 @@ export function hydrateProviderFormDraft(
     tlsFingerprintProfileId,
     tlsFingerprintRouterId,
     sessionIdMaskingEnabled,
-    cacheTTLOverrideEnabled,
-    cacheTTLOverrideTarget,
     customBaseUrlEnabled,
     customBaseUrl,
     openaiPassthroughEnabled,
@@ -343,8 +345,6 @@ export function hydrateProviderFormDraft(
     tlsFingerprintProfileId.value = null
     tlsFingerprintRouterId.value = null
     sessionIdMaskingEnabled.value = false
-    cacheTTLOverrideEnabled.value = false
-    cacheTTLOverrideTarget.value = '5m'
     customBaseUrlEnabled.value = false
     customBaseUrl.value = ''
     if (supportsTLSFingerprint(provider)) {
@@ -384,10 +384,6 @@ export function hydrateProviderFormDraft(
     userMsgQueueMode.value = provider.user_msg_queue_mode ?? ''
     if (provider.session_id_masking_enabled === true) {
       sessionIdMaskingEnabled.value = true
-    }
-    if (provider.cache_ttl_override_enabled === true) {
-      cacheTTLOverrideEnabled.value = true
-      cacheTTLOverrideTarget.value = provider.cache_ttl_override_target || '5m'
     }
     if (provider.custom_base_url_enabled === true) {
       customBaseUrlEnabled.value = true
@@ -483,6 +479,7 @@ export function hydrateProviderFormDraft(
   balanceAlert.value = { ...savedBalanceAlert.value }
   upstreamUsageAdapter.value = 'sub2api'
   upstreamUsageBaseUrl.value = ''
+  geTokenBalanceQueryKey.value = ''
   upstreamUsageWalletAccessToken.value = ''
   upstreamUsageWalletUserId.value = ''
   if (newProvider.type === 'apikey') {
@@ -492,11 +489,7 @@ export function hydrateProviderFormDraft(
         typeof rawUsageConfig.enabled === 'boolean'
           ? rawUsageConfig.enabled
           : newProvider.platform !== 'jev'
-      if (
-        rawUsageConfig.adapter === 'new_api' ||
-        rawUsageConfig.adapter === 'zivv' ||
-        rawUsageConfig.adapter === 'derouter'
-      ) {
+      if (isManualUpstreamUsageAdapter(rawUsageConfig.adapter)) {
         upstreamUsageAdapter.value = rawUsageConfig.adapter
       }
       if (typeof rawUsageConfig.base_url === 'string')
@@ -518,6 +511,21 @@ export function hydrateProviderFormDraft(
   autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
   autoPause7dDisabled.value = extra?.auto_pause_7d_disabled === true
   upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+  claudeCodeOnlyEnabled.value = extra?.claude_code_only === true
+  draft.geminiMixedToolsEnabled.value =
+    newProvider.platform === 'gemini' ? extra?.gemini_mixed_tools_enabled !== false : true
+  deepseekUserIdEnabled.value = extra?.[DEEPSEEK_USER_ID_ENABLED_EXTRA_KEY] !== false
+  if (Array.isArray(extra?.claude_code_allowed_clients)) {
+    const parsedClients = normalizeClaudeCodeClientTypes(
+      extra.claude_code_allowed_clients as string[],
+    )
+    claudeCodeAllowedClients.value =
+      parsedClients.length > 0 || claudeCodeOnlyEnabled.value
+        ? parsedClients
+        : [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  } else {
+    claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  }
   openaiPassthroughEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   editPlanType.value = ''
@@ -715,19 +723,12 @@ export function hydrateProviderFormDraft(
     if (isCnProviderPlatform(newProvider.platform)) {
       const storedProtocol =
         apiCreds.upstream_protocols !== undefined ? 'adaptive' : apiCreds.api_protocol
-      editApiProtocol.value =
-        storedProtocol === 'adaptive' ||
-        storedProtocol === 'chat_completions' ||
-        storedProtocol === 'anthropic' ||
-        storedProtocol === 'responses'
-          ? storedProtocol
-          : 'chat_completions'
-      if (
-        !cnSupportsNativeResponses(newProvider.platform) &&
-        editApiProtocol.value === 'responses'
-      ) {
-        editApiProtocol.value = 'chat_completions'
-      }
+      const legacyProtocol: CnNativeApiProtocol =
+        storedProtocol === 'anthropic'
+          ? 'anthropic'
+          : storedProtocol === 'responses' && cnSupportsNativeResponses(newProvider.platform)
+            ? 'responses'
+            : 'chat_completions'
       const adaptiveDefaults = defaultCNAdaptiveBaseUrls(
         newProvider.platform,
         editProviderMode.value,
@@ -750,12 +751,6 @@ export function hydrateProviderFormDraft(
         anthropic: storedAnthropicBaseUrl || adaptiveDefaults.anthropic,
         responses: storedResponsesBaseUrl || adaptiveDefaults.responses,
       }
-      const legacyProtocol: CnNativeApiProtocol =
-        editApiProtocol.value === 'anthropic'
-          ? 'anthropic'
-          : editApiProtocol.value === 'responses'
-            ? 'responses'
-            : 'chat_completions'
       const storedLegacyBaseUrl =
         legacyProtocol === 'anthropic'
           ? storedAnthropicBaseUrl
@@ -774,12 +769,10 @@ export function hydrateProviderFormDraft(
       }
     }
     const platformDefaultUrl = isCnProviderPlatform(newProvider.platform)
-      ? defaultCNBaseUrl(newProvider.platform, editProviderMode.value, editApiProtocol.value)
+      ? defaultCNBaseUrl(newProvider.platform, editProviderMode.value, 'adaptive')
       : apiKeyPreset(newProvider.platform).defaultBaseUrl
     editBaseUrl.value =
-      isCnProviderPlatform(newProvider.platform) &&
-      newProvider.type === 'apikey' &&
-      editApiProtocol.value === 'adaptive'
+      isCnProviderPlatform(newProvider.platform) && newProvider.type === 'apikey'
         ? editAdaptiveBaseUrls.value.chat_completions
         : (apiCreds.base_url as string) || platformDefaultUrl
     const existingMappings = apiCreds.model_mapping as Record<string, string> | undefined

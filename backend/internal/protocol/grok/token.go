@@ -7,6 +7,15 @@ package grok
 // temporary login input separate from the access/refresh credentials returned
 // for provider storage, and manual callback parsing records its source form.
 
+const (
+	// ConversationIDHeader names the Grok Chat conversation-session routing header.
+	ConversationIDHeader = "X-Grok-Conv-Id"
+
+	// ErrCodeOAuthPasswordLoginFailed is the application error reason emitted
+	// when xAI password-login SSO exchange fails.
+	ErrCodeOAuthPasswordLoginFailed = "GROK_OAUTH_PASSWORD_LOGIN_FAILED"
+)
+
 // TokenResponse holds access, refresh, and identity values returned by xAI OAuth.
 type TokenResponse struct {
 	AccessToken  string `json:"access_token"`            // upstream access credential

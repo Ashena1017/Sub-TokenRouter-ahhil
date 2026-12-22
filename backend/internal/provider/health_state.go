@@ -28,24 +28,6 @@ type TempUnschedState struct {
 	TriggerWindowMinutes int   `json:"trigger_window_minutes,omitempty"` // Counting window in minutes.
 }
 
-// TempUnschedCache supplies deadline-bearing provider pause state separately
-// from persistent health writes.
-type TempUnschedCache interface {
-	// SetTempUnsched publishes a pause state for the provider. Supply a nonnil
-	// state and keep it stable through the call; the production Redis adapter
-	// ignores expired observations and retains a longer cached deadline with its
-	// metadata.
-	SetTempUnsched(ctx context.Context, providerID int64, state *TempUnschedState) error
-	// GetTempUnsched reads a provider pause or returns nil for an absent cache
-	// entry. Cache and decoding errors remain available to recovery callers, which
-	// decide whether a persistent fallback can be attempted.
-	GetTempUnsched(ctx context.Context, providerID int64) (*TempUnschedState, error)
-	// DeleteTempUnsched removes the provider's cached pause after recovery chooses
-	// cleanup. An absent pause succeeds; backend deletion errors remain separate
-	// from any already completed persistent state clear.
-	DeleteTempUnsched(ctx context.Context, providerID int64) error
-}
-
 // OpenAIAPIKeyHealthCache supplies rolling failure counts used by the OpenAI
 // pool API Key breaker.
 type OpenAIAPIKeyHealthCache interface {

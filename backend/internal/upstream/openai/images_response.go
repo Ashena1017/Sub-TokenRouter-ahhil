@@ -2,6 +2,9 @@ package openai
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol/codec/images"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -34,9 +38,11 @@ import (
 // ImageResponseOptions binds image readers to request-specific output,
 // accounting, and error policy callbacks.
 type ImageResponseOptions struct {
-	ExpectedGIF bool // requested GIF output validation
-	// ExpectedImages is the requested final image count; zero uses one when
-	// validating a native Images stream before buffered or streaming delivery.
+	Response    *upstream.ImageResponse      // per-attempt byte limits and observations
+	Consume     func(*images.Document) error // synchronous buffered consumer instead of HTTP output
+	ExpectedGIF bool                         // requested GIF output validation
+	// ExpectedImages is the minimum completed count for this image exchange,
+	// independent of the outgoing and incoming HTTP representations.
 	ExpectedImages int
 	// EventPrefix selects generation or editing completions when a native
 	// upstream mislabeled its buffered JSON response as an event stream.
@@ -54,14 +60,13 @@ type ImageResponseOptions struct {
 	// PreserveContentType lets the API-key nonstream reader keep a supplied
 	// upstream content type; otherwise that reader uses its JSON default.
 	PreserveContentType bool
-	// Backfill converts the API-key nonstream body after usage observation; that
-	// reader requires this callback even when it returns unchanged bytes.
-	Backfill func([]byte) []byte
-	// ReadLimit bounds retained plain JSON and each native SSE frame in bytes.
-	// Buffered consumers also apply it to their accumulated final image output.
+	// Backfill optionally converts verified URLs after observing usage.
+	Backfill func(*images.Document) []byte
+	// ReadLimit supplies the native image byte budget. It bounds SSE frames,
+	// buffered JSON, retained completions, and expanded Base64 delivery payloads.
 	ReadLimit func() int64
-	// ReadBody consumes buffered JSON under the caller's size and error policy.
-	// Nonstream readers and streamed Images JSON conversion require this callback.
+	// ReadBody optionally injects a bounded probe reader. Gateway and Studio
+	// callers use Response.Read, including the HTTP length and overflow check.
 	ReadBody func(io.Reader) ([]byte, error)
 	// ClassifyReadError translates OAuth read failures after pending event
 	// processing; API-key streaming returns its read errors directly.
@@ -99,6 +104,29 @@ type ImageResponseOptions struct {
 	Logf              func(string, ...any) // request diagnostic log callback
 }
 
+// idleImageBody enforces a gap between reads for buffered OAuth SSE.
+// The ordinary Images SSE reader enforces the same budget in its event loop.
+type idleImageBody struct {
+	io.ReadCloser
+	interval time.Duration
+	timer    *time.Timer
+}
+
+// Read times only the blocking read, so active streams can outlive the
+// configured gap. Closing the body unblocks a stalled HTTP transport.
+func (b *idleImageBody) Read(dst []byte) (int, error) {
+	if b.timer == nil {
+		b.timer = time.AfterFunc(b.interval, func() { _ = b.Close() })
+	} else {
+		b.timer.Reset(b.interval)
+	}
+	n, err := b.ReadCloser.Read(dst)
+	if !b.timer.Stop() {
+		return 0, upstream.InvalidImageResponse("Upstream image stream timed out")
+	}
+	return n, err
+}
+
 // WriteImagesStreamEvent writes an optional event line, marks image output
 // state, then writes and flushes the data frame. Pass a usable context and
 // flusher. A later failure can leave an event prefix or an already marked
@@ -115,7 +143,14 @@ func WriteImagesStreamEvent(c *upstream.OutputContext, options ImageResponseOpti
 	if strings.HasSuffix(eventName, ".partial_image") || strings.HasSuffix(eventName, ".completed") {
 		c.NextEvent(true, strings.HasSuffix(eventName, ".completed"))
 	}
-	if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", payload); err != nil {
+	// Avoid formatting a complete Base64 event into another large buffer.
+	if _, err := io.WriteString(c.Writer, "data: "); err != nil {
+		return err
+	}
+	if _, err := c.Writer.Write(payload); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(c.Writer, "\n\n"); err != nil {
 		return err
 	}
 	flusher.Flush()
@@ -172,51 +207,100 @@ func ReadImagesOAuthNonStreaming(
 	responseFormat string,
 	fallbackModel string,
 ) (wire.ForwardUsage, int, []string, error) {
-	body, err := options.ReadBody(resp.Body)
+	if options.StreamInterval != nil {
+		if idle := options.StreamInterval(); idle > 0 {
+			resp.Body = &idleImageBody{ReadCloser: resp.Body, interval: idle}
+		}
+	}
+	body, err := options.read(resp)
 	if err != nil {
-		err = options.ClassifyReadError(err)
+		err = options.classify(err)
 		return wire.ForwardUsage{}, 0, nil, err
 	}
 
 	var usage wire.ForwardUsage
+	var invalid bool
 	wire.ForEachSSEDataPayload(string(body), func(data []byte) {
-		ParseOpenAIImagesSSEUsageBytes(data, &usage)
+		if !gjson.ValidBytes(data) {
+			invalid = true
+			return
+		}
+		if ParseOpenAIImagesSSEUsageBytes(data, &usage) {
+			options.response().HasUsage = true
+		}
 	})
+	if invalid {
+		return usage, 0, nil, upstream.InvalidImageResponse("Upstream image stream contains invalid JSON")
+	}
 	results, createdAt, usageRaw, firstMeta, _, err := CollectOpenAIImagesFromResponsesBody(body, time.Now)
 	if err != nil {
 		return wire.ForwardUsage{}, 0, nil, err
 	}
 	if len(results) == 0 {
-		if upstreamErr := ExtractOpenAIImagesUpstreamError(body); upstreamErr != nil {
-			options.ObserveError(upstreamErr.ClientStatusCode(), upstreamErr.ClientMessage(), "")
-			if !IsOpenAIImagesRetryableUpstreamError(upstreamErr) {
+		upstreamErr := ExtractOpenAIImagesUpstreamError(body)
+		summary := ""
+		if upstreamErr == nil {
+			upstreamErr = OpenAIImagesTextFallbackError(body)
+			if options.ObserveError != nil && options.Summary != nil {
+				summary = options.Summary(body)
+			}
+		}
+		if upstreamErr != nil {
+			if options.ObserveError != nil {
+				options.ObserveError(upstreamErr.ClientStatusCode(), upstreamErr.ClientMessage(), summary)
+			}
+			if options.WriteHTTPError != nil && !IsOpenAIImagesRetryableUpstreamError(upstreamErr) {
 				options.WriteHTTPError(upstreamErr)
 			}
 			return wire.ForwardUsage{}, 0, nil, upstreamErr
 		}
-		if textFallbackErr := OpenAIImagesTextFallbackError(body); textFallbackErr != nil {
-			options.ObserveError(textFallbackErr.ClientStatusCode(), textFallbackErr.ClientMessage(), options.Summary(body))
-			if !IsOpenAIImagesRetryableUpstreamError(textFallbackErr) {
-				options.WriteHTTPError(textFallbackErr)
-			}
-			return wire.ForwardUsage{}, 0, nil, textFallbackErr
+		if options.ObserveError != nil {
+			options.ObserveError(http.StatusBadGateway, "upstream did not return image output", summary)
 		}
-		// Structured failure and model text have already been ruled out; delegate
-		// this empty result to the executor-specific retry policy.
-		options.ObserveError(http.StatusBadGateway, "upstream did not return image output", options.Summary(body))
 		return wire.ForwardUsage{}, 0, nil, options.EmptyOutput(body)
 	}
 	if strings.TrimSpace(firstMeta.Model) == "" {
 		firstMeta.Model = strings.TrimSpace(fallbackModel)
 	}
 
+	for _, img := range results {
+		if _, err := options.response().CheckEncoded([]byte(img.Result)); err != nil {
+			return usage, 0, nil, err
+		}
+	}
+	if err := upstream.RequireImageCount(options.ExpectedImages, len(results)); err != nil {
+		return usage, len(results), OpenAIResponsesImageResultSizes(results), err
+	}
+	if options.Consume != nil {
+		doc := &images.Document{Model: firstMeta.Model, CreatedAt: createdAt}
+		for _, img := range results {
+			doc.Append(images.Item{
+				Encoded:       []byte(img.Result),
+				Size:          cmp.Or(img.Size, firstMeta.Size),
+				Quality:       cmp.Or(img.Quality, firstMeta.Quality),
+				RevisedPrompt: img.RevisedPrompt,
+				GIF:           strings.EqualFold(cmp.Or(img.OutputFormat, firstMeta.OutputFormat), "gif"),
+			})
+		}
+		err := options.consumeImages(doc, &usage)
+		return usage, len(results), OpenAIResponsesImageResultSizes(results), err
+	}
 	responseBody, err := BuildOpenAIImagesAPIResponse(results, createdAt, usageRaw, firstMeta, responseFormat, time.Now)
 	if err != nil {
 		return wire.ForwardUsage{}, 0, nil, err
 	}
-	responseBody, usage.ImageFrameCount, err = ValidateGIFImagesResponse(responseBody, options.ExpectedGIF, options.FetchImage)
+	if int64(len(responseBody)) > imageResponseReadLimit(options) {
+		return usage, 0, nil, upstream.ImageOverflow("convert")
+	}
+	doc, err := options.inspect(responseBody)
 	if err != nil {
-		return usage, len(results), OpenAIResponsesImageResultSizes(results), err
+		return usage, 0, nil, err
+	}
+	if doc.HasGIF || options.ExpectedGIF {
+		responseBody, usage.ImageFrameCount, err = validateGIFImagesResponse(doc, options)
+		if err != nil {
+			return usage, len(results), OpenAIResponsesImageResultSizes(results), err
+		}
 	}
 	imageSizes := OpenAIResponsesImageResultSizes(results)
 	if usage.ImageFrameCount > 0 {
@@ -286,6 +370,8 @@ func ReadImagesOAuthStreaming(
 	var createdAt int64
 	clientDisconnected := false
 	lastDownstreamWriteAt := time.Now()
+	budget := options.response()
+	var eventBytes, retained, emittedBytes int64
 	var sseData wire.SSEDataAccumulator
 	var processDataErr error
 	processDataDone := false
@@ -293,6 +379,26 @@ func ReadImagesOAuthStreaming(
 	// comments from either the header wait or body wait cannot block safe recovery.
 	writerSizeBeforeResponse := options.AdjustedWrittenSize()
 
+	emitCompleted := func(eventName string, img OpenAIResponsesImageResult, usageRaw []byte) error {
+		key := OpenAIResponsesImageResultKey("", img)
+		if _, exists := emitted[key]; exists {
+			return nil
+		}
+		if _, err := budget.CheckEncoded([]byte(img.Result)); err != nil {
+			return err
+		}
+		payload := BuildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, usageRaw, time.Now)
+		emittedBytes += int64(len(payload))
+		if emittedBytes > budget.ResponseLimitBytes {
+			return upstream.ImageOverflow("aggregate")
+		}
+		// Failed delivery still counts the observed image for settlement.
+		emitted[key] = struct{}{}
+		imageCount = len(emitted)
+		imageOutputSizes = append(imageOutputSizes, OpenAIResponsesImageResultSizes([]OpenAIResponsesImageResult{img})...)
+		TryWriteImagesStreamEvent(c, options, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+		return nil
+	}
 	processData := func(dataBytes []byte) {
 		if processDataDone || processDataErr != nil {
 			return
@@ -300,8 +406,11 @@ func ReadImagesOAuthStreaming(
 		// Record data arrival before validating JSON; lifecycle and malformed
 		// payloads therefore contribute to this reader-specific latency measurement.
 
-		ParseOpenAIImagesSSEUsageBytes(dataBytes, &usage)
+		if ParseOpenAIImagesSSEUsageBytes(dataBytes, &usage) {
+			budget.HasUsage = true
+		}
 		if !gjson.ValidBytes(dataBytes) {
+			processDataErr = upstream.InvalidImageResponse("Upstream image stream contains invalid JSON")
 			return
 		}
 		if meta, eventCreatedAt, ok := ExtractOpenAIResponsesImageMetaFromLifecycleEvent(dataBytes); ok {
@@ -319,6 +428,10 @@ func ReadImagesOAuthStreaming(
 			if b64 == "" {
 				return
 			}
+			if _, err := budget.CheckEncoded([]byte(b64)); err != nil {
+				processDataErr = err
+				return
+			}
 			eventName := streamPrefix + ".partial_image"
 			partialMeta := streamMeta
 			MergeOpenAIResponsesImageMeta(&partialMeta, OpenAIResponsesImageResult{
@@ -332,6 +445,10 @@ func ReadImagesOAuthStreaming(
 				format,
 				createdAt,
 				partialMeta, time.Now)
+			if int64(len(payload)) > budget.ResponseLimitBytes {
+				processDataErr = upstream.ImageOverflow("convert")
+				return
+			}
 			TryWriteImagesStreamEvent(c, options, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
 		case "response.output_item.done":
 			// Retain completed items until final metadata is known, deduplicating their
@@ -353,6 +470,15 @@ func ReadImagesOAuthStreaming(
 				return
 			}
 			if _, exists := pendingSeen[key]; exists {
+				return
+			}
+			if _, err := budget.CheckEncoded([]byte(img.Result)); err != nil {
+				processDataErr = err
+				return
+			}
+			retained += int64(len(dataBytes))
+			if retained > budget.ResponseLimitBytes {
+				processDataErr = upstream.ImageOverflow("aggregate")
 				return
 			}
 			pendingSeen[key] = struct{}{}
@@ -406,18 +532,11 @@ func ReadImagesOAuthStreaming(
 			}
 			eventName := streamPrefix + ".completed"
 			for _, img := range finalResults {
-				key := OpenAIResponsesImageResultKey("", img)
-				if _, exists := emitted[key]; exists {
-					continue
+				if err := emitCompleted(eventName, img, usageRaw); err != nil {
+					processDataErr = err
+					return
 				}
-				payload := BuildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, usageRaw, time.Now)
-				// Register completion before delivery so a failed sink write retains
-				// observed image accounting and prevents duplicate event attempts.
-				emitted[key] = struct{}{}
-				TryWriteImagesStreamEvent(c, options, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
 			}
-			imageCount = len(emitted)
-			imageOutputSizes = OpenAIResponsesImageResultSizes(finalResults)
 			processDataDone = true
 		case "error", "response.failed":
 			if upstreamErr := OpenAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
@@ -438,6 +557,18 @@ func ReadImagesOAuthStreaming(
 	processLine := func(line []byte) (bool, error) {
 		if len(line) == 0 {
 			return false, nil
+		}
+		budget.BytesRead += int64(len(line))
+		if len(bytes.TrimSpace(line)) == 0 {
+			eventBytes = 0
+		} else if data, ok := wire.ExtractSSEDataLine(strings.TrimRight(string(line), "\r\n")); ok {
+			if eventBytes != 0 {
+				eventBytes++
+			}
+			eventBytes += int64(len(data))
+			if eventBytes > budget.ResponseLimitBytes {
+				return true, upstream.ImageOverflow("event")
+			}
 		}
 		sseData.AddLine(string(line), processData)
 		if processDataErr != nil {
@@ -468,18 +599,10 @@ func ReadImagesOAuthStreaming(
 			}
 			ReconcileOpenAIResponsesImageResultSizes(finalResults, nil)
 			for _, img := range finalResults {
-				key := OpenAIResponsesImageResultKey("", img)
-				if _, exists := emitted[key]; exists {
-					continue
+				if err := emitCompleted(eventName, img, nil); err != nil {
+					return err
 				}
-				payload := BuildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, nil, time.Now)
-				// Register completion before delivery so a failed sink write retains
-				// observed image accounting and prevents duplicate event attempts.
-				emitted[key] = struct{}{}
-				TryWriteImagesStreamEvent(c, options, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
 			}
-			imageCount = len(emitted)
-			imageOutputSizes = OpenAIResponsesImageResultSizes(finalResults)
 			return nil
 		}
 
@@ -493,7 +616,11 @@ func ReadImagesOAuthStreaming(
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
 		reader := bufio.NewReader(resp.Body)
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := readImageLine(reader, budget.ResponseLimitBytes)
+			if failure, ok := errors.AsType[*upstream.ImageFailure](err); ok {
+				budget.BytesRead += int64(len(line))
+				return usage, imageCount, imageOutputSizes, failure
+			}
 			done, processErr := processLine(line)
 			if processErr != nil {
 				return usage, imageCount, imageOutputSizes, processErr
@@ -510,7 +637,7 @@ func ReadImagesOAuthStreaming(
 				} else if done {
 					return usage, imageCount, imageOutputSizes, nil
 				}
-				err = options.ClassifyReadError(err)
+				err = options.classify(err)
 				return usage, imageCount, imageOutputSizes, err
 			}
 		}
@@ -532,7 +659,7 @@ func ReadImagesOAuthStreaming(
 	}
 	// Bound read-ahead while image conversion writes output; done releases
 	// producer sends after terminal handling or another consumer exit.
-	events := make(chan readEvent, 16)
+	events := make(chan readEvent)
 	done := make(chan struct{})
 	sendEvent := func(ev readEvent) bool {
 		select {
@@ -550,9 +677,13 @@ func ReadImagesOAuthStreaming(
 		defer close(events)
 		reader := bufio.NewReader(resp.Body)
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := readImageLine(reader, budget.ResponseLimitBytes)
 			if len(line) > 0 {
 				atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
+			}
+			if _, ok := errors.AsType[*upstream.ImageFailure](err); ok {
+				_ = sendEvent(readEvent{line: line, err: err})
+				return
 			}
 			if len(line) > 0 && !sendEvent(readEvent{line: line}) {
 				return
@@ -566,7 +697,7 @@ func ReadImagesOAuthStreaming(
 			}
 		}
 	}()
-	// Release sends on every return; a producer blocked inside ReadBytes still
+	// Release sends on every return; a producer blocked inside ReadSlice still
 	// depends on the executor closing the response body.
 	defer close(done)
 
@@ -604,13 +735,17 @@ func ReadImagesOAuthStreaming(
 				}
 				return usage, imageCount, imageOutputSizes, nil
 			}
+			if failure, ok := errors.AsType[*upstream.ImageFailure](ev.err); ok {
+				budget.BytesRead += int64(len(ev.line))
+				return usage, imageCount, imageOutputSizes, failure
+			}
 			if ev.err != nil {
 				if done, processErr := flushData(); processErr != nil {
 					return usage, imageCount, imageOutputSizes, processErr
 				} else if done {
 					return usage, imageCount, imageOutputSizes, nil
 				}
-				ev.err = options.ClassifyReadError(ev.err)
+				ev.err = options.classify(ev.err)
 				return usage, imageCount, imageOutputSizes, ev.err
 			}
 			done, processErr := processLine(ev.line)

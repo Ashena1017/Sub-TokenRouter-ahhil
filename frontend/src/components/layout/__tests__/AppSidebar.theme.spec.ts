@@ -2,7 +2,8 @@ import { shallowMount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppSidebar from '../AppSidebar.vue'
-import { useAppStore, useAuthStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { initTheme, setThemeMode, useTheme } from '@/composables/useTheme'
 
 /**
@@ -23,7 +24,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
-vi.mock('@/stores', async () => {
+vi.mock('@/stores/app', async () => {
   const { reactive } = await import('vue')
   const appStore = reactive({
     sidebarCollapsed: false,
@@ -33,21 +34,19 @@ vi.mock('@/stores', async () => {
     cachedPublicSettings: {},
     setMobileOpen: vi.fn(),
   })
+  return { useAppStore: () => appStore }
+})
+vi.mock('@/stores/auth', async () => {
+  const { reactive } = await import('vue')
   const authStore = reactive({ isAdmin: false })
-  return {
-    useAppStore: () => appStore,
-    useAuthStore: () => authStore,
-    useOnboardingStore: () => ({ isCurrentStep: () => false }),
-    useAdminSettingsStore: () => ({ fetch: vi.fn(), customMenuItems: [] }),
-  }
+  return { useAuthStore: () => authStore }
 })
-
-vi.mock('@/composables/useBatchImageAccess', async () => {
-  const { ref } = await import('vue')
-  return {
-    useBatchImageAccess: () => ({ canUseBatchImage: ref(false), refreshBatchImageAccess: vi.fn() }),
-  }
-})
+vi.mock('@/stores/onboarding', () => ({
+  useOnboardingStore: () => ({ isCurrentStep: () => false }),
+}))
+vi.mock('@/stores/adminSettings', () => ({
+  useAdminSettingsStore: () => ({ fetch: vi.fn(), customMenuItems: [] }),
+}))
 
 describe('AppSidebar theme toggle', () => {
   let wrapper: VueWrapper

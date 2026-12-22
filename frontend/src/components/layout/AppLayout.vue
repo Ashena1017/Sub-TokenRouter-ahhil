@@ -35,7 +35,7 @@
         -->
         <div
           v-if="pageTitle && !hidePageHeading"
-          class="page-heading mb-4 flex flex-shrink-0 flex-wrap items-end justify-between gap-3"
+          class="page-heading mb-4 flex flex-shrink-0 flex-wrap items-center justify-between gap-3"
         >
           <div>
             <h1 class="page-title">{{ pageTitle }}</h1>
@@ -65,7 +65,7 @@ import { vContentReveal } from '@/directives/contentReveal'
 import '@/styles/onboarding.css'
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingTour } from '@/composables/onboarding/useOnboardingTour'
 import { usePageMeta } from '@/composables/usePageMeta'
@@ -203,8 +203,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   restoreDocumentScroll()
 })
-
-defineExpose({ replayTour })
 </script>
 
 <!--

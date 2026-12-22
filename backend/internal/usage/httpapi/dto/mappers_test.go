@@ -7,7 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -538,12 +539,12 @@ func TestUsageLogFromService_NormalizesCacheWriteBucketsAndScopesAnomalyToAdmin(
 			CacheCreationTokens:   311,
 			CacheCreation5mTokens: 311,
 			CacheCreation1hTokens: 0,
-			CacheWriteAnomaly: &billing.CacheWriteAnomaly{
+			CacheWriteAnomaly: &pricing.CacheWriteAnomaly{
 				Kind:          "partial_breakdown",
 				ReportedTotal: 311,
 				Reported5m:    211,
 			},
-			ProtocolConversion: &usage.ProtocolConversion{
+			ProtocolConversion: &telemetry.ProtocolConversion{
 				Mode:             "ir_converted",
 				ClientProtocol:   "anthropic_messages",
 				UpstreamProtocol: "gemini_generate_content",
@@ -632,4 +633,46 @@ func TestUsageLogFromService_NormalizesCacheWriteBucketsAndScopesAnomalyToAdmin(
 		require.NotNil(t, dupAdmin.CacheWriteAnomaly)
 		require.Equal(t, "exceeds_total", dupAdmin.CacheWriteAnomaly.Kind)
 	})
+}
+
+// TestUsageLogFromService_RedactsManagedCreativeKeySecret verifies that hidden
+// server-managed execution credentials strip their raw Key material in user and
+// administrator usage DTOs while ordinary user-created keys preserve their fields.
+func TestUsageLogFromService_RedactsManagedCreativeKeySecret(t *testing.T) {
+	t.Parallel()
+
+	managedBy := "creative_studio"
+	managedRow := &usage.UsageLog{
+		RequestID: "req_creative_managed",
+		Model:     "gpt-image-2.5",
+		APIKey: &usage.KeyView{
+			ID:        41,
+			UserID:    7,
+			Key:       "sk-secret-creative-managed-token",
+			Name:      "creative-studio:12",
+			ManagedBy: &managedBy,
+		},
+	}
+	userManaged := FromUsage(managedRow)
+	adminManaged := FromUsageAdmin(managedRow)
+	require.NotNil(t, userManaged.APIKey)
+	require.Empty(t, userManaged.APIKey.Key)
+	require.Equal(t, "creative-studio:12", userManaged.APIKey.Name)
+	require.NotNil(t, adminManaged.APIKey)
+	require.Empty(t, adminManaged.APIKey.Key)
+
+	regularRow := &usage.UsageLog{
+		RequestID: "req_regular_key",
+		Model:     "gpt-5.4",
+		APIKey: &usage.KeyView{
+			ID:     42,
+			UserID: 7,
+			Key:    "sk-regular-user-key",
+			Name:   "Prod CLI",
+		},
+	}
+	userRegular := FromUsage(regularRow)
+	require.NotNil(t, userRegular.APIKey)
+	require.Equal(t, "sk-regular-user-key", userRegular.APIKey.Key)
+	require.Equal(t, "Prod CLI", userRegular.APIKey.Name)
 }

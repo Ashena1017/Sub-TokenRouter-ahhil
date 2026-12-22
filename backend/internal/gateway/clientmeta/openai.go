@@ -33,18 +33,16 @@ const (
 
 	// CodexDefaultOriginator is the default Codex TUI identity.
 	CodexDefaultOriginator = "codex-tui"
+
+	// CodexCLIVersion is the production fallback, independent of clientlab.
+	CodexCLIVersion       = "0.177.4"
+	CodexCLIUserAgent     = CodexDefaultOriginator + "/" + CodexCLIVersion + " (Ubuntu 22.4.0; x86_64) xterm-256color"
+	CodexBrowserUserAgent = CodexCLIUserAgent + " (" + CodexDefaultOriginator + "; " + CodexCLIVersion + ")"
 )
 
 // Codex recognition tables distinguish embedded compatibility markers from
 // exact originator names, and the version pattern extracts reported engine releases.
 var (
-	// CodexCLIUserAgentPrefixes lists historical CLI User-Agent prefixes.
-	// Examples include "codex_vscode/1.0.0" and "codex_cli_rs/0.1.2".
-	CodexCLIUserAgentPrefixes = []string{
-		"codex_vscode/",
-		"codex_cli_rs/",
-	}
-
 	// CodexOfficialClientUserAgentPrefixes lists recognized client User-Agent
 	// prefixes. The space in the Codex family prefix is handled separately by
 	// codexOfficialClientFamilyPrefix.
@@ -89,17 +87,6 @@ func IsBrowserUserAgent(userAgent string) bool {
 		return false
 	}
 	return strings.HasPrefix(strings.ToLower(ua), "mozilla/")
-}
-
-// IsCodexCLIRequest recognizes historical Codex CLI User-Agent markers.
-// Matching trims whitespace and folds case, accepting a configured prefix
-// anywhere in a composite header. Empty or unmatched headers return false.
-func IsCodexCLIRequest(userAgent string) bool {
-	ua := NormalizeCodexClientHeader(userAgent)
-	if ua == "" {
-		return false
-	}
-	return matchCodexClientHeaderPrefixes(ua, CodexCLIUserAgentPrefixes)
 }
 
 // IsCodexOfficialClientRequest recognizes Codex markers in a composite User-Agent
@@ -287,6 +274,24 @@ func canonicalizeCodexOriginator(name string) string {
 		return lower
 	}
 	return name
+}
+
+// MatchesCodexCatalogClient recognizes an official client or the paired
+// headers emitted for an app-server clientInfo name. The caller validates
+// clientVersion before using this presentation hint.
+func MatchesCodexCatalogClient(userAgent, originator, clientVersion string) bool {
+	if clientVersion == "" {
+		return false
+	}
+	if IsCodexOfficialClientByHeaders(userAgent, originator) {
+		return true
+	}
+	name, _, ok := strings.Cut(userAgent, "/")
+	if !ok || !isSaneCodexOriginator(originator) || name != originator {
+		return false
+	}
+	version, ok := ParseCodexEngineVersion(userAgent)
+	return ok && version == clientVersion
 }
 
 // ParseCodexEngineVersion extracts X.Y.Z from `{originator}/{X.Y.Z} (...)`.

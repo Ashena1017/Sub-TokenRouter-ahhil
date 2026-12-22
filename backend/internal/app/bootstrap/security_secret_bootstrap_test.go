@@ -19,6 +19,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/ent/enttest"
 	"github.com/TokenFlux/TokenRouter/ent/securitysecret"
 	"github.com/TokenFlux/TokenRouter/internal/config"
+	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 )
 
 // Persisted JWT values must survive configured mismatches and simultaneous
@@ -381,11 +382,11 @@ func TestQuerySecuritySecretWithRetryNonNotFoundError(t *testing.T) {
 // failures.
 func TestSecretNotFoundHelpers(t *testing.T) {
 	require.False(t, isSecretNotFoundError(nil))
-	require.False(t, isSQLNoRowsError(nil))
+	require.False(t, postgresinfra.IsNoRows(nil))
 
-	require.True(t, isSQLNoRowsError(sql.ErrNoRows))
-	require.True(t, isSQLNoRowsError(fmt.Errorf("wrapped: %w", sql.ErrNoRows)))
-	require.True(t, isSQLNoRowsError(errors.New("sql: no rows in result set")))
+	require.True(t, postgresinfra.IsNoRows(sql.ErrNoRows))
+	require.True(t, postgresinfra.IsNoRows(fmt.Errorf("wrapped: %w", sql.ErrNoRows)))
+	require.True(t, postgresinfra.IsNoRows(errors.New("sql: no rows in result set")))
 
 	require.True(t, isSecretNotFoundError(sql.ErrNoRows))
 	require.True(t, isSecretNotFoundError(errors.New("sql: no rows in result set")))
@@ -442,4 +443,26 @@ func TestEnsureBootstrapSecretsOAuthPersistsIndependentKey(t *testing.T) {
 	second := &config.Config{}
 	require.NoError(t, ensureBootstrapSecrets(t.Context(), client, second))
 	require.Equal(t, first.MCPOAuthSigningSecret, second.MCPOAuthSigningSecret)
+}
+
+// TestLoadPersistedJWTSecretReadOnly verifies that LoadPersistedJWTSecret fails
+// without inserting a row when missing, rejects undersized values, and populates
+// cfg with the persisted secret when valid.
+func TestLoadPersistedJWTSecretReadOnly(t *testing.T) {
+	client := newSecuritySecretTestClient(t)
+	cfg := &config.Config{}
+	err := LoadPersistedJWTSecret(t.Context(), client, cfg)
+	require.ErrorContains(t, err, "not found")
+	count, countErr := client.SecuritySecret.Query().Count(t.Context())
+	require.NoError(t, countErr)
+	require.Zero(t, count)
+
+	require.NoError(t, client.SecuritySecret.Create().SetKey(securitySecretKeyJWT).SetValue("too-short").Exec(t.Context()))
+	require.ErrorContains(t, LoadPersistedJWTSecret(t.Context(), client, cfg), "at least 32 bytes")
+
+	validSecret := strings.Repeat("s", 64)
+	require.NoError(t, client.SecuritySecret.Update().Where(securitysecret.KeyEQ(securitySecretKeyJWT)).SetValue(validSecret).Exec(t.Context()))
+	cfg = &config.Config{}
+	require.NoError(t, LoadPersistedJWTSecret(t.Context(), client, cfg))
+	require.Equal(t, validSecret, cfg.Auth.JWT.Secret)
 }

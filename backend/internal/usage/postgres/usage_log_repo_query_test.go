@@ -42,7 +42,7 @@ func TestUsageCursorQuery(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := &Store{sql: db}
 		params := pagination.PaginationParams{Page: 201, PageSize: 50, SortBy: "created_at", SortOrder: "desc"}
-		filters := UsageLogFilters{ProviderID: 6, ExactTotal: exact, Cursor: &usage.LogCursor{ID: 901, CreatedAt: stamp}}
+		filters := usage.UsageLogFilters{ProviderID: 6, ExactTotal: exact, Cursor: &usage.LogCursor{ID: 901, CreatedAt: stamp}}
 		if exact {
 			mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM usage_logs WHERE provider_id = $1")).WithArgs(6).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(10005))
 		}
@@ -254,7 +254,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
-			"user", []byte(nil), []byte(nil), []byte(`{"mode":"ir_converted","client_protocol":"anthropic_messages","upstream_protocol":"openai_responses","dialect":"openai","replay_scheme":"openai","loss_counts":{"cache_mark_dropped":2}}`),
+			"user", []byte(nil), []byte(nil), []byte(nil), []byte(`{"mode":"ir_converted","client_protocol":"anthropic_messages","upstream_protocol":"openai_responses","dialect":"openai","replay_scheme":"openai","loss_counts":{"cache_mark_dropped":2}}`),
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 2, log.ImageCount)
@@ -350,7 +350,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
-			"user", []byte(nil), []byte(nil), []byte(nil),
+			"user", []byte(nil), []byte(nil), []byte(nil), []byte(nil),
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -422,7 +422,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
-			"user", []byte(nil), []byte(nil), []byte(nil),
+			"user", []byte(nil), []byte(nil), []byte(nil), []byte(nil),
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -493,7 +493,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
-			"user", []byte(nil), []byte(nil), []byte(nil),
+			"user", []byte(nil), []byte(nil), []byte(nil), []byte(nil),
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)

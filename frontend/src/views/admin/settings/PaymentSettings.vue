@@ -21,7 +21,7 @@
   </SettingsCard>
   <SettingsCard :title="t('admin.settings.payment.title')">
     <template #description>
-      <p class="mt-1 text-sm text-primary-900/80 dark:text-dark-300">
+      <p class="mt-1 text-sm text-ink-secondary">
         {{ t('admin.settings.payment.description') }}
         <a
           :href="paymentGuideHref"
@@ -54,6 +54,7 @@
               v-model="form.localized_settings.payment_product_name_prefix"
               :default-source-locale="getLocale()"
             />
+            <p class="input-hint">{{ t('admin.settings.payment.productNamePrefixHint') }}</p>
           </div>
           <div>
             <LocalizedEditor
@@ -62,11 +63,12 @@
               v-model="form.localized_settings.payment_product_name_suffix"
               :default-source-locale="getLocale()"
             />
+            <p class="input-hint">{{ t('admin.settings.payment.productNameSuffixHint') }}</p>
           </div>
           <div>
             <p class="input-label">{{ t('admin.settings.payment.preview') }}</p>
             <div
-              class="flex min-h-9 items-center rounded-control border border-primary-900/10 bg-gray-50 px-4 text-sm text-gray-600 dark:border-dark-600 dark:bg-dark-800 dark:text-dark-200"
+              class="flex min-h-9 items-center rounded-control border border-primary-900/10 bg-surface-subtle px-4 text-sm text-gray-600 dark:border-dark-600 dark:text-dark-200"
             >
               {{
                 (resolveContent(form.localized_settings.payment_product_name_prefix, locale)
@@ -88,6 +90,7 @@
             </label>
             <input
               id="payment-min-amount"
+              aria-describedby="payment-min-amount-hint"
               :value="form.payment_min_amount || ''"
               type="number"
               step="0.01"
@@ -98,6 +101,9 @@
                 form.payment_min_amount = parseFloat(($event.target as HTMLInputElement).value) || 0
               "
             />
+            <p id="payment-min-amount-hint" class="input-hint">{{
+              t('admin.settings.payment.minAmountHint')
+            }}</p>
           </div>
           <div>
             <label for="payment-max-amount" class="input-label">
@@ -105,6 +111,7 @@
             </label>
             <input
               id="payment-max-amount"
+              aria-describedby="payment-max-amount-hint"
               :value="form.payment_max_amount || ''"
               type="number"
               step="0.01"
@@ -115,6 +122,9 @@
                 form.payment_max_amount = parseFloat(($event.target as HTMLInputElement).value) || 0
               "
             />
+            <p id="payment-max-amount-hint" class="input-hint">{{
+              t('admin.settings.payment.maxAmountHint')
+            }}</p>
           </div>
           <div>
             <label for="payment-daily-limit" class="input-label">
@@ -122,6 +132,7 @@
             </label>
             <input
               id="payment-daily-limit"
+              aria-describedby="payment-daily-limit-hint"
               :value="form.payment_daily_limit || ''"
               type="number"
               step="0.01"
@@ -133,6 +144,9 @@
                   parseFloat(($event.target as HTMLInputElement).value) || 0
               "
             />
+            <p id="payment-daily-limit-hint" class="input-hint">{{
+              t('admin.settings.payment.dailyLimitHint')
+            }}</p>
           </div>
           <div>
             <label for="payment-balance-recharge-multiplier" class="input-label">
@@ -157,7 +171,7 @@
                 })
               }}
             </p>
-            <p class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400">
+            <p class="mt-1 text-xs font-medium text-gray-600 dark:text-dark-300">
               {{
                 t('admin.settings.payment.balanceRechargePreview', {
                   amount: (Number(form.payment_balance_recharge_multiplier) || 1).toFixed(2),
@@ -222,7 +236,7 @@
             <p class="input-hint">{{ t('admin.settings.payment.rechargeFeeRateHint') }}</p>
             <p
               v-if="(Number(form.payment_recharge_fee_rate) || 0) > 0"
-              class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400"
+              class="mt-1 text-xs font-medium text-gray-600 dark:text-dark-300"
             >
               {{
                 t('admin.settings.payment.rechargeFeePreview', {
@@ -241,7 +255,7 @@
       >
         <div class="overflow-hidden rounded-surface border border-gray-200 dark:border-dark-600">
           <div
-            class="hidden grid-cols-[minmax(120px,1fr)_minmax(140px,180px)_minmax(140px,180px)_minmax(180px,1.2fr)] gap-4 bg-gray-50 px-4 py-2 text-xs font-medium text-gray-500 dark:bg-dark-800 dark:text-dark-400 md:grid"
+            class="hidden grid-cols-[minmax(120px,1fr)_minmax(140px,180px)_minmax(140px,180px)_minmax(180px,1.2fr)] gap-4 bg-surface px-4 py-2 text-xs font-medium text-gray-500 dark:text-dark-400 md:grid"
           >
             <span>{{ t('admin.settings.payment.paymentMethod') }}</span>
             <span>{{ t('admin.settings.payment.fixedFee') }}</span>
@@ -254,12 +268,10 @@
               :key="method.value"
               class="grid gap-3 px-4 py-3 md:grid-cols-[minmax(120px,1fr)_minmax(140px,180px)_minmax(140px,180px)_minmax(180px,1.2fr)] md:items-center md:gap-4"
             >
-              <label
-                class="flex items-center gap-2 text-sm font-medium text-primary-900 dark:text-dark-50"
-              >
+              <label class="flex items-center gap-2 text-sm font-medium text-ink-ui">
                 <input
                   type="checkbox"
-                  class="rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                  class="rounded-compact border-gray-300 text-primary-600"
                   :checked="methodFeeEnabled(method.value)"
                   @change="
                     setMethodFeeEnabled(method.value, ($event.target as HTMLInputElement).checked)
@@ -331,7 +343,7 @@
                 <p
                   :class="
                     methodFeeEnabled(method.value)
-                      ? 'font-medium text-primary-600 dark:text-primary-400'
+                      ? 'font-medium text-gray-600 dark:text-dark-300'
                       : 'text-gray-400 dark:text-dark-500'
                   "
                 >
@@ -397,9 +409,7 @@
         <!-- Cancellation controls follow the displayed rule: at most M cancellations per N selected time units. -->
         <Collapse :open="form.payment_cancel_rate_limit_enabled">
           <SettingsSubpanel>
-            <div
-              class="flex flex-wrap items-center gap-2 text-sm text-primary-900 dark:text-dark-100"
-            >
+            <div class="flex flex-wrap items-center gap-2 text-sm text-ink-ui">
               <Select
                 v-model="form.payment_cancel_rate_limit_window_mode"
                 :options="cancelRateLimitModeOptions"
@@ -463,8 +473,8 @@
               class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors"
               :class="
                 isPaymentTypeEnabled(pt.value)
-                  ? 'border-primary-500/60 bg-primary-50 text-primary-700 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500'
-                  : 'border-gray-200 text-gray-600 hover:border-gray-300 hover:text-gray-900 dark:border-dark-600 dark:text-dark-300 dark:hover:border-dark-400 dark:hover:text-dark-100'
+                  ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
+                  : 'control-surface text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-dark-100'
               "
               :aria-pressed="isPaymentTypeEnabled(pt.value)"
               @click="togglePaymentType(pt.value)"
@@ -502,6 +512,7 @@
                 />
               </template>
             </LocalizedEditor>
+            <p class="input-hint">{{ t('admin.settings.payment.helpImageHint') }}</p>
           </div>
           <div>
             <LocalizedEditor

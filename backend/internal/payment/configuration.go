@@ -11,6 +11,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
+	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // configuration.go translates stored payment settings into checkout
@@ -37,8 +38,6 @@ import (
 // parser/draft defaults when configured duration or count is absent or
 // unusable.
 const (
-	// checkout system enable setting.
-	SettingPaymentEnabled = "payment_enabled"
 	// minimum balance principal setting.
 	SettingMinRechargeAmount = "MIN_RECHARGE_AMOUNT"
 	// maximum balance principal setting.
@@ -321,13 +320,13 @@ type MethodLimitsResponse struct {
 // CreateProviderInstanceRequest carries administrator instance creation fields
 // and caller-owned configuration input.
 type CreateProviderInstanceRequest struct {
-	ProviderKey string `json:"provider_key"` // requested exact adapter key.
+	ProviderKey string `json:"provider_key" binding:"required,oneof=easypay alipay wxpay stripe airwallex epusdt" jsonschema:"Payment provider adapter key: easypay, alipay, wxpay, stripe, airwallex, or epusdt."` // requested exact adapter key.
 	// requested instance display name.
-	Name string `json:"name"`
+	Name string `json:"name" binding:"required"`
 	// Config is supplied to validation and plaintext serialization. EasyPay
 	// display-name preparation can mutate this map before a later validation
 	// error returns to its caller.
-	Config map[string]string `json:"config"`
+	Config map[string]string `json:"config" jsonschema:"Adapter-specific string key/value configuration. easypay: apiBase, pid, pkey, notifyUrl, returnUrl, paymentMode, cid*, customMethods; epusdt: apiBase, pid, secretKey, currency (CNY/USD), notifyUrl; alipay: appId, privateKey, publicKey/alipayPublicKey, notifyUrl, returnUrl, paymentMode; wxpay: appId, mchId, privateKey, apiV3Key, certSerial, publicKey, publicKeyId, notifyUrl; stripe: secretKey, publishableKey, webhookSecret, currency; airwallex: clientId, apiKey, webhookSecret, apiBase, countryCode, currency, accountId, descriptor."`
 	// requested method support labels.
 	SupportedTypes []string `json:"supported_types"`
 	// requested checkout eligibility flag.
@@ -337,7 +336,7 @@ type CreateProviderInstanceRequest struct {
 	// requested instance display order.
 	SortOrder int `json:"sort_order"`
 	// requested channel limit JSON.
-	Limits string `json:"limits"`
+	Limits string `json:"limits" jsonschema:"Optional JSON-encoded channel limits object (per-method min/max amount and daily cap)."`
 	// requested administrator refund flag.
 	RefundEnabled bool `json:"refund_enabled"`
 	// AllowUserRefund requests buyer refund eligibility on creation.
@@ -356,7 +355,7 @@ type UpdateProviderInstanceRequest struct {
 	// Config is omitted when nil; supplied input merges current config and adds
 	// an expected stored-text comparison. Blank recognized secrets retain their
 	// existing credential values.
-	Config map[string]string `json:"config"`
+	Config map[string]string `json:"config" jsonschema:"Optional adapter-specific config patch merged with stored values; omit or leave blank known secret keys to preserve existing secrets. See payment.providers.create for per-provider keys."`
 	// SupportedTypes is omitted when nil and joined when supplied. In-progress
 	// orders block removal of any prior exact trimmed label, including alias
 	// changes that are not exact matches.
@@ -376,7 +375,7 @@ type UpdateProviderInstanceRequest struct {
 	// Limits writes supplied channel-limit text including empty, while nil
 	// retains it. This update path performs no JSON validation of the field
 	// before persistence; display/selection consumers parse it separately.
-	Limits *string `json:"limits"`
+	Limits *string `json:"limits" jsonschema:"Optional JSON-encoded channel limits object string; pass empty string to clear, omit to keep."`
 	// RefundEnabled retains the stored flag when nil. A supplied false also
 	// stages buyer-refund false, coordinating both permission fields in the same
 	// instance patch.
@@ -390,7 +389,7 @@ type UpdateProviderInstanceRequest struct {
 // TestProviderDraftRequest supplies unsaved EasyPay configuration and optional
 // historical secret reuse for a query probe.
 type TestProviderDraftRequest struct {
-	ProviderKey string `json:"provider_key"` // requested draft adapter key.
+	ProviderKey string `json:"provider_key" binding:"required" jsonschema:"Supported draft connectivity test adapter key: easypay."` // requested draft adapter key.
 	// InstanceID selects an existing same-provider row when supplied, so draft
 	// testing can merge omitted/blank known secrets. Nil keeps unsaved
 	// configuration without that persisted merge.
@@ -398,7 +397,7 @@ type TestProviderDraftRequest struct {
 	// Config supplies the unsaved query probe input. Existing-instance testing
 	// merges it into newly decoded config; the probe constructs an adapter
 	// without saving this map as an instance.
-	Config map[string]string `json:"config"`
+	Config map[string]string `json:"config" jsonschema:"Draft EasyPay configuration (apiBase, pid, pkey) merged with instance_id secrets when supplied."`
 }
 
 // ProviderDraftTestResult reports completion of the unsaved provider's
@@ -413,7 +412,7 @@ type ProviderDraftTestResult struct {
 // GetByID reads a plan and localizes its display using the request context
 // language. It returns the plan read error with the localized observation;
 // subscription checkout separately requires a nonnil for-sale result.
-func (s *ConfigService) GetByID(ctx context.Context, id int64) (*SubscriptionPlan, error) {
+func (s *ConfigService) GetByID(ctx context.Context, id int64) (*billing.SubscriptionPlan, error) {
 	plan, err := s.plans.GetPlan(ctx, id)
 	return billing.LocalizePlan(plan, locale.FromContext(ctx)), err
 }
@@ -431,7 +430,7 @@ func (s *ConfigService) GetByID(ctx context.Context, id int64) (*SubscriptionPla
 // its stored normalized list.
 func (s *ConfigService) GetPaymentConfig(ctx context.Context) (*PaymentConfig, error) {
 	keys := []string{
-		SettingPaymentEnabled, SettingMinRechargeAmount, SettingMaxRechargeAmount,
+		settingscore.SettingKeyPaymentEnabled, SettingMinRechargeAmount, SettingMaxRechargeAmount,
 		SettingDailyRechargeLimit, SettingOrderTimeoutMinutes, SettingMaxPendingOrders,
 		SettingEnabledPaymentTypes, SettingBalancePayDisabled, SettingBalanceRechargeMult, SettingSubscriptionUSDToCNYRate, SettingRechargeFeeRate, SettingPaymentMethodFees, SettingLoadBalanceStrategy,
 		SettingProductNamePrefix, SettingProductNameSuffix,
@@ -474,7 +473,7 @@ func (s *ConfigService) GetPaymentConfig(ctx context.Context) (*PaymentConfig, e
 // decoding.
 func (s *ConfigService) ConfigParsePaymentConfig(vals map[string]string) *PaymentConfig {
 	cfg := &PaymentConfig{
-		Enabled:                   vals[SettingPaymentEnabled] == "true",
+		Enabled:                   vals[settingscore.SettingKeyPaymentEnabled] == "true",
 		MinAmount:                 ConfigPcParseFloat(vals[SettingMinRechargeAmount], 1),
 		MaxAmount:                 ConfigPcParseFloat(vals[SettingMaxRechargeAmount], 0),
 		DailyLimit:                ConfigPcParseFloat(vals[SettingDailyRechargeLimit], 0),
@@ -777,7 +776,7 @@ func PreparePaymentConfig(req UpdatePaymentConfigRequest) (map[string]string, er
 	}
 	m := make(map[string]string)
 	if req.Enabled != nil {
-		m[SettingPaymentEnabled] = ConfigFormatBoolOrEmpty(req.Enabled)
+		m[settingscore.SettingKeyPaymentEnabled] = ConfigFormatBoolOrEmpty(req.Enabled)
 	}
 	if req.MinAmount != nil {
 		m[SettingMinRechargeAmount] = ConfigFormatPositiveFloat(req.MinAmount)
@@ -989,105 +988,4 @@ func ConfigPcParseInt(s string, defaultVal int) int {
 		return defaultVal
 	}
 	return v
-}
-
-// ConfigBuildVisibleMethodSourceAvailability reports configured
-// official/EasyPay source support from supplied nonnil instances. It does not
-// inspect enabled flags; callers provide the eligible collection before using
-// this map for exposure.
-//
-// Official blank support implies its own visible method, and recognized
-// support aliases also count. EasyPay source flags require listed normalized
-// Alipay/WeChat labels. The result records whether each source appears, rather
-// than selecting one instance or validating current credentials. This helper
-// is independent of ConfigParsePaymentConfig's stored EnabledTypes behavior.
-func ConfigBuildVisibleMethodSourceAvailability(instances []*ProviderInstance) map[string]bool {
-	available := make(map[string]bool, 4)
-	for _, inst := range instances {
-		switch inst.ProviderKey {
-		case TypeAlipay:
-			if inst.SupportedTypes == "" || InstanceSupportsType(inst.SupportedTypes, TypeAlipay) || InstanceSupportsType(inst.SupportedTypes, TypeAlipayDirect) {
-				available[VisibleMethodSourceOfficialAlipay] = true
-			}
-		case TypeWxpay:
-			if inst.SupportedTypes == "" || InstanceSupportsType(inst.SupportedTypes, TypeWxpay) || InstanceSupportsType(inst.SupportedTypes, TypeWxpayDirect) {
-				available[VisibleMethodSourceOfficialWechat] = true
-			}
-		case TypeEasyPay:
-			for _, supportedType := range ConfigSplitTypes(inst.SupportedTypes) {
-				switch NormalizeVisibleMethod(supportedType) {
-				case TypeAlipay:
-					available[VisibleMethodSourceEasyPayAlipay] = true
-				case TypeWxpay:
-					available[VisibleMethodSourceEasyPayWechat] = true
-				}
-			}
-		}
-	}
-	return available
-}
-
-// ConfigApplyVisibleMethodRoutingToEnabledTypes returns normalized first-seen
-// labels after applying the supplied exposure/source availability rules for
-// Alipay/WeChat. Caller inputs are read without mutation and unrelated method
-// labels retain their normalized order.
-//
-// Canonical visible methods are removed when their exact true exposure and
-// recognized available source do not qualify. Qualified Alipay/WeChat are
-// appended even when absent from base, with deduplication preventing repeats.
-// Empty input can therefore gain those methods. This is a callable routing
-// calculation; GetPaymentConfig does not invoke it when parsing the stored
-// method list.
-func ConfigApplyVisibleMethodRoutingToEnabledTypes(base []string, vals map[string]string, available map[string]bool) []string {
-	shouldExpose := map[string]bool{
-		TypeAlipay: ConfigVisibleMethodShouldBeExposed(TypeAlipay, vals, available),
-		TypeWxpay:  ConfigVisibleMethodShouldBeExposed(TypeWxpay, vals, available),
-	}
-
-	seen := make(map[string]struct{}, len(base)+2)
-	out := make([]string, 0, len(base)+2)
-	appendType := func(paymentType string) {
-		paymentType = NormalizeVisibleMethod(paymentType)
-		if paymentType == "" {
-			return
-		}
-		if _, ok := seen[paymentType]; ok {
-			return
-		}
-		seen[paymentType] = struct{}{}
-		out = append(out, paymentType)
-	}
-
-	for _, paymentType := range base {
-		visibleMethod := NormalizeVisibleMethod(paymentType)
-		switch visibleMethod {
-		case TypeAlipay, TypeWxpay:
-			if shouldExpose[visibleMethod] {
-				appendType(visibleMethod)
-			}
-		default:
-			appendType(visibleMethod)
-		}
-	}
-
-	for _, visibleMethod := range []string{TypeAlipay, TypeWxpay} {
-		if shouldExpose[visibleMethod] {
-			appendType(visibleMethod)
-		}
-	}
-	return out
-}
-
-// ConfigVisibleMethodShouldBeExposed reports exact true exposure with a
-// recognized nonempty source marked available for normalized Alipay/WeChat.
-// Unsupported methods, missing flags/source or absent availability return
-// false; this helper does not query or validate instances itself.
-func ConfigVisibleMethodShouldBeExposed(method string, vals map[string]string, available map[string]bool) bool {
-	enabledKey := ResumeVisibleMethodEnabledSettingKey(method)
-	sourceKey := ResumeVisibleMethodSourceSettingKey(method)
-	if enabledKey == "" || sourceKey == "" || vals[enabledKey] != "true" {
-		return false
-	}
-	source := NormalizeVisibleMethodSource(method, vals[sourceKey])
-	return source != "" && available[source]
 }

@@ -44,27 +44,12 @@ const (
 	DefaultScopes = "openid profile email offline_access"
 	// RefreshScopes contains the scopes sent on token refresh; offline_access is omitted.
 	RefreshScopes = "openid profile email"
-
-	// OAuthPlatformOpenAI uses OpenAI Codex-compatible OAuth client.
-	OAuthPlatformOpenAI = "openai"
 )
-
-// TokenResponse names the protocol value returned by an OAuth token exchange.
-type TokenResponse = wire.OAuthTokenResponse
-
-// IDTokenClaims names decoded protocol metadata carried by OpenAI ID tokens.
-type IDTokenClaims = wire.OAuthIDTokenClaims
-
-// GenerateRandomBytes returns n bytes from the shared cryptographic random
-// source.
-func GenerateRandomBytes(n int) ([]byte, error) {
-	return oauthpkce.RandomBytes(n)
-}
 
 // GenerateState returns a random thirty-two-byte OAuth state encoded as
 // hexadecimal.
 func GenerateState() (string, error) {
-	bytes, err := GenerateRandomBytes(32)
+	bytes, err := oauthpkce.RandomBytes(32)
 	if err != nil {
 		return "", err
 	}
@@ -74,23 +59,11 @@ func GenerateState() (string, error) {
 // GenerateSessionID returns a random sixteen-byte authorization session encoded
 // as hexadecimal.
 func GenerateSessionID() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
+	bytes, err := oauthpkce.RandomBytes(16)
 	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(bytes), nil
-}
-
-// GenerateCodeVerifier returns the shared hex-encoded verifier for the OpenAI
-// PKCE flow.
-func GenerateCodeVerifier() (string, error) {
-	return oauthpkce.HexVerifier()
-}
-
-// GenerateCodeChallenge derives the raw URL-safe Base64 S256 challenge from
-// verifier.
-func GenerateCodeChallenge(verifier string) string {
-	return oauthpkce.Challenge(verifier)
 }
 
 // BuildAuthorizationURLForPlatform encodes a PKCE authorization URL with state
@@ -132,7 +105,7 @@ func OAuthClientConfigByPlatform(platform string) (clientID string, codexFlow bo
 // padding. It accepts URL-safe or standard Base64 and checks JSON decoding;
 // callers use the result for metadata because signature and expiration
 // validation are separate.
-func DecodeIDToken(idToken string) (*IDTokenClaims, error) {
+func DecodeIDToken(idToken string) (*wire.OAuthIDTokenClaims, error) {
 	parts := strings.Split(idToken, ".")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("invalid JWT format: expected 3 parts, got %d", len(parts))
@@ -160,7 +133,7 @@ func DecodeIDToken(idToken string) (*IDTokenClaims, error) {
 		}
 	}
 
-	var claims IDTokenClaims
+	var claims wire.OAuthIDTokenClaims
 	if err := json.Unmarshal(decoded, &claims); err != nil {
 		return nil, fmt.Errorf("failed to parse JWT claims: %w", err)
 	}
@@ -171,7 +144,7 @@ func DecodeIDToken(idToken string) (*IDTokenClaims, error) {
 // ParseIDToken decodes metadata and checks positive exp against a two-minute
 // clock tolerance. Missing or nonpositive expiry is accepted, and signature
 // validation remains the responsibility of an authenticated authorization path.
-func ParseIDToken(idToken string) (*IDTokenClaims, error) {
+func ParseIDToken(idToken string) (*wire.OAuthIDTokenClaims, error) {
 	claims, err := DecodeIDToken(idToken)
 	if err != nil {
 		return nil, err

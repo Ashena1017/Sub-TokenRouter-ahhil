@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
@@ -30,29 +31,10 @@ import (
 // use the preceding sixty seconds ending at query time, globally or for one
 // selected actor. User and API-key dashboards use separate five-minute windows.
 
-// UserStats contains raw actor request, token, and actual-charge totals.
-type UserStats struct {
-	TotalRequests   int64   `json:"total_requests"`    // matching retained request count
-	TotalTokens     int64   `json:"total_tokens"`      // input output and cache tokens
-	TotalCost       float64 `json:"total_cost"`        // actual user charges in USD
-	InputTokens     int64   `json:"input_tokens"`      // recorded input token count
-	OutputTokens    int64   `json:"output_tokens"`     // recorded output token count
-	CacheReadTokens int64   `json:"cache_read_tokens"` // recorded cache-read token count
-}
-
-// DashboardStats combines administrator entity, usage, activity, and recent-rate
-// metrics.
-type DashboardStats = usage.DashboardStats
-
-// UserDashboardStats contains user or selected-key totals and current activity
-// metrics.
-type UserDashboardStats = usage.UserDashboardStats
-
-// getPerformanceStats returns RPM and text TPM over the preceding sixty seconds.
-// Administrator dashboards use a nonpositive user ID for global records or a
-// positive ID for the selected actor, with owned-team inclusion disabled.
-// The half-open window ends at query time, excludes future-dated usage, and
-// counts input and output tokens without cache creation or cache read tokens.
+// getPerformanceStats returns integer five-minute RPM and text TPM for the
+// selected actor/owned-team scope. Nonpositive user IDs select global records;
+// cache tokens are excluded, and the lower-only time filter includes
+// future-dated usage.
 func (r *Store) getPerformanceStats(ctx context.Context, userID int64, includeOwnedTeam bool) (rpm, tpm int64, err error) {
 	windowEnd := time.Now()
 	args := []any{windowEnd.Add(-time.Minute), windowEnd}
@@ -72,7 +54,7 @@ func (r *Store) getPerformanceStats(ctx context.Context, userID int64, includeOw
 
 	var requestCount int64
 	var tokenCount int64
-	if err := scanSingleRow(ctx, r.sql, query, args, &requestCount, &tokenCount); err != nil {
+	if err := infrapostgres.ScanSingleRow(ctx, r.sql, query, args, &requestCount, &tokenCount); err != nil {
 		return 0, 0, err
 	}
 	// A sixty-second window already expresses counts per minute.
@@ -87,41 +69,6 @@ func (r *Store) GetUserRealtimePerformance(ctx context.Context, userID int64) (r
 		return 0, 0, errors.New("user ID must be positive")
 	}
 	return r.getPerformanceStats(ctx, userID, false)
-}
-
-// GetUserStats returns raw actor totals for the supplied half-open range.
-// TotalCost contains actual user charges, while TotalTokens includes
-// creation/read-cache tokens; the caller authorizes the actor before exposing
-// its summary.
-func (r *Store) GetUserStats(ctx context.Context, userID int64, startTime, endTime time.Time) (*UserStats, error) {
-	query := `
-		SELECT
-			COUNT(*) as total_requests,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as total_tokens,
-			COALESCE(SUM(actual_cost), 0) as total_cost,
-			COALESCE(SUM(input_tokens), 0) as input_tokens,
-			COALESCE(SUM(output_tokens), 0) as output_tokens,
-			COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens
-		FROM usage_logs
-		WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
-	`
-
-	stats := &UserStats{}
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		query,
-		[]any{userID, startTime, endTime},
-		&stats.TotalRequests,
-		&stats.TotalTokens,
-		&stats.TotalCost,
-		&stats.InputTokens,
-		&stats.OutputTokens,
-		&stats.CacheReadTokens,
-	); err != nil {
-		return nil, err
-	}
-	return stats, nil
 }
 
 // runDashboardQueries executes independent callbacks using the store's
@@ -166,13 +113,13 @@ func (r *Store) runDashboardQueries(ctx context.Context, queries ...func(context
 // and failures discard the response. The method reads dashboard buckets
 // directly, so missing bucket rows and aggregation availability follow that
 // reader's rules rather than multidimensional coverage checks.
-func (r *Store) GetDashboardStats(ctx context.Context) (*DashboardStats, error) {
+func (r *Store) GetDashboardStats(ctx context.Context) (*usage.DashboardStats, error) {
 	if r.preAggregation != nil && !r.preAggregation.UsageEnabled(ctx) {
 		// Disabled aggregation bypasses legacy buckets and computes the full dashboard
 		// from raw usage over the retained epoch-to-now analytical window.
 		return r.GetDashboardStatsWithRange(ctx, time.Unix(0, 0), time.Now())
 	}
-	stats := &DashboardStats{}
+	stats := &usage.DashboardStats{}
 	now := r.calendar.Now()
 	todayStart := r.calendar.Today()
 
@@ -212,14 +159,14 @@ func (r *Store) GetDashboardStats(ctx context.Context) (*DashboardStats, error) 
 // rather than range-filtered historical values. Every required query failure
 // aborts the response, allowing the caller to distinguish an unavailable
 // dashboard from zero usage.
-func (r *Store) GetDashboardStatsWithRange(ctx context.Context, start, end time.Time) (*DashboardStats, error) {
+func (r *Store) GetDashboardStatsWithRange(ctx context.Context, start, end time.Time) (*usage.DashboardStats, error) {
 	startUTC := start.UTC()
 	endUTC := end.UTC()
 	if !endUTC.After(startUTC) {
 		return nil, errors.New("invalid statistics time range")
 	}
 
-	stats := &DashboardStats{}
+	stats := &usage.DashboardStats{}
 	now := r.calendar.Now()
 	todayStart := r.calendar.Today()
 
@@ -244,7 +191,7 @@ func (r *Store) GetDashboardStatsWithRange(ctx context.Context, start, end time.
 // counters in stats. Calendar midnight identifies today's new users, and now
 // tests active rate-limit/overload deadlines; provider categories can overlap
 // and callbacks write separate fields.
-func (r *Store) fillDashboardEntityStats(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
+func (r *Store) fillDashboardEntityStats(ctx context.Context, stats *usage.DashboardStats, todayUTC, now time.Time) error {
 	userStatsQuery := `
 		SELECT
 			COUNT(*) as total_users,
@@ -272,13 +219,13 @@ func (r *Store) fillDashboardEntityStats(ctx context.Context, stats *DashboardSt
 	return r.runDashboardQueries(
 		ctx,
 		func(queryCtx context.Context) error {
-			return scanSingleRow(queryCtx, r.sql, userStatsQuery, []any{todayUTC}, &stats.TotalUsers, &stats.TodayNewUsers)
+			return infrapostgres.ScanSingleRow(queryCtx, r.sql, userStatsQuery, []any{todayUTC}, &stats.TotalUsers, &stats.TodayNewUsers)
 		},
 		func(queryCtx context.Context) error {
-			return scanSingleRow(queryCtx, r.sql, apiKeyStatsQuery, []any{identity.StatusActive}, &stats.TotalAPIKeys, &stats.ActiveAPIKeys)
+			return infrapostgres.ScanSingleRow(queryCtx, r.sql, apiKeyStatsQuery, []any{identity.StatusActive}, &stats.TotalAPIKeys, &stats.ActiveAPIKeys)
 		},
 		func(queryCtx context.Context) error {
-			return scanSingleRow(
+			return infrapostgres.ScanSingleRow(
 				queryCtx, r.sql, providerStatsQuery,
 				[]any{identity.StatusActive, provider.StatusError, now, now},
 				&stats.TotalProviders, &stats.NormalProviders, &stats.ErrorProviders,
@@ -295,10 +242,11 @@ func (r *Store) fillDashboardEntityStats(ctx context.Context, stats *DashboardSt
 // Total and today metrics come from distinct sums of the same daily source.
 // TotalTokens and TodayTokens combine input/output plus cache creation/read, and
 // AverageDurationMs divides stored duration sum by all requests, including rows
-// whose duration was absent. The hourly key is an elapsed-hour truncation of
-// Calendar's now instant, and the public caller supplies the completed
-// entity/rate fields.
-func (r *Store) fillDashboardUsageStatsAggregated(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
+// whose duration was absent. The hourly key is constructed as the local wall
+// clock hour start in Calendar's location to match SQL date_trunc('hour', ...)
+// even for non-whole-hour UTC offsets such as UTC+5:30, and the public caller
+// supplies the completed entity/rate fields.
+func (r *Store) fillDashboardUsageStatsAggregated(ctx context.Context, stats *usage.DashboardStats, todayUTC, now time.Time) error {
 	combinedStatsQuery := `
 		SELECT
 			COALESCE(SUM(total_requests), 0), COALESCE(SUM(input_tokens), 0),
@@ -319,7 +267,7 @@ func (r *Store) fillDashboardUsageStatsAggregated(ctx context.Context, stats *Da
 	`
 	var totalDurationMs int64
 	combinedStats := func(queryCtx context.Context) error {
-		return scanSingleRow(
+		return infrapostgres.ScanSingleRow(
 			queryCtx, r.sql, combinedStatsQuery, []any{todayUTC},
 			&stats.TotalRequests,
 			&stats.TotalInputTokens,
@@ -347,9 +295,9 @@ func (r *Store) fillDashboardUsageStatsAggregated(ctx context.Context, stats *Da
 		FROM usage_dashboard_hourly
 		WHERE bucket_start = $1
 	`
-	hourStart := now.In(r.calendar.Location()).Truncate(time.Hour)
+	hourStart := startOfLocalHour(now, r.calendar.Location())
 	hourlyActive := func(queryCtx context.Context) error {
-		if err := scanSingleRow(queryCtx, r.sql, hourlyActiveQuery, []any{hourStart}, &stats.HourlyActiveUsers); err != nil {
+		if err := infrapostgres.ScanSingleRow(queryCtx, r.sql, hourlyActiveQuery, []any{hourStart}, &stats.HourlyActiveUsers); err != nil {
 			// An absent current-hour bucket represents no stored activity for that key;
 			// retain zero while propagating every other query error to the dashboard
 			// caller.
@@ -384,7 +332,7 @@ func (r *Store) fillDashboardUsageStatsAggregated(ctx context.Context, stats *Da
 // contribute zero to the all-request average. A second union scan counts
 // distinct actors for today and the current hour, allowing the two activity
 // measures to overlap without adding them together.
-func (r *Store) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, now time.Time) error {
+func (r *Store) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats *usage.DashboardStats, startUTC, endUTC, todayUTC, now time.Time) error {
 	// Raw administrator today spans twenty-four elapsed hours from its midnight.
 	todayEnd := todayUTC.Add(24 * time.Hour)
 	combinedStatsQuery := `
@@ -424,7 +372,7 @@ func (r *Store) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats 
 		FROM scoped
 	`
 	var totalDurationMs int64
-	if err := scanSingleRow(
+	if err := infrapostgres.ScanSingleRow(
 		ctx,
 		r.sql,
 		combinedStatsQuery,
@@ -472,7 +420,7 @@ func (r *Store) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats 
 			COUNT(DISTINCT CASE WHEN created_at >= $3::timestamptz AND created_at < $4::timestamptz THEN user_id END) AS hourly_active_users
 		FROM scoped
 	`
-	return scanSingleRow(ctx, r.sql, activeUsersQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &stats.ActiveUsers, &stats.HourlyActiveUsers)
+	return infrapostgres.ScanSingleRow(ctx, r.sql, activeUsersQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &stats.ActiveUsers, &stats.HourlyActiveUsers)
 }
 
 // GetUserDashboardStats returns retained actor and current owned-team metrics,
@@ -485,7 +433,7 @@ func (r *Store) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats 
 // duration values, and key, usage, and rate callbacks write distinct fields
 // before their executor-aware runner is joined. The caller authorizes the user's
 // owner-visible scope.
-func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*UserDashboardStats, error) {
+func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*usage.UserDashboardStats, error) {
 	// Analytics availability or query failure selects a complete raw dashboard;
 	// accumulated fields from an unsuccessful analytics attempt are discarded.
 	if stats, ok, err := r.getUserDashboardStatsFromAnalytics(ctx, userID); err == nil && ok {
@@ -493,7 +441,7 @@ func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*UserD
 	} else if err != nil {
 		r.logUsageAnalyticsFallback("user_dashboard", err)
 	}
-	stats := &UserDashboardStats{}
+	stats := &usage.UserDashboardStats{}
 	today := r.calendar.Today()
 	teamID, err := r.getOwnedTeamID(ctx, userID)
 	if err != nil {
@@ -503,7 +451,7 @@ func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*UserD
 	// Actor and owned-team branches share the selected scope. Excluding owner rows
 	// from the team branch keeps the key counts consistent with usage ownership.
 	loadAPIKeyStats := func(queryCtx context.Context) error {
-		return scanSingleRow(queryCtx, r.sql, `
+		return infrapostgres.ScanSingleRow(queryCtx, r.sql, `
 			WITH scoped AS (
 				SELECT status FROM api_keys
 				WHERE deleted_at IS NULL AND user_id = $1
@@ -544,7 +492,7 @@ func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*UserD
 		FROM scoped
 	`
 	loadUsageStats := func(queryCtx context.Context) error {
-		return scanSingleRow(
+		return infrapostgres.ScanSingleRow(
 			queryCtx,
 			r.sql,
 			usageStatsQuery,
@@ -609,7 +557,7 @@ func (r *Store) getPerformanceStatsByAPIKey(ctx context.Context, apiKeyID int64)
 
 	var requestCount int64
 	var tokenCount int64
-	if err := scanSingleRow(ctx, r.sql, query, args, &requestCount, &tokenCount); err != nil {
+	if err := infrapostgres.ScanSingleRow(ctx, r.sql, query, args, &requestCount, &tokenCount); err != nil {
 		return 0, 0, err
 	}
 	// Convert five-minute counts to integer per-minute averages, truncating
@@ -626,13 +574,13 @@ func (r *Store) getPerformanceStatsByAPIKey(ctx context.Context, apiKeyID int64)
 // TotalAPIKeys and ActiveAPIKeys are fixed at one for this selected-key view.
 // Recent rates always read raw records independently, and any required read
 // failure aborts the response.
-func (r *Store) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*UserDashboardStats, error) {
+func (r *Store) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*usage.UserDashboardStats, error) {
 	stats, aggregated, err := r.getAPIKeyDashboardStatsFromAnalytics(ctx, apiKeyID)
 	if err != nil {
 		r.logUsageAnalyticsFallback("api_key_dashboard", err)
 	}
 	if err != nil || !aggregated {
-		stats = &UserDashboardStats{}
+		stats = &usage.UserDashboardStats{}
 		// Failed or unavailable analytics leaves both summaries to one raw scan; the
 		// lower-only today predicate includes future-dated rows along with retained
 		// totals.
@@ -647,7 +595,7 @@ func (r *Store) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*U
 			COALESCE(SUM(total_cost) FILTER (WHERE created_at >= $2), 0),
 			COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $2), 0)
 			FROM usage_logs WHERE api_key_id = $1`
-		if err := scanSingleRow(ctx, r.sql, query, []any{apiKeyID, r.calendar.Today()},
+		if err := infrapostgres.ScanSingleRow(ctx, r.sql, query, []any{apiKeyID, r.calendar.Today()},
 			&stats.TotalRequests, &stats.TotalInputTokens, &stats.TotalOutputTokens,
 			&stats.TotalCacheCreationTokens, &stats.TotalCacheReadTokens,
 			&stats.TotalCost, &stats.TotalActualCost, &stats.AverageDurationMs,
@@ -670,4 +618,12 @@ func (r *Store) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*U
 	stats.Rpm = rpm
 	stats.Tpm = tpm
 	return stats, nil
+}
+
+// startOfLocalHour returns the wall-clock start of t's hour in loc, matching
+// PostgreSQL date_trunc('hour', created_at AT TIME ZONE tz) AT TIME ZONE tz
+// even for non-whole-hour UTC offsets such as UTC+5:30.
+func startOfLocalHour(t time.Time, loc *time.Location) time.Time {
+	local := t.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), 0, 0, 0, local.Location())
 }

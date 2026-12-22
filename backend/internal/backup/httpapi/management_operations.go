@@ -25,7 +25,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/content-config",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/content-config", []string{}, nil),
 	}),
 	"backups.content_config.update": adminapi.Define(adminapi.Operation{
@@ -41,7 +41,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/content-config",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/content-config", []string{}, (*backup.BackupContentConfig)(nil)),
 	}),
 	"backups.create": adminapi.Define(adminapi.Operation{
@@ -59,7 +59,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Sensitive:   true,
 		StepUp:      true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups", []string{}, (*CreateBackupRequest)(nil)),
 	}),
 	"backups.delete": adminapi.Define(adminapi.Operation{
@@ -74,7 +74,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/:id",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/:id", []string{}, nil),
 	}),
 	"backups.download.list": adminapi.Define(adminapi.Operation{
@@ -91,7 +91,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Sensitive:   true,
 		StepUp:      true,
 		Response:    "file",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/:id/download", []string{}, nil),
 	}),
 	"backups.download_url.list": adminapi.Define(adminapi.Operation{
@@ -109,7 +109,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Sensitive:   true,
 		StepUp:      true,
 		Response:    "file",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/:id/download-url", []string{}, nil),
 	}),
 	"backups.get": adminapi.Define(adminapi.Operation{
@@ -124,7 +124,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/:id",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/:id", []string{}, nil),
 	}),
 	"backups.list": adminapi.Define(adminapi.Operation{
@@ -139,7 +139,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups", []string{}, nil),
 	}),
 	"backups.restore.create": adminapi.Define(adminapi.Operation{
@@ -158,7 +158,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Sensitive:   true,
 		StepUp:      true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/:id/restore", []string{}, (*RestoreBackupRequest)(nil)),
 	}),
 	"backups.s3_config.list": adminapi.Define(adminapi.Operation{
@@ -173,7 +173,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/s3-config",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/s3-config", []string{}, nil),
 	}),
 	"backups.s3_config.test.create": adminapi.Define(adminapi.Operation{
@@ -188,8 +188,9 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/backups/s3-config/test",
 		Sensitive:   true,
+		StepUp:      true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/s3-config/test", []string{}, (*backup.BackupS3Config)(nil)),
 	}),
 	"backups.s3_config.update": adminapi.Define(adminapi.Operation{
@@ -206,7 +207,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Sensitive:   true,
 		StepUp:      true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/s3-config", []string{}, (*backup.BackupS3Config)(nil)),
 	}),
 	"backups.schedule.list": adminapi.Define(adminapi.Operation{
@@ -220,7 +221,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/schedule",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/schedule", []string{}, nil),
 	}),
 	"backups.schedule.update": adminapi.Define(adminapi.Operation{
@@ -237,7 +238,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/schedule",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/schedule", []string{}, (*backup.BackupScheduleConfig)(nil)),
 	}),
 	"backups.storage_config.list": adminapi.Define(adminapi.Operation{
@@ -252,7 +253,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/backups/storage-config",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/storage-config", []string{}, nil),
 	}),
 	"backups.storage_config.test.create": adminapi.Define(adminapi.Operation{
@@ -267,8 +268,9 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/backups/storage-config/test",
 		Sensitive:   true,
+		StepUp:      true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/storage-config/test", []string{}, (*backup.BackupStorageConfig)(nil)),
 	}),
 	"backups.storage_config.update": adminapi.Define(adminapi.Operation{
@@ -285,279 +287,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Sensitive:   true,
 		StepUp:      true,
 		Response:    "json",
-		BrowserPath: "/admin/backups",
+		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/backups/storage-config", []string{}, (*backup.BackupStorageConfig)(nil)),
-	}),
-	"data_management.agent.health.list": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.agent.health.list",
-		Module: "data-management",
-		Title:  "Get Agent Health",
-		Description: "GetAgentHealth returns availability and diagnostic socket metadata in a success envelope. A " +
-			"disabled or absent service remains inspectable through this endpoint because enabled and " +
-			"reason express that state inside the data payload. This operation is available through " +
-			"read_operation. Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/data-management/agent/health",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/agent/health", []string{}, nil),
-	}),
-	"data_management.backups.create": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.backups.create",
-		Module: "data-management",
-		Title:  "Create Backup Job",
-		Description: "CreateBackupJob validates the legacy job request and its required source selection. Accepted " +
-			"input then receives the service availability response; the retired route does not start " +
-			"PostgreSQL, Redis, or full-source archive work. Omitted body fields follow the HTTP handler " +
-			"defaults; explicit null and empty collections retain their documented meanings. Browser " +
-			"confirmation by the token owner is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/data-management/backups",
-		Sensitive:   true,
-		StepUp:      true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/backups", []string{}, (*CreateBackupJobRequest)(nil)),
-	}),
-	"data_management.backups.get": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.backups.get",
-		Module: "data-management",
-		Title:  "Get Backup Job",
-		Description: "GetBackupJob accepts a nonblank trimmed job route ID before checking availability. Missing " +
-			"identifiers return bad request; accepted identifiers reach the retired facade response and " +
-			"are not used to retrieve an agent job. This operation is available through read_operation. " +
-			"Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/data-management/backups/:job_id",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/backups/:job_id", []string{}, nil),
-	}),
-	"data_management.backups.list": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.backups.list",
-		Module: "data-management",
-		Title:  "List Backup Jobs",
-		Description: "ListBackupJobs returns the service availability response for the retired job-list route. The " +
-			"bound facade reports deprecation, while a zero-value handler reports an absent service " +
-			"instead of retrieving archive jobs from an agent. This operation is available through " +
-			"read_operation. Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/data-management/backups",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/backups", []string{}, nil),
-	}),
-	"data_management.config.list": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.config.list",
-		Module: "data-management",
-		Title:  "Get Config",
-		Description: "GetConfig reports availability for the retired configuration retrieval route. A missing " +
-			"service returns its unconfigured reason, while the bound retired facade supplies deprecation " +
-			"instead of retrieving any agent configuration. This operation is available through " +
-			"read_operation. Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/data-management/config",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/config", []string{}, nil),
-	}),
-	"data_management.config.update": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.config.update",
-		Module: "data-management",
-		Title:  "Update Config",
-		Description: "UpdateConfig validates legacy configuration JSON before checking agent availability. Binding " +
-			"errors return bad request, while valid input reaches the retired facade and is not applied " +
-			"to database or object-storage settings by this handler. Omitted body fields follow the HTTP " +
-			"handler defaults; explicit null and empty collections retain their documented meanings. " +
-			"Browser confirmation by the token owner is required.",
-		Method:      "PUT",
-		Path:        "/api/v1/admin/data-management/config",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/config", []string{}, (*backup.DataManagementConfig)(nil)),
-	}),
-	"data_management.s3.profiles.activate.create": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.s3.profiles.activate.create",
-		Module: "data-management",
-		Title:  "Set Active S3 Profile",
-		Description: "SetActiveS3Profile validates the trimmed route profile ID and then checks agent " +
-			"availability. Empty identifiers return bad request; accepted requests receive the retired " +
-			"facade response before any active-profile selection can be applied. Browser confirmation by " +
-			"the token owner is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/data-management/s3/profiles/:profile_id/activate",
-		Sensitive:   true,
-		StepUp:      true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/s3/profiles/:profile_id/activate", []string{}, nil),
-	}),
-	"data_management.s3.profiles.create": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.s3.profiles.create",
-		Module: "data-management",
-		Title:  "Create S3 Profile",
-		Description: "CreateS3Profile binds the legacy remote-profile request before checking service " +
-			"availability. Missing required name or profile ID and malformed binding return bad request; " +
-			"accepted data reaches retirement reporting without profile persistence. Omitted body fields " +
-			"follow the HTTP handler defaults; explicit null and empty collections retain their " +
-			"documented meanings. Browser confirmation by the token owner is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/data-management/s3/profiles",
-		Sensitive:   true,
-		StepUp:      true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/s3/profiles", []string{}, (*CreateS3ProfileRequest)(nil)),
-	}),
-	"data_management.s3.profiles.delete": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.s3.profiles.delete",
-		Module: "data-management",
-		Title:  "Delete S3 Profile",
-		Description: "DeleteS3Profile validates a nonblank trimmed profile route ID before checking agent " +
-			"availability. Accepted IDs reach the retired facade response, and this compatibility handler " +
-			"performs no remote-profile deletion itself. Browser confirmation by the token owner is " +
-			"required.",
-		Method:      "DELETE",
-		Path:        "/api/v1/admin/data-management/s3/profiles/:profile_id",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/s3/profiles/:profile_id", []string{}, nil),
-	}),
-	"data_management.s3.profiles.list": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.s3.profiles.list",
-		Module: "data-management",
-		Title:  "List S3 Profiles",
-		Description: "ListS3Profiles delegates the retired profile-list request to its availability response. An " +
-			"absent service and the bound retired facade provide their respective unconfigured or " +
-			"deprecation reasons before any profile data can be returned. This operation is available " +
-			"through read_operation. Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/data-management/s3/profiles",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/s3/profiles", []string{}, nil),
-	}),
-	"data_management.s3.profiles.update": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.s3.profiles.update",
-		Module: "data-management",
-		Title:  "Update S3 Profile",
-		Description: "UpdateS3Profile binds the legacy remote settings and validates a nonblank trimmed route " +
-			"profile ID before checking availability. The binding check occurs first, preserving which " +
-			"malformed request error is returned when both inputs are unusable. Omitted body fields " +
-			"follow the HTTP handler defaults; explicit null and empty collections retain their " +
-			"documented meanings. Browser confirmation by the token owner is required.",
-		Method:      "PUT",
-		Path:        "/api/v1/admin/data-management/s3/profiles/:profile_id",
-		Sensitive:   true,
-		StepUp:      true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/s3/profiles/:profile_id", []string{}, (*UpdateS3ProfileRequest)(nil)),
-	}),
-	"data_management.s3.test.create": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.s3.test.create",
-		Module: "data-management",
-		Title:  "Test S3",
-		Description: "TestS3 validates the legacy connection-test shape, including its required region and bucket, " +
-			"before checking availability. Valid input reaches the retired service response; this handler " +
-			"does not construct or probe an S3 client. Omitted body fields follow the HTTP handler " +
-			"defaults; explicit null and empty collections retain their documented meanings. Browser " +
-			"confirmation by the token owner is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/data-management/s3/test",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/s3/test", []string{}, (*TestS3ConnectionRequest)(nil)),
-	}),
-	"data_management.sources.profiles.activate.create": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.sources.profiles.activate.create",
-		Module: "data-management",
-		Title:  "Set Active Source Profile",
-		Description: "SetActiveSourceProfile accepts postgres or redis plus a nonblank trimmed profile route ID " +
-			"before checking availability. Accepted requests reach the retired facade response; this " +
-			"handler does not change the active source profile. Browser confirmation by the token owner " +
-			"is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id/activate",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id/activate", []string{}, nil),
-	}),
-	"data_management.sources.profiles.create": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.sources.profiles.create",
-		Module: "data-management",
-		Title:  "Create Source Profile",
-		Description: "CreateSourceProfile validates the postgres or redis selector and legacy creation JSON before " +
-			"checking availability. Source and binding errors return bad request; accepted profile data " +
-			"is retained only in this request before retirement reporting. Omitted body fields follow the " +
-			"HTTP handler defaults; explicit null and empty collections retain their documented meanings. " +
-			"Browser confirmation by the token owner is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/data-management/sources/:source_type/profiles",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/sources/:source_type/profiles", []string{}, (*CreateSourceProfileRequest)(nil)),
-	}),
-	"data_management.sources.profiles.delete": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.sources.profiles.delete",
-		Module: "data-management",
-		Title:  "Delete Source Profile",
-		Description: "DeleteSourceProfile validates the source selector and nonblank trimmed route ID before " +
-			"checking availability. The bound retired facade returns deprecation, leaving the profile " +
-			"identifier as request input without performing a deletion. Browser confirmation by the token " +
-			"owner is required.",
-		Method:      "DELETE",
-		Path:        "/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id", []string{}, nil),
-	}),
-	"data_management.sources.profiles.list": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.sources.profiles.list",
-		Module: "data-management",
-		Title:  "List Source Profiles",
-		Description: "ListSourceProfiles accepts trimmed postgres or redis source selectors before checking " +
-			"availability. Missing or unsupported selectors return bad request; accepted selectors reach " +
-			"the retired service response rather than a profile query. This operation is available " +
-			"through read_operation. Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/data-management/sources/:source_type/profiles",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/sources/:source_type/profiles", []string{}, nil),
-	}),
-	"data_management.sources.profiles.update": adminapi.Define(adminapi.Operation{
-		ID:     "data_management.sources.profiles.update",
-		Module: "data-management",
-		Title:  "Update Source Profile",
-		Description: "UpdateSourceProfile requires an accepted source selector, a nonblank trimmed profile route " +
-			"ID, and bindable legacy update data. Those checks precede agent availability, so malformed " +
-			"input can return bad request before the retirement response. Omitted body fields follow the " +
-			"HTTP handler defaults; explicit null and empty collections retain their documented meanings. " +
-			"Browser confirmation by the token owner is required.",
-		Method:      "PUT",
-		Path:        "/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/data-management",
-		Input:       adminapi.Arguments("/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id", []string{}, (*UpdateSourceProfileRequest)(nil)),
 	}),
 }

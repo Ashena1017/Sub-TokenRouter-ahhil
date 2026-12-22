@@ -11,6 +11,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
@@ -29,12 +30,8 @@ import (
 // large fields. Existing malformed embedded metadata is left untouched rather
 // than treated as a usable identity object.
 
-// Provider identity constants version the stable namespace derivation and name
-// embedded turn metadata shared by HTTP and WebSocket request identity handling.
-const (
-	codexProviderIdentityNamespaceVersion = "v1"
-	WSTurnMetadataHeader                  = "x-codex-turn-metadata"
-)
+// codexProviderIdentityNamespaceVersion versions the stable namespace derivation.
+const codexProviderIdentityNamespaceVersion = "v1"
 
 // codexProviderIdentityFields maps known identity spellings to separate derivation
 // kinds so equivalent session aliases share a hash domain while unrelated IDs remain distinct.
@@ -166,7 +163,7 @@ func ApplyCodexProviderIdentityFields(values map[string]any, namespace string, a
 // unchanged fields, and encoding failures return false and retain the supplied
 // string.
 func ApplyCodexProviderIdentityEmbeddedMetadata(values map[string]any, namespace string, apiKeyID int64) bool {
-	raw, ok := values[WSTurnMetadataHeader].(string)
+	raw, ok := values[clientmeta.CodexTurnMetadataHeader].(string)
 	if !ok || strings.TrimSpace(raw) == "" {
 		return false
 	}
@@ -185,7 +182,7 @@ func ApplyCodexProviderIdentityEmbeddedMetadata(values map[string]any, namespace
 	if err != nil {
 		return false
 	}
-	values[WSTurnMetadataHeader] = string(rebuilt)
+	values[clientmeta.CodexTurnMetadataHeader] = string(rebuilt)
 	return true
 }
 
@@ -321,11 +318,11 @@ func ApplyCodexProviderIdentityHeaders(headers http.Header, namespace string, ap
 	}
 	// Embedded metadata is optional. Decode or encode failure keeps its original
 	// header value while already scoped top-level identity headers remain applied.
-	if raw := strings.TrimSpace(headers.Get(WSTurnMetadataHeader)); raw != "" {
+	if raw := strings.TrimSpace(headers.Get(clientmeta.CodexTurnMetadataHeader)); raw != "" {
 		metadata := map[string]any{}
 		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && ApplyCodexProviderIdentityFields(metadata, namespace, apiKeyID) {
 			if rebuilt, err := json.Marshal(metadata); err == nil {
-				headers.Set(WSTurnMetadataHeader, string(rebuilt))
+				headers.Set(clientmeta.CodexTurnMetadataHeader, string(rebuilt))
 			}
 		}
 	}

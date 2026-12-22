@@ -221,7 +221,7 @@ onBeforeUnmount(() => {
   --monitor-danger-bg: #ffedf1;
   --monitor-danger-text: #bd3153;
   min-height: 100vh;
-  background: #f5f8f9;
+  background: var(--surface-subtle);
   color: #293546;
 }
 .dark .channel-monitor-page {

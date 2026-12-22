@@ -97,7 +97,7 @@ func TestQoderRuntime_PrepareQoderTarget(t *testing.T) {
 			"input":"hello"
 		}`)
 
-		exec, input := runtime.PrepareQoderTarget(qoder.RequestMetadata{}, &row, body, protocol.ProtocolOpenAIResponses, "gpt-5")
+		exec, input := runtime.PrepareQoderTargetWithContext(t.Context(), qoder.RequestMetadata{}, &row, body, protocol.ProtocolOpenAIResponses, "gpt-5")
 		target, ok := input.Target.(*qoder.Target)
 		require.True(t, ok)
 		require.NotNil(t, target.Dialect)
@@ -145,7 +145,7 @@ func TestQoderRuntime_PrepareQoderTarget(t *testing.T) {
 		})
 
 		legacyBody := []byte(`{"model":"auto","messages":[{"role":"user","content":"legacy responses chat"}],"commands":["noop"]}`)
-		exec, input := runtime.PrepareQoderTarget(qoder.RequestMetadata{}, &row, legacyBody, protocol.ProtocolOpenAIResponses, "auto")
+		exec, input := runtime.PrepareQoderTargetWithContext(t.Context(), qoder.RequestMetadata{}, &row, legacyBody, protocol.ProtocolOpenAIResponses, "auto")
 		res, err := exec.Execute(t.Context(), input, qoderNoopOutputSink{})
 		require.NoError(t, err)
 		require.True(t, res.Served)
@@ -153,10 +153,54 @@ func TestQoderRuntime_PrepareQoderTarget(t *testing.T) {
 		require.Equal(t, "legacy responses chat", chatCtx["text"])
 
 		badLegacy := []byte(`{"model":"auto","messages":"not-an-array"}`)
-		execBad, inputBad := runtime.PrepareQoderTarget(qoder.RequestMetadata{}, &row, badLegacy, protocol.ProtocolOpenAIResponses, "auto")
+		execBad, inputBad := runtime.PrepareQoderTargetWithContext(t.Context(), qoder.RequestMetadata{}, &row, badLegacy, protocol.ProtocolOpenAIResponses, "auto")
 		_, badErr := execBad.Execute(t.Context(), inputBad, qoderNoopOutputSink{})
 		var reqErr *qoder.RequestError
 		require.ErrorAs(t, badErr, &reqErr)
+	})
+
+	t.Run("converts Gemini GenerateContent with out-of-band model and stream without mutating body", func(t *testing.T) {
+		row := qoderAvailabilityRecord(19, "global", []map[string]any{
+			{"key": "ultimate", "alias": "ultimate", "name": "Ultimate", "enabled": true, "input_limit": 200000},
+		})
+		row.Credentials["model_mapping"] = map[string]any{
+			"gemini-2.5-pro": "ultimate",
+		}
+		row.PrepareQoderCatalog()
+
+		tokens := provideradapter.NewQoderTokenProvider(qoder.SessionBuilder{})
+		tokens.Core.Sessions = map[int64]providercore.QoderSessionCacheEntry[*qoder.SessionContext]{
+			row.ID: {
+				CredentialsHash: providercore.QoderCredentialsHash(row.Credentials),
+				Session:         &qoder.SessionContext{Identity: &qoder.AuthIdentity{SecurityOauthToken: "tok"}},
+			},
+		}
+
+		var sentHeaders map[string]string
+		runtime := NewQoderRuntime(QoderRuntimeOptions{
+			Tokens: tokens,
+			Client: qoderRuntimeStubClient(func(_ context.Context, _ *qoder.SessionContext, _ string, _ []byte, headers map[string]string) (*http.Response, error) {
+				sentHeaders = headers
+				sseBody := "data: {\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"gemini qoder ok\\\"}}]}\"}\n\ndata: {\"body\":\"[DONE]\"}\n\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(sseBody))}, nil
+			}),
+		})
+
+		geminiBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello qoder"}]}]}`)
+		origCopy := append([]byte(nil), geminiBody...)
+		ctx := requeststate.WithClientModel(t.Context(), "gemini-2.5-pro")
+		ctx = requeststate.WithClientStream(ctx, true)
+
+		exec, input := runtime.PrepareQoderTargetWithContext(ctx, qoder.RequestMetadata{}, &row, geminiBody, protocol.ProtocolGeminiGenerateContent, "gemini-2.5-pro")
+		require.Equal(t, origCopy, input.Body, "Gemini body must remain unmutated without injected model field")
+		require.True(t, input.Stream)
+
+		res, err := exec.Execute(ctx, input, qoderNoopOutputSink{})
+		require.NoError(t, err)
+		require.True(t, res.Served)
+		require.Equal(t, "gemini-2.5-pro", res.Model)
+		require.Equal(t, "ultimate", res.UpstreamModel)
+		require.Equal(t, "ultimate", sentHeaders["x-model-key"])
 	})
 }
 

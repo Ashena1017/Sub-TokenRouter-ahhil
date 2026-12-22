@@ -21,7 +21,6 @@ func (s *Snapshot) GatewayAdminSettings() gateway.AdminSettings {
 		BackendModeEnabled:                     s.BackendModeEnabled,
 		ClaudeOAuthSystemPrompt:                s.ClaudeOAuthSystemPrompt,
 		ClaudeOAuthSystemPromptBlocks:          s.ClaudeOAuthSystemPromptBlocks,
-		EnableAnthropicCacheTTL1hInjection:     s.EnableAnthropicCacheTTL1hInjection,
 		EnableCCHSigning:                       s.EnableCCHSigning,
 		EnableClaudeOAuthSystemPromptInjection: s.EnableClaudeOAuthSystemPromptInjection,
 		EnableClientDatelineNormalization:      s.EnableClientDatelineNormalization,
@@ -36,22 +35,20 @@ func (s *Snapshot) GatewayAdminSettings() gateway.AdminSettings {
 		OpenAIAllowClaudeCodeCodexPlugin:       s.OpenAIAllowClaudeCodeCodexPlugin,
 		OpenAICodexUserAgent:                   s.OpenAICodexUserAgent,
 		TTFTMode:                               s.TTFTMode,
-		RewriteMessageCacheControl:             s.RewriteMessageCacheControl,
 		UserPromptReplacementConfig:            s.UserPromptReplacementConfig,
 	}
 }
 
-// ApplyGatewayAdminReadSettings transfers gateway model defaults and request
-// processing fields from a nonnil read result. Prompt replacement retains the
-// returned configuration pointer, while scalar header and prompt text values are
-// assigned into the combined Snapshot.
-func (s *Snapshot) ApplyGatewayAdminReadSettings(value *gateway.AdminReadSettings) {
+// ApplyGatewayAdminSettings transfers gateway model defaults and request
+// processing fields from a gateway settings value. Prompt replacement retains
+// the supplied configuration pointer, while scalar header and prompt text
+// values are assigned into the combined Snapshot.
+func (s *Snapshot) ApplyGatewayAdminSettings(value gateway.AdminSettings) {
 	s.AntigravityUserAgentVersion = value.AntigravityUserAgentVersion
 	s.RequestCaptureEnabled = value.RequestCaptureEnabled
 	s.BackendModeEnabled = value.BackendModeEnabled
 	s.ClaudeOAuthSystemPrompt = value.ClaudeOAuthSystemPrompt
 	s.ClaudeOAuthSystemPromptBlocks = value.ClaudeOAuthSystemPromptBlocks
-	s.EnableAnthropicCacheTTL1hInjection = value.EnableAnthropicCacheTTL1hInjection
 	s.EnableCCHSigning = value.EnableCCHSigning
 	s.EnableClaudeOAuthSystemPromptInjection = value.EnableClaudeOAuthSystemPromptInjection
 	s.EnableClientDatelineNormalization = value.EnableClientDatelineNormalization
@@ -66,6 +63,5 @@ func (s *Snapshot) ApplyGatewayAdminReadSettings(value *gateway.AdminReadSetting
 	s.OpenAIAllowClaudeCodeCodexPlugin = value.OpenAIAllowClaudeCodeCodexPlugin
 	s.OpenAICodexUserAgent = value.OpenAICodexUserAgent
 	s.TTFTMode = value.TTFTMode
-	s.RewriteMessageCacheControl = value.RewriteMessageCacheControl
 	s.UserPromptReplacementConfig = value.UserPromptReplacementConfig
 }

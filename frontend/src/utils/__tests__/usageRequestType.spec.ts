@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { numericRequestTypeKind, requestTypeLabelKey } from '@/utils/errorBadges'
+import { requestTypeLabelKey } from '@/utils/errorBadges'
 import {
+  fromNumericRequestType,
   isUsageRequestType,
   requestTypeToLegacyStream,
+  resolveNumericRequestType,
   resolveUsageRequestType,
 } from '@/utils/usageRequestType'
 
@@ -21,7 +23,7 @@ describe('usage request type utils', () => {
   it('识别并展示 Live 请求类型', () => {
     expect(isUsageRequestType('live')).toBe(true)
     expect(resolveUsageRequestType({ request_type: 'live', stream: false })).toBe('live')
-    expect(numericRequestTypeKind(5, false)).toBe('live')
+    expect(resolveNumericRequestType(5, false)).toBe('live')
     expect(requestTypeLabelKey('live')).toBe('usage.live')
   })
 
@@ -32,5 +34,30 @@ describe('usage request type utils', () => {
    */
   it('不把 Live 回填为旧版流式维度', () => {
     expect(requestTypeToLegacyStream('live')).toBeNull()
+  })
+
+  /**
+   * All backend numeric request_type values (0..5) map through the single helper,
+   * including cyber (4) and read-only historical live (5). Unrecognized values
+   * return null without falling back to the legacy stream flag.
+   */
+  it('maps all numeric request_type codes 0..5 consistently', () => {
+    expect(fromNumericRequestType(0)).toBe('unknown')
+    expect(fromNumericRequestType(1)).toBe('sync')
+    expect(fromNumericRequestType(2)).toBe('stream')
+    expect(fromNumericRequestType(3)).toBe('ws_v2')
+    expect(fromNumericRequestType(4)).toBe('cyber')
+    expect(fromNumericRequestType(5)).toBe('live')
+    expect(fromNumericRequestType(99)).toBeNull()
+    expect(fromNumericRequestType(null)).toBeNull()
+    expect(fromNumericRequestType(undefined)).toBeNull()
+
+    expect(resolveNumericRequestType(0, true)).toBeNull()
+    expect(resolveNumericRequestType(4, false)).toBe('cyber')
+    expect(resolveNumericRequestType(5, false)).toBe('live')
+    expect(resolveNumericRequestType(null, true)).toBe('stream')
+    expect(resolveNumericRequestType(undefined, false)).toBe('sync')
+    expect(resolveNumericRequestType(null, null)).toBeNull()
+    expect(resolveNumericRequestType(42, true)).toBeNull()
   })
 })

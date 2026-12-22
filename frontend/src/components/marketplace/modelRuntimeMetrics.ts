@@ -53,10 +53,6 @@ const pad = (value: number): string => String(value).padStart(2, '0')
 export const formatLocalDayKey = (date: Date): string =>
   `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 
-// formatLocalHourKey formats a Date as local YYYY-MM-DD HH:00.
-export const formatLocalHourKey = (date: Date): string =>
-  `${formatLocalDayKey(date)} ${pad(date.getHours())}:00`
-
 // formatLocalQueryTime formats local wall-clock time as YYYY-MM-DDTHH:mm:ss for
 // query parameters paired with the browser's IANA timezone.
 export const formatLocalQueryTime = (date: Date): string =>
@@ -71,17 +67,6 @@ const addLocalDays = (date: Date, days: number): Date => {
   const next = new Date(date)
   next.setDate(next.getDate() + days)
   return next
-}
-
-// resolveBrowserTimezone returns the browser's IANA timezone identifier or UTC
-// when Intl does not report one.
-export const resolveBrowserTimezone = (): string => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    // Fallback to UTC in restricted environments without Intl timezone metadata.
-    return 'UTC'
-  }
 }
 
 // resolvePresetMetricsRange converts a shortcut preset into aligned local bounds
@@ -145,32 +130,6 @@ export const resolveCustomMetricsRange = (
   }
 }
 
-// enumerateMetricBucketKeys returns ordered local bucket labels up to the
-// earlier of range.endAt and now so idle intervals still appear as gaps on the
-// chart axis while future buckets stay omitted.
-export const enumerateMetricBucketKeys = (
-  range: RuntimeMetricsRange,
-  now: Date = new Date(),
-): string[] => {
-  const keys: string[] = []
-  const limit = Math.min(range.endAt.getTime(), now.getTime() + 1)
-  if (range.granularity === 'hour') {
-    const cursor = new Date(range.startAt)
-    cursor.setMinutes(0, 0, 0)
-    while (cursor.getTime() < limit) {
-      keys.push(formatLocalHourKey(cursor))
-      cursor.setHours(cursor.getHours() + 1)
-    }
-    return keys
-  }
-  let cursor = startOfLocalDay(range.startAt)
-  while (cursor.getTime() < limit) {
-    keys.push(formatLocalDayKey(cursor))
-    cursor = addLocalDays(cursor, 1)
-  }
-  return keys
-}
-
 // alignMetricBuckets maps server points onto a continuous bucket sequence,
 // leaving absent buckets as null values so charts never plot idle intervals as zero.
 export const alignMetricBuckets = (
@@ -190,24 +149,8 @@ export const alignMetricBuckets = (
   )
 }
 
-// metricValueFromPoint reads one metric's numeric value or null from a bucket.
-export const metricValueFromPoint = (
-  point: MarketplaceModelRuntimeMetricsPoint,
-  metric: MarketplaceRuntimeMetricKey,
-): number | null => {
-  const raw =
-    metric === 'ttft'
-      ? point.avg_ttft_ms
-      : metric === 'tps'
-        ? point.avg_tps
-        : metric === 'cache_hit_rate'
-          ? point.avg_cache_hit_rate
-          : point.avg_duration_ms
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
-}
-
-// metricValueFromSummary reads one metric's period-wide weighted average or null.
-export const metricValueFromSummary = (
+// metricValue reads the weighted value of a bucket or the full period.
+export const metricValue = (
   summary: MarketplaceModelRuntimeMetricsSummary | undefined,
   metric: MarketplaceRuntimeMetricKey,
 ): number | null => {
@@ -222,6 +165,13 @@ export const metricValueFromSummary = (
           : summary.avg_duration_ms
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
 }
+
+// isLowSample only marks measured values. Older responses have no per-metric hints.
+export const isLowSample = (
+  data: MarketplaceModelRuntimeMetricsSummary | undefined,
+  metric: MarketplaceRuntimeMetricKey,
+): boolean =>
+  data?.low_sample_metrics?.includes(metric) === true && metricValue(data, metric) !== null
 
 // formatRuntimeMetricValue formats a metric value with its unit, or '—' when
 // no observations exist for that metric.
@@ -282,8 +232,9 @@ export const setCachedRuntimeMetrics = (
   metricsCache.set(key, { data, expiresAt: now + CACHE_TTL_MS })
 }
 
-// clearRuntimeMetricsCache clears all client-cached snapshots (used on account
-// switches and unit tests).
-export const clearRuntimeMetricsCache = (): void => {
-  metricsCache.clear()
+// clearRuntimeMetricsCache discards one failed query or all snapshots when
+// the current account or site settings change.
+export const clearRuntimeMetricsCache = (key?: string): void => {
+  if (key === undefined) metricsCache.clear()
+  else metricsCache.delete(key)
 }

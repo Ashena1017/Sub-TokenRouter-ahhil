@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 )
 
 // dingtalk_client.go retrieves DingTalk login identities and organization
@@ -58,19 +60,13 @@ type DingTalkClient struct {
 	appTokenExp time.Time  // local token reuse cutoff
 	mu          sync.Mutex // application token cache lock
 	// httpClient is shared by this client's requests. ForConfig installs its
-	// timeout once; callers leave the transport configuration stable during use.
+	// timeout once via httpclient.GetClient; initErr retains any pool setup
+	// failure so requests fail closed when httpClient is nil.
 	httpClient *http.Client
+	initErr    error
+	policy     identityOAuthTransportPolicy
 	// TODO(multi-instance): Share the application token cache through Redis.
 }
-
-// DingTalkUserTokenResp aliases the user credential response consumed by identity callbacks.
-type DingTalkUserTokenResp = identity.DingTalkUserTokenResp
-
-// DingTalkAPIError aliases provider code, message, and HTTP status for policy handling.
-type DingTalkAPIError = identity.DingTalkAPIError
-
-// DingTalkStaffInfo aliases the directory profile fields passed to identity synchronization.
-type DingTalkStaffInfo = identity.DingTalkProfileSnapshot
 
 // DingTalkDeptInfo holds directory department identity, display name, and parent relation.
 type DingTalkDeptInfo struct {
@@ -96,7 +92,7 @@ type DingTalkClients struct {
 // application credentials. It accepts HTTP 200 with a decoded nonempty access
 // token; provider failures become DingTalkAPIError for the identity callback to
 // classify before profile lookup.
-func (c *DingTalkClient) ExchangeCodeForUserToken(ctx context.Context, code string) (*DingTalkUserTokenResp, error) {
+func (c *DingTalkClient) ExchangeCodeForUserToken(ctx context.Context, code string) (*identity.DingTalkUserTokenResp, error) {
 	body := map[string]string{
 		"clientId":     c.cfg.ClientID,
 		"clientSecret": c.cfg.ClientSecret,
@@ -111,18 +107,19 @@ func (c *DingTalkClient) ExchangeCodeForUserToken(ctx context.Context, code stri
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Keep any bytes returned when reading fails and discard the read error.
-	// Acceptance then depends on status and parsing checks of those available bytes.
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readDingTalkResponseBody(resp)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, ParseDingTalkErr(raw, resp.StatusCode)
 	}
-	var out DingTalkUserTokenResp
+	var out identity.DingTalkUserTokenResp
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
@@ -163,7 +160,7 @@ func ParseDingTalkErr(raw []byte, status int) error {
 	if msg == "" {
 		msg = v.ErrMsg
 	}
-	return &DingTalkAPIError{Code: code, Message: msg, HTTP: status}
+	return &identity.DingTalkAPIError{Code: code, Message: msg, HTTP: status}
 }
 
 // GetUnionIdByUserToken reads the current-user endpoint with the supplied user
@@ -175,14 +172,15 @@ func (c *DingTalkClient) GetUnionIdByUserToken(ctx context.Context, userToken st
 		return "", "", err
 	}
 	req.Header.Set("x-acs-dingtalk-access-token", userToken)
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Keep any bytes returned when reading fails and discard the read error.
-	// Acceptance then depends on status and parsing checks of those available bytes.
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readDingTalkResponseBody(resp)
+	if err != nil {
+		return "", "", err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", "", ParseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -252,14 +250,15 @@ func (c *DingTalkClient) GetAppToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Keep any bytes returned when reading fails and discard the read error.
-	// Acceptance then depends on status and parsing checks of those available bytes.
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readDingTalkResponseBody(resp)
+	if err != nil {
+		return "", err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", ParseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -312,14 +311,15 @@ func (c *DingTalkClient) GetUserIdByUnionId(ctx context.Context, unionID string)
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Keep any bytes returned when reading fails and discard the read error.
-	// Acceptance then depends on status and parsing checks of those available bytes.
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readDingTalkResponseBody(resp)
+	if err != nil {
+		return "", err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", ParseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -368,14 +368,15 @@ func (c *DingTalkClient) GetDeptInfo(ctx context.Context, deptID int64) (*DingTa
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Keep any bytes returned when reading fails and discard the read error.
-	// Acceptance then depends on status and parsing checks of those available bytes.
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readDingTalkResponseBody(resp)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, ParseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -411,7 +412,7 @@ func (c *DingTalkClient) GetDeptInfo(ctx context.Context, deptID int64) (*DingTa
 // JSON leaves email empty. Names and department identifiers remain profile data
 // for the core, while unionID from the separate current-user request remains the
 // login subject used by the HTTP flow.
-func (c *DingTalkClient) GetStaffInfoByUserId(ctx context.Context, userID string) (*DingTalkStaffInfo, error) {
+func (c *DingTalkClient) GetStaffInfoByUserId(ctx context.Context, userID string) (*identity.DingTalkProfileSnapshot, error) {
 	appToken, err := c.GetAppToken(ctx)
 	if err != nil {
 		return nil, err
@@ -435,14 +436,15 @@ func (c *DingTalkClient) GetStaffInfoByUserId(ctx context.Context, userID string
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Keep any bytes returned when reading fails and discard the read error.
-	// Acceptance then depends on status and parsing checks of those available bytes.
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readDingTalkResponseBody(resp)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, ParseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -505,7 +507,7 @@ func (c *DingTalkClient) GetStaffInfoByUserId(ctx context.Context, userID string
 		"email_source", emailSource,
 		"dept_count", len(v.Result.DeptID),
 	)
-	return &DingTalkStaffInfo{
+	return &identity.DingTalkProfileSnapshot{
 		UserID:   v.Result.UserID,
 		Name:     v.Result.Name,
 		Nickname: v.Result.Nickname,
@@ -527,10 +529,41 @@ func (s *DingTalkClients) ForConfig(cfg DingTalkClientConfig) *DingTalkClient {
 	// next configuration starts with its own application-token cache under this holder lock.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.client == nil || s.client.cfg != cfg {
-		s.client = &DingTalkClient{cfg: cfg, httpClient: &http.Client{Timeout: 10 * time.Second}}
+	policy := currentIdentityOAuthTransportPolicy()
+	if s.client == nil || s.client.cfg != cfg || s.client.policy != policy || s.client.initErr != nil {
+		httpClient, err := httpclient.GetClient(httpclient.Options{
+			Timeout:            10 * time.Second,
+			ValidateResolvedIP: policy.validateResolvedIP,
+			AllowPrivateHosts:  policy.allowPrivateHosts,
+		})
+		s.client = &DingTalkClient{cfg: cfg, httpClient: httpClient, initErr: err, policy: policy}
 	}
 	return s.client
+}
+
+// do executes req with the configured HTTP client, failing closed when setup failed.
+func (c *DingTalkClient) do(req *http.Request) (*http.Response, error) {
+	if c == nil {
+		return nil, errors.New("dingtalk client is nil")
+	}
+	if c.httpClient == nil {
+		if c.initErr != nil {
+			return nil, fmt.Errorf("dingtalk http client unavailable: %w", c.initErr)
+		}
+		return nil, errors.New("dingtalk http client is not initialized")
+	}
+	return c.httpClient.Do(req)
+}
+
+// readDingTalkResponseBody reads a bounded DingTalk response body. Non-200
+// responses retain up to identityOAuthMaxResponseBytes on best effort so
+// ParseDingTalkErr can still surface provider error envelopes.
+func readDingTalkResponseBody(resp *http.Response) ([]byte, error) {
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, identityOAuthMaxResponseBytes))
+		return raw, nil
+	}
+	return httpclient.ReadResponseBodyLimited(resp.Body, identityOAuthMaxResponseBytes)
 }
 
 // ResolveDepartmentPath delegates directory traversal for the supplied department

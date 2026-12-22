@@ -102,7 +102,7 @@ const (
 
 	// DefaultLoadBalanceStrategy selects the configured round-robin label when
 	// payment settings omit their strategy; the selector owns actual candidate ordering.
-	DefaultLoadBalanceStrategy = "round-robin"
+	DefaultLoadBalanceStrategy = string(StrategyRoundRobin)
 
 	// ConfigKeyPublishableKey names the Stripe public credential read from a
 	// selected enabled instance for checkout configuration responses.
@@ -290,10 +290,11 @@ type PaymentDocumentResponse struct {
 // RefundRequest carries stored order references and formatted gateway refund
 // money.
 type RefundRequest struct {
-	TradeNo string // stored upstream payment reference
-	OrderID string // stored merchant order number
-	Amount  string // formatted gateway refund amount
-	Reason  string // supplied provider refund explanation
+	TradeNo     string // stored upstream payment reference
+	OrderID     string // stored merchant order number
+	Amount      string // formatted gateway refund amount
+	Reason      string // supplied provider refund explanation
+	OperationID string // committed refund-preparation operation identity
 }
 
 // RefundQueryRequest identifies an existing provider refund and its query

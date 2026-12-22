@@ -17,9 +17,9 @@ type pelicanExecutor struct {
 }
 
 func providePelicanService(repository site.PelicanRepository, groups *routing.GroupAdmin, tests *provider.TestService,
-	gateway *selection.Generic, openai *selection.Compatible, gemini *selection.Gemini, manager *lifecycle.Manager,
+	gateway *selection.Generic, openai *selection.Compatible, manager *lifecycle.Manager,
 ) *site.PelicanService {
-	executor := pelicanExecutor{groups: groups, probe: selection.NewProbe(tests, gateway, openai, gemini), tests: tests}
+	executor := pelicanExecutor{groups: groups, probe: selection.NewProbe(tests, gateway, openai), tests: tests}
 	service := site.NewPelicanService(repository, executor)
 	runner := site.NewPelicanRunner(service)
 	manager.Register(lifecycle.Hook{Name: "PelicanRunner", StartOrder: 980, StopOrder: 20, Start: runner.Start, Stop: runner.Stop})
@@ -38,7 +38,7 @@ func (executor pelicanExecutor) Validate(ctx context.Context, groupID int64, mod
 	if err != nil {
 		return err
 	}
-	if !routing.ModelsListCandidateAllowsModel(models, model) {
+	if len(routing.FilterModelsListCandidates(models, []string{model})) == 0 {
 		return site.ErrPelicanInvalid
 	}
 	return nil

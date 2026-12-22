@@ -1,6 +1,5 @@
 import auth from './auth'
 import dashboard from './dashboard'
-import batchImage from './batchImage'
 import creative from './creative'
 import admin from './admin/common'
 import misc from './misc'
@@ -22,7 +21,6 @@ export default {
   requests,
   ...auth,
   ...dashboard,
-  ...batchImage,
   ...creative,
   admin,
   ...misc,

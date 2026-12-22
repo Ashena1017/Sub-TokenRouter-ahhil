@@ -10,14 +10,15 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/counting"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/telemetry"
-	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	openaiprotocol "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -31,10 +32,10 @@ import (
 // Each preparation begins from the entry's parsed body so an earlier provider's
 // mapped model cannot become the next attempt's input model. Parsed structures
 // are copied with fresh body references, while unchanged bytes and session
-// metadata can remain shared. Failed forwarding releases the selected session
-// through a background context before the count loop reselects or finishes.
+// metadata can remain shared. SelectOnly counting never registers a provider
+// session, so failed forwarding does not release shared sessions.
 
-// CountTarget represents a selected token-count provider and exposes its execution and session cleanup.
+// CountTarget represents a selected token-count provider and exposes its execution metadata.
 type CountTarget interface {
 	// Snapshot returns provider facts used by selection observations and retry decisions.
 	Snapshot() provider.ProviderSnapshot
@@ -42,12 +43,8 @@ type CountTarget interface {
 	RetryLimit() int
 	// ForwardCountTokens handles one prepared request using this selected target.
 	// Nil error ends the count loop, including a locally written unsupported
-	// response. Typed failover errors permit policy handling; other errors terminate after observation and cleanup.
+	// response. Typed failover errors permit policy handling; other errors terminate after observation.
 	ForwardCountTokens(context.Context, *gin.Context, *requeststate.ParsedRequest) error
-	// ReleaseSession relinquishes the selected provider's reservation for the supplied session hash.
-	// The count loop calls this after failed forwarding before reselection or
-	// terminal handling, and supplies a context independent of request cancellation.
-	ReleaseSession(context.Context, string)
 }
 
 // CountExecutor selects count providers without slots, plans group routes, and temporarily excludes retryable failures.
@@ -61,7 +58,7 @@ type CountExecutor interface {
 	// TempUnscheduleRetryableError applies provider feedback from a typed count failure.
 	// The count loop supplies the target ID and captured failure after policy
 	// classifies it; the implementation owns the provider's scheduling side effect.
-	TempUnscheduleRetryableError(context.Context, int64, *forwardcore.UpstreamFailoverError)
+	TempUnscheduleRetryableError(context.Context, int64, *failover.UpstreamFailoverError)
 }
 
 // CountHTTPPorts binds shared dependencies and creates request-specific attempt state.
@@ -79,18 +76,18 @@ type CountHTTPPorts struct {
 	} // selected funding admission
 	// ReadAccess supplies a key when EffectiveAPIKey is absent. Its returned key
 	// is copied before preparation, while an effective key is returned as stored.
-	ReadAccess           func(*gin.Context) (*apikey.APIKey, bool)
-	ObserveCompatibility func(*zap.Logger) // compatibility metric observation
+	ReadAccess func(*gin.Context) (*apikey.APIKey, bool)
 	// BusinessError can write a selection rejection through the supplied callback.
 	// True means that output was handled; false permits model-availability classification.
 	BusinessError func(*gin.Context, error, bool, func(int, string, string, bool)) bool
 	// Failure writes the exhausted typed failure. A missing typed cause can pass
 	// nil, and callers invoke this before returning from the terminal count path.
-	Failure func(*gin.Context, *forwardcore.UpstreamFailoverError, string, bool)
+	Failure func(*gin.Context, *failover.UpstreamFailoverError, string, bool)
 }
 
 // countAttempt retains one HTTP count request across selection and prepared attempts.
 type countAttempt struct {
+	body  []byte         // group-adjusted count payload, shared across provider attempts
 	ports CountHTTPPorts // bound count dependencies
 	c     *gin.Context   // current HTTP request context
 	key   *apikey.APIKey // copied request key view
@@ -100,7 +97,7 @@ type countAttempt struct {
 	hash            string                      // selection session hash
 	log             *zap.Logger                 // count request diagnostics
 	// target is replaced after successful Select and retained on selection error.
-	// Forward and ReleaseSession operate on this target under the count loop's serial call order.
+	// Forward operates on this target under the count loop's serial call order.
 	target CountTarget
 }
 
@@ -161,9 +158,6 @@ func (p CountHTTPPorts) Access(c *gin.Context) (*apikey.APIKey, bool) {
 	return apikey.CopyAPIKey(key), ok
 }
 
-// CompatibilityMetrics invokes the bound compatibility observer with the count request logger.
-func (p CountHTTPPorts) CompatibilityMetrics(log *zap.Logger) { p.ObserveCompatibility(log) }
-
 // ObserveRequest records parsed model and stream values in the HTTP Ops context.
 func (p CountHTTPPorts) ObserveRequest(c *gin.Context, model string, stream bool) {
 	SetOpsRequestContext(c, model, stream)
@@ -178,10 +172,7 @@ func (p CountHTTPPorts) ObserveEndpoint(c *gin.Context, stream bool) {
 // A recognized client with a nonempty version replaces the version value.
 // Otherwise any version already in context remains, while the recognition flag is updated.
 func (p CountHTTPPorts) BindClient(c *gin.Context, d ClientDetection) {
-	ctx := requeststate.SetClaudeCodeClient(c.Request.Context(), d.ClaudeCode)
-	if d.ClaudeCode && d.Version != "" {
-		ctx = requeststate.SetClaudeCodeVersion(ctx, d.Version)
-	}
+	ctx := applyClaudeCodeDetection(c.Request.Context(), d)
 	c.Request = c.Request.WithContext(ctx)
 }
 
@@ -207,11 +198,14 @@ func (p CountHTTPPorts) FailoverObservation(ctx context.Context, event string, v
 // Callers supply a usable key and parsed request after funding preflight.
 // The initial plan receives Messages protocol, and attempt state retains a copied
 // key alongside the original parsed input and selection hash.
-func (p CountHTTPPorts) Execution(c *gin.Context, key *apikey.APIKey, parsed *requeststate.ParsedRequest, hash string, log *zap.Logger) textflow.CountPorts {
+func (p CountHTTPPorts) Execution(c *gin.Context, key *apikey.APIKey, parsed *requeststate.ParsedRequest, hash string, log *zap.Logger) (counting.CountPorts, error) {
 	plan := p.Executor.PlanCountRoute(c.Request.Context(), key, parsed.Model).WithClientProtocol(protocol.ProtocolAnthropicMessages)
-	ctx := requeststate.WithRoutePlan(requeststate.WithGroup(c.Request.Context(), key.Group), plan)
-	c.Request = c.Request.WithContext(ctx)
-	return &countAttempt{ports: p, c: c, key: apikey.CopyAPIKey(key), parsed: parsed, hash: hash, log: log}
+	c.Request = c.Request.WithContext(requeststate.WithGroup(c.Request.Context(), key.Group))
+	_, admitted, err := bindTextRoute(c, key.Group, plan, protocol.ProtocolAnthropicMessages, parsed.Body.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	return &countAttempt{ports: p, c: c, key: apikey.CopyAPIKey(key), parsed: parsed, body: admitted, hash: hash, log: log}, nil
 }
 
 // PrepareGroupAttempt copies parsed state and resolves group mapping for one attempt.
@@ -220,8 +214,7 @@ func (p CountHTTPPorts) Execution(c *gin.Context, key *apikey.APIKey, parsed *re
 // The upstream-accepted callback is cleared by cloning, and the group ID receives
 // a separate pointer copied from the key when present.
 //
-// Mapping starts from requested on each call, preventing a previous attempt's
-// mapped model from becoming this attempt's mapping source. Unmapped preparation
+// Reuse the admitted plan across provider retries. Unmapped preparation
 // keeps supplied bytes; mapped preparation replaces the body and refreshes its
 // parsed fields. Callers leave shared input bytes and SessionContext unchanged
 // while an attempt uses them, and provide a route planner. Clone or reparse
@@ -239,7 +232,11 @@ func PrepareGroupAttempt(ctx context.Context, parsed *requeststate.ParsedRequest
 		groupID = &id
 	}
 	attempt.GroupID = groupID
-	mapping := plan(ctx, key, requested).Mapping()
+	route, ok := requeststate.RoutePlanFromContext(ctx)
+	if !ok || route.Models().RequestedModel != requested || groupID != nil && route.GroupID() != *groupID {
+		route = plan(ctx, key, requested)
+	}
+	mapping := route.Mapping()
 	if !mapping.Mapped {
 		return attempt, mapping, nil
 	}
@@ -256,15 +253,15 @@ func (b *countAttempt) Context() context.Context { return b.c.Request.Context() 
 // Select chooses and stores a count target using the original model and exclusions.
 // Errors leave the previous target stored. Success records provider observations
 // and returns its snapshot and retry limit; later operations use this selected target.
-func (b *countAttempt) Select(excluded map[int64]struct{}) (textflow.Selection, error) {
-	target, err := b.ports.Executor.SelectCountTarget(b.Context(), b.key.GroupID, b.hash, b.parsed.Model, excluded)
+func (b *countAttempt) Select(excluded map[int64]struct{}, pin int64) (failover.Selection, error) {
+	target, err := b.ports.Executor.SelectCountTarget(scheduler.WithRetryProvider(b.Context(), pin), b.key.GroupID, b.hash, b.parsed.Model, excluded)
 	if err != nil {
-		return textflow.Selection{}, err
+		return failover.Selection{}, err
 	}
 	b.target = target
 	value := target.Snapshot()
 	SetOpsSelectedProvider(b.c, value)
-	return textflow.Selection{Provider: value, RetryLimit: target.RetryLimit()}, nil
+	return failover.Selection{Provider: value, RetryLimit: target.RetryLimit()}, nil
 }
 
 // SelectionFailed writes the terminal error after provider selection stops.
@@ -277,7 +274,7 @@ func (b *countAttempt) Select(excluded map[int64]struct{}) (textflow.Selection, 
 // the captured cause priority keeps its upstream evidence available to Failure.
 // With no such cause, diagnostics use the original model and current group;
 // business handling can finish first without adding a second error envelope.
-func (b *countAttempt) SelectionFailed(err error, last *textflow.AttemptFailure) {
+func (b *countAttempt) SelectionFailed(err error, last *failover.AttemptFailure) {
 	b.log.Warn("gateway.count_tokens_select_provider_failed", zap.Error(err))
 	if last != nil {
 		// Selection can fail after a provider already returned a concrete failure.
@@ -300,9 +297,9 @@ func (b *countAttempt) SelectionFailed(err error, last *textflow.AttemptFailure)
 // Prepare rebuilds mapped input from the original parsed body for the current attempt.
 // A clone or reparse failure writes a local bad-request response and returns
 // false, stopping the loop before forwarding this selected target.
-func (b *countAttempt) Prepare(_ textflow.Selection) bool {
+func (b *countAttempt) Prepare(_ failover.Selection) bool {
 	var err error
-	b.attempt, _, err = PrepareGroupAttempt(b.Context(), b.parsed, b.parsed.Body.Bytes(), b.key, b.parsed.Model, b.ports.Executor.PlanCountRoute)
+	b.attempt, _, err = PrepareGroupAttempt(b.Context(), b.parsed, b.body, b.key, b.parsed.Model, b.ports.Executor.PlanCountRoute)
 	if err != nil {
 		WriteAnthropicError(b.c, http.StatusBadRequest, "invalid_request_error", "", "Failed to parse request body")
 		return false
@@ -313,15 +310,15 @@ func (b *countAttempt) Prepare(_ textflow.Selection) bool {
 // Forward runs the stored target with the freshly prepared count request.
 // Nil error ends the loop. A typed failover error adds retry policy to the
 // captured cause, while other errors remain terminal failures for observation and session release.
-func (b *countAttempt) Forward(_ textflow.Selection) *textflow.AttemptFailure {
+func (b *countAttempt) Forward(_ failover.Selection) *failover.AttemptFailure {
 	err := b.target.ForwardCountTokens(b.Context(), b.c, b.attempt)
 	if err == nil {
 		return nil
 	}
-	if original, ok := errors.AsType[*forwardcore.UpstreamFailoverError](err); ok {
-		return &textflow.AttemptFailure{Cause: err, Policy: original.RetryFailure()}
+	if original, ok := errors.AsType[*failover.UpstreamFailoverError](err); ok {
+		return &failover.AttemptFailure{Cause: err, Policy: original.RetryFailure()}
 	}
-	return &textflow.AttemptFailure{Cause: err}
+	return &failover.AttemptFailure{Cause: err}
 }
 
 // ForwardFailed logs a terminal count error with the selected provider
@@ -329,7 +326,7 @@ func (b *countAttempt) Forward(_ textflow.Selection) *textflow.AttemptFailure {
 // responses with 499 via FailoverClientGone and downgrades logging to info;
 // local Anthropic beta policy blocks mark Ops client business limitation and
 // return without emitting an error-level forward failure.
-func (b *countAttempt) ForwardFailed(selected textflow.Selection, err error) {
+func (b *countAttempt) ForwardFailed(selected failover.Selection, err error) {
 	// Mark canceled unwritten count requests with 499 and avoid error-level logs
 	// when the client disconnected mid-request or hit a local beta policy block.
 	if FailoverClientGone(b.c) {
@@ -343,28 +340,19 @@ func (b *countAttempt) ForwardFailed(selected textflow.Selection, err error) {
 	b.log.Error("gateway.count_tokens_forward_failed", zap.Int64("provider_id", selected.Provider.ID), zap.Error(err))
 }
 
-// ReleaseSession releases the stored count target's reservation using the original hash.
-// A background context makes this cleanup independent of request cancellation.
-// The loop calls it after failed forwarding and before reselection or terminal handling.
-func (b *countAttempt) ReleaseSession(_ textflow.Selection) {
-	// Failed forwarding can coincide with client cancellation. Release the target's
-	// session through an independent context so canceled request work does not suppress that cleanup.
-	b.target.ReleaseSession(context.Background(), b.hash)
-}
-
 // Canceled applies the HTTP cancellation status policy after the count loop stops.
 func (b *countAttempt) Canceled() { FailoverClientGone(b.c) }
 
 // Exhausted writes the retained failure using the last selected provider's platform.
-func (b *countAttempt) Exhausted(selected textflow.Selection, last *textflow.AttemptFailure) {
+func (b *countAttempt) Exhausted(selected failover.Selection, last *failover.AttemptFailure) {
 	b.exhausted(last, selected.Provider.Platform)
 }
 
 // exhausted extracts a typed failure and invokes the bound terminal error writer.
 // An absent last failure or unmatched cause passes nil to that writer.
 // The supplied platform identifies the last selection, or remains empty after selection exhaustion.
-func (b *countAttempt) exhausted(last *textflow.AttemptFailure, platform string) {
-	var original *forwardcore.UpstreamFailoverError
+func (b *countAttempt) exhausted(last *failover.AttemptFailure, platform string) {
+	var original *failover.UpstreamFailoverError
 	if last != nil {
 		errors.As(last.Cause, &original)
 	}
@@ -374,8 +362,8 @@ func (b *countAttempt) exhausted(last *textflow.AttemptFailure, platform string)
 // TempUnscheduleRetryableError applies scheduling feedback when the cause contains typed upstream failure.
 // The count loop supplies a nonnil failure. Causes without that type are
 // ignored, leaving provider feedback to the classification that produced the attempt failure.
-func (b *countAttempt) TempUnscheduleRetryableError(ctx context.Context, id int64, failure *textflow.AttemptFailure) {
-	if original, ok := errors.AsType[*forwardcore.UpstreamFailoverError](failure.Cause); ok {
+func (b *countAttempt) TempUnscheduleRetryableError(ctx context.Context, id int64, failure *failover.AttemptFailure) {
+	if original, ok := errors.AsType[*failover.UpstreamFailoverError](failure.Cause); ok {
 		b.ports.Executor.TempUnscheduleRetryableError(ctx, id, original)
 	}
 }

@@ -11,6 +11,35 @@ import type { LocalizedUpdate } from '@/i18n/content'
 // GroupSchedulerType selects basic or advanced provider scheduling for a group.
 export type GroupSchedulerType = 'basic' | 'advanced'
 
+// ClaudeCodeClientType identifies one of the five official Claude Code launch surfaces.
+export type ClaudeCodeClientType = 'cli' | 'desktop' | 'vscode' | 'sdk' | 'other'
+
+// ALL_CLAUDE_CODE_CLIENT_TYPES lists the five official Claude Code launch surfaces in
+// canonical display and serialization order.
+export const ALL_CLAUDE_CODE_CLIENT_TYPES: readonly ClaudeCodeClientType[] = [
+  'cli',
+  'desktop',
+  'vscode',
+  'sdk',
+  'other',
+] as const
+
+// normalizeClaudeCodeClientTypes filters unknown tokens, removes duplicates, and returns
+// valid client surfaces in canonical order, falling back to all five when values is nullish.
+export function normalizeClaudeCodeClientTypes(
+  values?: readonly string[] | null,
+): ClaudeCodeClientType[] {
+  if (values == null) {
+    return [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  }
+  const selected = new Set(
+    values
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim().toLowerCase()),
+  )
+  return ALL_CLAUDE_CODE_CLIENT_TYPES.filter((type) => selected.has(type))
+}
+
 // GroupAdvancedSchedulerPreset names built-in scene templates or manual tuning.
 export type GroupAdvancedSchedulerPreset =
   'coding_agent_sticky' | 'low_latency_lb' | 'primary_standby' | 'custom'
@@ -88,6 +117,8 @@ export interface Group {
   // Original pricing skips identity membership discounts on this group's default rate.
   // Older responses omit the flag and retain the normal discount policy.
   identity_discount_exempt?: boolean
+  // User views hide both the base rate and any personal override when true.
+  hide_rate_multiplier?: boolean
   capacity?: MarketplaceGroupCapacity // Aggregated group load.
   // This default controls requests per user within the group, subject to user-group
   // overrides. The effective group gate runs before the independent user RPM gate;
@@ -103,27 +134,22 @@ export interface Group {
   is_exclusive: boolean // Exclusive group access.
   session_isolation_enabled: boolean // Group session isolation.
   status: 'active' | 'inactive' // Current lifecycle state.
-
-  // Image generation permissions.
   allow_image_generation: boolean // Image generation permission.
-  allow_batch_image_generation: boolean // Batch image permission.
 
   // Claude Code client restrictions.
   claude_code_only: boolean // Claude Code admission restriction.
+  claude_code_allowed_clients?: ClaudeCodeClientType[] // Permitted official Claude Code surfaces.
   fallback_group_id: number | null // Client restriction fallback group.
-  fallback_group_id_on_invalid_request: number | null // Invalid-request fallback group identifier.
   unavailable_fallback_group_id: number | null // Unavailable-group fallback identifier.
   // Each protocol_fallbacks entry contains ordered alternatives for its client protocol.
   // Consumers retain the returned order when displaying or editing the group's conversion
   // preferences.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
-  responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
+  responses_image_policy?: ResponsesImagePolicy // Responses image admission policy.
   allowed_protocols: ProtocolID[] // Admitted client protocol identifiers.
   // Deprecated OpenAI Messages compatibility switch; consumers use allowed_protocols when
   // deciding which protocols are enabled.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
-  // OpenAI Live request switch.
-  allow_live: boolean // Live API admission switch.
   default_mapped_model?: string // Default mapped model identifier.
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   require_oauth_only: boolean // OAuth credential admission requirement.
@@ -131,6 +157,14 @@ export interface Group {
   created_at: string // Record creation timestamp.
   updated_at: string // Record update timestamp.
 }
+
+// RESPONSES_IMAGE_POLICIES lists the supported Responses image-tool admission modes
+// shared by groups and provider overrides.
+export const RESPONSES_IMAGE_POLICIES = ['inherit', 'enabled', 'disabled', 'block'] as const
+
+// ResponsesImagePolicy represents inherited, enabled, disabled, or stripped
+// Responses image-tool handling.
+export type ResponsesImagePolicy = (typeof RESPONSES_IMAGE_POLICIES)[number]
 
 // GroupOpenAIFastPolicy selects group acceleration behavior and takes precedence over the
 // compatibility boolean switch.
@@ -150,6 +184,16 @@ export type GroupAnthropicFastPolicy = 'follow_request' | 'force_fast' | 'filter
 // GroupAnthropicContext1MPolicy controls how a group handles Anthropic 1M context requests.
 export type GroupAnthropicContext1MPolicy = 'pass' | 'filter' | 'block'
 
+// GroupAnthropicCacheBreakpointPolicy controls when the gateway adds or rewrites Claude prompt cache breakpoints.
+export type GroupAnthropicCacheBreakpointPolicy =
+  'passthrough' | 'converted_only' | 'inject_if_missing' | 'rewrite'
+
+// GroupAnthropicCacheBreakpointMode selects block-level explicit breakpoints or top-level automatic caching.
+export type GroupAnthropicCacheBreakpointMode = 'explicit' | 'top_level'
+
+// GroupAnthropicCacheTTLPolicy controls whether a group overrides Claude ephemeral cache lifetimes.
+export type GroupAnthropicCacheTTLPolicy = 'follow_request' | '5m' | '1h'
+
 // GroupRoutingPolicy controls model mapping, restrictions, and feature settings within a
 // group.
 export interface GroupRoutingPolicy {
@@ -167,6 +211,7 @@ export interface GroupRoutingPolicy {
 // AdminGroup extends public group information with administrator routing and scheduling
 // configuration.
 export interface AdminGroup extends Group {
+  default_image_model?: string // Blank inherits the gateway image model.
   localization?: LocalizedUpdate<{
     display_name: string // Human-readable display name.
     description: string // Human-readable record description.
@@ -175,11 +220,16 @@ export interface AdminGroup extends Group {
   // Configured in administrator forms and returned by administrative group endpoints for
   // policy editing.
   force_openai_fast?: boolean // Fast-mode compatibility switch.
+  // Independent Persistent permission for this group.
+  openai_persistent_enabled?: boolean // Independent reasoning mode permission.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
   openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
   openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
   anthropic_fast_policy?: GroupAnthropicFastPolicy // Group Anthropic Fast Mode policy.
   anthropic_context_1m_policy?: GroupAnthropicContext1MPolicy // Group Anthropic 1M context policy.
+  anthropic_cache_breakpoint_policy?: GroupAnthropicCacheBreakpointPolicy // Group Anthropic cache breakpoint policy.
+  anthropic_cache_breakpoint_mode?: GroupAnthropicCacheBreakpointMode // Group Anthropic cache breakpoint mode.
+  anthropic_cache_ttl_policy?: GroupAnthropicCacheTTLPolicy // Group Anthropic cache TTL policy.
 
   // Scheduler mode configured by administrators and returned in administrative group
   // responses for editing.
@@ -236,30 +286,34 @@ export interface CreateGroupRequest {
   session_isolation_enabled?: boolean // Group session isolation.
 
   force_openai_fast?: boolean // Fast-mode compatibility switch.
+  // Omitting this permission allows Persistent on a newly created group, independently of its fixed effort ceiling.
+  openai_persistent_enabled?: boolean // Independent reasoning mode permission.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
   openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
   openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
   anthropic_fast_policy?: GroupAnthropicFastPolicy // Group Anthropic Fast Mode policy.
   anthropic_context_1m_policy?: GroupAnthropicContext1MPolicy // Group Anthropic 1M context policy.
+  anthropic_cache_breakpoint_policy?: GroupAnthropicCacheBreakpointPolicy // Group Anthropic cache breakpoint policy.
+  anthropic_cache_breakpoint_mode?: GroupAnthropicCacheBreakpointMode // Group Anthropic cache breakpoint mode.
+  anthropic_cache_ttl_policy?: GroupAnthropicCacheTTLPolicy // Group Anthropic cache TTL policy.
 
   routing_policy?: GroupRoutingPolicy // Group model routing policy.
 
   allow_image_generation?: boolean // Image generation permission.
-  allow_batch_image_generation?: boolean // Batch image permission.
 
   claude_code_only?: boolean // Claude Code admission restriction.
+  claude_code_allowed_clients?: ClaudeCodeClientType[] // Permitted official Claude Code surfaces.
   fallback_group_id?: number | null // Client restriction fallback group.
-  fallback_group_id_on_invalid_request?: number | null // Invalid-request fallback group identifier.
   unavailable_fallback_group_id?: number | null // Unavailable-group fallback identifier.
   mcp_xml_inject?: boolean // Antigravity MCP XML injection.
   supported_model_scopes?: string[] // Supported model family identifiers.
   models_list_config?: ModelsListConfig // Explicit model list configuration.
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
-  responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
+  default_image_model?: string // Blank inherits the gateway image model.
+  responses_image_policy?: ResponsesImagePolicy // Responses image admission policy.
   allowed_protocols?: ProtocolID[] // Admitted client protocol identifiers.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
-  allow_live?: boolean // Live API admission switch.
   default_mapped_model?: string // Default mapped model identifier.
   model_routing?: Record<string, number[]> | null // Provider assignments by model.
   model_routing_enabled?: boolean // Model-specific routing switch.
@@ -295,30 +349,34 @@ export interface UpdateGroupRequest {
   status?: 'active' | 'inactive' // Current lifecycle state.
 
   force_openai_fast?: boolean // Fast-mode compatibility switch.
+  // Omitting this field preserves the saved permission, including an explicit denial of Persistent.
+  openai_persistent_enabled?: boolean // Independent reasoning mode permission.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
   openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
   openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
   anthropic_fast_policy?: GroupAnthropicFastPolicy // Group Anthropic Fast Mode policy.
   anthropic_context_1m_policy?: GroupAnthropicContext1MPolicy // Group Anthropic 1M context policy.
+  anthropic_cache_breakpoint_policy?: GroupAnthropicCacheBreakpointPolicy // Group Anthropic cache breakpoint policy.
+  anthropic_cache_breakpoint_mode?: GroupAnthropicCacheBreakpointMode // Group Anthropic cache breakpoint mode.
+  anthropic_cache_ttl_policy?: GroupAnthropicCacheTTLPolicy // Group Anthropic cache TTL policy.
 
   routing_policy?: GroupRoutingPolicy // Group model routing policy.
 
   allow_image_generation?: boolean // Image generation permission.
-  allow_batch_image_generation?: boolean // Batch image permission.
 
   claude_code_only?: boolean // Claude Code admission restriction.
+  claude_code_allowed_clients?: ClaudeCodeClientType[] // Permitted official Claude Code surfaces.
   fallback_group_id?: number | null // Client restriction fallback group.
-  fallback_group_id_on_invalid_request?: number | null // Invalid-request fallback group identifier.
   unavailable_fallback_group_id?: number | null // Unavailable-group fallback identifier.
   mcp_xml_inject?: boolean // Antigravity MCP XML injection.
   supported_model_scopes?: string[] // Supported model family identifiers.
   models_list_config?: ModelsListConfig // Explicit model list configuration.
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
-  responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
+  default_image_model?: string // Blank inherits the gateway image model.
+  responses_image_policy?: ResponsesImagePolicy // Responses image admission policy.
   allowed_protocols?: ProtocolID[] // Admitted client protocol identifiers.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
-  allow_live?: boolean // Live API admission switch.
   default_mapped_model?: string // Default mapped model identifier.
   model_routing?: Record<string, number[]> | null // Provider assignments by model.
   model_routing_enabled?: boolean // Model-specific routing switch.
@@ -336,7 +394,7 @@ export interface UpdateGroupRequest {
 export type AdminGroupSummary = Pick<
   AdminGroup,
   | 'claude_code_only'
-  | 'fallback_group_id_on_invalid_request'
+  | 'fallback_group_id'
   | 'id'
   | 'name'
   | 'display_name'

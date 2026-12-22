@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/ent"
 	"github.com/TokenFlux/TokenRouter/ent/apikey"
+	"github.com/TokenFlux/TokenRouter/ent/predicate"
 	"github.com/TokenFlux/TokenRouter/ent/schema/mixins"
 	"github.com/TokenFlux/TokenRouter/ent/user"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
@@ -40,15 +42,17 @@ func TestUserListSearchByID(t *testing.T) {
 	_, err := db.Exec(`INSERT INTO users(id,email,password_hash,username,notes,role,status,deleted_at) VALUES
 		(1201,'target@example.test','hash','target','1201','admin','active',NULL),
 		(1202,'mail1201@example.test','hash','mail','','user','active',NULL),
-		(1203,'name@example.test','hash','name1201','9223372036854775808 0x4b1 0000','user','active',NULL),
+		(1203,'name@example.test','hash','name1201','9223372036854775808 0x4b1 0000 001201','user','active',NULL),
 		(1204,'notes@example.test','hash','notes','1201 +1201 -1201 1201.5','user','disabled',NULL),
 		(1205,'key@example.test','hash','key','','user','active',NULL),
 		(12010,'prefix@example.test','hash','prefix','','user','active',NULL),
 		(1301,'deleted@example.test','hash','deleted','','user','active',now()),
+		(1401,'filter@example.test','hash','filter','','admin','active',NULL),
 		(9223372036854775807,'maximum@example.test','hash','maximum','','user','active',NULL)`)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO api_keys(user_id,key,name) VALUES
-		(1201,'sk-target','target'),(1205,'sk-search-1201','match'),(1205,'sk-other-1201','duplicate')`)
+		(1201,'sk-target','target'),(1205,'sk-search-1201','match'),(1205,'sk-other-1201','duplicate'),
+		(1401,'sk-filter','filter')`)
 	require.NoError(t, err)
 	noSubscriptions := false
 	for _, tc := range []struct {
@@ -64,7 +68,7 @@ func TestUserListSearchByID(t *testing.T) {
 		{"first result page", "1201", false, 1, 2, []int64{1201, 1202}, 5},
 		{"second result page", "1201", false, 2, 2, []int64{1203, 1204}, 5},
 		{"last result page", "1201", false, 3, 2, []int64{1205}, 5},
-		{"leading zeros", "001201", false, 1, 100, []int64{1201}, 1},
+		{"leading zeros stay text", "001201", false, 1, 100, []int64{1203}, 1},
 		{"maximum signed ID", "9223372036854775807", false, 1, 100, []int64{9223372036854775807}, 1},
 		{"overflow stays text", "9223372036854775808", false, 1, 100, []int64{1203}, 1},
 		{"positive sign stays text", "+1201", false, 1, 100, []int64{1204}, 1},
@@ -95,13 +99,13 @@ func TestUserListSearchByID(t *testing.T) {
 	var groupID, attributeID int64
 	require.NoError(t, db.QueryRow("INSERT INTO groups(name) VALUES('id-search-filter') RETURNING id").Scan(&groupID))
 	require.NoError(t, db.QueryRow("INSERT INTO user_attribute_definitions(key,name,type) VALUES('id-search-filter','ID filter','text') RETURNING id").Scan(&attributeID))
-	_, err = db.Exec("INSERT INTO user_allowed_groups(user_id,group_id) VALUES(1201,$1)", groupID)
+	_, err = db.Exec("INSERT INTO user_allowed_groups(user_id,group_id) VALUES(1401,$1)", groupID)
 	require.NoError(t, err)
-	_, err = db.Exec("UPDATE api_keys SET group_id=$1 WHERE user_id=1201", groupID)
+	_, err = db.Exec("UPDATE api_keys SET group_id=$1 WHERE user_id=1401", groupID)
 	require.NoError(t, err)
-	_, err = db.Exec("INSERT INTO user_attribute_values(user_id,attribute_id,value) VALUES(1201,$1,'match')", attributeID)
+	_, err = db.Exec("INSERT INTO user_attribute_values(user_id,attribute_id,value) VALUES(1401,$1,'match')", attributeID)
 	require.NoError(t, err)
-	_, err = db.Exec("INSERT INTO user_identity_memberships(user_id,category,identity_code) VALUES(1201,'pricing','ahhilai')")
+	_, err = db.Exec("INSERT INTO user_identity_memberships(user_id,category,identity_code) VALUES(1401,'pricing','ahhilai')")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name    string                   // filter intersection under test
@@ -117,7 +121,7 @@ func TestUserListSearchByID(t *testing.T) {
 		{"attribute excludes ID", identity.UserListFilters{Attributes: map[int64]string{attributeID: "absent"}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.filters.Search = "001201"
+			tc.filters.Search = "1401"
 			tc.filters.IncludeSubscriptions = &noSubscriptions
 			rows, total, err := store.ListWithFilters(ctx,
 				pagination.PaginationParams{Page: 1, PageSize: 1}, tc.filters)
@@ -125,7 +129,7 @@ func TestUserListSearchByID(t *testing.T) {
 			require.Equal(t, tc.total, total.Total)
 			require.Len(t, rows, int(tc.total))
 			if tc.total > 0 {
-				require.EqualValues(t, 1201, rows[0].ID)
+				require.EqualValues(t, 1401, rows[0].ID)
 			}
 		})
 	}
@@ -152,13 +156,37 @@ func TestUserListSearchAndActivityOrder(t *testing.T) {
 	_, err = db.Exec("UPDATE users SET deleted_at=now() WHERE id=$1", ids[3])
 	require.NoError(t, err)
 	noSubscriptions := false
-	for _, search := range []string{"Mixed", "测试", "%", "_", `\`, "user1", "deleted-Mixed", "absent"} {
+	searches := []string{
+		"Mixed",
+		"测试",
+		"%",
+		"_",
+		`\`,
+		"user1",
+		"deleted-Mixed",
+		"absent",
+		strconv.FormatInt(ids[0], 10),
+		strconv.FormatInt(ids[2], 10),
+		strconv.FormatInt(ids[3], 10),
+		fmt.Sprintf("0%d", ids[2]),
+		fmt.Sprintf("+%d", ids[2]),
+	}
+	for _, search := range searches {
 		for _, deleted := range []bool{false, true} {
 			queryCtx := ctx
 			if deleted {
 				queryCtx = mixins.SkipSoftDelete(ctx)
 			}
-			want, err := client.User.Query().Where(user.Or(user.EmailContainsFold(search), user.UsernameContainsFold(search), user.NotesContainsFold(search), user.HasAPIKeysWith(apikey.KeyContainsFold(search)))).Order(ent.Asc(user.FieldID)).IDs(queryCtx)
+			predicates := []predicate.User{
+				user.EmailContainsFold(search),
+				user.UsernameContainsFold(search),
+				user.NotesContainsFold(search),
+				user.HasAPIKeysWith(apikey.KeyContainsFold(search)),
+			}
+			if id, ok := parseIdentityUserSearchID(search); ok {
+				predicates = append(predicates, user.IDEQ(id))
+			}
+			want, err := client.User.Query().Where(user.Or(predicates...)).Order(ent.Asc(user.FieldID)).IDs(queryCtx)
 			require.NoError(t, err)
 			got, total, err := store.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 100, SortBy: "id", SortOrder: "asc"}, identity.UserListFilters{Search: search, IncludeDeleted: deleted, IncludeSubscriptions: &noSubscriptions})
 			require.NoError(t, err)
@@ -168,6 +196,16 @@ func TestUserListSearchAndActivityOrder(t *testing.T) {
 			}
 			require.EqualValues(t, len(want), total.Total)
 			require.Equal(t, want, actual, search)
+			if search == strconv.FormatInt(ids[2], 10) {
+				require.Contains(t, actual, ids[2])
+			}
+			if search == strconv.FormatInt(ids[3], 10) {
+				if deleted {
+					require.Contains(t, actual, ids[3])
+				} else {
+					require.NotContains(t, actual, ids[3])
+				}
+			}
 		}
 	}
 	// User IDs break activity-time ties; null placement follows the sort direction.

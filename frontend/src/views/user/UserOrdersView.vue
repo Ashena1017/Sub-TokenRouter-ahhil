@@ -47,9 +47,9 @@
                 <span>{{ t('payment.orders.requestRefund') }}</span>
               </button>
               <button
-                v-if="canOpenInvoice(row)"
+                v-if="canOpenOrderInvoice(row)"
                 @click="openInvoice(row)"
-                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-500 dark:hover:bg-primary-500/8"
+                class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-dark-300 dark:hover:text-white"
               >
                 <Icon name="document" size="sm" />
                 <span>{{ t('payment.orders.invoice') }}</span>
@@ -98,7 +98,7 @@
       @close="refundTarget = null"
     >
       <div v-if="refundTarget" class="space-y-4">
-        <div class="rounded-surface bg-gray-50 p-4 dark:bg-dark-800">
+        <div class="rounded-surface bg-surface-subtle p-4">
           <div class="flex justify-between text-sm">
             <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</span>
             <span class="font-mono text-gray-900 dark:text-white">#{{ refundTarget.id }}</span>
@@ -143,7 +143,7 @@ import { useLatestRequest } from '@/composables/useLatestRequest'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -157,6 +157,7 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 import { formatPaymentAmount } from '@/utils/payment/currency'
+import { canOpenOrderInvoice } from '@/utils/payment/orderUtils'
 
 // UserOrdersView.vue coordinates the current user's order list and its available
 // cancellation, refund, and invoice actions. Status filters and pagination feed
@@ -312,16 +313,6 @@ function canRequestRefund(order: PaymentOrder): boolean {
   if (order.status !== 'COMPLETED') return false
   if (!order.provider_instance_id) return false
   return refundEligibleProviders.value.has(order.provider_instance_id)
-}
-
-// canOpenInvoice limits document actions to Stripe orders in accepted paid states.
-// The check trims the payment type but retains its case-sensitive comparison and
-// includes both fully refunded and partially refunded order statuses.
-function canOpenInvoice(order: PaymentOrder): boolean {
-  if ((order.payment_type || '').trim() !== 'stripe') return false
-  return ['PAID', 'RECHARGING', 'COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(
-    order.status,
-  )
 }
 
 // openInvoice fetches the order's document and opens its first available URL.

@@ -28,20 +28,26 @@ import (
 // the completion call, while waiting for renewal termination is a separate phase
 // that needs the repository and logging callback to return.
 
-// The fixed scope and hashed key select the shared lease used to arbitrate
-// maintenance ownership across service instances through the operation lease store.
+// The fixed scope, key, and advisory lock name coordinate exclusive maintenance
+// ownership between system operations (update, rollback, restart) and
+// database-heavy operations (backup, restore, cleanup).
 const (
-	systemOperationLockScope = "admin.system.operations.global_lock"
-	systemOperationLockKey   = "global-system-operation-lock"
+	// SystemOperationLockScope identifies the shared idempotency_records scope
+	// used for the global system operation lock.
+	SystemOperationLockScope = "admin.system.operations.global_lock"
+	// SystemOperationLockKey is the unhashed key stored under
+	// SystemOperationLockScope for the global system operation lock.
+	SystemOperationLockKey = "global-system-operation-lock"
+	// DatabaseHeavyLockName names the PostgreSQL session advisory lock shared by
+	// backup, restore, cleanup, and system maintenance operations.
+	DatabaseHeavyLockName = "maintenance:database-heavy"
 )
 
 // Maintenance errors distinguish a live shared lease, unavailable claim storage,
 // and a completion attempt whose captured owner no longer matches the processing row.
 var (
-	ErrSystemOperationBusy = infraerrors.Conflict("SYSTEM_OPERATION_BUSY", "another system operation is in progress")
-
-	ErrIdempotencyStoreUnavail = idempotency.ErrIdempotencyStoreUnavail
-	ErrOperationOwnershipLost  = infraerrors.Conflict("SYSTEM_OPERATION_OWNERSHIP_LOST", "system operation ownership lost")
+	ErrSystemOperationBusy    = infraerrors.Conflict("SYSTEM_OPERATION_BUSY", "another system operation is in progress")
+	ErrOperationOwnershipLost = infraerrors.Conflict("SYSTEM_OPERATION_OWNERSHIP_LOST", "system operation ownership lost")
 )
 
 // SystemOperationLock represents one captured maintenance lease and its accepted-work lifetime.
@@ -67,6 +73,11 @@ type SystemOperationLock struct {
 	// renewal query observe cancellation while the loop's next selection sees its stop signal.
 	stopOnce sync.Once     // one renewal stop signal guard
 	stopCh   chan struct{} // renewal loop stop notification
+
+	// releaseMaintenance drops the paired database-heavy advisory lock at most
+	// once after the persistent claim finishes or loses ownership.
+	releaseMaintenanceOnce sync.Once
+	releaseMaintenance     func()
 }
 
 // SystemOperationLockService acquires, renews, and finishes shared maintenance ownership.
@@ -75,7 +86,8 @@ type SystemOperationLockService struct {
 	// avoid synchronously releasing that same lock, which would wait for this goroutine to return.
 	log func(string, string, ...any)
 
-	repo idempotency.OperationLeaseStore // ownership-checked persistent lease store
+	repo                   idempotency.OperationLeaseStore             // ownership-checked persistent lease store
+	acquireMaintenanceLock func(context.Context) (func(), bool, error) // optional database-heavy advisory lock hook
 
 	// lease, renewInterval, and ttl control lock availability, polling, and record
 	// retention separately. Renewal updates lease and ttl deadlines; polling can outlast a subsecond lease.
@@ -93,6 +105,10 @@ type Options struct {
 	// seconds. SystemOperationTTL selects record retention, defaulting nonpositive values to one hour.
 	// ProcessingTimeout is the lock availability window; SystemOperationTTL is the stored record lifetime.
 	ProcessingTimeout, SystemOperationTTL time.Duration
+	// AcquireMaintenanceLock optionally acquires the shared database-heavy
+	// advisory lock before claiming the persistent system operation row, and is
+	// released when the lock is released, fails to claim, or loses ownership.
+	AcquireMaintenanceLock func(context.Context) (func(), bool, error)
 }
 
 // OperationID returns the label captured for this maintenance acquisition.
@@ -126,11 +142,12 @@ func NewSystemOperationLockService(repo idempotency.OperationLeaseStore, cfg Opt
 		cfg.Log = func(string, string, ...any) {}
 	}
 	return &SystemOperationLockService{
-		log:           cfg.Log,
-		repo:          repo,
-		lease:         lease,
-		renewInterval: renewInterval,
-		ttl:           ttl,
+		log:                    cfg.Log,
+		repo:                   repo,
+		acquireMaintenanceLock: cfg.AcquireMaintenanceLock,
+		lease:                  lease,
+		renewInterval:          renewInterval,
+		ttl:                    ttl,
 	}
 }
 
@@ -145,16 +162,37 @@ func NewSystemOperationLockService(repo idempotency.OperationLeaseStore, cfg Opt
 // starts renewal, so callers release the returned lock after their maintenance action finishes.
 func (s *SystemOperationLockService) Acquire(ctx context.Context, operationID string) (*SystemOperationLock, error) {
 	if s == nil || s.repo == nil {
-		return nil, ErrIdempotencyStoreUnavail
+		return nil, idempotency.ErrIdempotencyStoreUnavail
 	}
 	if operationID == "" {
 		return nil, infraerrors.BadRequest("SYSTEM_OPERATION_ID_REQUIRED", "operation id is required")
 	}
 
+	var releaseMaintenance func()
+	if s.acquireMaintenanceLock != nil {
+		// Acquire the non-blocking database-heavy advisory lock before claiming
+		// idempotency_records so a running backup restore cannot overlap or overwrite
+		// the claim, while matching the advisory-first lock order used by callers.
+		rel, acquired, err := s.acquireMaintenanceLock(ctx)
+		if err != nil {
+			return nil, idempotency.ErrIdempotencyStoreUnavail.WithCause(err)
+		}
+		if !acquired {
+			return nil, s.busyError(DatabaseHeavyLockName, nil, time.Now())
+		}
+		releaseMaintenance = rel
+	}
+	releaseOnAbort := true
+	defer func() {
+		if releaseOnAbort && releaseMaintenance != nil {
+			releaseMaintenance()
+		}
+	}()
+
 	now := time.Now()
 	expiresAt := now.Add(s.ttl)
 	lockedUntil := now.Add(s.lease)
-	keyHash := idempotency.HashIdempotencyKey(systemOperationLockKey)
+	keyHash := idempotency.HashIdempotencyKey(SystemOperationLockKey)
 
 	// Keep acquisition ownership separate from reusable operation labels by creating
 	// twenty-four random bytes for this claim attempt before encoding its stored owner metadata.
@@ -166,19 +204,19 @@ func (s *SystemOperationLockService) Acquire(ctx context.Context, operationID st
 	// so later store comparisons use the same acquisition token representation rather than another encoding.
 	metadata, _ := json.Marshal(map[string]string{"owner_token": hex.EncodeToString(token)})
 	ownership := string(metadata)
-	record, owner, err := s.repo.ClaimOperation(ctx, idempotency.OperationClaim{Scope: systemOperationLockScope, KeyHash: keyHash, OperationID: operationID, Ownership: ownership, Now: now, LockedUntil: lockedUntil, ExpiresAt: expiresAt})
+	record, owner, err := s.repo.ClaimOperation(ctx, idempotency.OperationClaim{Scope: SystemOperationLockScope, KeyHash: keyHash, OperationID: operationID, Ownership: ownership, Now: now, LockedUntil: lockedUntil, ExpiresAt: expiresAt})
 	if err != nil {
-		return nil, ErrIdempotencyStoreUnavail.WithCause(err)
+		return nil, idempotency.ErrIdempotencyStoreUnavail.WithCause(err)
 	}
 	if !owner {
 		if record == nil {
-			return nil, ErrIdempotencyStoreUnavail
+			return nil, idempotency.ErrIdempotencyStoreUnavail
 		}
 		return nil, s.busyError(record.RequestFingerprint, record.LockedUntil, now)
 	}
 
 	if record.ID == 0 {
-		return nil, ErrIdempotencyStoreUnavail
+		return nil, idempotency.ErrIdempotencyStoreUnavail
 	}
 
 	// Preserve request values while removing its cancellation and deadline, allowing
@@ -186,10 +224,12 @@ func (s *SystemOperationLockService) Acquire(ctx context.Context, operationID st
 	operationCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	lock := &SystemOperationLock{
 		ownership: ownership, ctx: operationCtx, cancel: cancel, done: make(chan struct{}),
-		recordID:    record.ID,
-		operationID: operationID,
-		stopCh:      make(chan struct{}),
+		recordID:           record.ID,
+		operationID:        operationID,
+		stopCh:             make(chan struct{}),
+		releaseMaintenance: releaseMaintenance,
 	}
+	releaseOnAbort = false
 	go s.renewLoop(lock)
 
 	return lock, nil
@@ -226,6 +266,7 @@ func (s *SystemOperationLockService) Release(ctx context.Context, lock *SystemOp
 		} else if !ok {
 			lock.releaseErr = ErrOperationOwnershipLost
 		}
+		lock.releaseMaintenanceLock()
 	})
 	return lock.releaseErr
 }
@@ -268,6 +309,7 @@ func (s *SystemOperationLockService) renewLoop(lock *SystemOperationLock) {
 				// The store rejected this captured identity, so stop subsequent work before
 				// reporting ownership loss and ending renewal; an earlier deadline alone does not trigger this branch.
 				lock.cancel()
+				lock.releaseMaintenanceLock()
 				s.log("service.system_operation_lock", "[SystemOperationLock] renew stopped operation_id=%s reason=ownership_lost", lock.operationID)
 				return
 			}
@@ -304,3 +346,11 @@ func (s *SystemOperationLockService) busyError(operationID string, lockedUntil *
 // request values while omitting request cancellation and deadlines; release, service
 // stop links, or observed renewal ownership loss can cancel later maintenance work.
 func (l *SystemOperationLock) Context() context.Context { return l.ctx }
+
+func (l *SystemOperationLock) releaseMaintenanceLock() {
+	l.releaseMaintenanceOnce.Do(func() {
+		if l.releaseMaintenance != nil {
+			l.releaseMaintenance()
+		}
+	})
+}

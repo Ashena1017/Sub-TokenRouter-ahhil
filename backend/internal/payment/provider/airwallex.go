@@ -41,8 +41,6 @@ import (
 // Airwallex wire labels and limits govern endpoint validation, checkout
 // environment, token refresh, signed events and response handling.
 const (
-	// accepted demo service endpoint.
-	airwallexDemoAPIBase = "https://api-demo.airwallex.com/api/v1"
 	// accepted production service endpoint.
 	airwallexProdAPIBase    = "https://api.airwallex.com/api/v1"
 	airwallexDefaultCountry = "CN" // default checkout country label
@@ -508,8 +506,12 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 		return nil, fmt.Errorf("airwallex auth: %w", err)
 	}
 
+	requestID := airwallexDeterministicRequestID("refund", intentID, req.Amount)
+	if opID := strings.TrimSpace(req.OperationID); opID != "" {
+		requestID = airwallexDeterministicRequestID("refund", intentID, req.Amount, opID)
+	}
 	payload := airwallexCreateRefundRequest{
-		RequestID:       airwallexDeterministicRequestID("refund", intentID, req.Amount),
+		RequestID:       requestID,
 		PaymentIntentID: intentID,
 		Amount:          newAirwallexRequestAmount(amount),
 		Reason:          strings.TrimSpace(req.Reason),

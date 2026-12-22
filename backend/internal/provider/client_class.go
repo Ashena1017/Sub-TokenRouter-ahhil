@@ -1,6 +1,9 @@
 package provider
 
-import "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+import (
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+)
 
 const (
 	OpenAIClientClassExtraKey = "openai_client_class"
@@ -27,7 +30,7 @@ func (record *Record) AllowsClientClass(codex bool) bool {
 	if record == nil {
 		return false
 	}
-	if record.Platform != PlatformOpenAI {
+	if record.Platform != capability.PlatformOpenAI {
 		return true
 	}
 	value := record.Extra[OpenAIClientClassExtraKey]

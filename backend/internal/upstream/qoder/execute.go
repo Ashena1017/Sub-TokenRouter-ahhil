@@ -9,14 +9,14 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/requestcontext"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
 // execute.go executes Qoder requests with conversation planning, credential
 // acquisition, protocol conversion, and completion evidence.
-// Qoder execution converts three client protocols into one signed upstream
+// Qoder execution converts four client text protocols into one signed upstream
 // stream while retaining conversation identity. The original request context
 // controls preparation and credential waits. Streaming inference uses a
 // detached context with a separate execution budget so trailing usage can
@@ -71,10 +71,13 @@ type Target struct {
 	// IngressError carries any pre-conversion legacy ingress normalization failure
 	// recorded before Execute so IR conversion reports it as a local RequestError.
 	IngressError error
+	// MappedModel supplies the resolved provider-mapped model identity when the
+	// raw client JSON omits a top-level model field (such as Gemini GenerateContent).
+	MappedModel string
 	// Dialect resolves the protocol/convert Dialect for a validated request model
 	// and client wire protocol. Nil uses default ProtocolQoderChat dialect
 	// capabilities.
-	Dialect func(context.Context, string, protocol.ProtocolID) (convert.Dialect, error)
+	Dialect func(context.Context, string, protocol.ProtocolID) (ir.Dialect, error)
 	// CommittedSSE reports whether HTTP 200 text/event-stream headers were already
 	// committed before semantic output began, such as by a waiting keepalive beat.
 	CommittedSSE func() bool

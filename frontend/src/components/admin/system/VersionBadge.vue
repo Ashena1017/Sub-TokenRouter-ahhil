@@ -11,7 +11,7 @@
         :class="[
           hasUpdate || versionWarning
             ? 'bg-amber-100 text-amber-700 hover:bg-amber-200 dark:bg-amber-900/30 dark:text-amber-400 dark:hover:bg-amber-900/50'
-            : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-800 dark:text-dark-400 dark:hover:bg-dark-700',
+            : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-dark-400',
         ]"
         :title="
           versionWarning
@@ -24,7 +24,7 @@
         <span v-if="currentVersion" class="font-medium">v{{ currentVersion }}</span>
         <span
           v-else
-          class="h-4 w-12 animate-pulse rounded-compact bg-gray-200 font-medium dark:bg-dark-600"
+          class="h-4 w-12 animate-pulse rounded-compact bg-surface-strong font-medium"
         ></span>
         <!-- Update indicator -->
         <span v-if="hasUpdate" class="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>
@@ -36,12 +36,12 @@
         <div
           v-if="dropdownOpen"
           ref="dropdownRef"
-          class="dropdown left-0 z-50 mt-2 max-w-[calc(100vw-2rem)] overflow-hidden whitespace-normal py-0 transition duration-normal"
+          class="dropdown left-0 z-50 mt-2 max-w-[calc(100vw-2rem)] overflow-hidden whitespace-normal p-0 transition duration-normal"
           :class="rollbackPanelOpen && isReleaseBuild ? 'w-80' : 'w-64'"
         >
           <!-- Header with refresh button -->
           <div
-            class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-dark-700"
+            class="mx-4 flex items-center justify-between border-b border-black/6 py-3 dark:border-dark-700"
           >
             <span class="text-sm font-medium text-gray-700 dark:text-dark-300">{{
               t('version.currentVersion')
@@ -50,7 +50,7 @@
             <div class="flex items-center gap-1">
               <button
                 @click="handleRestart"
-                class="rounded-control p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-dark-700 dark:hover:text-dark-200"
+                class="rounded-control p-1.5 text-gray-400 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-600 disabled:cursor-not-allowed disabled:opacity-50 dark:enabled:hover:text-dark-200"
                 :disabled="restarting"
                 :title="restarting ? t('version.restarting') : t('version.restartNow')"
               >
@@ -63,7 +63,7 @@
               </button>
               <button
                 @click="refreshVersion(true)"
-                class="rounded-control p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-dark-200"
+                class="rounded-control p-1.5 text-gray-400 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-600 dark:enabled:hover:text-dark-200"
                 :disabled="loading"
                 :title="t('version.refresh')"
               >
@@ -302,7 +302,7 @@
                   type="button"
                   data-testid="version-view-changelog"
                   @click="openChangelogModal"
-                  class="flex w-full items-center justify-center gap-1.5 rounded-control py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-300 dark:hover:bg-dark-800 dark:hover:text-dark-100"
+                  class="flex w-full items-center justify-center gap-1.5 rounded-control py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-dark-300 dark:hover:text-dark-100"
                 >
                   <Icon name="document" size="xs" :stroke-width="2" />
                   {{ t('version.viewChangelog') }}
@@ -329,10 +329,10 @@
                 </a>
 
                 <!-- Rollback panel trigger. -->
-                <div class="border-t border-gray-100 pt-2 dark:border-dark-700">
+                <div class="border-t border-black/6 pt-2 dark:border-dark-700">
                   <button
                     @click="toggleRollbackPanel"
-                    class="group flex w-full items-center justify-between rounded-control px-2 py-1.5 text-xs text-gray-400 transition-colors hover:bg-gray-50 hover:text-gray-600 dark:text-dark-500 dark:hover:bg-dark-700/50 dark:hover:text-dark-300"
+                    class="group flex w-full items-center justify-between rounded-control px-2 py-1.5 text-xs text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-600 dark:text-dark-500 dark:hover:text-dark-300"
                   >
                     <span class="flex items-center gap-1.5">
                       <Icon name="clock" size="xs" :stroke-width="2" />
@@ -384,19 +384,19 @@
                         </p>
                         <button
                           @click="loadRollbackVersions"
-                          class="w-full rounded-control border border-gray-200 py-1.5 text-xs text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700 dark:border-dark-700 dark:text-dark-400 dark:hover:bg-dark-700/50 dark:hover:text-dark-200"
+                          class="w-full rounded-control border control-surface py-1.5 text-xs text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200"
                         >
                           {{ t('version.retry') }}
                         </button>
                       </div>
 
                       <!-- No rollback versions are available. -->
-                      <p
+                      <EmptyState
                         v-else-if="rollbackVersions.length === 0"
-                        class="py-3 text-center text-xs text-gray-400 dark:text-dark-500"
-                      >
-                        {{ t('version.noRollbackVersions') }}
-                      </p>
+                        compact
+                        icon-name="clock"
+                        :title="t('version.noRollbackVersions')"
+                      />
 
                       <!-- Available rollback versions. -->
                       <template v-else>
@@ -413,7 +413,7 @@
                           :class="
                             selectedRollbackVersion === item.version
                               ? 'border-amber-300 bg-amber-50 shadow-sm dark:border-amber-700 dark:bg-amber-900/20'
-                              : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 dark:border-dark-700 dark:hover:border-dark-600 dark:hover:bg-dark-700/40'
+                              : 'control-surface'
                           "
                         >
                           <span class="flex items-center gap-2">
@@ -457,7 +457,7 @@
                               class="overflow-hidden rounded-control border border-gray-200 dark:border-dark-600"
                             >
                               <div
-                                class="flex items-center justify-between border-b border-gray-200 bg-gray-100 px-2 py-1.5 dark:border-dark-600 dark:bg-dark-700"
+                                class="flex items-center justify-between border-b border-gray-200 bg-surface px-2 py-1.5 dark:border-dark-600"
                               >
                                 <div v-segmented class="segmented">
                                   <button
@@ -473,7 +473,7 @@
                                 </div>
                                 <button
                                   @click="copyToClipboard(activeManualCommand)"
-                                  class="flex items-center gap-1 rounded-compact px-1.5 py-0.5 text-xs text-gray-400 transition-colors hover:bg-gray-200 hover:text-gray-600 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-dark-200"
+                                  class="flex items-center gap-1 rounded-compact px-1.5 py-0.5 text-xs text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-600 dark:text-dark-400 dark:hover:text-dark-200"
                                 >
                                   <Icon
                                     :name="copied ? 'check' : 'copy'"
@@ -485,7 +485,7 @@
                                 </button>
                               </div>
                               <code
-                                class="block select-all whitespace-pre-wrap break-all bg-gray-50 p-2.5 font-mono text-xs leading-relaxed text-gray-600 dark:bg-dark-900 dark:text-dark-300"
+                                class="block select-all whitespace-pre-wrap break-all bg-surface-subtle p-2.5 font-mono text-xs leading-relaxed text-gray-600 dark:text-dark-300"
                                 >{{ activeManualCommand }}</code
                               >
                             </div>
@@ -557,7 +557,7 @@
       >
         <template #header-icon>
           <div
-            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400"
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-surface-subtle text-gray-600 dark:text-dark-300"
           >
             <Icon name="document" size="sm" :stroke-width="2" />
           </div>
@@ -566,7 +566,7 @@
         <!-- Target release metadata summary -->
         <div
           data-testid="changelog-release-meta"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-surface border border-gray-200 bg-gray-50/80 px-4 py-3 dark:border-dark-600 dark:bg-dark-950"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-surface border border-gray-200 bg-surface-subtle px-4 py-3 dark:border-dark-600"
         >
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <span
@@ -627,28 +627,19 @@
         <article
           v-if="hasChangelogNotes"
           data-testid="changelog-markdown-body"
-          class="changelog-markdown text-link-content mt-4 rounded-surface border border-gray-100 bg-white px-4 py-4 text-sm leading-6 text-gray-700 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-100 sm:px-5"
+          class="changelog-markdown text-link-content mt-4 rounded-surface border border-gray-100 bg-surface px-4 py-4 text-sm leading-6 text-gray-700 dark:border-dark-700 dark:text-dark-100 sm:px-5"
           v-html="sanitizedChangelogHtml"
         ></article>
 
         <!-- Empty state when release notes are absent -->
-        <div
+        <EmptyState
           v-else
           data-testid="changelog-empty-state"
-          class="mt-4 flex flex-col items-center justify-center rounded-surface border border-dashed border-gray-200 bg-gray-50/50 px-6 py-10 text-center dark:border-dark-600 dark:bg-dark-950/60"
-        >
-          <div
-            class="mb-3 flex h-12 w-12 items-center justify-center rounded-surface bg-gray-100 text-gray-400 dark:bg-dark-800 dark:text-dark-400"
-          >
-            <Icon name="document" size="lg" />
-          </div>
-          <p class="text-sm font-semibold text-gray-900 dark:text-dark-50">
-            {{ t('version.noReleaseNotes') }}
-          </p>
-          <p class="mt-1 max-w-md text-xs leading-5 text-gray-500 dark:text-dark-400">
-            {{ t('version.noReleaseNotesDesc') }}
-          </p>
-        </div>
+          class="mt-4 rounded-surface border border-dashed border-gray-200 bg-surface-subtle dark:border-dark-600"
+          icon-name="document"
+          :title="t('version.noReleaseNotes')"
+          :description="t('version.noReleaseNotesDesc')"
+        />
 
         <template #footer>
           <button
@@ -669,6 +660,7 @@
 import { getLocale } from '@/i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ContentSkeleton from '@/components/common/ContentSkeleton.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import Collapse from '@/components/common/Collapse.vue'
 
 import MotionTransition from '@/components/common/MotionTransition.vue'
@@ -676,7 +668,8 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { useAuthStore, useAppStore } from '@/stores'
+import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import {
   performUpdate,
   probeServiceHealth,
@@ -1239,11 +1232,11 @@ onBeforeUnmount(() => {
 }
 
 .changelog-markdown :deep(code) {
-  @apply rounded-compact bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-gray-800 dark:bg-dark-800 dark:text-dark-100;
+  @apply rounded-compact bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-gray-800 dark:text-dark-100;
 }
 
 .changelog-markdown :deep(pre) {
-  @apply overflow-x-auto rounded-control border border-gray-200 bg-gray-50 p-3.5 dark:border-dark-600 dark:bg-dark-950;
+  @apply overflow-x-auto rounded-control border border-gray-200 bg-surface-subtle p-3.5 dark:border-dark-600;
 }
 
 .changelog-markdown :deep(pre code) {
@@ -1251,7 +1244,7 @@ onBeforeUnmount(() => {
 }
 
 .changelog-markdown :deep(blockquote) {
-  @apply rounded-r-compact border-l-2 border-primary-500 bg-gray-50 px-3.5 py-2 text-gray-600 dark:border-primary-400 dark:bg-dark-950 dark:text-dark-300;
+  @apply rounded-r-compact border-l-2 border-gray-300 bg-surface-subtle px-3.5 py-2 text-gray-600 dark:border-dark-500 dark:text-dark-300;
 }
 
 .changelog-markdown :deep(hr) {
@@ -1268,7 +1261,7 @@ onBeforeUnmount(() => {
 }
 
 .changelog-markdown :deep(th) {
-  @apply break-words border-b border-gray-200 bg-gray-50 px-3 py-2 text-left font-semibold text-gray-900 dark:border-dark-600 dark:bg-dark-800 dark:text-dark-50;
+  @apply break-words border-b border-gray-200 bg-surface px-3 py-2 text-left font-semibold text-gray-900 dark:border-dark-600 dark:text-dark-50;
 }
 
 .changelog-markdown :deep(td) {
@@ -1285,11 +1278,11 @@ onBeforeUnmount(() => {
 
 /* Collapsible details blocks house the Simplified Chinese translation in GitHub Releases. */
 .changelog-markdown :deep(details) {
-  @apply mt-4 overflow-hidden rounded-surface border border-gray-200 bg-gray-50/80 px-4 py-3 dark:border-dark-600 dark:bg-dark-950;
+  @apply mt-4 overflow-hidden rounded-surface border border-gray-200 bg-surface-subtle px-4 py-3 dark:border-dark-600;
 }
 
 .changelog-markdown :deep(summary) {
-  @apply cursor-pointer select-none rounded-compact font-medium text-gray-900 transition-colors hover:text-primary-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-dark-50 dark:hover:text-primary-400;
+  @apply cursor-pointer select-none rounded-compact font-medium text-gray-700 transition-colors hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-dark-200 dark:hover:text-white;
 }
 
 .changelog-markdown :deep(details[open] > summary) {

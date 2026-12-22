@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,7 +12,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/internal/responsebody"
 )
 
 // oauth_client.go exchanges OAuth authorization codes and refresh tokens
@@ -69,7 +70,7 @@ func NewOAuthClient(httpUpstream OAuthHTTPUpstream) *OAuthClient {
 // ExchangeCode submits an authorization code and PKCE verifier for token
 // exchange. Empty redirect and trimmed-empty client ID use compiled defaults;
 // only the first options value is used, and ctx controls the request.
-func (s *OAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string, options ...OAuthTokenRequestOptions) (*TokenResponse, error) {
+func (s *OAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string, options ...OAuthTokenRequestOptions) (*wire.OAuthTokenResponse, error) {
 	if redirectURI == "" {
 		redirectURI = DefaultRedirectURI
 	}
@@ -92,14 +93,14 @@ func (s *OAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redi
 // delegates request construction and accepts the same optional identity/TLS
 // settings; callers persist returned credentials through their provider use
 // case.
-func (s *OAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL string, options ...OAuthTokenRequestOptions) (*TokenResponse, error) {
+func (s *OAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL string, options ...OAuthTokenRequestOptions) (*wire.OAuthTokenResponse, error) {
 	return s.RefreshTokenWithClientID(ctx, refreshToken, proxyURL, "", options...)
 }
 
 // RefreshTokenWithClientID submits a refresh using the trimmed supplied client
 // ID. Blank IDs use ClientID, and the first optional request setting controls
 // identity and whether the provider-aware TLS path is selected.
-func (s *OAuthClient) RefreshTokenWithClientID(ctx context.Context, refreshToken, proxyURL string, clientID string, options ...OAuthTokenRequestOptions) (*TokenResponse, error) {
+func (s *OAuthClient) RefreshTokenWithClientID(ctx context.Context, refreshToken, proxyURL string, clientID string, options ...OAuthTokenRequestOptions) (*wire.OAuthTokenResponse, error) {
 	// Use the supplied client ID; legacy records without one use the OpenAI default.
 	clientID = strings.TrimSpace(clientID)
 	if clientID == "" {
@@ -111,7 +112,7 @@ func (s *OAuthClient) RefreshTokenWithClientID(ctx context.Context, refreshToken
 // refreshTokenWithClientID builds the refresh grant with RefreshScopes and
 // delegates sending. The caller resolves clientID first; scope excludes
 // offline_access while the response remains the token endpoint response value.
-func (s *OAuthClient) refreshTokenWithClientID(ctx context.Context, refreshToken, proxyURL, clientID string, options ...OAuthTokenRequestOptions) (*TokenResponse, error) {
+func (s *OAuthClient) refreshTokenWithClientID(ctx context.Context, refreshToken, proxyURL, clientID string, options ...OAuthTokenRequestOptions) (*wire.OAuthTokenResponse, error) {
 	formData := url.Values{}
 	formData.Set("grant_type", "refresh_token")
 	formData.Set("refresh_token", refreshToken)
@@ -122,82 +123,32 @@ func (s *OAuthClient) refreshTokenWithClientID(ctx context.Context, refreshToken
 }
 
 // postTokenForm selects the first option and sends through its TLS path or the
-// shared req client. It returns decoded success credentials; status failures
-// use the supplied reason/message and eligible direct transport failures
-// receive the proxy hint.
-func (s *OAuthClient) postTokenForm(ctx context.Context, formData url.Values, proxyURL, failureReason, failureMessage string, options ...OAuthTokenRequestOptions) (*TokenResponse, error) {
+// shared HTTP client. It returns decoded success credentials; status failures
+// redact and truncate the response body with the supplied reason/message, and
+// eligible direct transport failures receive the proxy hint.
+func (s *OAuthClient) postTokenForm(ctx context.Context, formData url.Values, proxyURL, failureReason, failureMessage string, options ...OAuthTokenRequestOptions) (*wire.OAuthTokenResponse, error) {
 	option := firstOpenAIOAuthTokenRequestOption(options)
+	req, err := s.newTokenFormRequest(ctx, formData, option)
+	if err != nil {
+		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "build request: %v", err)
+	}
+
+	var resp *http.Response
 	if option.TLSProfile != nil {
 		// A TLS profile requires the shared provider-aware pool so the selected
 		// fingerprint, proxy, and provider isolation accompany the token exchange together.
-		return s.postTokenFormWithTLS(ctx, formData, proxyURL, failureReason, failureMessage, option)
-	}
-
-	client, err := CreateOAuthHTTPClient(proxyURL)
-	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(formData.Encode()))
-	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "build request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	userAgent, originator := resolveOpenAIOAuthTokenIdentity(option)
-	req.Header.Set("User-Agent", userAgent)
-	if originator != "" {
-		req.Header.Set("originator", originator)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		// Direct failures with a live caller context receive proxy-selection guidance;
-		// configured proxy failures and cancellation remain in their normal request-error path.
-		if shouldReturnOpenAINoProxyHint(ctx, proxyURL, err) {
-			return nil, newOpenAINoProxyHintError(err)
+		if s.httpUpstream == nil {
+			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "HTTP upstream is not configured")
 		}
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "request failed: %v", err)
+		req = req.WithContext(upstream.WithHTTPUpstreamProfile(req.Context(), upstream.HTTPUpstreamProfileOpenAI))
+		resp, err = s.httpUpstream.DoWithTLS(req, proxyURL, option.ProviderID, option.ProviderConcurrency, option.TLSProfile)
+	} else {
+		client, clientErr := CreateOAuthHTTPClient(proxyURL)
+		if clientErr != nil {
+			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", clientErr)
+		}
+		resp, err = client.Do(req)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	// Cap OpenAI OAuth token responses at 4 MiB to bound buffered error or JSON reads.
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "read response: %v", err)
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, infraerrors.Newf(http.StatusBadGateway, failureReason, "%s: status %d, body: %s", failureMessage, resp.StatusCode, string(bodyBytes))
-	}
-
-	var tokenResp TokenResponse
-	if err := json.Unmarshal(bodyBytes, &tokenResp); err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "decode token response: %v", err)
-	}
-	return &tokenResp, nil
-}
-
-// postTokenFormWithTLS sends a form request through the provider-aware HTTP
-// pool and closes its response body. A configured pool is required; provider
-// ID, concurrency, proxy, and TLS profile select the transport resources used
-// for this exchange.
-func (s *OAuthClient) postTokenFormWithTLS(ctx context.Context, formData url.Values, proxyURL, failureReason, failureMessage string, option OAuthTokenRequestOptions) (*TokenResponse, error) {
-	if s.httpUpstream == nil {
-		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "HTTP upstream is not configured")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(formData.Encode()))
-	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "build request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	userAgent, originator := resolveOpenAIOAuthTokenIdentity(option)
-	req.Header.Set("User-Agent", userAgent)
-	if originator != "" {
-		req.Header.Set("originator", originator)
-	}
-	req = req.WithContext(upstream.WithHTTPUpstreamProfile(req.Context(), upstream.HTTPUpstreamProfileOpenAI))
-
-	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, option.ProviderID, option.ProviderConcurrency, option.TLSProfile)
 	if err != nil {
 		// Direct failures with a live caller context receive proxy-selection guidance;
 		// configured proxy failures and cancellation remain in their normal request-error path.
@@ -210,19 +161,38 @@ func (s *OAuthClient) postTokenFormWithTLS(ctx context.Context, formData url.Val
 	// token exchanges cannot retain provider capacity through an acquired response body.
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		body := responsebody.ReadErrorBody(resp.Body, responsebody.DefaultErrorBodyMaxBytes)
+		return nil, infraerrors.Newf(http.StatusBadGateway, failureReason, "%s: status %d, body: %s", failureMessage, resp.StatusCode, body)
+	}
+
+	bodyBytes, err := responsebody.ReadLimited(resp.Body, responsebody.DefaultMaxBytes)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "read response: %v", err)
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, infraerrors.Newf(http.StatusBadGateway, failureReason, "%s: status %d, body: %s", failureMessage, resp.StatusCode, string(body))
-	}
 
-	var tokenResp TokenResponse
-	if err := json.Unmarshal(body, &tokenResp); err != nil {
+	var tokenResp wire.OAuthTokenResponse
+	if err := json.Unmarshal(bodyBytes, &tokenResp); err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_REQUEST_FAILED", "decode token response: %v", err)
 	}
 	return &tokenResp, nil
+}
+
+// newTokenFormRequest builds the form-encoded POST request and attaches the
+// resolved OpenAI OAuth User-Agent and originator identity headers.
+func (s *OAuthClient) newTokenFormRequest(ctx context.Context, formData url.Values, option OAuthTokenRequestOptions) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(formData.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	userAgent, originator := resolveOpenAIOAuthTokenIdentity(option)
+	req.Header.Set("User-Agent", userAgent)
+	if originator != "" {
+		req.Header.Set("originator", originator)
+	}
+	return req, nil
 }
 
 // CreateOAuthHTTPClient returns the shared HTTP client configured for proxyURL

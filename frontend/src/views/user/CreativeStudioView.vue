@@ -36,7 +36,7 @@
           </button>
         </div>
         <MotionTransition name="pop-float">
-          <div v-if="settingsOpen" class="settings-pop-float dropdown left-0 top-12 w-56 py-0">
+          <div v-if="settingsOpen" class="settings-pop-float dropdown left-0 top-12 w-56 p-0">
             <div class="menu-section">
               <button type="button" class="menu-item" @click="onResetCanvas">
                 <Icon name="trash" size="sm" />
@@ -81,7 +81,7 @@
               class="canvas-island empty-guide-chip"
               @click="useExamplePrompt(example)"
             >
-              <Icon name="sparkles" size="sm" class="text-primary-600 dark:text-primary-500" />
+              <Icon name="sparkles" size="sm" class="text-gray-500 dark:text-dark-400" />
               {{ t(`creative.empty.examples.${example}.label`) }}
             </button>
           </div>
@@ -94,6 +94,7 @@
           :studio="studio"
           :guide="canvasRef?.guideKey ?? null"
           @generate="onGenerate"
+          @inspect-run="onInspectRun"
         />
       </div>
 
@@ -119,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onClickOutside } from '@vueuse/core'
 import MotionTransition from '@/components/common/MotionTransition.vue'
@@ -131,7 +132,7 @@ import CreativeCanvas from '@/components/creative/CreativeCanvas.vue'
 import CreativeRunHistory from '@/components/creative/CreativeRunHistory.vue'
 import { CREATIVE_RUN_TERMINAL_STATUSES } from '@/api/creative'
 import { useCreativeStudio } from '@/composables/useCreativeStudio'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 
 /**
  * CreativeStudioView.vue connects the canvas, generation form, and history
@@ -216,6 +217,14 @@ const showEmptyGuide = computed(
   () => Boolean(canvasRef.value?.sceneReady) && canvasRef.value?.imageCount === 0,
 )
 
+/**
+ * Sync canvas reference selection into studio.referenceCountHint so token-billed
+ * live cost previews react immediately when images are selected or deselected.
+ */
+watchEffect(() => {
+  studio.referenceCountHint.value = canvasRef.value?.selectedReferenceCount ?? 0
+})
+
 onClickOutside(settingsRef, () => {
   settingsOpen.value = false
 })
@@ -226,6 +235,15 @@ onClickOutside(settingsRef, () => {
  */
 function useExamplePrompt(key: (typeof EXAMPLE_PROMPT_KEYS)[number]): void {
   composerRef.value?.fillPrompt(t(`creative.empty.examples.${key}.prompt`))
+}
+
+/**
+ * onInspectRun opens the history sidebar directly to the requested failed or
+ * expired run from the composer status banner.
+ */
+function onInspectRun(runId: string): void {
+  historyOpen.value = true
+  historyRef.value?.openRun(runId)
 }
 
 /**

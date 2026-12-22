@@ -48,16 +48,14 @@ const (
 	FieldDisplayBrand = "display_brand"
 	// FieldAllowImageGeneration holds the string denoting the allow_image_generation field in the database.
 	FieldAllowImageGeneration = "allow_image_generation"
-	// FieldAllowBatchImageGeneration holds the string denoting the allow_batch_image_generation field in the database.
-	FieldAllowBatchImageGeneration = "allow_batch_image_generation"
 	// FieldRoutingPolicy holds the string denoting the routing_policy field in the database.
 	FieldRoutingPolicy = "routing_policy"
 	// FieldClaudeCodeOnly holds the string denoting the claude_code_only field in the database.
 	FieldClaudeCodeOnly = "claude_code_only"
+	// FieldClaudeCodeAllowedClients holds the string denoting the claude_code_allowed_clients field in the database.
+	FieldClaudeCodeAllowedClients = "claude_code_allowed_clients"
 	// FieldFallbackGroupID holds the string denoting the fallback_group_id field in the database.
 	FieldFallbackGroupID = "fallback_group_id"
-	// FieldFallbackGroupIDOnInvalidRequest holds the string denoting the fallback_group_id_on_invalid_request field in the database.
-	FieldFallbackGroupIDOnInvalidRequest = "fallback_group_id_on_invalid_request"
 	// FieldUnavailableFallbackGroupID holds the string denoting the unavailable_fallback_group_id field in the database.
 	FieldUnavailableFallbackGroupID = "unavailable_fallback_group_id"
 	// FieldModelRouting holds the string denoting the model_routing field in the database.
@@ -78,8 +76,8 @@ const (
 	FieldProtocolFallbacks = "protocol_fallbacks"
 	// FieldResponsesImagePolicy holds the string denoting the responses_image_policy field in the database.
 	FieldResponsesImagePolicy = "responses_image_policy"
-	// FieldAllowLive holds the string denoting the allow_live field in the database.
-	FieldAllowLive = "allow_live"
+	// FieldDefaultImageModel holds the string denoting the default_image_model field in the database.
+	FieldDefaultImageModel = "default_image_model"
 	// FieldOpenaiFastPolicy holds the string denoting the openai_fast_policy field in the database.
 	FieldOpenaiFastPolicy = "openai_fast_policy"
 	// FieldOpenaiFastAllowedTiers holds the string denoting the openai_fast_allowed_tiers field in the database.
@@ -90,6 +88,12 @@ const (
 	FieldAnthropicFastPolicy = "anthropic_fast_policy"
 	// FieldAnthropicContext1mPolicy holds the string denoting the anthropic_context_1m_policy field in the database.
 	FieldAnthropicContext1mPolicy = "anthropic_context_1m_policy"
+	// FieldAnthropicCacheBreakpointPolicy holds the string denoting the anthropic_cache_breakpoint_policy field in the database.
+	FieldAnthropicCacheBreakpointPolicy = "anthropic_cache_breakpoint_policy"
+	// FieldAnthropicCacheBreakpointMode holds the string denoting the anthropic_cache_breakpoint_mode field in the database.
+	FieldAnthropicCacheBreakpointMode = "anthropic_cache_breakpoint_mode"
+	// FieldAnthropicCacheTTLPolicy holds the string denoting the anthropic_cache_ttl_policy field in the database.
+	FieldAnthropicCacheTTLPolicy = "anthropic_cache_ttl_policy"
 	// FieldForceOpenaiFast holds the string denoting the force_openai_fast field in the database.
 	FieldForceOpenaiFast = "force_openai_fast"
 	// FieldRequireOauthOnly holds the string denoting the require_oauth_only field in the database.
@@ -104,6 +108,8 @@ const (
 	FieldAvailabilityProbeConfig = "availability_probe_config"
 	// FieldRpmLimit holds the string denoting the rpm_limit field in the database.
 	FieldRpmLimit = "rpm_limit"
+	// FieldOpenaiPersistentEnabled holds the string denoting the openai_persistent_enabled field in the database.
+	FieldOpenaiPersistentEnabled = "openai_persistent_enabled"
 	// FieldMaxReasoningEffort holds the string denoting the max_reasoning_effort field in the database.
 	FieldMaxReasoningEffort = "max_reasoning_effort"
 	// FieldMaxReasoningEffortOverLimit holds the string denoting the max_reasoning_effort_over_limit field in the database.
@@ -209,11 +215,10 @@ var Columns = []string{
 	FieldAdvancedSchedulerOverrides,
 	FieldDisplayBrand,
 	FieldAllowImageGeneration,
-	FieldAllowBatchImageGeneration,
 	FieldRoutingPolicy,
 	FieldClaudeCodeOnly,
+	FieldClaudeCodeAllowedClients,
 	FieldFallbackGroupID,
-	FieldFallbackGroupIDOnInvalidRequest,
 	FieldUnavailableFallbackGroupID,
 	FieldModelRouting,
 	FieldModelRoutingEnabled,
@@ -224,12 +229,15 @@ var Columns = []string{
 	FieldAllowedProtocols,
 	FieldProtocolFallbacks,
 	FieldResponsesImagePolicy,
-	FieldAllowLive,
+	FieldDefaultImageModel,
 	FieldOpenaiFastPolicy,
 	FieldOpenaiFastAllowedTiers,
 	FieldOpenaiFastDisallowedAction,
 	FieldAnthropicFastPolicy,
 	FieldAnthropicContext1mPolicy,
+	FieldAnthropicCacheBreakpointPolicy,
+	FieldAnthropicCacheBreakpointMode,
+	FieldAnthropicCacheTTLPolicy,
 	FieldForceOpenaiFast,
 	FieldRequireOauthOnly,
 	FieldRequirePrivacySet,
@@ -237,6 +245,7 @@ var Columns = []string{
 	FieldModelsListConfig,
 	FieldAvailabilityProbeConfig,
 	FieldRpmLimit,
+	FieldOpenaiPersistentEnabled,
 	FieldMaxReasoningEffort,
 	FieldMaxReasoningEffortOverLimit,
 	FieldReasoningEffortMappings,
@@ -305,10 +314,10 @@ var (
 	DisplayBrandValidator func(string) error
 	// DefaultAllowImageGeneration holds the default value on creation for the "allow_image_generation" field.
 	DefaultAllowImageGeneration bool
-	// DefaultAllowBatchImageGeneration holds the default value on creation for the "allow_batch_image_generation" field.
-	DefaultAllowBatchImageGeneration bool
 	// DefaultClaudeCodeOnly holds the default value on creation for the "claude_code_only" field.
 	DefaultClaudeCodeOnly bool
+	// DefaultClaudeCodeAllowedClients holds the default value on creation for the "claude_code_allowed_clients" field.
+	DefaultClaudeCodeAllowedClients []protocol.ClaudeCodeClientType
 	// DefaultModelRoutingEnabled holds the default value on creation for the "model_routing_enabled" field.
 	DefaultModelRoutingEnabled bool
 	// DefaultMcpXMLInject holds the default value on creation for the "mcp_xml_inject" field.
@@ -325,8 +334,8 @@ var (
 	DefaultProtocolFallbacks map[protocol.ProtocolID][]protocol.ProtocolID
 	// DefaultResponsesImagePolicy holds the default value on creation for the "responses_image_policy" field.
 	DefaultResponsesImagePolicy string
-	// DefaultAllowLive holds the default value on creation for the "allow_live" field.
-	DefaultAllowLive bool
+	// DefaultDefaultImageModel holds the default value on creation for the "default_image_model" field.
+	DefaultDefaultImageModel string
 	// DefaultOpenaiFastPolicy holds the default value on creation for the "openai_fast_policy" field.
 	DefaultOpenaiFastPolicy string
 	// DefaultOpenaiFastAllowedTiers holds the default value on creation for the "openai_fast_allowed_tiers" field.
@@ -343,6 +352,18 @@ var (
 	DefaultAnthropicContext1mPolicy string
 	// AnthropicContext1mPolicyValidator is a validator for the "anthropic_context_1m_policy" field. It is called by the builders before save.
 	AnthropicContext1mPolicyValidator func(string) error
+	// DefaultAnthropicCacheBreakpointPolicy holds the default value on creation for the "anthropic_cache_breakpoint_policy" field.
+	DefaultAnthropicCacheBreakpointPolicy string
+	// AnthropicCacheBreakpointPolicyValidator is a validator for the "anthropic_cache_breakpoint_policy" field. It is called by the builders before save.
+	AnthropicCacheBreakpointPolicyValidator func(string) error
+	// DefaultAnthropicCacheBreakpointMode holds the default value on creation for the "anthropic_cache_breakpoint_mode" field.
+	DefaultAnthropicCacheBreakpointMode string
+	// AnthropicCacheBreakpointModeValidator is a validator for the "anthropic_cache_breakpoint_mode" field. It is called by the builders before save.
+	AnthropicCacheBreakpointModeValidator func(string) error
+	// DefaultAnthropicCacheTTLPolicy holds the default value on creation for the "anthropic_cache_ttl_policy" field.
+	DefaultAnthropicCacheTTLPolicy string
+	// AnthropicCacheTTLPolicyValidator is a validator for the "anthropic_cache_ttl_policy" field. It is called by the builders before save.
+	AnthropicCacheTTLPolicyValidator func(string) error
 	// DefaultForceOpenaiFast holds the default value on creation for the "force_openai_fast" field.
 	DefaultForceOpenaiFast bool
 	// DefaultRequireOauthOnly holds the default value on creation for the "require_oauth_only" field.
@@ -359,6 +380,8 @@ var (
 	DefaultAvailabilityProbeConfig accessview.GroupAvailabilityProbeConfig
 	// DefaultRpmLimit holds the default value on creation for the "rpm_limit" field.
 	DefaultRpmLimit int
+	// DefaultOpenaiPersistentEnabled holds the default value on creation for the "openai_persistent_enabled" field.
+	DefaultOpenaiPersistentEnabled bool
 	// DefaultMaxReasoningEffort holds the default value on creation for the "max_reasoning_effort" field.
 	DefaultMaxReasoningEffort string
 	// MaxReasoningEffortValidator is a validator for the "max_reasoning_effort" field. It is called by the builders before save.
@@ -446,11 +469,6 @@ func ByAllowImageGeneration(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAllowImageGeneration, opts...).ToFunc()
 }
 
-// ByAllowBatchImageGeneration orders the results by the allow_batch_image_generation field.
-func ByAllowBatchImageGeneration(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldAllowBatchImageGeneration, opts...).ToFunc()
-}
-
 // ByClaudeCodeOnly orders the results by the claude_code_only field.
 func ByClaudeCodeOnly(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldClaudeCodeOnly, opts...).ToFunc()
@@ -459,11 +477,6 @@ func ByClaudeCodeOnly(opts ...sql.OrderTermOption) OrderOption {
 // ByFallbackGroupID orders the results by the fallback_group_id field.
 func ByFallbackGroupID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFallbackGroupID, opts...).ToFunc()
-}
-
-// ByFallbackGroupIDOnInvalidRequest orders the results by the fallback_group_id_on_invalid_request field.
-func ByFallbackGroupIDOnInvalidRequest(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldFallbackGroupIDOnInvalidRequest, opts...).ToFunc()
 }
 
 // ByUnavailableFallbackGroupID orders the results by the unavailable_fallback_group_id field.
@@ -496,9 +509,9 @@ func ByResponsesImagePolicy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldResponsesImagePolicy, opts...).ToFunc()
 }
 
-// ByAllowLive orders the results by the allow_live field.
-func ByAllowLive(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldAllowLive, opts...).ToFunc()
+// ByDefaultImageModel orders the results by the default_image_model field.
+func ByDefaultImageModel(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDefaultImageModel, opts...).ToFunc()
 }
 
 // ByOpenaiFastPolicy orders the results by the openai_fast_policy field.
@@ -519,6 +532,21 @@ func ByAnthropicFastPolicy(opts ...sql.OrderTermOption) OrderOption {
 // ByAnthropicContext1mPolicy orders the results by the anthropic_context_1m_policy field.
 func ByAnthropicContext1mPolicy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAnthropicContext1mPolicy, opts...).ToFunc()
+}
+
+// ByAnthropicCacheBreakpointPolicy orders the results by the anthropic_cache_breakpoint_policy field.
+func ByAnthropicCacheBreakpointPolicy(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAnthropicCacheBreakpointPolicy, opts...).ToFunc()
+}
+
+// ByAnthropicCacheBreakpointMode orders the results by the anthropic_cache_breakpoint_mode field.
+func ByAnthropicCacheBreakpointMode(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAnthropicCacheBreakpointMode, opts...).ToFunc()
+}
+
+// ByAnthropicCacheTTLPolicy orders the results by the anthropic_cache_ttl_policy field.
+func ByAnthropicCacheTTLPolicy(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAnthropicCacheTTLPolicy, opts...).ToFunc()
 }
 
 // ByForceOpenaiFast orders the results by the force_openai_fast field.
@@ -544,6 +572,11 @@ func ByDefaultMappedModel(opts ...sql.OrderTermOption) OrderOption {
 // ByRpmLimit orders the results by the rpm_limit field.
 func ByRpmLimit(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRpmLimit, opts...).ToFunc()
+}
+
+// ByOpenaiPersistentEnabled orders the results by the openai_persistent_enabled field.
+func ByOpenaiPersistentEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOpenaiPersistentEnabled, opts...).ToFunc()
 }
 
 // ByMaxReasoningEffort orders the results by the max_reasoning_effort field.

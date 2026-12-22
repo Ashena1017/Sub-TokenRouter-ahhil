@@ -2,7 +2,6 @@ package ops
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,7 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // metrics_collector.go collects and persists periodic system metrics under
@@ -25,9 +27,9 @@ import (
 //
 // A collector has one permanent start/stop lifecycle and waits for its loop
 // during shutdown. Each attempt checks the monitoring setting, then selects
-// Redis leadership or a database advisory lock after a Redis error. These lock
-// mechanisms have separate ownership, and an absent Redis client permits an
-// unlocked run. Metric insertion precedes a separate best-effort heartbeat
+// Redis leadership with database advisory fallback when Redis is absent or
+// returns an error. These lock mechanisms have separate ownership. Metric
+// insertion precedes a separate best-effort heartbeat
 // write; neither leadership nor heartbeat persistence makes a minute an
 // exactly-once transaction.
 
@@ -52,21 +54,17 @@ type opsSchedulableProviderLoadRepository interface {
 	// ListSchedulableProviderLoads returns schedulable provider IDs and their load
 	// limits. The collector prefers this method when available and forwards its
 	// result to the concurrency reader; errors omit the queue-depth observation.
-	ListSchedulableProviderLoads(ctx context.Context) ([]ProviderWithConcurrency, error)
+	ListSchedulableProviderLoads(ctx context.Context) ([]scheduler.ProviderWithConcurrency, error)
 }
 
 // OpsMetricsCollector owns periodic system-metric collection and its permanent
 // shutdown state.
 type OpsMetricsCollector struct {
-	// lifecycleMu serializes lifecycleStopped and loopWG admission. Stop marks
-	// admission closed before waiting, so a later Start cannot add a loop to that
-	// wait.
-	lifecycleMu      sync.Mutex     // start and stop serialization
-	lifecycleStopped bool           // permanent stop admission flag
-	loopWG           sync.WaitGroup // started collection-loop join
+	lifecycle opsLifecycle // start, cancellation, and bounded shutdown join
 	// opsRepo receives metric rows and job heartbeats. collectOnce skips attempts
 	// when this dependency is absent.
-	opsRepo MetricsCollectorRepository // metric and heartbeat writer
+	opsRepo    MetricsCollectorRepository // metric and heartbeat writer
+	opsService *OpsService                // optional shared Ops service for cached monitoring status
 	// settingRepo supplies interval and monitoring settings. An absent reader
 	// selects the minimum interval and permits monitoring.
 	settingRepo SettingValueReader // runtime collector settings reader
@@ -83,8 +81,8 @@ type OpsMetricsCollector struct {
 	// db supplies request aggregates and advisory locking. An absent source
 	// suppresses collection even when host sampling is available.
 	db MetricsSource // historical metric query source
-	// redisClient owns lease acquisition and release. When it is absent, the
-	// collector runs without selecting an advisory lock.
+	// redisClient owns primary lease acquisition and release. When it is absent
+	// or errors, leadership falls back to the database advisory lock on db.
 	redisClient LeaderLeaseCache // Redis leadership lease adapter
 	instanceID  string           // per-collector lease owner identity
 
@@ -92,13 +90,6 @@ type OpsMetricsCollector struct {
 	// requires a nonnil sampler whose returned system stats remain nonnil on
 	// error.
 	observer HostSampler // live host and dependency sampler
-
-	// stopCh is created inside startOnce and closed through stopOnce under
-	// lifecycleMu. These barriers prevent duplicate workers or repeated channel
-	// closes across Start and Stop.
-	stopCh    chan struct{} // collection-loop termination signal
-	startOnce sync.Once     // single loop start barrier
-	stopOnce  sync.Once     // single channel close barrier
 
 	// skipLogMu protects skipLogAt across skipped attempts. The last emitted
 	// diagnostic time decides whether another leadership failure can log within
@@ -135,87 +126,65 @@ func NewOpsMetricsCollector(
 	}
 }
 
-// Start admits one collection loop unless Stop has already closed lifecycle
-// admission. A nil receiver is ignored, and repeated calls reuse the first
-// start barrier.
-//
-// The lifecycle mutex covers the stopped check, channel creation, and WaitGroup
-// admission so Stop cannot begin waiting while another Start adds work. Once
-// admitted, the worker performs its initial collection before inspecting the
-// stop channel; an immediate Stop can therefore wait for that initial attempt.
-// @project-doc docs/operations/ops_monitoring_and_alerting.md#ops_signal_pipeline
-func (c *OpsMetricsCollector) Start() {
+// SetOpsService attaches the shared OpsService so monitoring-enabled checks use
+// its cached runtime snapshot instead of issuing uncached settings queries.
+// Call before Start.
+func (c *OpsMetricsCollector) SetOpsService(opsService *OpsService) {
 	if c == nil {
 		return
 	}
-	// Keep stopped-state inspection, channel setup, and loop admission in one
-	// critical section so Stop cannot wait before this Start registers its worker.
-	c.lifecycleMu.Lock()
-	defer c.lifecycleMu.Unlock()
-	if c.lifecycleStopped {
+	c.opsService = opsService
+}
+
+// Start admits one collection loop once unless Stop has already closed
+// lifecycle admission. A nil receiver is ignored; nil ctx selects
+// context.Background. Collection attempts derive their timeout from ctx.
+// @project-doc docs/operations/ops_monitoring_and_alerting.md#ops_signal_pipeline
+func (c *OpsMetricsCollector) Start(ctx context.Context) {
+	if c == nil {
 		return
 	}
-
-	c.startOnce.Do(func() {
-		if c.stopCh == nil {
-			c.stopCh = make(chan struct{})
-		}
-		c.loopWG.Go(func() { ; c.run() })
+	c.lifecycle.start(ctx, func(runCtx context.Context, wg *sync.WaitGroup) {
+		wg.Go(func() { c.run(runCtx) })
 	})
 }
 
-// Stop permanently prevents another Start and waits for the admitted collection
-// loop to finish. A nil receiver is ignored, and repeated callers can wait on
-// the same loop.
-//
-// Closing stopCh wakes a loop waiting between attempts, but active collection
-// uses its own background-derived contexts. Stop does not cancel those calls.
-// The channel close occurs under lifecycleMu before the mutex is released for
-// waiting, allowing a concurrent Start to observe closed admission rather than
-// adding new work.
-func (c *OpsMetricsCollector) Stop() {
+// Stop permanently prevents another Start, cancels the collector lifecycle
+// context, and waits for the admitted collection loop to finish or for ctx to
+// expire. Nil receiver succeeds; nil ctx waits without a caller deadline.
+func (c *OpsMetricsCollector) Stop(ctx context.Context) error {
 	if c == nil {
-		return
+		return nil
 	}
-	// Close lifecycle admission before signaling the worker, then release the
-	// mutex before joining so concurrent Start observes a stopped collector.
-	c.lifecycleMu.Lock()
-	c.lifecycleStopped = true
-
-	c.stopOnce.Do(func() {
-		if c.stopCh != nil {
-			close(c.stopCh)
-		}
-	})
-	c.lifecycleMu.Unlock()
-	c.loopWG.Wait()
+	return c.lifecycle.stop(ctx)
 }
 
 // run performs an initial collection, then waits for the configured delay after
-// each completed attempt. Interval reads and collection duration therefore
-// contribute to the spacing between runs; collection is not scheduled at fixed
-// minute boundaries.
-//
-// The stop channel is observed during the timer wait. If the timer and stop
-// signal are both ready, select can choose another collection before exiting.
-// Stop joins this loop, including any active interval read or collection,
-// rather than canceling those dependency contexts.
-func (c *OpsMetricsCollector) run() {
-	// Perform the startup attempt before creating an interval timer so available
-	// dashboard metrics need not wait for the first configured delay.
+// each completed attempt until runCtx is canceled.
+func (c *OpsMetricsCollector) run(runCtx context.Context) {
+	if runCtx.Err() != nil {
+		return
+	}
 	c.collectOnce()
 
 	for {
+		if runCtx.Err() != nil {
+			return
+		}
 		interval := c.getInterval()
-		// Create a fresh delay after the preceding attempt; stopping discards this
-		// timer and joins any collection already selected.
+		if runCtx.Err() != nil {
+			return
+		}
 		timer := time.NewTimer(interval)
 		select {
-		case <-timer.C:
-			c.collectOnce()
-		case <-c.stopCh:
+		case <-runCtx.Done():
 			timer.Stop()
 			return
+		case <-timer.C:
+			if runCtx.Err() != nil {
+				return
+			}
+			c.collectOnce()
 		}
 	}
 }
@@ -235,9 +204,9 @@ func (c *OpsMetricsCollector) getInterval() time.Duration {
 		return interval
 	}
 
-	// Give the settings lookup its own short context because this loop reads the
-	// interval outside any metric-collection attempt.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Derive the settings lookup from the collector lifecycle context so Stop
+	// cancels blocked reads promptly.
+	ctx, cancel := context.WithTimeout(c.lifecycle.context(), 2*time.Second)
 	defer cancel()
 
 	raw, err := c.settingRepo.GetValue(ctx, SettingKeyOpsMetricsIntervalSeconds)
@@ -294,17 +263,20 @@ func (c *OpsMetricsCollector) collectOnce() {
 		return
 	}
 
-	// Use a fresh attempt context so interval delays and prior attempts consume
-	// none of this run's collection budget.
-	ctx, cancel := context.WithTimeout(context.Background(), opsMetricsCollectorTimeout)
+	// Derive the attempt timeout from the collector lifecycle context so Stop
+	// cancels in-flight queries instead of waiting for the full budget.
+	ctx, cancel := context.WithTimeout(c.lifecycle.context(), opsMetricsCollectorTimeout)
 	defer cancel()
 
-	if !c.isMonitoringEnabled(ctx) {
+	if !isOpsMonitoringEnabled(ctx, c.cfg, c.opsService, c.settingRepo) {
 		return
 	}
 
-	release, ok := c.tryAcquireLeaderLock(ctx)
+	release, ok := acquireOpsLeaderLock(ctx, c.redisClient, c.db, opsMetricsCollectorLeaderLockKey, c.instanceID, opsMetricsCollectorLeaderLockTTL, lease.Options{
+		Policy: lease.FallbackAdvisory,
+	})
 	if !ok {
+		c.maybeLogSkip()
 		return
 	}
 	// Keep the acquired release callback until metric insertion and heartbeat
@@ -327,7 +299,7 @@ func (c *OpsMetricsCollector) collectOnce() {
 	if err != nil {
 		// Bound the persisted diagnostic to 2048 bytes with UTF-8 prefix truncation;
 		// the log still receives the complete collection error.
-		msg := truncateString(err.Error(), 2048)
+		msg := logredact.TruncateUTF8(err.Error(), 2048)
 		errAt := finishedAt
 		// Record the failed attempt using an independent context after collection
 		// ends. A heartbeat error is suppressed and leaves prior job state possible.
@@ -355,45 +327,6 @@ func (c *OpsMetricsCollector) collectOnce() {
 		LastSuccessAt:  &successAt,
 		LastDurationMs: &dur,
 	})
-}
-
-// isMonitoringEnabled combines the hard Ops switch with the current monitoring
-// setting. A nil receiver or disabled hard switch rejects collection; an absent
-// reader or any read error permits it. Trimmed, case-folded false, 0, off, and
-// disabled disable monitoring, and all other values permit collection. A nil
-// context uses Background.
-func (c *OpsMetricsCollector) isMonitoringEnabled(ctx context.Context) bool {
-	if c == nil {
-		return false
-	}
-	if c.cfg != nil && !c.cfg.Ops.Enabled {
-		return false
-	}
-	if c.settingRepo == nil {
-		return true
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	value, err := c.settingRepo.GetValue(ctx, SettingKeyOpsMonitoringEnabled)
-	if err != nil {
-		// A missing setting selects enabled monitoring, allowing collection before
-		// administrators persist a runtime monitoring preference in the settings
-		// repository.
-		if errors.Is(err, ErrSettingNotFound) {
-			return true
-		}
-		// Treat setting storage failures like missing configuration, so a transient
-		// read problem does not suppress the entire monitoring attempt.
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "false", "0", "off", "disabled":
-		return false
-	default:
-		return true
-	}
 }
 
 // collectAndPersist queries the previous complete UTC minute and inserts its
@@ -612,7 +545,7 @@ func (c *OpsMetricsCollector) collectConcurrencyQueueDepth(parentCtx context.Con
 // ProviderObservation. The dedicated path forwards its rows as supplied. This
 // distinction lets the collector use a smaller listing while retaining the load
 // limits consumed by the concurrency reader.
-func (c *OpsMetricsCollector) listSchedulableProviderLoads(ctx context.Context) ([]ProviderWithConcurrency, error) {
+func (c *OpsMetricsCollector) listSchedulableProviderLoads(ctx context.Context) ([]scheduler.ProviderWithConcurrency, error) {
 	if repo, ok := c.providerRepo.(opsSchedulableProviderLoadRepository); ok {
 		return repo.ListSchedulableProviderLoads(ctx)
 	}
@@ -624,62 +557,17 @@ func (c *OpsMetricsCollector) listSchedulableProviderLoads(ctx context.Context) 
 	if err != nil {
 		return nil, err
 	}
-	loads := make([]ProviderWithConcurrency, 0, len(providers))
+	loads := make([]scheduler.ProviderWithConcurrency, 0, len(providers))
 	for _, provider := range providers {
 		if provider.ID <= 0 {
 			continue
 		}
-		loads = append(loads, ProviderWithConcurrency{
+		loads = append(loads, scheduler.ProviderWithConcurrency{
 			ID:             provider.ID,
 			MaxConcurrency: provider.EffectiveLoadFactor(),
 		})
 	}
 	return loads, nil
-}
-
-// tryAcquireLeaderLock selects the collector's leadership mechanism and returns
-// cleanup when ownership is acquired. A nil receiver or absent Redis adapter
-// permits an unlocked run, and a nil context uses Background.
-//
-// A Redis error attempts an independent database advisory lock. Redis
-// contention skips the attempt directly, and advisory refusal also skips it.
-// The two mechanisms do not share a common lock state, and the Redis lease is
-// not renewed. Redis cleanup uses a separate short context and ignores release
-// errors; its owner comparison prevents deleting a successor's lease.
-func (c *OpsMetricsCollector) tryAcquireLeaderLock(ctx context.Context) (func(), bool) {
-	if c == nil || c.redisClient == nil {
-		return nil, true
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	ok, err := c.redisClient.Claim(ctx, opsMetricsCollectorLeaderLockKey, c.instanceID, opsMetricsCollectorLeaderLockTTL)
-	if err != nil {
-		// Attempt the database lock after a Redis error; its session ownership is
-		// independent of Redis, so mixed mechanisms can still overlap.
-		release, ok := acquireAdvisory(ctx, c.db, opsMetricsCollectorLeaderLockKey)
-		if !ok {
-			c.maybeLogSkip()
-			return nil, false
-		}
-		return release, true
-	}
-	if !ok {
-		c.maybeLogSkip()
-		return nil, false
-	}
-
-	// Release the lease after outcome handling with a new context so expired
-	// collection cancellation cannot immediately cancel this cleanup attempt.
-	release := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		// Suppress cleanup failure; the lease can remain until expiry, and owner
-		// checking keeps a successor's lease intact.
-		_ = c.redisClient.Release(ctx, opsMetricsCollectorLeaderLockKey, c.instanceID)
-	}
-	return release, true
 }
 
 // maybeLogSkip emits at most one leadership-skip diagnostic per minute for this

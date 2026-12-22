@@ -83,8 +83,8 @@
               :class="[
                 'rounded-control border px-2.5 py-1 text-xs font-medium transition',
                 isTypeSelected(pt.value)
-                  ? 'border-primary-500/60 bg-primary-50 text-primary-700 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500'
-                  : 'border-gray-300 bg-white text-gray-600 hover:border-gray-400 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-950 dark:text-gray-300 dark:hover:border-dark-500',
+                  ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
+                  : 'control-surface text-gray-600 dark:text-gray-300',
               ]"
             >
               {{ pt.label }}
@@ -155,7 +155,7 @@
             <template #trigger>
               <button
                 type="button"
-                class="inline-flex rounded-compact text-gray-400 transition-colors hover:text-primary-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+                class="inline-flex rounded-compact text-gray-400 transition-colors hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-gray-500 dark:hover:text-white"
                 :aria-label="t('admin.settings.payment.paymentGuideTrigger')"
                 :title="t('admin.settings.payment.paymentGuideTrigger')"
               >
@@ -282,17 +282,9 @@
               >{{ t('admin.settings.payment.field_notifyUrl') }}
               <span class="text-red-500">*</span></label
             >
-            <div class="flex">
-              <input
-                v-model="notifyBaseUrl"
-                type="text"
-                class="input min-w-0 flex-1 !rounded-r-none !border-r-0"
-                :placeholder="defaultBaseUrl"
-              />
-              <span
-                class="inline-flex items-center whitespace-nowrap rounded-r-control border border-gray-300 bg-gray-50 px-3 text-xs text-gray-500 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-400"
-                >{{ callbackPaths.notifyUrl }}</span
-              >
+            <div class="input-frame callback-url">
+              <input v-model="notifyBaseUrl" type="text" :placeholder="defaultBaseUrl" />
+              <span>{{ callbackPaths.notifyUrl }}</span>
             </div>
           </div>
           <div v-if="callbackPaths.returnUrl">
@@ -300,17 +292,9 @@
               >{{ t('admin.settings.payment.field_returnUrl') }}
               <span class="text-red-500">*</span></label
             >
-            <div class="flex">
-              <input
-                v-model="returnBaseUrl"
-                type="text"
-                class="input min-w-0 flex-1 !rounded-r-none !border-r-0"
-                :placeholder="defaultBaseUrl"
-              />
-              <span
-                class="inline-flex items-center whitespace-nowrap rounded-r-control border border-gray-300 bg-gray-50 px-3 text-xs text-gray-500 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-400"
-                >{{ callbackPaths.returnUrl }}</span
-              >
+            <div class="input-frame callback-url">
+              <input v-model="returnBaseUrl" type="text" :placeholder="defaultBaseUrl" />
+              <span>{{ callbackPaths.returnUrl }}</span>
             </div>
           </div>
         </div>
@@ -470,7 +454,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import RuleListEditor from '@/components/common/RuleListEditor.vue'
 import Select from '@/components/common/Select.vue'
-import type { SelectOption } from '@/components/common/Select.vue'
+import type { SelectOption } from '@/types/ui'
 import ToggleSwitch from '@/components/payment/ToggleSwitch.vue'
 import type { ProviderInstance } from '@/api/payment.types'
 import type { EasyPayCustomMethod, TypeOption } from './providerConfig'
@@ -1127,7 +1111,7 @@ function validateEasyPayCustomMethods(): string | null {
 // emitValidationError asynchronously loads the application store and displays the supplied
 // validation message.
 function emitValidationError(msg: string) {
-  import('@/stores').then((m) => m.useAppStore().showError(msg))
+  import('@/stores/app').then((m) => m.useAppStore().showError(msg))
 }
 
 // reset initializes a new-provider draft using the parent's selected provider key. It
@@ -1203,3 +1187,22 @@ function loadProvider(provider: ProviderInstance) {
 
 defineExpose({ reset, loadProvider })
 </script>
+
+<style scoped>
+/*
+ * The origin and fixed path share one focus border. Stack the path on narrow
+ * screens so a long webhook suffix leaves the full width available for editing.
+ */
+.callback-url {
+  @apply flex min-h-9 flex-col overflow-hidden rounded-control bg-surface sm:flex-row;
+}
+
+.callback-url input {
+  @apply min-w-0 border-0 bg-transparent px-4 py-2 text-sm text-ink outline-none placeholder:text-ink-muted sm:flex-1 sm:py-1.5;
+}
+
+.callback-url span {
+  @apply flex items-center break-all border-t bg-surface-subtle px-3 py-1.5 text-xs text-gray-500 dark:text-gray-400;
+  @apply sm:whitespace-nowrap sm:border-l sm:border-t-0 sm:py-0;
+}
+</style>

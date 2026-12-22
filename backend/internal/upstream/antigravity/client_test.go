@@ -121,28 +121,27 @@ func TestNewAPIRequestWithURL_空Body(t *testing.T) {
 	}
 }
 
-// TestNewAPIRequest_使用默认URL builds an API request through the package-default
-// wrapper. Its URL must use the configured BaseURL together with the supplied
-// action route and ordinary request construction.
-func TestNewAPIRequest_使用默认URL(t *testing.T) {
+// TestNewAPIRequestWithURL_使用默认URL builds an API request using the first
+// configured endpoint in BaseURLs together with the supplied action route.
+func TestNewAPIRequestWithURL_使用默认URL(t *testing.T) {
 	ctx := context.Background()
-	req, err := NewAPIRequest(ctx, "generateContent", "tok", []byte(`{}`))
+	req, err := NewAPIRequestWithURL(ctx, BaseURLs[0], "generateContent", "tok", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("创建请求失败: %v", err)
 	}
 
-	expected := BaseURL + "/v1internal:generateContent"
+	expected := BaseURLs[0] + "/v1internal:generateContent"
 	if req.URL.String() != expected {
 		t.Errorf("URL 不匹配: got %s, want %s", req.URL.String(), expected)
 	}
 }
 
 // TestTierInfo_UnmarshalJSON_字符串格式 decodes a supplier tier string through the
-// shared wire alias. The tier ID must match the input, while the asserted Name
+// shared wire type. The tier ID must match the input, while the asserted Name
 // field remains empty in the decoded fixture.
 func TestTierInfo_UnmarshalJSON_字符串格式(t *testing.T) {
 	data := []byte(`"free-tier"`)
-	var tier TierInfo
+	var tier google.AntigravityTierInfo
 	if err := tier.UnmarshalJSON(data); err != nil {
 		t.Fatalf("反序列化失败: %v", err)
 	}
@@ -159,7 +158,7 @@ func TestTierInfo_UnmarshalJSON_字符串格式(t *testing.T) {
 // identity and object metadata used by account consumers.
 func TestTierInfo_UnmarshalJSON_对象格式(t *testing.T) {
 	data := []byte(`{"id":"g1-pro-tier","name":"Pro","description":"Pro plan"}`)
-	var tier TierInfo
+	var tier google.AntigravityTierInfo
 	if err := tier.UnmarshalJSON(data); err != nil {
 		t.Fatalf("反序列化失败: %v", err)
 	}
@@ -179,7 +178,7 @@ func TestTierInfo_UnmarshalJSON_对象格式(t *testing.T) {
 // supplier tier information.
 func TestTierInfo_UnmarshalJSON_null(t *testing.T) {
 	data := []byte(`null`)
-	var tier TierInfo
+	var tier google.AntigravityTierInfo
 	if err := tier.UnmarshalJSON(data); err != nil {
 		t.Fatalf("反序列化 null 失败: %v", err)
 	}
@@ -193,7 +192,7 @@ func TestTierInfo_UnmarshalJSON_null(t *testing.T) {
 // instead of requiring an object form.
 func TestTierInfo_UnmarshalJSON_空数据(t *testing.T) {
 	data := []byte(``)
-	var tier TierInfo
+	var tier google.AntigravityTierInfo
 	if err := tier.UnmarshalJSON(data); err != nil {
 		t.Fatalf("反序列化空数据失败: %v", err)
 	}
@@ -207,7 +206,7 @@ func TestTierInfo_UnmarshalJSON_空数据(t *testing.T) {
 // fixture empty identity.
 func TestTierInfo_UnmarshalJSON_空格包裹null(t *testing.T) {
 	data := []byte(`  null  `)
-	var tier TierInfo
+	var tier google.AntigravityTierInfo
 	if err := tier.UnmarshalJSON(data); err != nil {
 		t.Fatalf("反序列化空格 null 失败: %v", err)
 	}
@@ -217,12 +216,12 @@ func TestTierInfo_UnmarshalJSON_空格包裹null(t *testing.T) {
 }
 
 // TestTierInfo_UnmarshalJSON_通过JSON嵌套结构 decodes string and object tier forms
-// within one account response. The nested shared aliases must recover the
+// within one account response. The nested shared wire types must recover the
 // asserted current and paid tier identities.
 func TestTierInfo_UnmarshalJSON_通过JSON嵌套结构(t *testing.T) {
 	// Tier fields accept both string and object forms in the same response.
 	jsonData := `{"currentTier":"free-tier","paidTier":{"id":"g1-ultra-tier","name":"Ultra"}}`
-	var resp LoadCodeAssistResponse
+	var resp google.AntigravityLoadCodeAssistResponse
 	if err := json.Unmarshal([]byte(jsonData), &resp); err != nil {
 		t.Fatalf("反序列化嵌套结构失败: %v", err)
 	}
@@ -238,9 +237,9 @@ func TestTierInfo_UnmarshalJSON_通过JSON嵌套结构(t *testing.T) {
 // observations. A nonempty paid identity must win, selecting the paid tier for
 // the consumer result.
 func TestGetTier_PaidTier优先(t *testing.T) {
-	resp := &LoadCodeAssistResponse{
-		CurrentTier: &TierInfo{ID: "free-tier"},
-		PaidTier:    &PaidTierInfo{ID: "g1-pro-tier"},
+	resp := &google.AntigravityLoadCodeAssistResponse{
+		CurrentTier: &google.AntigravityTierInfo{ID: "free-tier"},
+		PaidTier:    &google.AntigravityPaidTierInfo{ID: "g1-pro-tier"},
 	}
 	if got := resp.GetTier(); got != "g1-pro-tier" {
 		t.Errorf("应返回 paidTier: got %s", got)
@@ -251,8 +250,8 @@ func TestGetTier_PaidTier优先(t *testing.T) {
 // tier. Account selection must return the current fixture identity for
 // consumers that ask for the active tier.
 func TestGetTier_回退到CurrentTier(t *testing.T) {
-	resp := &LoadCodeAssistResponse{
-		CurrentTier: &TierInfo{ID: "free-tier"},
+	resp := &google.AntigravityLoadCodeAssistResponse{
+		CurrentTier: &google.AntigravityTierInfo{ID: "free-tier"},
 	}
 	if got := resp.GetTier(); got != "free-tier" {
 		t.Errorf("应返回 currentTier: got %s", got)
@@ -263,9 +262,9 @@ func TestGetTier_回退到CurrentTier(t *testing.T) {
 // tier. Selection must use the current identity because an empty paid
 // observation does not qualify for precedence.
 func TestGetTier_PaidTier为空ID(t *testing.T) {
-	resp := &LoadCodeAssistResponse{
-		CurrentTier: &TierInfo{ID: "free-tier"},
-		PaidTier:    &PaidTierInfo{ID: ""},
+	resp := &google.AntigravityLoadCodeAssistResponse{
+		CurrentTier: &google.AntigravityTierInfo{ID: "free-tier"},
+		PaidTier:    &google.AntigravityPaidTierInfo{ID: ""},
 	}
 	if got := resp.GetTier(); got != "free-tier" {
 		t.Errorf("paidTier.ID 为空时应回退到 currentTier: got %s", got)
@@ -276,10 +275,10 @@ func TestGetTier_PaidTier为空ID(t *testing.T) {
 // string amount and minimum values. The returned slice must contain one entry
 // whose numeric getters produce twenty-five and five.
 func TestGetAvailableCredits(t *testing.T) {
-	resp := &LoadCodeAssistResponse{
-		PaidTier: &PaidTierInfo{
+	resp := &google.AntigravityLoadCodeAssistResponse{
+		PaidTier: &google.AntigravityPaidTierInfo{
 			ID: "g1-pro-tier",
-			AvailableCredits: []AvailableCredit{
+			AvailableCredits: []google.AntigravityAvailableCredit{
 				{
 					CreditType:                  "GOOGLE_ONE_AI",
 					CreditAmount:                "25",
@@ -305,7 +304,7 @@ func TestGetAvailableCredits(t *testing.T) {
 // observations. The consumer must return its empty tier result rather than
 // dereferencing an absent supplier tier.
 func TestGetTier_两者都为nil(t *testing.T) {
-	resp := &LoadCodeAssistResponse{}
+	resp := &google.AntigravityLoadCodeAssistResponse{}
 	if got := resp.GetTier(); got != "" {
 		t.Errorf("两者都为 nil 时应返回空字符串: got %s", got)
 	}
@@ -364,9 +363,9 @@ func TestNewClient_无代理(t *testing.T) {
 	if client.httpClient.Timeout != clientTimeout {
 		t.Errorf("Timeout 不匹配: got %v, want %v", client.httpClient.Timeout, clientTimeout)
 	}
-	// A nil Transport uses http.DefaultTransport.
-	if client.httpClient.Transport != nil {
-		t.Error("无代理时 Transport 应为 nil")
+	// Direct clients come from the shared httpclient pool and carry a non-nil transport.
+	if client.httpClient.Transport == nil {
+		t.Error("expected non-nil pooled transport when proxy is empty")
 	}
 }
 
@@ -397,8 +396,15 @@ func TestNewClient_空格代理(t *testing.T) {
 	if client == nil {
 		t.Fatal("NewClient 返回 nil")
 	}
-	if client.httpClient.Transport != nil {
-		t.Error("空格代理 Transport 应为 nil")
+	if client.httpClient.Transport == nil {
+		t.Error("expected non-nil pooled transport for whitespace proxy")
+	}
+	direct, err := NewClient("")
+	if err != nil {
+		t.Fatalf("NewClient(\"\") error: %v", err)
+	}
+	if client.httpClient != direct.httpClient {
+		t.Error("expected whitespace proxy to share the same pooled http.Client as empty proxy")
 	}
 }
 
@@ -589,7 +595,7 @@ func TestClient_ExchangeCode_成功(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(TokenResponse{
+		_ = json.NewEncoder(w).Encode(google.AntigravityTokenResponse{
 			AccessToken:  "access-tok",
 			ExpiresIn:    3600,
 			TokenType:    "Bearer",
@@ -602,7 +608,7 @@ func TestClient_ExchangeCode_成功(t *testing.T) {
 	// The RealCall cases below exercise ExchangeCode through a redirecting transport.
 	client := &Client{httpClient: server.Client()}
 
-	originalTokenURL := TokenURL
+	originalTokenURL := google.OAuthTokenURL
 	_ = originalTokenURL
 	_ = client
 
@@ -631,7 +637,7 @@ func TestClient_ExchangeCode_成功(t *testing.T) {
 		t.Fatalf("状态码不匹配: got %d", resp.StatusCode)
 	}
 
-	var tokenResp TokenResponse
+	var tokenResp google.AntigravityTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
 		t.Fatalf("解码失败: %v", err)
 	}
@@ -714,7 +720,7 @@ func TestClient_RefreshToken_MockServer(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(TokenResponse{
+		_ = json.NewEncoder(w).Encode(google.AntigravityTokenResponse{
 			AccessToken: "new-access-tok",
 			ExpiresIn:   3600,
 			TokenType:   "Bearer",
@@ -745,7 +751,7 @@ func TestClient_RefreshToken_MockServer(t *testing.T) {
 		t.Fatalf("状态码不匹配: got %d", resp.StatusCode)
 	}
 
-	var tokenResp TokenResponse
+	var tokenResp google.AntigravityTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
 		t.Fatalf("解码失败: %v", err)
 	}
@@ -784,7 +790,7 @@ func TestClient_GetUserInfo_成功(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(UserInfo{
+		_ = json.NewEncoder(w).Encode(google.AntigravityUserInfo{
 			Email:      "user@example.com",
 			Name:       "Test User",
 			GivenName:  "Test",
@@ -814,7 +820,7 @@ func TestClient_GetUserInfo_成功(t *testing.T) {
 		t.Fatalf("状态码不匹配: got %d", resp.StatusCode)
 	}
 
-	var userInfo UserInfo
+	var userInfo google.AntigravityUserInfo
 	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
 		t.Fatalf("解码失败: %v", err)
 	}
@@ -852,7 +858,7 @@ func TestClient_GetUserInfo_服务器返回错误(t *testing.T) {
 // values asserted by this fixture.
 func TestTokenResponse_JSON序列化(t *testing.T) {
 	jsonData := `{"access_token":"at","expires_in":3600,"token_type":"Bearer","scope":"openid","refresh_token":"rt"}`
-	var resp TokenResponse
+	var resp google.AntigravityTokenResponse
 	if err := json.Unmarshal([]byte(jsonData), &resp); err != nil {
 		t.Fatalf("反序列化失败: %v", err)
 	}
@@ -872,7 +878,7 @@ func TestTokenResponse_JSON序列化(t *testing.T) {
 // the supplied response fields.
 func TestUserInfo_JSON序列化(t *testing.T) {
 	jsonData := `{"email":"a@b.com","name":"Alice"}`
-	var info UserInfo
+	var info google.AntigravityUserInfo
 	if err := json.Unmarshal([]byte(jsonData), &info); err != nil {
 		t.Fatalf("反序列化失败: %v", err)
 	}
@@ -894,7 +900,7 @@ func TestLoadCodeAssistResponse_完整JSON(t *testing.T) {
 		"paidTier": {"id": "g1-pro-tier", "name": "Pro"},
 		"ineligibleTiers": [{"tier": {"id": "g1-ultra-tier"}, "reasonCode": "INELIGIBLE_ACCOUNT"}]
 	}`
-	var resp LoadCodeAssistResponse
+	var resp google.AntigravityLoadCodeAssistResponse
 	if err := json.Unmarshal([]byte(jsonData), &resp); err != nil {
 		t.Fatalf("反序列化失败: %v", err)
 	}
@@ -998,7 +1004,7 @@ func TestClient_ExchangeCode_Success_RealCall(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(TokenResponse{
+		_ = json.NewEncoder(w).Encode(google.AntigravityTokenResponse{
 			AccessToken:  "new-access-token",
 			ExpiresIn:    3600,
 			TokenType:    "Bearer",
@@ -1009,7 +1015,7 @@ func TestClient_ExchangeCode_Success_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	tokenResp, err := client.ExchangeCode(context.Background(), "test-auth-code", "test-verifier")
@@ -1048,7 +1054,7 @@ func TestClient_ExchangeCode_ServerError_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	_, err := client.ExchangeCode(context.Background(), "expired-code", "verifier")
@@ -1079,7 +1085,7 @@ func TestClient_ExchangeCode_InvalidJSON_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	_, err := client.ExchangeCode(context.Background(), "code", "verifier")
@@ -1110,7 +1116,7 @@ func TestClient_ExchangeCode_ContextCanceled_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1152,7 +1158,7 @@ func TestClient_RefreshToken_Success_RealCall(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(TokenResponse{
+		_ = json.NewEncoder(w).Encode(google.AntigravityTokenResponse{
 			AccessToken: "refreshed-access-token",
 			ExpiresIn:   3600,
 			TokenType:   "Bearer",
@@ -1161,7 +1167,7 @@ func TestClient_RefreshToken_Success_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	tokenResp, err := client.RefreshToken(context.Background(), "my-refresh-token")
@@ -1192,7 +1198,7 @@ func TestClient_RefreshToken_ServerError_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	_, err := client.RefreshToken(context.Background(), "revoked-token")
@@ -1220,7 +1226,7 @@ func TestClient_RefreshToken_InvalidJSON_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	_, err := client.RefreshToken(context.Background(), "refresh-tok")
@@ -1248,7 +1254,7 @@ func TestClient_RefreshToken_ContextCanceled_RealCall(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClientWithRedirect(map[string]string{
-		TokenURL: server.URL,
+		google.OAuthTokenURL: server.URL,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1275,7 +1281,7 @@ func TestClient_GetUserInfo_Success_RealCall(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(UserInfo{
+		_ = json.NewEncoder(w).Encode(google.AntigravityUserInfo{
 			Email:      "test@example.com",
 			Name:       "Test User",
 			GivenName:  "Test",
@@ -1395,18 +1401,10 @@ func TestClient_GetUserInfo_ContextCanceled_RealCall(t *testing.T) {
 // supplied slice stable through all requests that consult it.
 func withMockBaseURLs(t *testing.T, urls []string) {
 	t.Helper()
-	// Capture both prior globals before replacement and restore them together
-	// during cleanup, so subsequent serialized fixtures receive the earlier
-	// account and default-route configuration.
 	origBaseURLs := BaseURLs
-	origBaseURL := BaseURL
 	BaseURLs = urls
-	if len(urls) > 0 {
-		BaseURL = urls[0]
-	}
 	t.Cleanup(func() {
 		BaseURLs = origBaseURLs
-		BaseURL = origBaseURL
 	})
 }
 
@@ -1433,7 +1431,7 @@ func TestClient_LoadCodeAssist_Success_RealCall(t *testing.T) {
 			t.Errorf("User-Agent 不匹配: got %s", ua)
 		}
 
-		var reqBody LoadCodeAssistRequest
+		var reqBody google.AntigravityLoadCodeAssistRequest
 		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 			t.Fatalf("解析请求体失败: %v", err)
 		}
@@ -1643,7 +1641,7 @@ func TestClient_FetchAvailableModels_Success_RealCall(t *testing.T) {
 			t.Errorf("User-Agent 不匹配: got %s", ua)
 		}
 
-		var reqBody FetchAvailableModelsRequest
+		var reqBody google.AntigravityFetchAvailableModelsRequest
 		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 			t.Fatalf("解析请求体失败: %v", err)
 		}
@@ -2205,5 +2203,48 @@ func TestClient_RetrieveUserQuotaSummary_DailyFirstAndPlaceholderProjectOmitted(
 	}
 	if resp.Groups[1].Buckets[1].RemainingFraction != nil {
 		t.Fatalf("expected omitted zero remainingFraction to decode as nil pointer")
+	}
+}
+
+// TestClient_AccountResponsesBoundedAndRedacted checks that oversized 200 OK
+// account bodies are rejected and non-200 error bodies are redacted and truncated.
+func TestClient_AccountResponsesBoundedAndRedacted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(strings.Repeat("x", (4<<20)+1)))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","client_secret":"ag-secret","refresh_token":"ag-rt","pad":"` + strings.Repeat("a", 4096) + `"}`))
+		}
+	}))
+	defer srv.Close()
+
+	withMockBaseURLs(t, []string{srv.URL})
+	client := mustNewClient(t, "")
+
+	if _, _, err := client.LoadCodeAssist(context.Background(), "tok"); err == nil || !strings.Contains(err.Error(), "upstream response body too large") {
+		t.Fatalf("LoadCodeAssist err = %v, want oversized body error", err)
+	}
+
+	oldSecret := defaultClientSecret
+	defaultClientSecret = "test-secret"
+	t.Cleanup(func() { defaultClientSecret = oldSecret })
+
+	tokenClient := newTestClientWithRedirect(map[string]string{
+		google.OAuthTokenURL: srv.URL + "/token",
+	})
+
+	_, err := tokenClient.RefreshToken(context.Background(), "rt")
+	if err == nil {
+		t.Fatal("expected RefreshToken error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "ag-secret") || strings.Contains(msg, "ag-rt") {
+		t.Fatalf("RefreshToken error leaked secret: %s", msg)
+	}
+	if !strings.Contains(msg, "...(truncated)") {
+		t.Fatalf("RefreshToken error was not truncated: %s", msg)
 	}
 }

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	purepricing "github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/egress/urlpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 )
@@ -69,11 +69,11 @@ type Service struct {
 	// pointer, so production callers keep its fields and referenced host list
 	// read-only.
 	options      *Options
-	remoteClient RemoteClient                    // injected conditional catalog downloader
-	mu           sync.RWMutex                    // retained publication read write lock
-	pricingData  map[string]*CatalogModelPricing // published model price records
-	lastUpdated  time.Time                       // retained catalog update time
-	localHash    string                          // unsupplemented catalog content fingerprint
+	remoteClient RemoteClient                                // injected conditional catalog downloader
+	mu           sync.RWMutex                                // retained publication read write lock
+	pricingData  map[string]*purepricing.CatalogModelPricing // published model price records
+	lastUpdated  time.Time                                   // retained catalog update time
+	localHash    string                                      // unsupplemented catalog content fingerprint
 	// customFilesHash records supplement content from the last successful
 	// build. Reload compares it with the current content fingerprint before
 	// preparing a replacement.
@@ -87,11 +87,6 @@ type Service struct {
 	startOnce sync.Once      // one-time update loop start
 	stopOnce  sync.Once      // one-time stop signal close
 }
-
-// CatalogModelPricing is the billing package's representation of catalog prices.
-type (
-	CatalogModelPricing = purepricing.CatalogModelPricing
-)
 
 // Options contains catalog configuration supplied by app at startup.
 type Options struct {
@@ -138,7 +133,7 @@ type Snapshot struct {
 	// Data contains copied prices when returned by Snapshot. Passing it to
 	// NewServiceFromSnapshot transfers its map and entry ownership to that
 	// service.
-	Data                       map[string]*CatalogModelPricing
+	Data                       map[string]*purepricing.CatalogModelPricing
 	LastUpdated                time.Time // retained publication update time
 	LocalHash, CustomFilesHash string    // raw catalog content fingerprint and custom supplement content fingerprint
 	LastError                  string    // captured candidate update failure
@@ -152,7 +147,7 @@ func NewService(options Options, remoteClient RemoteClient) *Service {
 	s := &Service{
 		options:      &options,
 		remoteClient: remoteClient,
-		pricingData:  make(map[string]*CatalogModelPricing),
+		pricingData:  make(map[string]*purepricing.CatalogModelPricing),
 		stopCh:       make(chan struct{}),
 	}
 	return s
@@ -434,7 +429,7 @@ func warnOrphanCacheTierFields(entries []string) {
 // a remaining model's lost surcharge rules. The warning reports the complete
 // affected count and at most twenty sorted names, giving administrators a
 // bounded sample when inspecting catalog or supplement changes.
-func warnDroppedLongContextLadders(old, next map[string]*CatalogModelPricing) {
+func warnDroppedLongContextLadders(old, next map[string]*purepricing.CatalogModelPricing) {
 	if len(old) == 0 {
 		return
 	}
@@ -465,13 +460,13 @@ func warnDroppedLongContextLadders(old, next map[string]*CatalogModelPricing) {
 // pricing URL context.
 func (s *Service) validateCatalogURL(raw string) (string, error) {
 	if (s.options != nil) && !s.currentOptions().URLAllowlistEnabled {
-		normalized, err := egress.ValidateURLFormat(raw, s.currentOptions().AllowInsecureHTTP)
+		normalized, err := urlpolicy.ValidateURLFormat(raw, s.currentOptions().AllowInsecureHTTP)
 		if err != nil {
 			return "", fmt.Errorf("invalid pricing url: %w", err)
 		}
 		return normalized, nil
 	}
-	normalized, err := egress.ValidateHTTPSURL(raw, egress.ValidationOptions{
+	normalized, err := urlpolicy.ValidateHTTPSURL(raw, urlpolicy.ValidationOptions{
 		AllowedHosts:     s.currentOptions().PricingHosts,
 		RequireAllowlist: true,
 		AllowPrivate:     s.currentOptions().AllowPrivateHosts,
@@ -491,7 +486,7 @@ func (s *Service) validateCatalogURL(raw string) (string, error) {
 // TokenPricingAbsent. Other identities use the pricing query's candidates and
 // can return nil when unresolved. Each query acquires one candidate generator
 // from the injected factory before looking up its price values.
-func (s *Service) GetModelPricing(modelName string) *CatalogModelPricing {
+func (s *Service) GetModelPricing(modelName string) *purepricing.CatalogModelPricing {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query := s.catalogQuery()
@@ -509,7 +504,7 @@ func (s *Service) GetModelPricing(modelName string) *CatalogModelPricing {
 			// Qualified or ambiguous names cannot use another source's price.
 			// Return an unpriced marker so callers retain that identity's
 			// missing token pricing state.
-			return &CatalogModelPricing{Source: "unpriced", TokenPricingAbsent: true}
+			return &purepricing.CatalogModelPricing{Source: "unpriced", TokenPricingAbsent: true}
 		}
 	}
 	return query.GetModelPricing(modelName)
@@ -529,30 +524,6 @@ func (s *Service) GetModelModalities(modelName string) ([]string, []string) {
 	return query.GetModelModalities(modelName)
 }
 
-// GetStatus returns a fresh administrative map describing the retained
-// publication and latest candidate outcome. The count covers price entries,
-// version uses catalog identity when available, and local_hash contains a
-// short content-hash prefix.
-func (s *Service) GetStatus() map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	version := s.localHash
-	if s.modelCatalog != nil {
-		version = s.modelCatalog.Version
-	}
-
-	// The full publication version remains available beside the compact source
-	// hash prefix, letting status display both supplement identity and a short
-	// raw-catalog reference.
-	return map[string]any{
-		"model_count":  len(s.pricingData),
-		"version":      version,
-		"last_error":   s.lastCatalogError,
-		"last_updated": s.lastUpdated,
-		"local_hash":   s.localHash[:min(8, len(s.localHash))],
-	}
-}
-
 // ForceUpdate requests an unconditional remote candidate or reloads local
 // layers when RemoteURL is blank. Remote candidates finish disk replacement
 // before publication; local rebuilds can publish from retained bytes without
@@ -565,24 +536,6 @@ func (s *Service) ForceUpdate() error {
 // directory.
 func (s *Service) catalogFilePath() string {
 	return filepath.Join(s.currentOptions().DataDir, "models_dev_catalog_v2.json")
-}
-
-// ListModelNamesByProvider returns sorted price-entry names for a normalized,
-// case-insensitive provider match. It reads the retained price map under mu
-// and expects its stored entries to be nonnil, as supplied by publication.
-func (s *Service) ListModelNamesByProvider(provider string) []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	names := make([]string, 0)
-	for name, p := range s.pricingData {
-		if strings.EqualFold(p.Provider, provider) {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names
 }
 
 // Start invokes scheduled synchronization once after initialization and
@@ -611,7 +564,7 @@ func (s *Service) Snapshot() Snapshot {
 	defer s.mu.RUnlock()
 	out := Snapshot{BillingDefaults: s.billingDefaults.Clone(), catalogIdentity: s.modelCatalog, LastError: s.lastCatalogError, LastUpdated: s.lastUpdated, LocalHash: s.localHash, CustomFilesHash: s.customFilesHash}
 	if s.pricingData != nil {
-		out.Data = make(map[string]*CatalogModelPricing, len(s.pricingData))
+		out.Data = make(map[string]*purepricing.CatalogModelPricing, len(s.pricingData))
 	}
 	for key, value := range s.pricingData {
 		if value == nil {
@@ -643,11 +596,4 @@ func (s *Service) catalogQuery() *purepricing.CatalogQuery {
 		Entries:    s.pricingData,
 		Candidates: candidates,
 	}
-}
-
-// ReadOnlySnapshot constructs a service for one administrative query from
-// copied prices and retained metadata identity. Callers use its read methods
-// for that capture; update methods are still part of Service.
-func (s *Service) ReadOnlySnapshot() *Service {
-	return NewServiceFromSnapshot(s.currentOptions(), nil, s.Snapshot())
 }

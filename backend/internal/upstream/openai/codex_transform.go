@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
-	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 )
 
 // codex_transform.go normalizes Codex OAuth requests, tool history,
@@ -39,11 +37,9 @@ const (
 	// adaptation. OAuth callers resolve their driver from provider configuration.
 	ImagesResponsesMainModel = "gpt-5.4-mini"
 
-	// CodexCallIDMaxLength bounds normalized identifiers, and CodexCallIDPrefix
-	// names the function namespace; normalizers obtain actual prefixes from shared
-	// protocol rules.
+	// CodexCallIDMaxLength bounds normalized identifiers; normalizers obtain
+	// actual prefixes from shared protocol rules.
 	CodexCallIDMaxLength = 64
-	CodexCallIDPrefix    = "fc_"
 
 	// CodexImageGenerationFunctionToolName identifies the client function that
 	// prevents hosted-image injection from duplicating a declared image
@@ -55,8 +51,6 @@ const (
 	// consumers.
 	CodexImageGenerationBridgeMarker = "<tokenrouter-codex-image-generation>"
 	CodexImageGenerationBridgeText   = CodexImageGenerationBridgeMarker + "\nWhen the user asks for raster image generation or editing, use the OpenAI Responses native `image_generation` tool attached to this request. The local Codex client may not expose an `image_gen` namespace, but that does not mean image generation is unavailable. Do not ask the user to switch to CLI fallback solely because `image_gen` is absent.\n</tokenrouter-codex-image-generation>"
-	CodexSparkImageUnsupportedMarker = "<tokenrouter-codex-spark-image-unsupported>"
-	CodexSparkImageUnsupportedText   = CodexSparkImageUnsupportedMarker + "\nThe current model is gpt-5.3-codex-spark, which does not support image generation, image editing, image input, the `image_generation` tool, or Codex `image_gen`/`$imagegen` workflows. If the user asks for image generation or image editing, clearly explain this model limitation and ask them to switch to a non-Spark Codex model such as gpt-5.3-codex or gpt-5.4. Do not claim that the local environment merely lacks image_gen tooling, and do not suggest CLI fallback as the primary fix while the model remains Spark.\n</tokenrouter-codex-spark-image-unsupported>"
 )
 
 // Endpoint field lists are shared transformation policy; request writers read
@@ -115,9 +109,6 @@ type CodexOAuthTransformOptions struct {
 	// unsupported-field removal; the transform reads this pointer without copying
 	// it.
 	Attributes *modelcatalog.Attributes
-	// Rules replaces resolved model execution rules when supplied; a disabled
-	// image-tool rule selects the fixed Spark guidance and declaration cleanup.
-	Rules *modelrules.ExecutionRules
 	// IsMessagesBridge identifies cache-key compatibility handling and is required
 	// when prompt_cache_key is a string; the gateway wrapper installs its detector.
 	IsMessagesBridge func(map[string]any) bool
@@ -233,9 +224,7 @@ func TrimOpenAIResponsesKnownCallIDPrefix(id string) string {
 // aliases and choice validation are applied. Alias failure can leave earlier
 // mutations in place. Compact removes store/stream, ordinary execution forces
 // inline streaming, and input-array processing reports Modified even when
-// filtering produces equivalent values. Model rules can disable image tools and
-// insert the fixed Spark guidance text, including when an override supplies
-// that rule for another model.
+// filtering produces equivalent values.
 func ApplyCodexOAuthTransformWithOptions(reqBody map[string]any, opts CodexOAuthTransformOptions) CodexTransformResult {
 	result := CodexTransformResult{}
 	if protocolopenai.NormalizeOpenAIOAuthResponsesCompatibilityFields(reqBody) {
@@ -380,21 +369,6 @@ func ApplyCodexOAuthTransformWithOptions(reqBody map[string]any, opts CodexOAuth
 	if !opts.SkipDefaultInstructions && ApplyInstructions(reqBody, opts.IsCodexCLI) {
 		result.Modified = true
 	}
-	rules := (modelrules.View{}).Resolve(modelrules.Target{Platform: "openai", ProviderType: "oauth", Model: normalizedModel}, modelcatalog.Attributes{}).Rules
-	if opts.Rules != nil {
-		rules = *opts.Rules
-	}
-	imageToolsDisabled := rules.ImageGenerationTool != nil && !*rules.ImageGenerationTool
-	if imageToolsDisabled && ApplyCodexSparkImageUnsupportedInstructions(reqBody) {
-		result.Modified = true
-	}
-	// The resolved disabled-image rule selects hosted/namespace cleanup
-	// independently of literal model spelling; the inserted guidance text remains
-	// the fixed Spark wording.
-	if imageToolsDisabled && StripCodexSparkImageGenerationTools(reqBody) {
-		result.Modified = true
-	}
-
 	// Normalize legacy tool-role and message-text shapes before reference
 	// filtering, so pairing and item-ID rules see their final Responses input
 	// representations.
@@ -731,12 +705,6 @@ func StringifyCodexContentText(value any) string {
 	}
 }
 
-// IsCodexSparkModel recognizes the exact Spark model name after trimming and
-// case folding.
-func IsCodexSparkModel(model string) bool {
-	return strings.EqualFold(strings.TrimSpace(model), "gpt-5.3-codex-spark")
-}
-
 // HasOpenAIImageGenerationTool finds hosted or namespace image declarations in
 // top-level tools or Lite input.
 func HasOpenAIImageGenerationTool(reqBody map[string]any) bool {
@@ -936,55 +904,6 @@ func StripOpenAIImageGenerationToolsFromRawPayload(payload []byte, hasDeclaratio
 	return rebuilt, true, nil
 }
 
-// StripCodexSparkImageGenerationTools delegates removal of hosted/namespace
-// image declarations and selecting choices. The caller determines whether model
-// policy needs that cleanup. Client image function-name detection is a separate
-// rule and is not part of the delegated declaration predicate.
-func StripCodexSparkImageGenerationTools(reqBody map[string]any) bool {
-	return StripOpenAIImageGenerationTools(reqBody)
-}
-
-// HasOpenAIInputImage probes decoded Responses input and Chat messages for
-// recognized image shapes.
-func HasOpenAIInputImage(reqBody map[string]any) bool {
-	if reqBody == nil {
-		return false
-	}
-	return HasOpenAIInputImageValue(reqBody["input"]) || HasOpenAIInputImageValue(reqBody["messages"])
-}
-
-// HasOpenAIInputImageValue searches []any sequences and map content for
-// input_image type or an image_url key. Key presence qualifies regardless of
-// its value. Other nested fields and unsupported Go container shapes are
-// outside this probe.
-func HasOpenAIInputImageValue(value any) bool {
-	switch v := value.(type) {
-	case []any:
-		if slices.ContainsFunc(v, HasOpenAIInputImageValue) {
-			return true
-		}
-	case map[string]any:
-		if strings.TrimSpace(FirstNonEmptyString(v["type"])) == "input_image" {
-			return true
-		}
-		if _, ok := v["image_url"]; ok {
-			return true
-		}
-		return HasOpenAIInputImageValue(v["content"])
-	}
-	return false
-}
-
-// ValidateCodexSparkInput rejects recognized image input when the supplied
-// spark decision is true. Otherwise it returns nil. The model name is trimmed
-// for the error message, while the caller determines model capability.
-func ValidateCodexSparkInput(reqBody map[string]any, model string, spark bool) error {
-	if !spark || !HasOpenAIInputImage(reqBody) {
-		return nil
-	}
-	return fmt.Errorf("model %q does not support image input", strings.TrimSpace(model))
-}
-
 // NormalizeOpenAIResponsesImageGenerationTools migrates format/compression
 // aliases in hosted image tools to their canonical fields. Existing canonical
 // key presence wins, including null or blank values; aliases are deleted. The
@@ -1161,8 +1080,8 @@ func NormalizeOpenAIResponseJSONSchema(schema map[string]any) bool {
 	return modified
 }
 
-// EnsureOpenAIResponsesImageGenerationTool adds one PNG hosted image
-// declaration to a nonempty request when the supplied spark decision is false.
+// EnsureOpenAIResponsesImageGenerationTool returns the newly injected PNG image
+// declaration, or nil when the request needs no injection.
 // Existing client image functions and hosted/namespace capabilities, including
 // Lite input declarations, prevent insertion.
 //
@@ -1171,21 +1090,18 @@ func NormalizeOpenAIResponseJSONSchema(schema map[string]any) bool {
 // representation. Missing or malformed top-level tools become a new list;
 // supported lists receive an append and retain their objects. Callers classify
 // model policy and serialize mutation of the decoded request.
-func EnsureOpenAIResponsesImageGenerationTool(reqBody map[string]any, spark bool) bool {
+func EnsureOpenAIResponsesImageGenerationTool(reqBody map[string]any) map[string]any {
 	if len(reqBody) == 0 {
-		return false
-	}
-	if spark {
-		return false
+		return nil
 	}
 	// Recognize client function, namespace, and hosted declarations before
 	// injection; each can already provide image capability despite a different
 	// wire shape.
 	if HasCodexImageGenerationFunctionTool(reqBody) {
-		return false
+		return nil
 	}
 	if HasOpenAIImageGenerationTool(reqBody) {
-		return false
+		return nil
 	}
 
 	tool := map[string]any{
@@ -1196,21 +1112,20 @@ func EnsureOpenAIResponsesImageGenerationTool(reqBody map[string]any, spark bool
 	rawTools, ok := reqBody["tools"]
 	if !ok || rawTools == nil {
 		reqBody["tools"] = []any{tool}
-		return true
+		return tool
 	}
 
 	tools, ok := rawTools.([]any)
 	if !ok {
 		reqBody["tools"] = []any{tool}
-		return true
+		return tool
 	}
 	reqBody["tools"] = append(tools, tool)
-	return true
+	return tool
 }
 
 // EnsureOpenAIResponsesImageGenerationToolChoiceAuto adds auto selection for a
-// declared hosted/namespace image capability when the supplied spark decision
-// is false. A client image function or a present tool_choice, including null,
+// declared hosted/namespace image capability. A client image function or a present tool_choice, including null,
 // prevents insertion.
 //
 // Hosted capability can come from top-level declarations or Lite input.
@@ -1218,11 +1133,8 @@ func EnsureOpenAIResponsesImageGenerationTool(reqBody map[string]any, spark bool
 // here; the separate choice normalizer handles declaration availability. The
 // request map is mutated on success, and callers classify the model before
 // invoking this selection rule.
-func EnsureOpenAIResponsesImageGenerationToolChoiceAuto(reqBody map[string]any, spark bool) bool {
+func EnsureOpenAIResponsesImageGenerationToolChoiceAuto(reqBody map[string]any) bool {
 	if len(reqBody) == 0 || HasCodexImageGenerationFunctionTool(reqBody) || !HasOpenAIImageGenerationTool(reqBody) {
-		return false
-	}
-	if spark {
 		return false
 	}
 	if _, ok := reqBody["tool_choice"]; ok {
@@ -1234,7 +1146,7 @@ func EnsureOpenAIResponsesImageGenerationToolChoiceAuto(reqBody map[string]any, 
 
 // ApplyCodexImageGenerationBridgeInstructions appends fixed guidance when
 // hosted/namespace image capability exists, a client image function is absent,
-// and the supplied spark decision is false. Current or legacy marker substrings
+// exists. Current or legacy marker substrings
 // anywhere in instructions suppress insertion.
 //
 // A nonblank string keeps its text after trailing whitespace is removed, then
@@ -1242,11 +1154,8 @@ func EnsureOpenAIResponsesImageGenerationToolChoiceAuto(reqBody map[string]any, 
 // the fixed text directly. This combines caller guidance with endpoint image
 // execution while recognizing both marker versions; it does not authenticate
 // the marker or inspect the selected model itself.
-func ApplyCodexImageGenerationBridgeInstructions(reqBody map[string]any, spark bool) bool {
+func ApplyCodexImageGenerationBridgeInstructions(reqBody map[string]any) bool {
 	if len(reqBody) == 0 || HasCodexImageGenerationFunctionTool(reqBody) || !HasOpenAIImageGenerationTool(reqBody) {
-		return false
-	}
-	if spark {
 		return false
 	}
 
@@ -1264,34 +1173,6 @@ func ApplyCodexImageGenerationBridgeInstructions(reqBody map[string]any, spark b
 	}
 
 	reqBody["instructions"] = existing + "\n\n" + CodexImageGenerationBridgeText
-	return true
-}
-
-// ApplyCodexSparkImageUnsupportedInstructions appends fixed Spark
-// image-limitation guidance to a nonempty decoded request. Current or legacy
-// marker substrings anywhere in instructions suppress duplicate insertion.
-// Existing nonblank string text is retained after trailing whitespace cleanup.
-//
-// Blank or non-string instructions become the fixed guidance text. The helper
-// does not inspect model identity, so a disabled-image rule override can invoke
-// it for a different model while the text still names Spark. Callers decide
-// eligibility and serialize mutation of the instruction field.
-func ApplyCodexSparkImageUnsupportedInstructions(reqBody map[string]any) bool {
-	if len(reqBody) == 0 {
-		return false
-	}
-	// Recognize either literal guidance marker before appending, so a request
-	// carrying the legacy spelling does not acquire a second current guidance block.
-	existing, _ := reqBody["instructions"].(string)
-	if strings.Contains(existing, CodexSparkImageUnsupportedMarker) || strings.Contains(existing, "<sub2api-codex-spark-image-unsupported>") {
-		return false
-	}
-	existing = strings.TrimRight(existing, " \t\r\n")
-	if strings.TrimSpace(existing) == "" {
-		reqBody["instructions"] = CodexSparkImageUnsupportedText
-		return true
-	}
-	reqBody["instructions"] = existing + "\n\n" + CodexSparkImageUnsupportedText
 	return true
 }
 
@@ -1317,7 +1198,8 @@ func ValidateOpenAIResponsesImageModel(reqBody map[string]any, model string, ima
 // one is appended.
 //
 // Existing nonblank tool model and existing option keys win over top-level
-// image fields, which are removed after consideration. A prompt populates input
+// image fields, which are removed after consideration; explicit null top-level
+// options are dropped without populating the tool. A prompt populates input
 // only when input is absent; a choice is added only when absent. The top-level
 // model becomes mainModel from provider policy while the selected image model
 // stays on the tool, preserving their separate execution roles.
@@ -1363,6 +1245,7 @@ func NormalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any, imageOnly bo
 		for _, key := range []string{
 			"size",
 			"quality",
+			"complexity",
 			"background",
 			"output_format",
 			"output_compression",
@@ -1370,9 +1253,11 @@ func NormalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any, imageOnly bo
 			"style",
 			"partial_images",
 		} {
-			if value, exists := reqBody[key]; exists && value != nil {
-				if _, toolHas := toolMap[key]; !toolHas {
-					toolMap[key] = value
+			if value, exists := reqBody[key]; exists {
+				if value != nil {
+					if _, toolHas := toolMap[key]; !toolHas {
+						toolMap[key] = value
+					}
 				}
 				delete(reqBody, key)
 				modified = true
@@ -1551,15 +1436,10 @@ func ExtractPromptLikeInstructionsFromInput(reqBody map[string]any) string {
 	return strings.Join(texts, "\n\n")
 }
 
-// DefaultCodexSynthInstructions selects trimmed embedded guidance for a model
-// and supplies a short coding prompt when that text is blank. Model dispatch
-// belongs to CodexBaseInstructionsForModel, which also defines the embedded
-// model-name compatibility rules.
+// DefaultCodexSynthInstructions trims the shared template for insertion into
+// an upstream request and subsequent matching on Compact retries.
 func DefaultCodexSynthInstructions(model string) string {
-	if instructions := strings.TrimSpace(CodexBaseInstructionsForModel(model)); instructions != "" {
-		return instructions
-	}
-	return "You are a helpful coding assistant."
+	return strings.TrimSpace(CodexBaseInstructionsForModel(model))
 }
 
 // EnsureCodexReasoningInclude requests encrypted reasoning when reasoning is a
@@ -1705,7 +1585,7 @@ func CodexItemReferenceIDMappings(input []any, preserveCallIDs bool) map[string]
 			continue
 		}
 		itemType := strings.TrimSpace(FirstNonEmptyString(item["type"]))
-		if !IsCodexToolCallItemType(itemType) {
+		if !protocolopenai.IsCodexToolCallItemType(itemType) {
 			continue
 		}
 		rawCallID := strings.TrimSpace(FirstNonEmptyString(item["call_id"]))
@@ -1755,7 +1635,7 @@ func CodexInputCallIDs(input []any) map[string]struct{} {
 	callIDs := make(map[string]struct{})
 	for _, rawItem := range input {
 		item, ok := rawItem.(map[string]any)
-		if !ok || !IsCodexToolCallItemType(strings.TrimSpace(FirstNonEmptyString(item["type"]))) {
+		if !ok || !protocolopenai.IsCodexToolCallItemType(strings.TrimSpace(FirstNonEmptyString(item["type"]))) {
 			continue
 		}
 		if callID := strings.TrimSpace(FirstNonEmptyString(item["call_id"])); callID != "" {
@@ -1774,7 +1654,8 @@ func CodexInputCallIDs(input []any) map[string]struct{} {
 // null, retaining its ciphertext and other fields. Preserved legacy call_
 // references prefer existing item identities, then unambiguous call mappings;
 // an unresolved cross-turn call reference receives function normalization.
-// Calls/results use type-specific call IDs, and incompatible item IDs are
+// Timing and video history retains original identities. Function calls and
+// results use type-specific call IDs, and incompatible item IDs are
 // removed rather than invented. Disabling references drops reference items and
 // ordinary item IDs, while missing required tool names receive a compatibility
 // name.
@@ -1790,6 +1671,13 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 			continue
 		}
 		typ, _ := m["type"].(string)
+
+		// Hosted timing and video items carry server-issued identities. Keep them
+		// verbatim even when ordinary function references are discarded for store=false.
+		if protocolopenai.IsResponsesTimingOrVideoItem(typ) {
+			filtered = append(filtered, item)
+			continue
+		}
 
 		// Reasoning is replayed inline under store=false: remove remote id/call_id
 		// and repair absent/null summary while retaining its content and ciphertext.
@@ -1858,7 +1746,7 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 			copied = true
 		}
 
-		if IsCodexToolCallItemType(typ) {
+		if protocolopenai.IsCodexToolCallItemType(typ) {
 			callID, ok := m["call_id"].(string)
 			if !ok || strings.TrimSpace(callID) == "" {
 				if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {
@@ -1877,7 +1765,7 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 			}
 		}
 
-		if !IsCodexToolCallItemType(typ) {
+		if !protocolopenai.IsCodexToolCallItemType(typ) {
 			ensureCopy()
 			delete(newItem, "call_id")
 		}
@@ -1922,10 +1810,6 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 	}
 	return filtered
 }
-
-// IsCodexToolCallItemType delegates recognition of call and output items to the
-// shared protocol rules.
-func IsCodexToolCallItemType(typ string) bool { return protocolopenai.IsCodexToolCallItemType(typ) }
 
 // IsCodexToolCallInputType recognizes exact tool call-input types with
 // constrained item identity prefixes. Output types are handled separately by

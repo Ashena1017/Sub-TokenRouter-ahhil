@@ -7,13 +7,14 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaycredentials "github.com/TokenFlux/TokenRouter/internal/gateway/provider/credentials"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
 
 // request_credentials.go builds Grok provider and credential-reader fixtures
-// for gateway tests. The setup can bind parent-store reads, Grok token
+// for gateway tests. The setup can bind provider reads, Grok token
 // acquisition, and runtime quarantine state; supplied credential source objects
 // receive those callbacks directly before the fixture is used.
 
@@ -45,7 +46,7 @@ func HealthyGrokOAuthProvider(id int64, token string) *gatewayadapter.ExecutionP
 // sources are updated in place, so callers finish setup before sharing them.
 // Store reads and token invalidation are installed only when their
 // dependencies exist.
-func RequestCredentials(store gatewayadapter.ExecutionProviderStore, source *provider.OpenAIExecutionCredentials, tokens *provider.GrokTokenSource, blocks *provider.RuntimeBlockState) *gatewayadapter.RequestCredentials {
+func RequestCredentials(store gatewayadapter.ExecutionProviderStore, source *provider.OpenAIExecutionCredentials, tokens *provider.GrokTokenSource, blocks *provider.RuntimeBlockState) *gatewaycredentials.Resolver {
 	if blocks == nil {
 		blocks = provider.NewRuntimeBlockState(time.Now)
 	}
@@ -54,16 +55,15 @@ func RequestCredentials(store gatewayadapter.ExecutionProviderStore, source *pro
 	}
 	recovery := &provider.GrokCredentialRecovery{Runtime: blocks, Warn: slog.Warn}
 	if store != nil {
-		source.Parent = func(ctx context.Context, id int64) (*provider.Record, error) {
+		recovery.Read = func(ctx context.Context, id int64) (*provider.Record, error) {
 			value, err := store.GetByID(ctx, id)
 			return gatewayadapter.ExecutionRecord(value), err
 		}
-		recovery.Read = source.Parent
 		recovery.State, _ = store.(provider.GrokCredentialStateWriter)
 	}
 	if tokens != nil {
 		source.Grok = tokens.GetAccessToken
 		recovery.Invalidate = tokens.InvalidateToken
 	}
-	return &gatewayadapter.RequestCredentials{Source: source, HasGrokTokenSource: tokens != nil, Recovery: recovery, Runtime: blocks}
+	return &gatewaycredentials.Resolver{Source: source, HasGrokTokenSource: tokens != nil, Recovery: recovery, Runtime: blocks}
 }

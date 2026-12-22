@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
-// settings_participant.go prepares moderation fields for combined administrator
-// updates while retaining which fields the request supplied. Decoding the input
+// settings_participant.go reads moderation switches and session lifetime for
+// administrator views and prepares partial moderation updates while retaining
+// which fields the request supplied. Decoding the input
 // map into AdminSettings gives omitted switches the same false value as an
 // explicit disabling request. The participant callback keeps the input map to
 // distinguish those cases after conversion.
@@ -28,8 +30,8 @@ const (
 	SettingKeyCyberSessionBlockTTLSeconds = "cyber_session_block_ttl_seconds"
 )
 
-// AdminSettings carries the moderation fields accepted by the combined
-// administrator settings participant.
+// AdminSettings carries the moderation switches and session lifetime used by
+// combined administrator reads and updates.
 type AdminSettings struct {
 	// risk center enablement switch
 	RiskControlEnabled bool `json:"risk_control_enabled"`
@@ -47,10 +49,11 @@ type AdminSettings struct {
 // nonpositive TTL key, and performs no storage write or validation failure.
 func PrepareAdminSettings(value AdminSettings) (AdminSettings, map[string]string, error) {
 	values := map[string]string{}
-	values[SettingKeyRiskControlEnabled] = strconv.FormatBool(value.RiskControlEnabled)
+	values[settings.SettingKeyRiskControlEnabled] = strconv.FormatBool(value.RiskControlEnabled)
 	values[SettingKeyCyberSessionBlockEnabled] = strconv.FormatBool(value.CyberSessionBlockEnabled)
 	if value.CyberSessionBlockTTLSeconds > 0 {
-		values[SettingKeyCyberSessionBlockTTLSeconds] = strconv.Itoa(value.CyberSessionBlockTTLSeconds)
+		seconds := min(int64(value.CyberSessionBlockTTLSeconds), maxCyberSessionBlockTTLSeconds)
+		values[SettingKeyCyberSessionBlockTTLSeconds] = strconv.FormatInt(seconds, 10)
 	}
 
 	return value, values, nil
@@ -64,9 +67,9 @@ func PrepareAdminSettings(value AdminSettings) (AdminSettings, map[string]string
 // A present false switch survives that presence check and is stored as "false".
 // A nonpositive TTL contributes no write even when present. JSON conversion
 // errors stop preparation before the coordinator persists the returned values.
-func SettingsParticipant() settings.Participant {
+func SettingsParticipant(onApplied ...func()) settings.Participant {
 	fields := []string{"risk_control_enabled", "cyber_session_block_enabled", "cyber_session_block_ttl_seconds"}
-	keys := []string{SettingKeyRiskControlEnabled, SettingKeyCyberSessionBlockEnabled, SettingKeyCyberSessionBlockTTLSeconds}
+	keys := []string{settings.SettingKeyRiskControlEnabled, SettingKeyCyberSessionBlockEnabled, SettingKeyCyberSessionBlockTTLSeconds}
 	return settings.Participant{Module: "moderation", Fields: fields, Keys: keys, Prepare: func(_ context.Context, input settings.Fields, _ map[string]string) (settings.PreparedChange, error) {
 		if len(input) == 0 {
 			return settings.PreparedChange{}, nil
@@ -90,6 +93,29 @@ func SettingsParticipant() settings.Participant {
 				delete(values, keys[i])
 			}
 		}
-		return settings.PreparedChange{Values: values}, nil
+		change := settings.PreparedChange{Values: values}
+		if len(values) > 0 && len(onApplied) > 0 {
+			change.Apply = func(context.Context) error {
+				for _, fn := range onApplied {
+					if fn != nil {
+						fn()
+					}
+				}
+				return nil
+			}
+		}
+		return change, nil
 	}}
+}
+
+// ReadAdminSettings interprets a supplied settings snapshot for administrator
+// display. Both switches require the exact string "true"; the TTL accepts
+// trimmed positive decimal seconds (clamped to prevent duration overflow) and
+// otherwise displays one hour, including when the key is absent.
+func ReadAdminSettings(values map[string]string) *AdminSettings {
+	result := &AdminSettings{}
+	result.RiskControlEnabled = values[settings.SettingKeyRiskControlEnabled] == "true"
+	result.CyberSessionBlockEnabled = values[SettingKeyCyberSessionBlockEnabled] == "true"
+	result.CyberSessionBlockTTLSeconds = int(parseCyberSessionBlockTTL(values[SettingKeyCyberSessionBlockTTLSeconds]) / time.Second)
+	return result
 }

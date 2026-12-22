@@ -3,11 +3,10 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
@@ -144,7 +143,6 @@ func (p openAIForwardTransformAdapter) CompactModel(model string) string {
 func (p openAIForwardTransformAdapter) CodexTransform(body map[string]any, options openai.CodexOAuthTransformOptions) openai.CodexTransformResult {
 	if p.provider != nil && p.provider.Capabilities != nil {
 		options.Attributes = &p.provider.Capabilities.Attributes
-		options.Rules = &p.provider.Capabilities.Rules
 	}
 	return gatewayadapter.ApplyCodexOAuthTransformWithOptions(body, options)
 }
@@ -177,24 +175,11 @@ func (p openAIForwardTransformAdapter) ClearFingerprint() {
 	StageCodexFingerprintIDs(p.c, nil)
 }
 
-// Fingerprint resolves the credential provider and applies installation
-// metadata before deriving request-header fingerprint IDs. Credential
-// resolution errors return before mutation; later body edits combine their
-// change flags, and the returned IDs belong to the caller's subsequent header
-// stage.
-//
-// Request headers may be absent, in which case the provider fingerprint helper
-// receives nil. This method returns the same derived IDs used to update body
-// metadata, allowing the caller to apply that identity to the outgoing
-// headers. The writable map is borrowed for synchronous edits, and caller
-// staging keeps those IDs attached to this attempt.
+// Fingerprint applies installation metadata and derives one set of fingerprint
+// IDs for the current attempt's body and headers. Missing request headers are
+// passed through as nil.
 func (p openAIForwardTransformAdapter) Fingerprint(ctx context.Context, body map[string]any) (*openai.FingerprintIDs, bool, error) {
-	provider, err := gatewayadapter.CredentialProvider(ctx, p.s.Requests.Providers, p.provider)
-	if err != nil {
-		return nil, false, fmt.Errorf("resolve Codex fingerprint provider: %w", err)
-	}
-	// Resolve credential identity before editing metadata, then use one derived
-	// fingerprint for body metadata and the caller's later outgoing header stage.
+	provider := p.provider
 	changed := gatewayadapter.ApplyCodexClientMetadata(body, provider)
 	var headers http.Header
 	if p.c != nil && p.c.Request != nil {
@@ -211,9 +196,9 @@ func (p openAIForwardTransformAdapter) Fingerprint(ctx context.Context, body map
 // tier and optional rejection values for the shared transform. The blocked
 // error pointer is retained as the returned error value; callers handle it
 // before serializing or sending the body.
-func (p openAIForwardTransformAdapter) FastDecision(ctx context.Context, model, tier string, hasTier bool) forward.FastDecision {
+func (p openAIForwardTransformAdapter) FastDecision(ctx context.Context, model, tier string, hasTier bool) gatewayresponses.FastDecision {
 	decision := tierpolicy.Resolve(p.s.Text.FastPolicy.Input(ctx, p.provider, model), tier, hasTier)
-	value := forward.FastDecision{DeleteField: decision.DeleteField, Tier: decision.Tier}
+	value := gatewayresponses.FastDecision{DeleteField: decision.DeleteField, Tier: decision.Tier}
 	if decision.Blocked != nil {
 		value.Blocked = decision.Blocked
 	}

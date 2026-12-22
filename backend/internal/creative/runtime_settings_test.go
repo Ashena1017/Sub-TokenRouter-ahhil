@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
@@ -30,7 +30,7 @@ type creativeRuntimeSettingsFixture struct {
 // then an absent value. The first disables creative and the second returns the
 // enabled default through the map reader.
 func TestSettingService_IsCreativeEnabled(t *testing.T) {
-	repo := &creativeRuntimeSettingsFixture{values: map[string]string{SettingKeyCreativeEnabled: "false"}}
+	repo := &creativeRuntimeSettingsFixture{values: map[string]string{settings.SettingKeyCreativeEnabled: "false"}}
 	svc := NewRuntimeSettings(repo, settings.ErrSettingNotFound)
 	require.False(t, svc.IsCreativeEnabled(context.Background()))
 
@@ -51,7 +51,7 @@ func TestSettingServiceGetCreativeModelSettings(t *testing.T) {
 	require.Equal(t, []CreativeModelSetting{{
 		GroupID:    12,
 		Model:      "gpt-image-2",
-		Operations: []string{CreativeOperationGenerate},
+		Operations: []string{image.OperationGenerate},
 	}}, svc.GetCreativeModelSettings(context.Background()))
 
 	repo.values[SettingKeyCreativeModelSettings] = "not-json"
@@ -108,15 +108,15 @@ func (r *creativeRuntimeSettingsFixture) GetMultiple(_ context.Context, keys []s
 // retain the configured route with the seven RMB conversion default.
 func TestCreativePromptRuntimeSettings(t *testing.T) {
 	repo := &creativeRuntimeSettingsFixture{values: map[string]string{
-		SettingKeyCreativePromptGroupID:   "12",
-		SettingKeyCreativePromptModel:     " vision-model ",
-		billing.SettingKeyUSDExchangeRate: "7.25",
+		SettingKeyCreativePromptGroupID:    "12",
+		SettingKeyCreativePromptModel:      " vision-model ",
+		settings.SettingKeyUSDExchangeRate: "7.25",
 	}}
 	runtime := NewRuntimeSettings(repo, settings.ErrSettingNotFound)
 	require.Equal(t, PromptConfig{GroupID: 12, Model: "vision-model", USDExchangeRate: 7.25}, runtime.GetCreativePromptConfig(t.Context()))
 
 	for _, rate := range []string{"", "0", "-2", "NaN", "+Inf", "garbage"} {
-		repo.values[billing.SettingKeyUSDExchangeRate] = rate
+		repo.values[settings.SettingKeyUSDExchangeRate] = rate
 		require.Equal(t, PromptConfig{GroupID: 12, Model: "vision-model", USDExchangeRate: 7}, runtime.GetCreativePromptConfig(t.Context()), rate)
 	}
 	for _, group := range []string{"", "0", "-1", "garbage", "9223372036854775808"} {
@@ -150,10 +150,10 @@ func TestCreativePromptSettingsParticipantPartialUpdates(t *testing.T) {
 	require.Equal(t, map[string]string{SettingKeyCreativePromptModel: "updated-model"}, change.Values)
 
 	change, err = participant.Prepare(t.Context(), settings.Fields{
-		SettingKeyCreativeEnabled: json.RawMessage(`false`),
+		settings.SettingKeyCreativeEnabled: json.RawMessage(`false`),
 	}, current)
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{SettingKeyCreativeEnabled: "false"}, change.Values)
+	require.Equal(t, map[string]string{settings.SettingKeyCreativeEnabled: "false"}, change.Values)
 
 	_, err = participant.Prepare(t.Context(), settings.Fields{
 		SettingKeyCreativePromptGroupID: json.RawMessage(`0`),

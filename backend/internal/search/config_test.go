@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 	searchprovider "github.com/TokenFlux/TokenRouter/internal/search/provider"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
@@ -31,9 +32,10 @@ import (
 type configFixture struct {
 	// mu protects raw and fail while reads and saves overlap. GetValue snapshots
 	// raw before its gate so the held response can represent an older generation.
-	mu   sync.Mutex // stored fixture value lock
-	raw  string     // serialized fixture search setting
-	fail error      // injected settings write failure
+	mu       sync.Mutex // stored fixture value lock
+	raw      string     // serialized fixture search setting
+	readFail error      // injected settings read failure
+	fail     error      // injected settings write failure
 	// firstRead selects the single read that closes entered and waits for release.
 	// Set both gate channels before starting concurrent test operations.
 	firstRead atomic.Bool   // first gated read claim
@@ -170,77 +172,6 @@ func TestParseWebSearchConfigJSON_BackwardCompatibility(t *testing.T) {
 	require.Equal(t, int64(1000), *cfg.Providers[0].QuotaLimit)
 }
 
-// TestSanitizeWebSearchConfig_MaskAPIKey decorates a configuration containing a
-// supplier secret with an empty registry. The result clears the key and reports
-// its configured-presence flag as true.
-func TestSanitizeWebSearchConfig_MaskAPIKey(t *testing.T) {
-	registry := NewRegistry()
-
-	cfg := &WebSearchEmulationConfig{
-		Enabled: true,
-		Providers: []WebSearchProviderConfig{
-			{Type: "brave", APIKey: "sk-secret-xxx"},
-		},
-	}
-	out := SanitizeWebSearchConfig(context.Background(), cfg, registry)
-	require.Equal(t, "", out.Providers[0].APIKey)
-	require.True(t, out.Providers[0].APIKeyConfigured)
-}
-
-// TestSanitizeWebSearchConfig_NoAPIKey decorates an entry whose key starts
-// empty. The sanitized response keeps that empty key and reports false for key
-// presence in the administrator view.
-func TestSanitizeWebSearchConfig_NoAPIKey(t *testing.T) {
-	registry := NewRegistry()
-
-	cfg := &WebSearchEmulationConfig{
-		Providers: []WebSearchProviderConfig{{Type: "brave", APIKey: ""}},
-	}
-	out := SanitizeWebSearchConfig(context.Background(), cfg, registry)
-	require.Equal(t, "", out.Providers[0].APIKey)
-	require.False(t, out.Providers[0].APIKeyConfigured)
-}
-
-// TestSanitizeWebSearchConfig_Nil passes absent configuration through the
-// sanitizer with a valid registry. It expects nil back rather than creating a
-// configuration that could imply stored settings exist.
-func TestSanitizeWebSearchConfig_Nil(t *testing.T) {
-	registry := NewRegistry()
-
-	require.Nil(t, SanitizeWebSearchConfig(context.Background(), nil, registry))
-}
-
-// TestSanitizeWebSearchConfig_PreservesOtherFields sanitizes enabled
-// configuration carrying a positive quota pointer. The assertions retain
-// enablement and the configured limit while the secret-clearing operation
-// decorates the copied view.
-func TestSanitizeWebSearchConfig_PreservesOtherFields(t *testing.T) {
-	registry := NewRegistry()
-
-	cfg := &WebSearchEmulationConfig{
-		Enabled: true,
-		Providers: []WebSearchProviderConfig{
-			{Type: "brave", APIKey: "secret", QuotaLimit: searchQuotaFixture(1000)},
-		},
-	}
-	out := SanitizeWebSearchConfig(context.Background(), cfg, registry)
-	require.True(t, out.Enabled)
-	require.Equal(t, int64(1000), *out.Providers[0].QuotaLimit)
-}
-
-// TestSanitizeWebSearchConfig_DoesNotMutateOriginal sanitizes a caller-owned
-// entry containing a secret. The caller's key stays intact after the response
-// copy has been prepared for sanitized consumers.
-func TestSanitizeWebSearchConfig_DoesNotMutateOriginal(t *testing.T) {
-	registry := NewRegistry()
-
-	cfg := &WebSearchEmulationConfig{
-		Providers: []WebSearchProviderConfig{{Type: "brave", APIKey: "secret"}},
-	}
-	_ = SanitizeWebSearchConfig(context.Background(), cfg, registry)
-	require.Equal(t, "secret", cfg.Providers[0].APIKey)
-}
-
 // TestPopulateWebSearchUsage_NilInput passes absent configuration to usage
 // decoration with a valid registry. It expects nil back so a missing
 // configuration stays distinguishable from an empty configured value.
@@ -352,7 +283,7 @@ func TestPopulateWebSearchUsage_WithManager_NilRedis(t *testing.T) {
 	registry := NewRegistry()
 
 	// A Manager with no quota store reports zero usage.
-	mgr := NewManager([]ProviderConfig{
+	mgr := NewManager([]contract.ProviderConfig{
 		{Type: "brave", APIKey: "k"},
 	}, nil, searchprovider.NewExecutor(), nil)
 	registry.Set(mgr)
@@ -413,7 +344,7 @@ func TestConfigOldLoadCannotOverwriteSave(t *testing.T) {
 	// configuration so its late return exercises the generation comparison.
 	go func() { _, err := service.GetWebSearchEmulationConfig(context.Background()); done <- err }()
 	<-repo.entered
-	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: ProviderTypeBrave, APIKey: "fixture"}}}))
+	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "fixture"}}}))
 	close(repo.release)
 	require.NoError(t, <-done)
 	value, err := service.GetWebSearchEmulationConfig(context.Background())
@@ -428,7 +359,7 @@ func TestConfigCopiesAndWriteFailure(t *testing.T) {
 	repo := &configFixture{}
 	service := NewConfigService(repo, nil, nil, nil)
 	limit, sub, proxy, expiry := int64(10), int64(20), int64(30), int64(40)
-	input := &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: ProviderTypeBrave, APIKey: "fixture", QuotaLimit: &limit, SubscribedAt: &sub, ProxyID: &proxy, ExpiresAt: &expiry}}}
+	input := &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "fixture", QuotaLimit: &limit, SubscribedAt: &sub, ProxyID: &proxy, ExpiresAt: &expiry}}}
 	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), input))
 	// Mutate the caller's slice and all four original pointer values after saving;
 	// cached copies should keep the values captured at publication.
@@ -443,8 +374,7 @@ func TestConfigCopiesAndWriteFailure(t *testing.T) {
 	require.Equal(t, int64(20), *value.Providers[0].SubscribedAt)
 	require.Equal(t, int64(30), *value.Providers[0].ProxyID)
 	require.Equal(t, int64(40), *value.Providers[0].ExpiresAt)
-	view := SanitizeWebSearchConfig(context.Background(), value, service.Registry())
-	require.Empty(t, view.Providers[0].APIKey)
+	view := PopulateWebSearchUsage(context.Background(), value, service.Registry())
 	*view.Providers[0].QuotaLimit = 99
 	*value.Providers[0].ExpiresAt = 99
 	current, err := service.GetWebSearchEmulationConfig(context.Background())
@@ -468,17 +398,19 @@ func TestConfigCopiesAndWriteFailure(t *testing.T) {
 func TestOldManagerBuildCannotOverwriteSavedGeneration(t *testing.T) {
 	repo := &configFixture{raw: `{"enabled":true,"providers":[{"type":"brave","api_key":"old","proxy_id":1}]}`}
 	proxy := &configProxyFixture{entered: make(chan struct{}), release: make(chan struct{})}
-	service := NewConfigService(repo, proxy, func(c []ProviderConfig, g *WorkGroup) *Manager { return NewManager(c, nil, noSearchExecutor{}, g) }, nil)
+	service := NewConfigService(repo, proxy, func(c []contract.ProviderConfig, g *WorkGroup) *Manager {
+		return NewManager(c, nil, noSearchExecutor{}, g)
+	}, nil)
 	done := make(chan error, 1)
 	// Pause initialization's first proxy lookup while the save builds without that
 	// gate, exposing late startup publication against newer credentials.
 	go func() { done <- service.Initialize(context.Background()) }()
 	<-proxy.entered
 	id := int64(1)
-	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: ProviderTypeBrave, APIKey: "new", ProxyID: &id}}}))
+	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "new", ProxyID: &id}}}))
 	close(proxy.release)
 	require.NoError(t, <-done)
-	require.Equal(t, "new", service.Registry().Get().ProviderConfigs()[0].APIKey)
+	require.Equal(t, "new", service.Registry().Get().configs[0].APIKey)
 	require.NoError(t, service.StopContext(context.Background()))
 	require.Error(t, service.Initialize(context.Background()))
 }
@@ -489,15 +421,17 @@ func TestOldManagerBuildCannotOverwriteSavedGeneration(t *testing.T) {
 // key.
 func TestLoadedConfigurationThenSavedReplacement(t *testing.T) {
 	repo := &configFixture{raw: `{"enabled":false,"providers":[]}`}
-	service := NewConfigService(repo, nil, func(c []ProviderConfig, g *WorkGroup) *Manager { return NewManager(c, nil, noSearchExecutor{}, g) }, nil)
+	service := NewConfigService(repo, nil, func(c []contract.ProviderConfig, g *WorkGroup) *Manager {
+		return NewManager(c, nil, noSearchExecutor{}, g)
+	}, nil)
 	prior, err := service.GetWebSearchEmulationConfig(context.Background())
 	require.NoError(t, err)
 	require.False(t, prior.Enabled)
-	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: ProviderTypeBrave, APIKey: "replacement"}}}))
+	require.NoError(t, service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "replacement"}}}))
 	current, err := service.GetWebSearchEmulationConfig(context.Background())
 	require.NoError(t, err)
 	require.True(t, current.Enabled)
-	require.Equal(t, "replacement", service.Registry().Get().ProviderConfigs()[0].APIKey)
+	require.Equal(t, "replacement", service.Registry().Get().configs[0].APIKey)
 }
 
 // TestConsecutiveSavesKeepLastPublication holds the first save in proxy
@@ -506,23 +440,61 @@ func TestLoadedConfigurationThenSavedReplacement(t *testing.T) {
 func TestConsecutiveSavesKeepLastPublication(t *testing.T) {
 	repo := &configFixture{}
 	proxies := &configProxyFixture{entered: make(chan struct{}), release: make(chan struct{})}
-	service := NewConfigService(repo, proxies, func(c []ProviderConfig, g *WorkGroup) *Manager { return NewManager(c, nil, noSearchExecutor{}, g) }, nil)
+	service := NewConfigService(repo, proxies, func(c []contract.ProviderConfig, g *WorkGroup) *Manager {
+		return NewManager(c, nil, noSearchExecutor{}, g)
+	}, nil)
 	id := int64(1)
 	first := make(chan error, 1)
 	second := make(chan error, 1)
 	// Start the first save before launching its successor; the resolution gate
 	// keeps the first call inside saveMu until the test releases it.
 	go func() {
-		first <- service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: ProviderTypeBrave, APIKey: "first", ProxyID: &id}}})
+		first <- service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "first", ProxyID: &id}}})
 	}()
 	<-proxies.entered
 	go func() {
-		second <- service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: ProviderTypeBrave, APIKey: "second", ProxyID: &id}}})
+		second <- service.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{Enabled: true, Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "second", ProxyID: &id}}})
 	}()
 	close(proxies.release)
 	require.NoError(t, <-first)
 	require.NoError(t, <-second)
-	require.Equal(t, "second", service.Registry().Get().ProviderConfigs()[0].APIKey)
+	require.Equal(t, "second", service.Registry().Get().configs[0].APIKey)
+}
+
+// TestConfigService_InitializePropagatesReadErrorAndNormalizesProxyID verifies
+// Initialize surfaces repository errors instead of installing a nil Manager
+// silently, &0 ProxyID values normalize to nil, and an enabled config with zero
+// publishable providers leaves the registry empty.
+func TestConfigService_InitializePropagatesReadErrorAndNormalizesProxyID(t *testing.T) {
+	readErr := errors.New("db unavailable")
+	failingSvc := NewConfigService(&configFixture{readFail: readErr}, nil, nil, nil)
+	require.ErrorIs(t, failingSvc.Initialize(context.Background()), readErr)
+
+	parsed := ParseConfig(`{"enabled":true,"providers":[{"type":"brave","api_key":"k","proxy_id":0}]}`)
+	require.Len(t, parsed.Providers, 1)
+	require.Nil(t, parsed.Providers[0].ProxyID)
+
+	zero := int64(0)
+	repo := &configFixture{}
+	svc := NewConfigService(repo, nil, func(c []contract.ProviderConfig, g *WorkGroup) *Manager {
+		return NewManager(c, nil, noSearchExecutor{}, g)
+	}, nil)
+	require.NoError(t, svc.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{
+		Enabled:   true,
+		Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "k", ProxyID: &zero}},
+	}))
+	saved, err := svc.GetWebSearchEmulationConfig(context.Background())
+	require.NoError(t, err)
+	require.Nil(t, saved.Providers[0].ProxyID)
+	require.NotNil(t, svc.Registry().Get())
+	require.Len(t, svc.Registry().Get().configs, 1)
+
+	missingProxy := int64(99)
+	require.NoError(t, svc.SaveWebSearchEmulationConfig(context.Background(), &WebSearchEmulationConfig{
+		Enabled:   true,
+		Providers: []WebSearchProviderConfig{{Type: contract.ProviderTypeBrave, APIKey: "k", ProxyID: &missingProxy}},
+	}))
+	require.Nil(t, svc.Registry().Get())
 }
 
 // searchQuotaFixture returns a new quota pointer for an optional configuration
@@ -541,12 +513,16 @@ func searchQuotaFixture(v int64) *int64 { return &v }
 func (r *configFixture) GetValue(_ context.Context, _ string) (string, error) {
 	r.mu.Lock()
 	raw := r.raw
+	readFail := r.readFail
 	r.mu.Unlock()
 	// Gate only the first captured read so a save can perform its own credential
 	// read while this older snapshot remains blocked.
 	if r.entered != nil && r.firstRead.CompareAndSwap(false, true) {
 		close(r.entered)
 		<-r.release
+	}
+	if readFail != nil {
+		return "", readFail
 	}
 	if raw == "" {
 		return "", settings.ErrSettingNotFound

@@ -202,10 +202,11 @@ func TestPrepDeductBalanceRequiresForceWhenBalanceIsInsufficient(t *testing.T) {
 			plan := &payment.RefundPlan{RefundAmount: 100}
 			svc := newRefundWorkflowFixture(nil, &refundBalanceFixture{user: &payment.RefundUser{Balance: tc.balance}}, nil, nil)
 
-			result := svc.PrepDeduct(context.Background(), &payment.Order{
+			result, err := svc.PrepDeduct(context.Background(), &payment.Order{
 				UserID:    1,
 				OrderType: payment.OrderTypeBalance,
 			}, plan, tc.force)
+			require.NoError(t, err)
 
 			if tc.wantWarning {
 				require.NotNil(t, result)
@@ -219,6 +220,26 @@ func TestPrepDeductBalanceRequiresForceWhenBalanceIsInsufficient(t *testing.T) {
 			require.Equal(t, payment.DeductionTypeBalance, plan.DeductionType)
 			require.Equal(t, tc.wantDeduct, plan.BalanceToDeduct)
 		})
+	}
+}
+
+// TestPrepDeductReturnsErrorOnUserLookupFailureEvenWithForce verifies that a
+// transient user-balance read error is never silently bypassed when force=true.
+func TestPrepDeductReturnsErrorOnUserLookupFailureEvenWithForce(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		plan := &payment.RefundPlan{RefundAmount: 50}
+		svc := payment.NewRefundWorkflow(nil, payment.RefundRuntime{
+			User: func(context.Context, int64) (*payment.RefundUser, error) {
+				return nil, errors.New("db timeout")
+			},
+		})
+		result, err := svc.PrepDeduct(context.Background(), &payment.Order{
+			UserID:    1,
+			OrderType: payment.OrderTypeBalance,
+		}, plan, force)
+		require.Error(t, err)
+		require.Nil(t, result)
+		require.Zero(t, plan.BalanceToDeduct)
 	}
 }
 
@@ -575,7 +596,7 @@ func TestQueryAndFinalizeRefundFinalizesProviderStatuses(t *testing.T) {
 				refundResponse: &payment.RefundResponse{RefundID: "rf_test", Status: tc.status},
 			}
 
-			result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+			result, err := svc.QueryAndFinalizeRefundWithReference(ctx, order.ID, "")
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.Equal(t, tc.status == payment.ProviderStatusSuccess, result.Success)
@@ -689,7 +710,7 @@ func TestQueryAndFinalizeRefundPreservesNoDeductionChoice(t *testing.T) {
 		refundResponse: &payment.RefundResponse{RefundID: "rf_test", Status: payment.ProviderStatusSuccess},
 	}
 
-	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	result, err := svc.QueryAndFinalizeRefundWithReference(ctx, order.ID, "")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Zero(t, deducted)
@@ -711,7 +732,7 @@ func TestQueryAndFinalizeRefundUnsupportedProviderReturnsClearError(t *testing.T
 	svc := newRefundWorkflowFixture(client, nil, &paymenttestkit.CaptureLoadBalancer{}, func(string, string, map[string]string) (payment.Provider, error) { return selectedProvider, nil })
 	selectedProvider = refundProviderTestDouble{}
 
-	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	result, err := svc.QueryAndFinalizeRefundWithReference(ctx, order.ID, "")
 	require.Nil(t, result)
 	require.Error(t, err)
 	require.Equal(t, "REFUND_QUERY_UNSUPPORTED", apperror.Reason(err))

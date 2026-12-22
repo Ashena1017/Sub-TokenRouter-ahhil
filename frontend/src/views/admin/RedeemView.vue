@@ -76,7 +76,7 @@
             <input
               data-testid="select-all-codes"
               type="checkbox"
-              class="h-4 w-4 cursor-pointer rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 cursor-pointer rounded-compact border-gray-300"
               :checked="allVisibleSelected"
               @click.stop
               @change="toggleSelectAllVisible($event)"
@@ -87,7 +87,7 @@
             <input
               data-testid="select-code"
               type="checkbox"
-              class="h-4 w-4 cursor-pointer rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 cursor-pointer rounded-compact border-gray-300"
               :checked="selectedCodeIds.has(row.id)"
               @click.stop
               @change="toggleSelectRow(row.id, $event)"
@@ -124,7 +124,7 @@
                   ? 'badge-success'
                   : value === 'subscription'
                     ? 'badge-warning'
-                    : 'badge-primary',
+                    : 'badge-gray',
               ]"
             >
               {{ t('admin.redeem.types.' + value) }}
@@ -184,7 +184,7 @@
               <button
                 v-if="canEditCode(row)"
                 @click="handleEdit(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:hover:bg-primary-900/20 dark:hover:text-primary-400"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 :title="t('admin.redeem.editCode')"
               >
                 <Icon name="edit" size="sm" :stroke-width="2" />
@@ -220,15 +220,15 @@
 
         <div
           v-if="selectedCount > 0"
-          class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-control bg-primary-50 p-3 dark:bg-primary-900/20"
+          class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-control border border-black/8 bg-surface-subtle p-3 dark:border-dark-600"
         >
-          <span class="text-sm font-medium text-primary-900 dark:text-primary-100">
+          <span class="text-sm font-medium text-gray-700 dark:text-dark-200">
             {{ t('admin.redeem.selectedCount', { count: selectedCount }) }}
           </span>
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              class="text-xs font-medium text-primary-700 hover:text-primary-800 dark:text-primary-300 dark:hover:text-primary-200"
+              class="text-xs font-medium text-gray-600 transition-colors hover:text-gray-900 hover:underline dark:text-dark-300 dark:hover:text-white"
               @click="clearSelectedCodes"
             >
               {{ t('admin.redeem.clearSelection') }}
@@ -526,7 +526,7 @@
               data-testid="batch-field-status"
               v-model="batchUpdateForm.update_status"
               type="checkbox"
-              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 rounded-compact border-gray-300"
             />
             {{ t('admin.redeem.batchFields.status') }}
           </label>
@@ -545,7 +545,7 @@
             <input
               v-model="batchUpdateForm.update_expires_at"
               type="checkbox"
-              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 rounded-compact border-gray-300"
             />
             {{ t('admin.redeem.batchFields.expiresAt') }}
           </label>
@@ -568,7 +568,7 @@
               data-testid="batch-field-notes"
               v-model="batchUpdateForm.update_notes"
               type="checkbox"
-              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+              class="h-4 w-4 rounded-compact border-gray-300"
             />
             {{ t('admin.redeem.batchFields.notes') }}
           </label>
@@ -656,10 +656,15 @@ import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { useTableSelection } from '@/composables/useTableSelection'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
-import type { BatchUpdateRedeemCodeFields, RedeemCode, RedeemCodeType } from '@/api/redeem.types'
+import type {
+  BatchUpdateRedeemCodeFields,
+  RedeemCode,
+  RedeemCodeStatus,
+  RedeemCodeType,
+} from '@/api/redeem.types'
 import type { SubscriptionPlan } from '@/api/payment.types'
 import type { Column } from '@/components/common/table/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -864,7 +869,7 @@ const filters = reactive({
 })
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: getPersistedPageSize(), // requested row count
+  page_size: normalizeTablePageSize(), // requested row count
   total: 0, // matching row count
   pages: 0, // matching page count
 })
@@ -1001,8 +1006,7 @@ watch(
 // same treatment of unselected conditions and search text.
 const buildRedeemQueryFilters = () => ({
   type: (filters.type || undefined) as RedeemCodeType | undefined,
-  status: (filters.status || undefined) as
-    'active' | 'used' | 'expired' | 'unused' | 'disabled' | undefined,
+  status: (filters.status || undefined) as RedeemCodeStatus | undefined,
   search: searchQuery.value || undefined,
   sort_by: sortState.sort_by,
   sort_order: sortState.sort_order,

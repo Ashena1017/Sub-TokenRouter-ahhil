@@ -15,7 +15,6 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
-	schedulercore "github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // native_dependencies.go adapts provider snapshots, resolves persistent model
@@ -244,7 +243,7 @@ func (s *Compatible) getOpenAIProxyStreamCircuit() *egress.ProxyStreamCircuit {
 // ResponseStateStore returns the selector's shared OpenAI response state store.
 // A nil selector returns nil; callers using continuation bindings handle an
 // unavailable store before looking up response ownership.
-func (s *Compatible) ResponseStateStore() session.OpenAIWSStateStore {
+func (s *Compatible) ResponseStateStore() *session.OpenAIWSStateStore {
 	if s == nil {
 		return nil
 	}
@@ -260,16 +259,6 @@ func (s *Compatible) OpenAIHTTPResponseStickyTTL() time.Duration {
 		return s.options.ResponseTTL
 	}
 	return time.Hour
-}
-
-// stickyStats returns the constructed selector's hash-migration counters for
-// sticky operations. A nil selector gets a fresh empty counter set, so
-// incidental fallback observations do not retain shared runtime state.
-func (s *Compatible) stickyStats() *schedulercore.StickyStats {
-	if s == nil {
-		return &schedulercore.StickyStats{}
-	}
-	return s.stickyMetrics
 }
 
 // resolveProviderUpstreamModel delegates final upstream identity resolution to

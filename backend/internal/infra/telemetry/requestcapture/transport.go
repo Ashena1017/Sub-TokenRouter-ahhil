@@ -13,6 +13,12 @@ import (
 // Redirects and provider-level retries reenter RoundTrip. Transparent retries
 // inside Go's transport select another connection and can reopen GetBody. Both
 // share the original request context, but each write owns a separate archive.
+//
+// A dispatch tracks the exchange associated with the connection currently
+// writing the request. When the transport opens another connection, the old
+// exchange records its partial body and the next write receives a new entry.
+// The wrapper borrows the client's configured transport so observing a dispatch
+// leaves connection reuse and proxy selection with the caller.
 
 type transport struct {
 	base       http.RoundTripper
@@ -28,22 +34,15 @@ type dispatch struct {
 	entry      *exchange
 }
 
-// Client wraps only the borrowed client's transport. The original redirect
-// policy, cookie jar, deadlines and pooled connections remain in use. A nil
-// client selects http.DefaultClient for the WebSocket library's normal default.
+// Client wraps the borrowed client's configured transport for an active archive
+// session. It returns the input unchanged if the client, transport or session
+// is absent. The copy shares the caller's cookie jar and pooled connections.
 func Client(ctx context.Context, client *http.Client, providerID int64) *http.Client {
-	if FromContext(ctx) == nil {
+	if client == nil || client.Transport == nil || FromContext(ctx) == nil {
 		return client
 	}
-	if client == nil {
-		client = http.DefaultClient
-	}
 	copyClient := *client
-	base := client.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	copyClient.Transport = &transport{base: base, providerID: providerID}
+	copyClient.Transport = &transport{base: client.Transport, providerID: providerID}
 	return &copyClient
 }
 

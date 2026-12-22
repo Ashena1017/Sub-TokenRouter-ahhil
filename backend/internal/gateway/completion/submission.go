@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
@@ -20,6 +21,16 @@ import (
 // source values, and optional panic recovery reports the failure to the observer.
 // Pool-accepted work uses the pool's own timeout and panic handling. The inline
 // retry runs after the pool reports rejection and belongs to the submitting caller.
+
+const (
+	// BestEffort follows the configured overflow policy.
+	BestEffort SubmissionPolicy = iota
+	// Mandatory executes rejected work inline, including on queue overflow.
+	Mandatory
+)
+
+// SubmissionPolicy specifies whether a rejected task can be discarded.
+type SubmissionPolicy uint8
 
 // SubmissionEvent describes synchronous fallback or a panic for the app logging callback.
 type SubmissionEvent struct {
@@ -53,14 +64,25 @@ type SubmissionOptions struct {
 // first receives a fallback notice after rejection and can later receive a
 // recovered task panic. Callers snapshot mutable task inputs before submission
 // and wait for their own inline work during shutdown.
-func SubmitTask(pool *UsageRecordWorkerPool, source context.Context, task UsageRecordTask, mandatory bool, options SubmissionOptions) {
+func SubmitTask(pool *UsageRecordWorkerPool, source context.Context, task UsageRecordTask, policy SubmissionPolicy, options SubmissionOptions) {
+	mandatory := policy == Mandatory
 	if task == nil {
 		return
+	}
+	// Transfer any active cost-hold ownership to this completion task so the
+	// Redis hold stays active until settlement and balance cache synchronization
+	// finish, and releases immediately if the pool drops the task.
+	var releaseHold func(context.Context)
+	if handle, ok := requeststate.CostHoldHandleFromContext(source); ok {
+		releaseHold = handle.Handoff()
 	}
 	original := task
 	observeUsageWrite(source, "pending", "", nil)
 	task = WrapTaskContext(source, func(ctx context.Context) {
 		defer func() {
+			if releaseHold != nil {
+				releaseHold(ctx)
+			}
 			if value := recover(); value != nil {
 				p := timing.PerformanceFromContext(ctx)
 				// A later task panic cannot invalidate a database acknowledgement.
@@ -94,6 +116,9 @@ func SubmitTask(pool *UsageRecordWorkerPool, source context.Context, task UsageR
 		fallback := mandatory && mode.Dropped() || options.FallbackWhenStopped && mode == UsageRecordSubmitModeDroppedStopped
 		if !fallback {
 			if mode.Dropped() {
+				if releaseHold != nil {
+					releaseHold(source)
+				}
 				observeUsageWrite(source, "not_persisted", "completion queue rejected task: "+mode.String(), nil)
 			}
 			return

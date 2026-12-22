@@ -16,6 +16,9 @@ import (
 func TestObservePayload_SeparatesUsageSemanticAndTerminalEvidence(t *testing.T) {
 	usageOnly := ObservePayload([]byte(`{"usageMetadata":{"promptTokenCount":0}}`))
 	require.True(t, usageOnly.HasUsage)
+	require.Equal(t, protocol.UsageValid, usageOnly.UsageState)
+	require.Equal(t, protocol.UsageMissing, ObservePayload([]byte(`{}`)).UsageState)
+	require.Equal(t, protocol.UsageInvalid, ObservePayload([]byte(`{"usageMetadata":{"promptTokenCount":"broken"}}`)).UsageState)
 	require.False(t, usageOnly.Semantic)
 	require.False(t, usageOnly.Terminal)
 
@@ -32,8 +35,9 @@ func TestObservePayload_SeparatesUsageSemanticAndTerminalEvidence(t *testing.T) 
 
 // TestNativeExtractGeminiUsage_PartitionsCachedPromptThoughtsAndImageDetails
 // supplies cached prompt counts, thinking tokens, and duplicate IMAGE modality
-// entries. Extraction and projection must separate uncached input from cache
-// reads, include thoughts in output, and pick the first IMAGE modality count.
+// entries across prompt, cache, and candidate details. Extraction and
+// projection must separate uncached input from cache reads, include thoughts in
+// output, and pick the first IMAGE modality count for each detail bucket.
 func TestNativeExtractGeminiUsage_PartitionsCachedPromptThoughtsAndImageDetails(t *testing.T) {
 	require.Nil(t, NativeExtractGeminiUsage([]byte(`{"candidates":[]}`)))
 	require.Nil(t, NativeUsageProjection(nil))
@@ -45,6 +49,15 @@ func TestNativeExtractGeminiUsage_PartitionsCachedPromptThoughtsAndImageDetails(
 				"cachedContentTokenCount": cached,
 				"candidatesTokenCount":    15,
 				"thoughtsTokenCount":      7,
+				"promptTokensDetails": []any{
+					map[string]any{"modality": "TEXT", "tokenCount": 60},
+					map[string]any{"modality": "IMAGE", "tokenCount": 40},
+					map[string]any{"modality": "IMAGE", "tokenCount": 88},
+				},
+				"cacheTokensDetails": []any{
+					map[string]any{"modality": "IMAGE", "tokenCount": 12},
+					map[string]any{"modality": "IMAGE", "tokenCount": 77},
+				},
 				"candidatesTokensDetails": []any{
 					map[string]any{"modality": "TEXT", "tokenCount": 5},
 					map[string]any{"modality": "IMAGE", "tokenCount": 10},
@@ -59,6 +72,8 @@ func TestNativeExtractGeminiUsage_PartitionsCachedPromptThoughtsAndImageDetails(
 		require.Equal(t, 100-cached, got.InputTokens)
 		require.Equal(t, cached, got.CacheReadInputTokens)
 		require.Equal(t, 22, got.OutputTokens)
+		require.Equal(t, 40, got.ImageInputTokens)
+		require.Equal(t, 12, got.ImageCacheReadTokens)
 		require.Equal(t, 10, got.ImageOutputTokens)
 
 		projected := NativeUsageProjection(got)
@@ -66,6 +81,8 @@ func TestNativeExtractGeminiUsage_PartitionsCachedPromptThoughtsAndImageDetails(
 			InputTokens:          100 - cached,
 			OutputTokens:         22,
 			CacheReadInputTokens: cached,
+			ImageInputTokens:     40,
+			ImageCacheReadTokens: 12,
 			ImageOutputTokens:    10,
 		}, projected)
 	}

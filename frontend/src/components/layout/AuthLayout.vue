@@ -13,7 +13,7 @@
         <!-- Custom Logo or Default Logo -->
         <template v-if="brandReady">
           <div
-            class="mb-4 inline-flex h-16 w-16 items-center justify-center overflow-hidden rounded-surface shadow-lg shadow-primary-500/30"
+            class="mb-4 inline-flex h-16 w-16 items-center justify-center overflow-hidden rounded-surface shadow-sm"
           >
             <img
               :src="siteLogo || '/logo.svg'"
@@ -72,7 +72,7 @@ import { vContentReveal } from '@/directives/contentReveal'
 import { useRoute as useMotionRoute } from 'vue-router'
 import { computed, onMounted, ref, watch } from 'vue'
 import AuthBackground from '@/components/auth/AuthBackground.vue'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { sanitizeUrl } from '@/utils/url'
 import { useLightTheme } from '@/composables/useTheme'
 

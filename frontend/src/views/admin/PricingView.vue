@@ -11,7 +11,7 @@
         class="px-4 py-3 text-sm font-medium border-b-2"
         :class="
           pageTab === tab
-            ? 'border-primary-500 text-primary-700 dark:text-primary-300'
+            ? 'border-primary-500 text-primary-700 dark:text-primary-400'
             : 'border-transparent text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
         "
         role="tab"
@@ -98,7 +98,7 @@
 
           <template #cell-group_count="{ row }">
             <span
-              class="inline-flex items-center rounded-compact bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
+              class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
             >
               {{ (row.group_ids || []).length }}
               {{ t('admin.pricing.groupsUnit', 'groups') }}
@@ -107,7 +107,7 @@
 
           <template #cell-pricing_count="{ row }">
             <span
-              class="inline-flex items-center rounded-compact bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
+              class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
             >
               {{ (row.model_pricing || []).length }}
               {{ t('admin.pricing.pricingUnit', 'pricing rules') }}
@@ -124,7 +124,7 @@
             <div class="flex items-center gap-1">
               <button
                 @click="openEditDialog(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
               >
                 <Icon name="edit" size="sm" />
                 <span class="text-xs">{{ t('common.edit', 'Edit') }}</span>
@@ -324,19 +324,18 @@
                   <label
                     v-for="group in allGroups"
                     :key="group.id"
-                    class="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-control p-1.5 transition-colors hover:bg-gray-50 dark:hover:bg-dark-700"
-                    :class="[
-                      section.group_ids.includes(group.id)
-                        ? 'bg-primary-50 dark:bg-primary-500/8 dark:text-primary-500'
-                        : '',
-                      isGroupInOtherPricingConfig(group.id) ? 'cursor-not-allowed opacity-40' : '',
-                    ]"
+                    class="inline-flex max-w-full items-center gap-2 rounded-control p-1.5 transition-colors hover:bg-surface-hover"
+                    :class="
+                      isGroupInOtherPricingConfig(group.id)
+                        ? 'cursor-not-allowed opacity-40'
+                        : 'cursor-pointer'
+                    "
                   >
                     <input
                       type="checkbox"
                       :checked="section.group_ids.includes(group.id)"
                       :disabled="isGroupInOtherPricingConfig(group.id)"
-                      class="h-4 w-4 shrink-0 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                      class="h-4 w-4 shrink-0 rounded-compact border-gray-300"
                       @change="toggleGroupInSection(sIdx, group.id)"
                     />
                     <GroupBadge
@@ -410,14 +409,14 @@
                         class="inline-flex cursor-pointer items-center gap-1 rounded-compact border px-2 py-1 text-xs transition-colors"
                         :class="
                           rule.group_ids.includes(gid)
-                            ? 'border-primary-300 bg-primary-50 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500'
-                            : 'border-gray-200 hover:bg-gray-50 dark:border-dark-600 dark:hover:bg-dark-700'
+                            ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
+                            : 'control-surface'
                         "
                       >
                         <input
                           type="checkbox"
                           :checked="rule.group_ids.includes(gid)"
-                          class="h-3 w-3 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                          class="h-3 w-3 rounded-compact border-gray-300"
                           @change="
                             rule.group_ids.includes(gid)
                               ? rule.group_ids.splice(rule.group_ids.indexOf(gid), 1)
@@ -442,7 +441,7 @@
                       <span
                         v-for="providerId in rule.provider_ids"
                         :key="providerId"
-                        class="inline-flex items-center gap-1 rounded-compact border border-primary-300 bg-primary-50 px-2 py-0.5 text-xs dark:border-primary-700 dark:bg-primary-900/20"
+                        class="inline-flex items-center gap-1 rounded-compact border border-black/8 bg-surface px-2 py-0.5 text-xs dark:border-dark-600"
                       >
                         <span :class="['font-medium', 'text-gray-900 dark:text-gray-100']">{{
                           getRuleProviderLabel(providerId)
@@ -481,7 +480,7 @@
                                 0) > 0
                             ) || undefined
                           "
-                          class="dropdown z-50 mt-1 max-h-48 w-full overflow-auto py-0"
+                          class="dropdown z-50 mt-1 max-h-48 w-full overflow-auto"
                         >
                           <button
                             v-for="provider in ruleProviderSearchResults[
@@ -517,6 +516,7 @@
                     <template #row="{ item: entry, index: idx }">
                       <PricingEntryCard
                         :entry="entry"
+                        enable-time-pricing
                         @remove="removeRulePricingEntry(sIdx, ruleIndex, idx)"
                         @update="Object.assign(entry, $event)"
                       />
@@ -593,11 +593,7 @@ import {
   pricingEntryToAPI,
   validatePricingForm,
 } from '@/components/admin/pricing/pricingForm'
-import {
-  createDefaultTimePricingForm,
-  hasExplicitPricing,
-  toNullableNumber,
-} from '@/components/admin/pricing/types'
+import { createDefaultTimePricingForm } from '@/components/admin/pricing/types'
 import type { AdminGroupSummary } from '@/api/groups.types'
 import type { Column } from '@/components/common/table/types'
 import { platformTextClass } from '@/utils/platformColors'
@@ -619,7 +615,7 @@ import {
   validateBillingSettings,
 } from '@/components/admin/pricing/billingSettings'
 import PricingEntryCard from '@/components/admin/pricing/PricingEntryCard.vue'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
 
 // PricingView.vue manages shared price configurations, group associations, and provider cost
@@ -724,7 +720,7 @@ const filters = reactive({ status: '' })
 // pagination stores the current page, page size, and server totals used by the table controls.
 const pagination = reactive({
   page: 1,
-  page_size: getPersistedPageSize(),
+  page_size: normalizeTablePageSize(),
   total: 0,
 })
 // sortState stores the selected server ordering so filter and page changes reuse the same sort.
@@ -1405,21 +1401,13 @@ async function handleSubmit() {
     }
   }
 
-  // Provider cost cards with a configured price factor need an actual participating amount
-  // before submission can apply that factor.
+  // Validate each provider stats rule independently so model conflicts, amounts,
+  // intervals, price multipliers, and time schedules are checked before saving.
   for (const section of form.sections) {
-    const entries = [...section.provider_stats_pricing_rules.flatMap((rule) => rule.pricing)]
-    for (const entry of entries) {
-      if (entry.models.length === 0 || toNullableNumber(entry.price_multiplier) === null) continue
-      if (!hasExplicitPricing(entry)) {
-        const models = entry.models.join(', ')
-        appStore.showError(
-          t(
-            'admin.pricing.form.priceMultiplierRequiresPrice',
-            { models },
-            `模型 ${models} 配置定价倍率时，必须至少填写一项价格`,
-          ),
-        )
+    for (const rule of section.provider_stats_pricing_rules) {
+      const rulePricingError = validatePricingForm(rule.pricing, t)
+      if (rulePricingError) {
+        appStore.showError(rulePricingError)
         activeTab.value = 'pricing'
         return
       }
@@ -1557,10 +1545,10 @@ onUnmounted(() => {
 }
 
 .pricing-tab-active {
-  @apply border-primary-600 text-primary-600 dark:border-primary-400 dark:text-primary-400;
+  @apply border-primary-500 text-primary-700 dark:text-primary-400;
 }
 
 .pricing-tab-inactive {
-  @apply border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300;
+  @apply border-transparent text-gray-500 hover:bg-surface-hover hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300;
 }
 </style>

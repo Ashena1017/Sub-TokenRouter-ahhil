@@ -12,7 +12,6 @@ import (
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
@@ -238,30 +237,13 @@ func (s *OpenAIAuxiliary) handleResponsesInputTokensUpstreamError(
 	body []byte,
 ) error {
 	upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(body)))
-	var decision providercore.UpstreamErrorDecision
-	if provider.Record.Platform == capability.PlatformGrok {
-		decision = gatewayprovider.ApplyGrokExecutionHealth(ctx, s.Output.GrokHealth, provider, resp.StatusCode, resp.Header, body, "", prepared.UpstreamModel)
-	} else {
-		decision = gatewayprovider.ApplyOpenAIResponseHealth(ctx, s.Output.Health, provider, resp.StatusCode, resp.Header, body, false, prepared.UpstreamModel)
-	}
+	decision := s.Output.ApplyHTTPFailure(ctx, resp, provider, body, prepared.UpstreamModel)
 	if decision.ShouldReturnGenericError() {
 		writeOpenAIResponsesInputTokensError(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 		return fmt.Errorf("responses input_tokens: upstream error %d (custom policy)", resp.StatusCode)
 	}
-	defaultFailover := gatewayprovider.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMsg, body)
-	if provider.Record.Platform == capability.PlatformGrok {
-		defaultFailover = gatewayprovider.ShouldFailoverGrokResponse(resp.StatusCode, body)
-	}
-	// Return retry classification with captured response evidence before
-	// writing a client error, keeping the preflight loop's provider-switch
-	// opportunity available for this failure.
-	if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
-		return &forwardcore.UpstreamFailoverError{
-			StatusCode:              resp.StatusCode,
-			ResponseBody:            body,
-			ResponseHeaders:         resp.Header.Clone(),
-			RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-		}
+	if failure := (gatewayprovider.OpenAIFailoverPolicy{Health: s.Output.Health}).ResponseFailure(provider, resp, body, upstreamMsg, decision); failure != nil {
+		return failure
 	}
 	SetOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
 	if resp.StatusCode == http.StatusBadRequest {
@@ -297,7 +279,7 @@ func (s *OpenAIAuxiliary) prepareNativeInputTokensReplay(
 		return body, nil
 	}
 	rawModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	effort := requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolOpenAIResponses)
+	effort := requeststate.ExtractRoutingReasoningEffortForContext(ctx, body, protocol.ProtocolOpenAIResponses)
 	billingModel := gatewayprovider.ExecutionModelPolicy(provider).WithEffort(effort).ForwardModel(rawModel, "")
 	upstreamModel := gatewayprovider.ExecutionModelPolicy(provider).NormalizeOpenAI(billingModel)
 	var attrService *routing.ModelAttributeService

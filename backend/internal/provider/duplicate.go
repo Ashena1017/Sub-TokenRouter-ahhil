@@ -11,6 +11,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // duplicate.go creates disabled provider copies and recovers completed
@@ -19,7 +20,7 @@ import (
 // runtime observations and disabled scheduling. Credentials and Extra pass
 // through JSON encoding and decoding before normalization, isolating supported
 // JSON containers while converting JSON numbers to the decoder's numeric
-// representation. Rotating credential types and linked shadows require their
+// representation. Rotating credential types require their
 // own creation workflows.
 //
 // A supplied operation key is combined with the administrator scope and source
@@ -90,7 +91,7 @@ func duplicateProviderExtra(value map[string]any) (map[string]any, error) {
 // static authentication type.
 func canDuplicateProviderType(providerType string) bool {
 	switch providerType {
-	case ProviderTypeAPIKey, ProviderTypeUpstream, ProviderTypeBedrock, ProviderTypeServiceAccount:
+	case capability.ProviderTypeAPIKey, capability.ProviderTypeUpstream, capability.ProviderTypeBedrock, capability.ProviderTypeServiceAccount:
 		return true
 	default:
 		return false
@@ -182,7 +183,7 @@ func cloneProviderValuePointer[T any](value *T) *T {
 }
 
 // DuplicateProvider reuses an existing operation match or creates an
-// unschedulable copy of a static-credential provider. Linked shadows and
+// unschedulable copy of a static-credential provider.
 // unsupported rotating types are rejected. JSON copies are normalized into
 // fresh active configuration, with usage observations and source
 // synchronization keys removed.
@@ -205,12 +206,6 @@ func (s *Admin) DuplicateProvider(ctx context.Context, id int64, actorScope, ope
 	source, err := s.providerRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if source.IsCredentialShadow() {
-		return nil, infraerrors.BadRequest(
-			"PROVIDER_DUPLICATE_SHADOW_UNSUPPORTED",
-			"linked credential shadow providers cannot be duplicated; duplicate the parent provider instead",
-		)
 	}
 	if !canDuplicateProviderType(source.Type) {
 		return nil, infraerrors.BadRequest(

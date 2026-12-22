@@ -3,10 +3,11 @@ package creative
 import (
 	"context"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // helpers_test.go supplies target-query fixtures that record creative group and provider reads.
@@ -51,7 +52,7 @@ func (f *targetQueryFixture) GetByID(context.Context, int64) (UserAccess, error)
 // model-query behavior from group storage admission.
 func (f *targetQueryFixture) GetByIDLite(context.Context, int64) (*GroupView, error) {
 	f.groupReads++
-	return &GroupView{ID: 1, Active: true, AllowImageGeneration: true, Operations: map[string][]string{PlatformOpenAI: {CreativeOperationGenerate}}}, nil
+	return &GroupView{ID: 1, Active: true, AllowsProtocol: func(protocol.ProtocolID) bool { return true }, Operations: map[string][]string{capability.PlatformOpenAI: {image.OperationGenerate}}}, nil
 }
 
 // ListActive obtains the fixture group through GetByIDLite and returns its
@@ -65,19 +66,18 @@ func (f *targetQueryFixture) ListActive(ctx context.Context) ([]GroupView, error
 // ListSchedulableByGroupIDAndPlatform counts one provider read and returns
 // this fixture as the sole provider. Group and platform arguments do not
 // filter it; provider PlatformID supplies its OpenAI identity.
-func (f *targetQueryFixture) ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]CatalogProvider, error) {
+func (f *targetQueryFixture) ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]image.CatalogProvider, error) {
 	f.providerReads++
-	return []CatalogProvider{f}, nil
+	return []image.CatalogProvider{f}, nil
 }
 
 // PlatformID returns the fixed OpenAI platform identity used by target-query
 // model resolution.
-func (f *targetQueryFixture) PlatformID() string { return PlatformOpenAI }
+func (f *targetQueryFixture) PlatformID() string { return capability.PlatformOpenAI }
 
-// AllowsProtocol admits every source protocol and fallback list in the query
-// fixture.
-func (f *targetQueryFixture) AllowsProtocol(protocol.ProtocolID, map[protocol.ProtocolID][]protocol.ProtocolID) bool {
-	return true
+// ResolveProtocol admits native requests in the query fixture.
+func (f *targetQueryFixture) ResolveProtocol(source protocol.ProtocolID, _ map[protocol.ProtocolID][]protocol.ProtocolID, _ protocol.ImageIntent) (protocol.ProtocolID, bool) {
+	return source, true
 }
 
 // IsSchedulable returns true so query fixtures can focus on model lookup and
@@ -121,7 +121,7 @@ func (f *targetQueryFixture) IsCreativeEnabled(context.Context) bool { return tr
 // Image two generation. The exact selected name drives public queries
 // independently from the provider two-entry candidate inventory.
 func (f *targetQueryFixture) GetCreativeModelSettings(context.Context) []CreativeModelSetting {
-	return []CreativeModelSetting{{GroupID: 1, Model: "gpt-image-2", Operations: []string{CreativeOperationGenerate}}}
+	return []CreativeModelSetting{{GroupID: 1, Model: "gpt-image-2", Operations: []string{image.OperationGenerate}}}
 }
 
 // newTargetQueryPublic binds the counting fixture to query-only Public
@@ -129,8 +129,8 @@ func (f *targetQueryFixture) GetCreativeModelSettings(context.Context) []Creativ
 // presence for Enabled; callers use discovery or validation rather than task
 // persistence.
 func newTargetQueryPublic(fixture *targetQueryFixture) *Public {
-	return &Public{Attributes: &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}, Repo: &targetQueryRunRepository{}, ProviderRepo: fixture, UserRepo: fixture, GroupRepo: fixture, Settings: fixture, Options: PublicOptions{Enabled: true}, ImageQuote: func(context.Context, *GroupView, string, string) (billing.ImageQuote, bool) {
-		return billing.ImageQuote{UnitPrice: 0.1}, true
+	return &Public{Attributes: &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}, Repo: &targetQueryRunRepository{}, ProviderRepo: fixture, UserRepo: fixture, GroupRepo: fixture, Settings: fixture, Options: PublicOptions{Enabled: true}, ImageUnitPrice: func(context.Context, *GroupView, string, string) (float64, bool) {
+		return 0.1, true
 	}}
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 type (
@@ -22,7 +23,7 @@ func (loader generationLoader) LoadTestTarget(context.Context, provider.TestRequ
 }
 
 func (generationTarget) Information() provider.TestTargetInfo {
-	return provider.TestTargetInfo{ProviderSnapshot: provider.ProviderSnapshot{Platform: provider.PlatformOpenAI, Type: provider.ProviderTypeAPIKey}}
+	return provider.TestTargetInfo{ProviderSnapshot: provider.ProviderSnapshot{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey}}
 }
 
 func (target generationTarget) Execute(ctx context.Context, _ provider.PreparedTestRequest, sink provider.TestEventSink) error {

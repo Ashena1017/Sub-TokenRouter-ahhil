@@ -1,13 +1,14 @@
 package provider
 
 import (
-	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/routing/modelmap"
 )
 
 // model_rules.go prepares indexed provider model rules for repeated mapping,
@@ -26,15 +27,6 @@ import (
 // Returned maps and candidate slices are copied so editing a query result does
 // not change the prepared mapping or candidate names.
 
-// compiledModelMapping indexes one source-to-target alias map into exact
-// lookups and specificity-ordered terminal wildcard patterns.
-type compiledModelMapping struct {
-	// exact and patterns share case-sensitive source keys. resolve checks exact
-	// keys first, then patterns ordered by descending length and lexical ties.
-	exact    map[string]string // captured one-hop mapping targets
-	patterns []string          // sorted terminal wildcard sources
-}
-
 // ModelRulesSnapshot holds captured model configuration and matching indexes
 // together with the provider and eligibility callbacks used by a query.
 type ModelRulesSnapshot struct {
@@ -45,9 +37,9 @@ type ModelRulesSnapshot struct {
 	rules  ModelPlatformRules // platform callbacks for eligibility
 	// base and byEffort index ordinary and per-effort one-hop mappings;
 	// effortMapping retains the source-keyed copy exposed by EffortMapping.
-	base          compiledModelMapping            // indexed ordinary model mapping
-	effortMapping EffortModelMapping              // captured source -> effort -> target map
-	byEffort      map[string]compiledModelMapping // canonical effort -> indexed mapping
+	base          modelmap.Compiled            // indexed ordinary model mapping
+	effortMapping EffortModelMapping           // captured source -> effort -> target map
+	byEffort      map[string]modelmap.Compiled // canonical effort -> indexed mapping
 	// exact indexes the trimmed effective whitelist using Unicode SimpleFold keys.
 	// whitelistMember constructs the same keys when checking each candidate model.
 	exact map[string]struct{} // folded exact whitelist keys
@@ -80,29 +72,26 @@ func PrepareModelRules(record *Record, defaults ModelMappingDefaults, rules Mode
 		return result
 	}
 	mapping := ResolveModelMapping(record, defaults)
-	result.base = compileModelMapping(mapping)
+	result.base = modelmap.Compile(mapping)
 	result.effortMapping = ResolveEffortModelMapping(record)
 	if grouped := groupEffortMappingByEffort(result.effortMapping); len(grouped) > 0 {
-		result.byEffort = make(map[string]compiledModelMapping, len(grouped))
+		result.byEffort = make(map[string]modelmap.Compiled, len(grouped))
 		for effort, subset := range grouped {
-			result.byEffort[effort] = compileModelMapping(subset)
+			result.byEffort[effort] = modelmap.Compile(subset)
 		}
 	}
 	var platformModels []string
 	if defaults.Models != nil {
 		platformModels = defaults.Models(record)
-		// Spark scope construction also asks for platform models. Reuse this read so
-		// its whitelist intersection and candidate enumeration see the same names.
-		defaults.Models = func(*Record) []string { return platformModels }
 	}
-	scope := record.effectiveModelScope(defaults, mapping)
+	scope := record.effectiveModelScope(mapping)
 	for pattern := range scope {
 		pattern = strings.TrimSpace(pattern)
 		result.exact[modelWhitelistKey(pattern)] = struct{}{}
 		if prefix, wildcard := strings.CutSuffix(pattern, "*"); wildcard {
 			result.prefixes = append(result.prefixes, strings.ToLower(prefix))
 		}
-		if record.Platform == PlatformQoder && rules.NormalizeQoder != nil {
+		if record.Platform == capability.PlatformQoder && rules.NormalizeQoder != nil {
 			if result.qoder == nil {
 				result.qoder = map[string]struct{}{}
 			}
@@ -113,91 +102,21 @@ func PrepareModelRules(record *Record, defaults ModelMappingDefaults, rules Mode
 	return result
 }
 
-// compileModelMapping captures one alias map and builds its specificity-ordered
-// terminal wildcard list so repeated matches avoid re-scanning the source map.
-func compileModelMapping(mapping map[string]string) compiledModelMapping {
-	compiled := compiledModelMapping{exact: mapping}
-	for pattern := range mapping {
-		if strings.HasSuffix(pattern, "*") {
-			compiled.patterns = append(compiled.patterns, pattern)
-		}
-	}
-	// Match the per-call modelmap ordering: longer terminal patterns win, and
-	// lexical ties keep selection independent of the source map's iteration order.
-	sort.Slice(compiled.patterns, func(i, j int) bool {
-		left, right := compiled.patterns[i], compiled.patterns[j]
-		if len(left) != len(right) {
-			return len(left) > len(right)
-		}
-		return left < right
-	})
-	return compiled
-}
-
-// resolveRawOrTrimmed runs exact and terminal-wildcard matching on the raw
-// model spelling before retrying the trimmed spelling.
-func (c compiledModelMapping) resolveRawOrTrimmed(model string) (string, bool) {
-	if mapped, found := c.resolve(model); found {
-		return mapped, true
-	}
-	// Retry trimming only after raw exact and wildcard checks miss. This retains
-	// the supplied spelling's precedence when whitespace affects a configured key.
-	if trimmed := strings.TrimSpace(model); trimmed != model {
-		if mapped, found := c.resolve(trimmed); found {
-			return mapped, true
-		}
-	}
-	return model, false
-}
-
-// resolve checks a raw model against exact keys and ordered terminal wildcards.
-// Empty input returns false even with an empty key; stored targets are returned
-// unchanged with true, including empty targets.
-func (c compiledModelMapping) resolve(model string) (string, bool) {
-	if model == "" || len(c.exact) == 0 {
-		return "", false
-	}
-	if mapped, found := c.exact[model]; found {
-		return mapped, true
-	}
-	for _, pattern := range c.patterns {
-		if strings.HasPrefix(model, strings.TrimSuffix(pattern, "*")) {
-			return c.exact[pattern], true
-		}
-	}
-	return model, false
-}
-
 // Mapping returns a caller-owned copy of the captured ordinary string mapping.
 // A nonnil snapshot is required. Nil mappings remain nil, and changes to the
 // returned map do not change subsequent snapshot matches.
-func (s *ModelRulesSnapshot) Mapping() map[string]string { return maps.Clone(s.base.exact) }
-
-// EffortMapping returns a caller-owned deep copy of the captured effort-scoped
-// model overrides. Nil or empty effort configuration returns nil.
-func (s *ModelRulesSnapshot) EffortMapping() EffortModelMapping {
-	return CloneEffortModelMapping(s.effortMapping)
-}
+func (s *ModelRulesSnapshot) Mapping() map[string]string { return s.base.Mapping() }
 
 // RoutingSnapshot constructs a detached ModelRoutingSnapshot combining this
 // snapshot's captured ordinary and effort-scoped mappings.
 func (s *ModelRulesSnapshot) RoutingSnapshot() ModelRoutingSnapshot {
-	return NewModelRoutingSnapshotWithEffort(s.base.exact, s.effortMapping)
+	return NewModelRoutingSnapshotWithEffort(s.base.Mapping(), s.effortMapping)
 }
 
 // ConfiguredModels returns a copied slice of sorted configured candidate names.
 // A nonnil snapshot is required. Nil and empty slice shapes are retained, and
 // callers can edit the returned elements independently of the snapshot.
 func (s *ModelRulesSnapshot) ConfiguredModels() []string { return slices.Clone(s.configured) }
-
-// ResolveMappedModel returns one captured ordinary mapping target and whether a
-// rule matched. A nonnil snapshot is required, and an empty model cannot match.
-// Stored empty or identity targets still report a match and are returned as
-// stored.
-func (s *ModelRulesSnapshot) ResolveMappedModel(model string) (string, bool) {
-	mapped, matched, _ := s.ResolveMappedModelForEffort(model, "")
-	return mapped, matched
-}
 
 // ResolveMappedModelForEffort returns one captured target using effort-scoped
 // overrides before ordinary mappings. A recognized nonblank effort checks its
@@ -207,28 +126,13 @@ func (s *ModelRulesSnapshot) ResolveMappedModel(model string) (string, bool) {
 func (s *ModelRulesSnapshot) ResolveMappedModelForEffort(model, effort string) (string, bool, bool) {
 	if normalized := protocol.NormalizeReasoningEffort(effort); normalized != "" && len(s.byEffort) > 0 {
 		if compiled, ok := s.byEffort[normalized]; ok {
-			if mapped, found := compiled.resolveRawOrTrimmed(model); found {
+			if mapped, found := compiled.ResolveTrimmedFallback(model); found {
 				return mapped, true, true
 			}
 		}
 	}
-	mapped, found := s.base.resolveRawOrTrimmed(model)
+	mapped, found := s.base.ResolveTrimmedFallback(model)
 	return mapped, found, false
-}
-
-// ForwardMappedModel returns a trimmed captured ordinary mapping target for
-// forwarding. When the mapping misses or its target is blank, the model is
-// returned exactly as supplied for downstream platform handling.
-func (s *ModelRulesSnapshot) ForwardMappedModel(model string) string {
-	return s.ForwardMappedModelForEffort(model, "")
-}
-
-// ForwardMappedModelForEffort returns a trimmed captured target for forwarding
-// under the supplied effort. When no rule matches or the target is blank, model
-// is returned unchanged for downstream platform handling.
-func (s *ModelRulesSnapshot) ForwardMappedModelForEffort(model, effort string) string {
-	mapped, matched, _ := s.ResolveMappedModelForEffort(model, effort)
-	return ForwardMappedTarget(model, mapped, matched)
 }
 
 // MatchedEfforts returns every canonical reasoning effort in deterministic
@@ -244,18 +148,11 @@ func (s *ModelRulesSnapshot) MatchedEfforts(model string) []string {
 		if !ok {
 			continue
 		}
-		if _, found := compiled.resolveRawOrTrimmed(model); found {
+		if _, found := compiled.ResolveTrimmedFallback(model); found {
 			matched = append(matched, effort)
 		}
 	}
 	return matched
-}
-
-// Supports reports whether one ordinary mapped model passes the captured
-// whitelist and current platform eligibility. Nil snapshots and nil records
-// reject the model.
-func (s *ModelRulesSnapshot) Supports(model string) bool {
-	return s.SupportsForEffort(model, "")
 }
 
 // SupportsForEffort reports whether model under effort maps to an upstream
@@ -271,32 +168,15 @@ func (s *ModelRulesSnapshot) SupportsForEffort(model, effort string) bool {
 	return s.whitelisted(mapped) && s.record.modelPlatformAllows(mapped, s.rules)
 }
 
-// SupportsAnyEffort reports whether model passes captured admission either
-// directly (empty effort) or through at least one matching effort-scoped rule.
-// Catalogue enumeration uses this helper so models exposed only via
-// effort_model_mapping remain discoverable without admitting effort-free
-// runtime requests.
-func (s *ModelRulesSnapshot) SupportsAnyEffort(model string) bool {
-	if s.SupportsForEffort(model, "") {
-		return true
-	}
-	for _, effort := range s.MatchedEfforts(model) {
-		if s.SupportsForEffort(model, effort) {
-			return true
-		}
-	}
-	return false
-}
-
 // FinalModelWhitelisted checks captured scope membership and Qoder site
 // eligibility for a model already selected by the caller. Nil snapshots or records
 // reject it. This method uses model directly; full OpenAI OAuth eligibility is
-// evaluated by Supports when required.
+// evaluated by SupportsForEffort when required.
 func (s *ModelRulesSnapshot) FinalModelWhitelisted(model string) bool {
 	if s == nil || s.record == nil {
 		return false
 	}
-	if s.record.Platform == PlatformQoder && s.rules.QoderCompatible != nil && !s.rules.QoderCompatible(model) {
+	if s.record.Platform == capability.PlatformQoder && s.rules.QoderCompatible != nil && !s.rules.QoderCompatible(model) {
 		return false
 	}
 	return s.whitelisted(model)

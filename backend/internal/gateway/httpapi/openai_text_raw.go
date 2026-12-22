@@ -6,18 +6,19 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewaychat "github.com/TokenFlux/TokenRouter/internal/gateway/provider/chat"
+	gatewaymessages "github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
 // openai_text_raw.go dispatches native and converted requests to Chat-only
 // upstream runners.
-// Chat-only upstream routes can serve native Chat input or converted Messages
-// and Responses requests. The client protocol kind selects the runner and
-// error writer, while returned observations are captured in HTTP request state
-// before the result and any failure are handed back.
+// Chat-only upstream routes can serve native Chat input or converted Messages,
+// Responses, and Gemini GenerateContent requests. The client protocol selects
+// the runner and error writer, while returned observations are captured in HTTP
+// request state before the result and any failure are handed back.
 
 // RawChat executes native Chat Completions against the selected provider's
 // resolved Chat URL. The runner maps models, applies provider compatibility,
@@ -30,10 +31,10 @@ func (s *OpenAITextExecutor) RawChat(
 	body []byte,
 	defaultMappedModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
-	adapter := &openAIRawChatAdapter{openAIRawFallbackAdapter: &openAIRawFallbackAdapter{openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider, tls: tlsRouterMatch}, kind: openaiexecution.NativeChat}}
-	result, err := openaiexecution.RunRawChat(ctx, body, defaultMappedModel, adapter)
-	out := openaiexecution.ToForwardResult(result)
+) (*gatewayexecution.Observation, error) {
+	adapter := &openAIRawChatAdapter{openAIRawFallbackAdapter: &openAIRawFallbackAdapter{openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider, tls: tlsRouterMatch}, kind: gatewaymessages.NativeChat}}
+	result, err := gatewaychat.RunRawChat(ctx, body, defaultMappedModel, adapter)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -49,10 +50,10 @@ func (s *OpenAITextExecutor) MessagesViaRawChat(
 	body []byte,
 	defaultMappedModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
-	ports := s.newConvertedRawChatAdapter(c, provider, openaiexecution.NativeMessages, tlsRouterMatch)
-	result, err := openaiexecution.RunConvertedRawChat(ctx, protocol.ProtocolAnthropicMessages, body, defaultMappedModel, ports)
-	out := openaiexecution.ToForwardResult(result)
+) (*gatewayexecution.Observation, error) {
+	ports := s.newConvertedRawChatAdapter(c, provider, gatewaymessages.NativeMessages, tlsRouterMatch)
+	result, err := gatewaychat.RunConvertedRawChat(ctx, protocol.ProtocolAnthropicMessages, body, defaultMappedModel, ports)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -66,10 +67,32 @@ func (s *OpenAITextExecutor) ResponsesViaRawChat(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
-	ports := s.newConvertedRawChatAdapter(c, provider, openaiexecution.NativeResponses, tlsRouterMatch)
-	result, err := openaiexecution.RunConvertedRawChat(ctx, protocol.ProtocolOpenAIResponses, body, "", ports)
-	out := openaiexecution.ToForwardResult(result)
+) (*gatewayexecution.Observation, error) {
+	return s.ConvertedRawChat(ctx, c, provider, protocol.ProtocolOpenAIResponses, body, "", tlsRouterMatch...)
+}
+
+// ConvertedRawChat converts source client input for a selected Chat-only
+// upstream route via RunConvertedRawChat and records observed upstream response
+// models onto c before returning.
+func (s *OpenAITextExecutor) ConvertedRawChat(
+	ctx context.Context,
+	c *gin.Context,
+	provider *gatewayprovider.ExecutionProvider,
+	source protocol.ProtocolID,
+	body []byte,
+	defaultMappedModel string,
+	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
+) (*gatewayexecution.Observation, error) {
+	kind := gatewaymessages.NativeChat
+	switch source {
+	case protocol.ProtocolAnthropicMessages:
+		kind = gatewaymessages.NativeMessages
+	case protocol.ProtocolOpenAIResponses:
+		kind = gatewaymessages.NativeResponses
+	}
+	ports := s.newConvertedRawChatAdapter(c, provider, kind, tlsRouterMatch)
+	result, err := gatewaychat.RunConvertedRawChat(ctx, source, body, defaultMappedModel, ports)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }

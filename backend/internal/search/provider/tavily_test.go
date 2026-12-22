@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 )
 
 // tavilyCaptureTransport inspects outgoing requests without contacting a supplier.
@@ -62,9 +64,9 @@ func TestTavilyProvider_Search_ResponseParsing(t *testing.T) {
 
 	// Construct the shared result manually from decoded Tavily content, protecting
 	// its snippet identity and empty page age without executing the HTTP adapter.
-	results := make([]SearchResult, 0, len(resp.Results))
+	results := make([]contract.SearchResult, 0, len(resp.Results))
 	for _, r := range resp.Results {
-		results = append(results, SearchResult{
+		results = append(results, contract.SearchResult{
 			URL: r.URL, Title: r.Title, Snippet: r.Content,
 		})
 	}
@@ -110,9 +112,9 @@ func TestTavilySearchBearerAuthentication(t *testing.T) {
 		require.JSONEq(t, `{"query":"golang","max_results":3,"search_depth":"basic"}`, string(body))
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"results":[{"url":"https://go.dev","title":"Go","content":"Go language"}]}`)), Header: make(http.Header)}, nil
 	})}
-	result, err := NewTavilyProvider("tvly-test-key", client).Search(context.Background(), SearchRequest{Query: "golang", MaxResults: 3})
+	result, err := NewTavilyProvider("tvly-test-key", client).Search(context.Background(), contract.SearchRequest{Query: "golang", MaxResults: 3})
 	require.NoError(t, err)
 	require.True(t, called)
 	require.Equal(t, "golang", result.Query)
-	require.Equal(t, []SearchResult{{URL: "https://go.dev", Title: "Go", Snippet: "Go language"}}, result.Results)
+	require.Equal(t, []contract.SearchResult{{URL: "https://go.dev", Title: "Go", Snippet: "Go language"}}, result.Results)
 }

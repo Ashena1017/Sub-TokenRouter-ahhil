@@ -1,11 +1,17 @@
 package config
 
-// defaults.go initializes version 2 startup defaults on a fresh Config value
+import (
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpconfig"
+)
+
+// defaults.go initializes startup defaults on a fresh Config value
 // before YAML node decoding. Constructing typed defaults in one place populates
 // omitted keys without activating implicit environment bindings or altering
 // explicit file-presence tracking for client-IP and OIDC flags.
 
-// defaultConfig constructs a Config populated with current version 2 defaults.
+// defaultConfig constructs a Config populated with current defaults.
 // Call before decoding the selected YAML document so omitted keys retain their
 // startup defaults without marking explicit file-presence flags.
 func defaultConfig() Config {
@@ -13,17 +19,12 @@ func defaultConfig() Config {
 	cfg.ConfigVersion = CurrentConfigVersion
 	// Body accounting starts conservatively for small installations. Dedicated
 	// hosts can raise this allowance alongside their process memory limit.
-	cfg.Gateway.Resources = GatewayResourcesConfig{MaxConcurrent: 3750, MaxPerTenant: 3000, WorkingSetBytes: 1 << 30, LargeConcurrent: 32, HugeConcurrent: 8, ParseConcurrent: 4}
+	cfg.Gateway.Resources = GatewayResourcesConfig{MaxConcurrent: 3750, MaxPerTenant: 3000, WorkingSetBytes: 1 << 30, HugeConcurrent: 8}
 	cfg.Gateway.CodexClientNotificationUserIDs = []int64{}
 	cfg.Auth.JWT.AccessTokenTTLMinutes = 1440
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.Enabled = true
 	cfg.Provider.Antigravity.FallbackCooldownSeconds = 60
 	cfg.Provider.Antigravity.ForwardEndpoint = "auto"
-	cfg.Ops.WebSocket.TrustProxy = true
-	cfg.Ops.WebSocket.TrustedProxies = []string{"127.0.0.0/8", "::1/128"}
-	cfg.Ops.WebSocket.OriginPolicy = "permissive"
-	cfg.Ops.WebSocket.MaxConns = 100
-	cfg.Ops.WebSocket.MaxConnsPerIP = 20
 
 	cfg.Plugins = defaultPluginsConfig()
 	// Server
@@ -112,7 +113,7 @@ func defaultConfig() Config {
 	cfg.Gateway.ResponseHeaders.AdditionalAllowed = []string{}
 	cfg.Gateway.ResponseHeaders.ForceRemove = []string{}
 	cfg.Security.CSP.Enabled = true
-	cfg.Security.CSP.Policy = DefaultCSPPolicy
+	cfg.Security.CSP.Policy = httpconfig.DefaultCSPPolicy
 	cfg.Server.ClientIP.TrustForwardedHeaders = true
 
 	// Security - disable direct fallback on proxy error
@@ -155,10 +156,10 @@ func defaultConfig() Config {
 	cfg.Auth.OAuth.WeChat.OpenEnabled = false
 	cfg.Auth.OAuth.WeChat.MPEnabled = false
 	cfg.Auth.OAuth.WeChat.MobileEnabled = false
-	cfg.Auth.OAuth.WeChat.Mode = defaultWeChatConnectMode
-	cfg.Auth.OAuth.WeChat.Scopes = defaultWeChatConnectScopes
+	cfg.Auth.OAuth.WeChat.Mode = authconfig.DefaultWeChatConnectMode
+	cfg.Auth.OAuth.WeChat.Scopes = authconfig.DefaultWeChatConnectScopes
 	cfg.Auth.OAuth.WeChat.RedirectURL = ""
-	cfg.Auth.OAuth.WeChat.FrontendRedirectURL = defaultWeChatConnectFrontendRedirect
+	cfg.Auth.OAuth.WeChat.FrontendRedirectURL = authconfig.DefaultWeChatConnectFrontendRedirect
 
 	// Generic OIDC login.
 	cfg.Auth.OAuth.OIDC.Enabled = false
@@ -220,45 +221,6 @@ func defaultConfig() Config {
 	cfg.Redis.PoolSize = 1024
 	cfg.Redis.MinIdleConns = 128
 	cfg.Redis.EnableTLS = false
-
-	// Batch Image queue
-	cfg.BatchImage.MaxItemsPerJob = 200
-	cfg.BatchImage.MaxOutputImagesPerJob = 200
-	cfg.BatchImage.MaxOutputImagesPerItem = 4
-	cfg.BatchImage.MaxPromptBytesPerItem = 8000
-	cfg.BatchImage.MaxReferenceImagesPerJob = 1000
-	cfg.BatchImage.MaxReferenceInlineBytesPerJob = 134217728
-	cfg.BatchImage.DefaultResponseMimeType = "image/png"
-	cfg.BatchImage.DefaultImageSize = "1K"
-	cfg.BatchImage.MaxDownloadItemsZip = 200
-	cfg.BatchImage.MaxDownloadBytesPerRequest = 536870912
-	cfg.BatchImage.MaxDownloadDurationSeconds = 600
-	cfg.BatchImage.MaxDownloadConcurrencyPerUser = 1
-	cfg.BatchImage.InputRetentionAfterTerminalHours = 24
-	cfg.BatchImage.OutputRetentionAfterTerminalHours = 72
-	cfg.BatchImage.CleanupIntervalMinutes = 30
-	cfg.BatchImage.CleanupBatchSize = 100
-	cfg.BatchImage.Queue.ReadyKey = "batch_image:queue:ready"
-	cfg.BatchImage.Queue.DelayedKey = "batch_image:queue:delayed"
-	cfg.BatchImage.Queue.ActiveKey = "batch_image:queue:active"
-	cfg.BatchImage.Queue.InflightKeyPrefix = "batch_image:queue:inflight:"
-	cfg.BatchImage.Queue.LockKeyPrefix = "batch_image:queue:lock:"
-	cfg.BatchImage.Queue.InflightTTLSeconds = 604800
-	cfg.BatchImage.Queue.JobLockTTLSeconds = 300
-	cfg.BatchImage.Queue.DefaultRequeueDelaySeconds = 30
-	cfg.BatchImage.Queue.ErrorRetryDelaySeconds = 60
-	cfg.BatchImage.Queue.LockConflictDelaySeconds = 5
-	cfg.BatchImage.Queue.StaleActiveAfterSeconds = 600
-	cfg.BatchImage.Queue.DelayedMoverIntervalSeconds = 5
-	cfg.BatchImage.Queue.RecoveryIntervalSeconds = 300
-	cfg.BatchImage.Queue.DelayedMoveLimit = 100
-	cfg.BatchImage.Queue.RecoverLimit = 100
-	cfg.BatchImage.Vertex.ProjectID = ""
-	cfg.BatchImage.Vertex.Location = "global"
-	cfg.BatchImage.Vertex.ManagedGCSBucket = ""
-	cfg.BatchImage.Vertex.ManagedGCSPrefix = "batch-image/{env}/{batch_id}"
-	cfg.BatchImage.Vertex.BatchPredictionBaseURL = ""
-	cfg.BatchImage.Vertex.GCSBaseURL = ""
 
 	// Creative Studio.
 	cfg.Creative.Enabled = true
@@ -370,7 +332,6 @@ func defaultConfig() Config {
 	cfg.Usage.Retention.BillingDedupDays = 365
 	cfg.Usage.Aggregation.HourlyRetentionDays = 180
 	cfg.Usage.Aggregation.DailyRetentionDays = 730
-	cfg.Usage.Aggregation.RecomputeDays = 2
 
 	// Usage cleanup task
 	cfg.Usage.CleanupTasks.Enabled = true
@@ -412,11 +373,9 @@ func defaultConfig() Config {
 	cfg.Gateway.Anthropic.InjectBetaForAPIKey = false
 	cfg.Gateway.Failover.MessagesOn400 = false
 	cfg.Gateway.Failover.MaxProviderSwitches = 10
-	cfg.Gateway.Failover.MaxProviderSwitchesGemini = 3
 	cfg.Gateway.OpenAI.Codex.ForceCLI = false
 	cfg.Gateway.OpenAI.Codex.ImageGenerationBridgeEnabled = false
 	cfg.Gateway.OpenAI.PassthroughAllowTimeoutHeaders = false
-	cfg.Gateway.OpenAI.Live.MaxSessionDurationSeconds = 3600
 	// OpenAI Responses WebSocket defaults.
 	cfg.Gateway.OpenAI.ResponsesWS.ClientFirstMessageTimeoutSeconds = DefaultOpenAIWSClientFirstMessageTimeoutSeconds
 	cfg.Gateway.OpenAI.ResponsesWS.IngressInterTurnIdleTimeoutSeconds = 300
@@ -440,8 +399,6 @@ func defaultConfig() Config {
 	cfg.Scheduling.Advanced.EWMAErrorRateAlpha = 0.2
 	cfg.Scheduling.Advanced.EWMATTFTAlpha = 0.2
 	cfg.Scheduling.SessionAffinity.TTLSeconds = 3600
-	cfg.Scheduling.SessionAffinity.ReadLegacyHash = true
-	cfg.Scheduling.SessionAffinity.DualWriteLegacyHash = true
 	cfg.Scheduling.SessionAffinity.ResponseIDTTLSeconds = 3600
 	cfg.Scheduling.Advanced.ScoreWeights.Priority = 1.0
 	cfg.Scheduling.Advanced.ScoreWeights.Load = 1.0
@@ -477,6 +434,8 @@ func defaultConfig() Config {
 	cfg.Provider.UsageMonitor.Concurrency = 4
 	cfg.Provider.UsageMonitor.ProbeTimeoutSeconds = 20
 	cfg.Provider.UsageMonitor.RoundTimeoutSeconds = 300
+	cfg.Gateway.Images.MaxOutputBytes = protocol.DefaultImageOutputBytes
+	cfg.Gateway.Images.ResponseMaxBytes = protocol.DefaultImageResponseBytes
 	cfg.Gateway.Images.Concurrency.Enabled = false
 	cfg.Gateway.Images.Concurrency.MaxConcurrentRequests = 0
 	cfg.Gateway.Images.Concurrency.OverflowMode = ImageConcurrencyOverflowModeReject
@@ -585,10 +544,10 @@ func defaultConfig() Config {
 	cfg.Scheduling.Advanced.StickyEscapeErrorRate = 0.5
 	cfg.Scheduling.Advanced.StickyEscapeTTFTMs = 15000
 
-	// Register OAuth client secrets and login defaults for sparse version 2 files.
+	// Register OAuth client secrets and login defaults for sparse files.
 	// Explicit references resolve before this instance decodes the selected document.
-	cfg.Auth.OAuth.GitHub = EmailOAuthProviderConfig{}
-	cfg.Auth.OAuth.Google = EmailOAuthProviderConfig{}
+	cfg.Auth.OAuth.GitHub = authconfig.EmailOAuthProviderConfig{}
+	cfg.Auth.OAuth.Google = authconfig.EmailOAuthProviderConfig{}
 
 	cfg.Auth.OAuth.DingTalk.ClientID = ""
 	cfg.Auth.OAuth.DingTalk.ClientSecret = ""

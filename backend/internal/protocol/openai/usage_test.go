@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
 // usage_test.go exercises sparse Chat and Responses accounting before protocol
@@ -69,7 +71,7 @@ func TestUsageAccumulatorRetainsRawCountsAfterTypedFailure(t *testing.T) {
 		`{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"audio_tokens":"bad","cached_tokens":60,"cache_write_tokens":20}}`,
 	} {
 		t.Run(raw, func(t *testing.T) {
-			var typed ChatUsage
+			var typed ResponsesUsage
 			require.Error(t, json.Unmarshal([]byte(raw), &typed))
 			var accumulator UsageAccumulator
 			accumulator.Observe([]byte(raw))
@@ -130,17 +132,13 @@ func TestUsageDecodeMatchesRawCacheAccounting(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var responses ResponsesUsage
-			var chat ChatUsage
 			require.NoError(t, json.Unmarshal([]byte(tt.raw), &responses))
-			require.NoError(t, json.Unmarshal([]byte(tt.raw), &chat))
 			billing, ok := OpenAIUsageFromGJSON(gjson.Parse(tt.raw))
 			require.True(t, ok)
 			require.Equal(t, billing, CopyForwardUsage(&responses))
 			require.Equal(t, tt.input, responses.InputTokens)
-			require.Equal(t, tt.input, chat.PromptTokens)
-			require.Equal(t, tt.input+10, chat.TotalTokens)
-			require.Equal(t, tt.read, chat.PromptTokensDetails.CachedTokens)
-			require.Equal(t, tt.write, chat.PromptTokensDetails.CacheCreationTokens)
+			require.Equal(t, tt.input+10, responses.TotalTokens)
+			require.Equal(t, tt.read, billing.CacheReadInputTokens)
 			require.Equal(t, tt.write, responses.CacheCreationInputTokens)
 		})
 	}
@@ -226,4 +224,23 @@ func TestUsageAccumulatorRejectsAmbiguousDuplicateAndCasedUsage(t *testing.T) {
 
 	_, ok := ExtractOpenAIUsageFromJSONBytes(raw)
 	require.False(t, ok)
+}
+
+// TestUsageEvidenceDoesNotEraseSnapshots checks that an invalid tail does not
+// hide earlier observations, including an explicit terminal zero.
+func TestUsageEvidenceDoesNotEraseSnapshots(t *testing.T) {
+	var acc UsageAccumulator
+	require.Equal(t, protocol.UsageMissing, acc.State())
+	acc.Observe([]byte(`{"output_tokens":"broken"}`))
+	require.Equal(t, protocol.UsageInvalid, acc.State())
+	acc.Observe([]byte(`{"input_tokens":0,"output_tokens":0}`))
+	require.Equal(t, protocol.UsageValid, acc.State())
+	acc.Observe([]byte(`{"input_tokens":1,"input_tokens":2}`))
+	require.Equal(t, protocol.UsageValid, acc.State())
+	require.Zero(t, acc.ForwardUsage().InputTokens)
+	for _, body := range []string{`{"usage":{"output_tokens":0}}`, `{"response":{"usage":{"input_tokens":0}}}`} {
+		_, state, ok := ReadUsage([]byte(body))
+		require.True(t, ok)
+		require.Equal(t, protocol.UsageValid, state)
+	}
 }

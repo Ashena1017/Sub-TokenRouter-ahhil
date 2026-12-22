@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/oauthpkce"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/internal/responsebody"
 )
 
 // oauth.go prepares Qoder device authorization and exchanges tokens while
@@ -32,19 +33,9 @@ import (
 // expiry before Gateway status completion. User and organization JSON aliases
 // are resolved before constructing the identity returned to the provider owner.
 
-// OpenAPI aliases retain global defaults for legacy callers, while endpoint
-// paths select polling, identity lookup, organization metadata, and CN token
-// operations.
+// Endpoint paths select polling, identity lookup, organization metadata, and CN
+// token operations.
 const (
-	// OpenAPIBaseURL is the global OpenAPI URL.
-	OpenAPIBaseURL = GlobalOpenAPIBaseURL
-
-	// OAuthClientID is the global public OAuth client ID.
-	OAuthClientID = GlobalOAuthClientID
-
-	// DeviceAuthorizationURL is the global browser authorization URL.
-	DeviceAuthorizationURL = GlobalDeviceAuthorizationURL
-
 	// DevicePollPath polls for a token after browser authorization.
 	DevicePollPath = "/api/v1/deviceToken/poll"
 
@@ -376,17 +367,6 @@ func (o *OrganizationTags) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// NewOAuthClient constructs a global OpenAPI client with an optional base-URL
-// override. The override is trimmed and loses trailing slashes, and nil HTTP
-// client selects the twenty-second default in NewOAuthClientForProfile.
-func NewOAuthClient(baseURL string, httpClient *http.Client) *OAuthClient {
-	profile := MustProfileForSite(SiteGlobal)
-	if strings.TrimSpace(baseURL) != "" {
-		profile.OpenAPIBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	}
-	return NewOAuthClientForProfile(profile, httpClient)
-}
-
 // NewOAuthClientForProfile constructs an OpenAPI client from normalized site
 // defaults and overrides. Invalid site selects global defaults; nil HTTP client
 // creates a twenty-second client, while a supplied client remains shared.
@@ -398,26 +378,11 @@ func NewOAuthClientForProfile(profile Profile, httpClient *http.Client) *OAuthCl
 	if err != nil {
 		normalized = MustProfileForSite(SiteGlobal)
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
-	}
 	return &OAuthClient{
 		BaseURL:    strings.TrimRight(normalized.OpenAPIBaseURL, "/"),
 		HTTPClient: httpClient,
 		Profile:    normalized,
 	}
-}
-
-// NewDeviceAuthRequestForSite creates the site's nonce, PKCE proof, and machine
-// identifier. Unsupported sites return an error before proof generation; the
-// returned request retains the selected profile for authorization URL
-// construction.
-func NewDeviceAuthRequestForSite(site Site) (*DeviceAuthRequest, error) {
-	profile, err := ProfileForSite(site)
-	if err != nil {
-		return nil, err
-	}
-	return NewDeviceAuthRequestForProfile(profile)
 }
 
 // NewDeviceAuthRequestForProfile generates one browser proof with a normalized
@@ -429,7 +394,7 @@ func NewDeviceAuthRequestForProfile(profile Profile) (*DeviceAuthRequest, error)
 	if err != nil {
 		return nil, err
 	}
-	verifier, err := GenerateCodeVerifier()
+	verifier, err := oauthpkce.Verifier()
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +410,7 @@ func NewDeviceAuthRequestForProfile(profile Profile) (*DeviceAuthRequest, error)
 	return &DeviceAuthRequest{
 		Nonce:         nonce,
 		CodeVerifier:  verifier,
-		CodeChallenge: GenerateCodeChallenge(verifier),
+		CodeChallenge: oauthpkce.Challenge(verifier),
 		MachineID:     machineID,
 		ClientID:      normalized.OAuthClientID,
 		Profile:       normalized,
@@ -476,20 +441,6 @@ func (r *DeviceAuthRequest) AuthorizationURL() string {
 	return profile.DeviceAuthorizationURL + "?" + params.Encode()
 }
 
-// GenerateCodeVerifier returns the shared helper's forty-three-character
-// unpadded base64url PKCE verifier. The helper uses thirty-two random bytes and
-// returns a nil error; random-source failure terminates execution through
-// crypto/rand.Read.
-func GenerateCodeVerifier() (string, error) {
-	return oauthpkce.Verifier()
-}
-
-// GenerateCodeChallenge returns the shared unpadded S256 challenge for the
-// supplied verifier.
-func GenerateCodeChallenge(verifier string) string {
-	return oauthpkce.Challenge(verifier)
-}
-
 // RandomUUIDLike returns the uuid package's random version-four UUID string for
 // Qoder machine and nonce fields. The package panics when its UUID random reader
 // reports an error.
@@ -503,7 +454,7 @@ func RandomUUIDLike() string {
 // errors. The response body is consumed and closed here.
 func (c *OAuthClient) PollDeviceToken(ctx context.Context, nonce, verifier string) (*DeviceTokenResponse, bool, error) {
 	if c == nil {
-		c = NewOAuthClient("", nil)
+		return nil, false, errors.New("qoder: oauth client is nil")
 	}
 	values := url.Values{}
 	values.Set("nonce", strings.TrimSpace(nonce))
@@ -540,7 +491,7 @@ func (c *OAuthClient) PollDeviceToken(ctx context.Context, nonce, verifier strin
 	}
 
 	var token DeviceTokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+	if err := responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &token); err != nil {
 		return nil, false, fmt.Errorf("qoder: parse device token poll response: %w", err)
 	}
 	// A successful poll can still lack access credentials. Treat that response as
@@ -557,7 +508,7 @@ func (c *OAuthClient) PollDeviceToken(ctx context.Context, nonce, verifier strin
 // returning.
 func (c *OAuthClient) GetUserInfo(ctx context.Context, token string) (*UserInfo, error) {
 	if c == nil {
-		c = NewOAuthClient("", nil)
+		return nil, errors.New("qoder: oauth client is nil")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+UserInfoPath, nil)
 	if err != nil {
@@ -584,7 +535,7 @@ func (c *OAuthClient) GetUserInfo(ctx context.Context, token string) (*UserInfo,
 	}
 
 	var info UserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+	if err := responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &info); err != nil {
 		return nil, fmt.Errorf("qoder: parse userinfo response: %w", err)
 	}
 	return &info, nil
@@ -594,6 +545,9 @@ func (c *OAuthClient) GetUserInfo(ctx context.Context, token string) (*UserInfo,
 // Desktop userinfo does not carry this value for every account, so callers
 // obtain it separately before encoding account-specific inference metadata.
 func (c *OAuthClient) GetAccountType(ctx context.Context, token string) (string, error) {
+	if c == nil {
+		return "", errors.New("qoder: oauth client is nil")
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v2/user/plan", nil)
 	if err != nil {
 		return "", err
@@ -613,7 +567,7 @@ func (c *OAuthClient) GetAccountType(ctx context.Context, token string) (string,
 		UserType      string `json:"user_type"` // desktop account classification
 		UserTypeCamel string `json:"userType"`  // alternate account classification
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&plan); err != nil {
+	if err := responsebody.DecodeJSONLimited(response.Body, 1<<20, &plan); err != nil {
 		return "", errors.New("qoder: invalid account plan response")
 	}
 	return firstNonEmpty(plan.UserType, plan.UserTypeCamel), nil
@@ -625,7 +579,7 @@ func (c *OAuthClient) GetAccountType(ctx context.Context, token string) (string,
 // text is bounded and redacted.
 func (c *OAuthClient) GetOrganizationTags(ctx context.Context, token, organizationID string) (*OrganizationTags, error) {
 	if c == nil {
-		c = NewOAuthClient("", nil)
+		return nil, errors.New("qoder: oauth client is nil")
 	}
 	organizationID = strings.TrimSpace(organizationID)
 	if organizationID == "" {
@@ -656,7 +610,7 @@ func (c *OAuthClient) GetOrganizationTags(ctx context.Context, token, organizati
 	}
 
 	var tags OrganizationTags
-	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
+	if err := responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &tags); err != nil {
 		return nil, fmt.Errorf("qoder: parse organization tags response: %w", err)
 	}
 	return &tags, nil
@@ -694,19 +648,6 @@ func (c *OAuthClient) RefreshQoderCN20Token(ctx context.Context, refreshToken st
 	return c.postCN20TokenRequest(ctx, DeviceTokenRefreshPath, body, "token refresh")
 }
 
-// CompleteQoderCN20Identity delegates Gateway completion using this client's
-// normalized profile and doer. The token and user metadata come from OpenAPI
-// exchange. The caller retains the machine used for status and later supplies
-// it when constructing an encrypted session.
-func (c *OAuthClient) CompleteQoderCN20Identity(
-	ctx context.Context,
-	token *DeviceTokenResponse,
-	user *UserInfo,
-	machine *MachineIdentity,
-) (*AuthIdentity, time.Time, error) {
-	return CompleteQoderCN20IdentityContext(ctx, c.profile(), token, user, machine, c.do)
-}
-
 // postCN20TokenRequest validates the complete token pair and expiration required
 // by the legacy CN exchange. Desktop device rotation has a separate response
 // contract and can retain the saved refresh token when its replacement is absent.
@@ -726,7 +667,7 @@ func (c *OAuthClient) postCN20TokenRequest(ctx context.Context, path string, bod
 // Error diagnostics contain a bounded and redacted fragment of the upstream reply.
 func (c *OAuthClient) postTokenRequest(ctx context.Context, path string, body []byte, operation string) (*DeviceTokenResponse, error) {
 	if c == nil {
-		c = NewOAuthClientForProfile(MustProfileForSite(SiteCN), nil)
+		return nil, errors.New("qoder: oauth client is nil")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -757,7 +698,7 @@ func (c *OAuthClient) postTokenRequest(ctx context.Context, path string, body []
 		}
 	}
 	var token DeviceTokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+	if err := responsebody.DecodeJSONLimited(resp.Body, responsebody.DefaultMaxBytes, &token); err != nil {
 		return nil, fmt.Errorf("qoder: parse %s response: %w", operation, err)
 	}
 	if token.AccessTokenValue() == "" {
@@ -799,13 +740,6 @@ func (e *OpenAPIError) InvalidCredentials() bool {
 	}
 }
 
-// UpstreamFailure reports whether the recorded HTTP status is at least 500.
-// A nil error reports false; provider retry classification uses this result
-// separately from credential rejection.
-func (e *OpenAPIError) UpstreamFailure() bool {
-	return e != nil && e.StatusCode >= http.StatusInternalServerError
-}
-
 // profile returns normalized profile metadata with the client's base-URL
 // override applied. Nil client or invalid site selects global defaults, and a
 // nonempty BaseURL replaces the normalized OpenAPI endpoint.
@@ -833,9 +767,8 @@ func (c *OAuthClient) userAgent() string {
 	return c.profile().OpenAPIUserAgent()
 }
 
-// do sends a request through Doer, HTTPClient, or http.DefaultClient in that
-// order. The caller owns response handling and closure; the request already
-// contains the context used by the selected transport.
+// do sends a request through Doer or HTTPClient in that order, failing closed
+// when neither transport is configured instead of falling back to http.DefaultClient.
 func (c *OAuthClient) do(req *http.Request) (*http.Response, error) {
 	if c != nil && c.Doer != nil {
 		return c.Doer(req)
@@ -843,9 +776,7 @@ func (c *OAuthClient) do(req *http.Request) (*http.Response, error) {
 	if c != nil && c.HTTPClient != nil {
 		return c.HTTPClient.Do(req)
 	}
-	// A nil or zero-value client has no configured transport. Use the shared HTTP
-	// default so direct helper calls can still dispatch their prepared request.
-	return http.DefaultClient.Do(req)
+	return nil, errors.New("qoder: oauth request doer or http client is required")
 }
 
 // AccessTokenValue returns trimmed access_token before the legacy token field.

@@ -261,17 +261,6 @@ func (r *SettlementStore) ResolveUsableSubscriptionForGroup(ctx context.Context,
 	return r.resolveUsableSubscriptionForGroup(ctx, userID, groupID, nil)
 }
 
-// ResolvePreferredSubscriptionForGroup reads the selected grant for a positive
-// user, subscription and group. Invalid subscription IDs return
-// ErrSubscriptionNotFound; selection stays pinned, and the returned quota
-// snapshot needs transactional reservation before task submission.
-func (r *SettlementStore) ResolvePreferredSubscriptionForGroup(ctx context.Context, userID, subscriptionID, groupID int64) (*billing.UserSubscription, error) {
-	if subscriptionID <= 0 {
-		return nil, billing.ErrSubscriptionNotFound
-	}
-	return r.resolveUsableSubscriptionForGroup(ctx, userID, groupID, &subscriptionID)
-}
-
 // resolveUsableSubscriptionForGroup reads eligible grant rows in expiry, start
 // and ID order using one Go observation time. Rows must belong to the positive
 // user, be undeleted and unheld, have stored active or pending status, contain
@@ -386,7 +375,7 @@ func (r *SettlementStore) resolveUsableSubscriptionForGroup(ctx context.Context,
 		// An unlimited row uses a one-dollar sentinel because this lookup chooses a
 		// usable source by positivity; its later reservation computes the required
 		// amount.
-		available := usageBillingSubscriptionAvailable(
+		available := billing.SubscriptionAvailableAmount(
 			1,
 			windowRemaining(row.DailyLimitUSD, row.DailyUsageUSD),
 			windowRemaining(row.WeeklyLimitUSD, row.WeeklyUsageUSD),
@@ -434,14 +423,32 @@ func (r *SettlementStore) claimUsageBillingRequest(ctx context.Context, tx *sql.
 	`, requestID, apiKeyID, requestFingerprint).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		var existingFingerprint string
-		if err := tx.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT request_fingerprint
 			FROM usage_billing_dedup
 			WHERE request_id = $1 AND api_key_id = $2
-		`, requestID, apiKeyID).Scan(&existingFingerprint); err != nil {
+		`, requestID, apiKeyID).Scan(&existingFingerprint)
+		if err == nil {
+			if strings.TrimSpace(existingFingerprint) != strings.TrimSpace(requestFingerprint) {
+				return false, billing.ErrUsageBillingRequestConflict
+			}
+			return false, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		if strings.TrimSpace(existingFingerprint) != strings.TrimSpace(requestFingerprint) {
+		// The live row may have been archived between INSERT ... ON CONFLICT and
+		// SELECT. Consult usage_billing_dedup_archive before returning an error;
+		// never proceed with funding when the live insert did not succeed.
+		var archivedFingerprint string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT request_fingerprint
+			FROM usage_billing_dedup_archive
+			WHERE request_id = $1 AND api_key_id = $2
+		`, requestID, apiKeyID).Scan(&archivedFingerprint); err != nil {
+			return false, err
+		}
+		if strings.TrimSpace(archivedFingerprint) != strings.TrimSpace(requestFingerprint) {
 			return false, billing.ErrUsageBillingRequestConflict
 		}
 		return false, nil
@@ -487,7 +494,7 @@ func (r *SettlementStore) Reserve(ctx context.Context, cmd *billing.TaskFundsCom
 // delegates retries and transaction completion.
 func (r *SettlementStore) Capture(ctx context.Context, cmd *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
 	return r.applyTaskBalanceHold(ctx, cmd, taskAllowanceCapture, func(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, projection TaskProjection) (*billing.TaskFundsResult, error) {
-		return captureUsageBillingTaskBilling(ctx, tx, cmd)
+		return captureUsageBillingTaskBilling(ctx, tx, cmd, r.providerOutbox)
 	})
 }
 
@@ -667,19 +674,20 @@ func taskAllowanceOperationName(operation taskAllowanceOperation) string {
 // then clear that flag; successful savepoint recovery can retain conservative
 // counts even while the flag and funding commit.
 func (r *SettlementStore) applyTaskAllowance(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, operation taskAllowanceOperation, projection TaskProjection) error {
-	if cmd == nil || (cmd.HoldAmount <= 0 && cmd.BaseAmountUSD <= 0) {
+	if cmd == nil || (cmd.HoldAmount <= 0 && cmd.BaseAmountUSD <= 0 && cmd.ActualBaseAmountUSD <= 0 && cmd.ActualAmount <= 0) {
 		return nil
 	}
 	switch operation {
 	case taskAllowanceReserve:
 		reservedAt := cmd.ReservedAt
 		if reservedAt.IsZero() {
-			reservedAt = time.Now()
+			reservedAt = r.calendar.Now()
 		}
+		anchors := billing.APIKeyRateLimitAnchors(reservedAt, r.calendar)
 		// Reserve Key usage before member usage and the stored allowance flag. These
 		// writes follow funding within the same transaction, so any later error
 		// reaches whole-attempt recovery.
-		if err := reserveTaskAPIKeyAllowance(ctx, tx, cmd.APIKeyID, cmd.HoldAmount, reservedAt); err != nil {
+		if err := reserveTaskAPIKeyAllowance(ctx, tx, cmd.APIKeyID, cmd.HoldAmount, anchors); err != nil {
 			return err
 		}
 		if err := r.reserveTaskMemberAllowance(ctx, tx, cmd, cmd.HoldAmount); err != nil {
@@ -708,7 +716,8 @@ func (r *SettlementStore) applyTaskAllowance(ctx context.Context, tx *sql.Tx, cm
 		if chargeAmount > 0 {
 			// Count accepted excess, or the full legacy charge, only after funding
 			// succeeds. These writes share its transaction and cannot double-count a replay.
-			if err := chargeTaskAPIKey(ctx, tx, cmd.APIKeyID, chargeAmount); err != nil {
+			chargeAnchors := billing.APIKeyRateLimitAnchors(r.calendar.Now(), r.calendar)
+			if err := chargeTaskAPIKey(ctx, tx, cmd.APIKeyID, chargeAmount, chargeAnchors); err != nil {
 				return err
 			}
 			if cmd.TeamID != nil && cmd.ActorUserID > 0 && cmd.ActorUserID != cmd.UserID {
@@ -788,33 +797,28 @@ func taskHoldClaimRequestID(cmd *billing.TaskFundsCommand) string {
 // quota_exhausted. The caller supplies the reservation timestamp and a
 // validated monetary amount.
 //
-// Missing or expired rolling anchors select new usage; the five-hour anchor
-// uses reservedAt, while day and week anchors use database-session midnight.
-// No matching update triggers a diagnostic reread with its own current-time
-// observation, so the reported error can reflect a later window. Other SQL
-// errors propagate to the transaction owner.
-func reserveTaskAPIKeyAllowance(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64, reservedAt time.Time) error {
+// Missing or expired rolling anchors reset usage to amount and install the
+// caller-supplied anchors (anchors.Now for five-hour, anchors.DayStart for
+// one-day and anchors.WeekStart for seven-day). No matching update triggers a
+// diagnostic reread with its own current-time observation, so the reported
+// error can reflect a later window. Other SQL errors propagate to the
+// transaction owner.
+func reserveTaskAPIKeyAllowance(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64, anchors billing.APIKeyRateLimitWindowAnchors) error {
+	amount = billing.QuantizeUsageBillingAmount(amount)
 	var id int64
-	// Use the supplied reservation time for rolling-limit guards and replacement
-	// anchors. Later refunds test that original time against current windows,
-	// keeping newer window usage attributable to its own reservations.
+	// Use the supplied reservation anchors for rolling-limit guards and
+	// replacement starts so PostgreSQL and Redis align on identical boundaries.
 	err := tx.QueryRowContext(ctx, `
 		UPDATE api_keys SET
 			quota_used = quota_used + $1,
-			usage_5h = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= $5 THEN $1 ELSE usage_5h + $1 END,
-			usage_1d = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= $5 THEN $1 ELSE usage_1d + $1 END,
-			usage_7d = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= $5 THEN $1 ELSE usage_7d + $1 END,
-			window_5h_start = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= $5 THEN $5 ELSE window_5h_start END,
-			window_1d_start = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= $5 THEN date_trunc('day', $5::timestamptz) ELSE window_1d_start END,
-			window_7d_start = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= $5 THEN date_trunc('day', $5::timestamptz) ELSE window_7d_start END,
-			status = CASE WHEN quota > 0 AND quota_used + $1 >= quota THEN $3 ELSE status END,
-			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND status = $4 AND team_owner_disabled = FALSE
+`+apiKeyRateLimitUsageSetSQL+`,
+			status = CASE WHEN quota > 0 AND quota_used + $1 >= quota THEN $6 ELSE status END
+		WHERE id = $2 AND deleted_at IS NULL AND status = $7 AND team_owner_disabled = FALSE
 		  AND (quota <= 0 OR quota_used + $1 <= quota)
-		  AND (rate_limit_5h <= 0 OR (CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= $5 THEN 0 ELSE usage_5h END) + $1 <= rate_limit_5h)
-		  AND (rate_limit_1d <= 0 OR (CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= $5 THEN 0 ELSE usage_1d END) + $1 <= rate_limit_1d)
-		  AND (rate_limit_7d <= 0 OR (CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= $5 THEN 0 ELSE usage_7d END) + $1 <= rate_limit_7d)
-		RETURNING id`, amount, apiKeyID, "quota_exhausted", "active", reservedAt).Scan(&id)
+		  AND (rate_limit_5h <= 0 OR (CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= $3 THEN 0 ELSE usage_5h END) + $1 <= rate_limit_5h)
+		  AND (rate_limit_1d <= 0 OR (CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= $3 THEN 0 ELSE usage_1d END) + $1 <= rate_limit_1d)
+		  AND (rate_limit_7d <= 0 OR (CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= $3 THEN 0 ELSE usage_7d END) + $1 <= rate_limit_7d)
+		RETURNING id`, amount, apiKeyID, anchors.Now, anchors.DayStart, anchors.WeekStart, "quota_exhausted", "active").Scan(&id)
 	if err == nil {
 		return nil
 	}
@@ -1043,26 +1047,20 @@ func releaseTaskMemberAllowance(ctx context.Context, tx *sql.Tx, cmd *billing.Ta
 // Legacy captures supply the entire actual charge; captures above a recorded
 // hold supply only the excess. It updates the original Key ID without admission
 // or deletion filters, and a missing row is a successful no-op. Rolling windows
-// use database NOW for their expiration and replacement anchors.
+// share apiKeyRateLimitUsageSetSQL with the caller-supplied anchors.
 //
 // Reaching a positive total quota stores quota_exhausted when the stored
 // team_owner_disabled flag is false, including a row with another status. This differs from
 // ordinary request quota transitions, which require an active undeleted row
 // for status changes. The caller executes this compatibility charge in the
 // same transaction as capture and member accounting.
-func chargeTaskAPIKey(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) error {
+func chargeTaskAPIKey(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64, anchors billing.APIKeyRateLimitWindowAnchors) error {
 	_, err := tx.ExecContext(ctx, `
 		UPDATE api_keys SET
 			quota_used = quota_used + $1,
-			usage_5h = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= NOW() THEN $1 ELSE usage_5h + $1 END,
-			usage_1d = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= NOW() THEN $1 ELSE usage_1d + $1 END,
-			usage_7d = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= NOW() THEN $1 ELSE usage_7d + $1 END,
-			window_5h_start = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= NOW() THEN NOW() ELSE window_5h_start END,
-			window_1d_start = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= NOW() THEN date_trunc('day', NOW()) ELSE window_1d_start END,
-			window_7d_start = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= NOW() THEN date_trunc('day', NOW()) ELSE window_7d_start END,
-			status = CASE WHEN quota > 0 AND quota_used + $1 >= quota AND team_owner_disabled = FALSE THEN $3 ELSE status END,
-			updated_at = NOW()
-		WHERE id = $2`, amount, apiKeyID, "quota_exhausted")
+`+apiKeyRateLimitUsageSetSQL+`,
+			status = CASE WHEN quota > 0 AND quota_used + $1 >= quota AND team_owner_disabled = FALSE THEN $6 ELSE status END
+		WHERE id = $2`, amount, apiKeyID, anchors.Now, anchors.DayStart, anchors.WeekStart, "quota_exhausted")
 	return err
 }
 
@@ -1091,8 +1089,8 @@ func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.
 	// Fixed-price deliveries additionally request the locked availability check
 	// below, so rejected deliveries roll back the entire financial transaction.
 	balanceAmount := remainingAmount
-	if usageBillingUsesBaseAmount(cmd) {
-		balanceAmount = remainingAmount * usageBillingNonNegativeRate(cmd.BalanceRateMultiplier)
+	if billing.UsesBaseAmount(cmd) {
+		balanceAmount = remainingAmount * billing.NonNegativeRate(cmd.BalanceRateMultiplier)
 	}
 	if balanceAmount > 0 {
 		if cmd.RequireAvailableBalance {
@@ -1126,13 +1124,13 @@ func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.
 			return err
 		}
 	}
-	if usageBillingUsesBaseAmount(cmd) && cmd.BaseAmountUSD > 0 {
+	if billing.UsesBaseAmount(cmd) && cmd.BaseAmountUSD > 0 {
 		effectiveRate := billableAmount / cmd.BaseAmountUSD
 		result.EffectiveRateMultiplier = &effectiveRate
 	}
 	if cmd.APIKeyQuotaCost > 0 {
 		quotaCost := cmd.APIKeyQuotaCost
-		if usageBillingUsesBaseAmount(cmd) {
+		if billing.UsesBaseAmount(cmd) {
 			quotaCost = billableAmount
 		}
 		exhausted, err := incrementUsageBillingAPIKeyQuota(ctx, tx, cmd.APIKeyID, quotaCost)
@@ -1144,10 +1142,11 @@ func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.
 
 	if cmd.APIKeyRateLimitCost > 0 {
 		rateLimitCost := cmd.APIKeyRateLimitCost
-		if usageBillingUsesBaseAmount(cmd) {
+		if billing.UsesBaseAmount(cmd) {
 			rateLimitCost = billableAmount
 		}
-		if err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, cmd.APIKeyID, rateLimitCost); err != nil {
+		anchors := billing.APIKeyRateLimitAnchors(r.calendar.Now(), r.calendar)
+		if err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, cmd.APIKeyID, rateLimitCost, anchors); err != nil {
 			return err
 		}
 	}
@@ -1174,6 +1173,7 @@ func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.
 // active members receive each daily, weekly and monthly increment using starts
 // derived from the store calendar.
 func (r *SettlementStore) incrementUsageBillingTeamMember(ctx context.Context, tx *sql.Tx, teamID, actorUserID int64, amount float64, now time.Time) error {
+	amount = billing.QuantizeUsageBillingAmount(amount)
 	if amount <= 0 {
 		return nil
 	}
@@ -1456,20 +1456,6 @@ func allocateUsageBillingSubscriptions(ctx context.Context, tx *sql.Tx, cmd *bil
 	return plan.Remaining, plan.SubscriptionAmount, plan.Allocations, nil
 }
 
-// usageBillingUsesBaseAmount delegates selection of the unmultiplied
-// allocation basis to billing. A positive BaseAmountUSD selects base pricing;
-// nil or nonpositive base input uses legacy billable amounts, independently of
-// the command's supplied rate values.
-func usageBillingUsesBaseAmount(cmd *billing.UsageBillingCommand) bool {
-	return billing.UsesBaseAmount(cmd)
-}
-
-// usageBillingNonNegativeRate delegates signed multiplier normalization to
-// billing.NonNegativeRate. Negative inputs become zero, while other values
-// remain available to the allocation calculation; callers validate nonfinite
-// pricing values before persistent use.
-func usageBillingNonNegativeRate(rate float64) float64 { return billing.NonNegativeRate(rate) }
-
 // normalizeUsageBillingSubscriptionRow returns a row copy with billing's
 // effective window anchors and counters at the supplied time. It delegates
 // lifetime, outer-limit and elapsed-window decisions, retains the row's raw
@@ -1491,14 +1477,6 @@ func normalizeUsageBillingSubscriptionRow(row usageBillingSubscriptionRow, now t
 // exhausted windows.
 func windowRemaining(limit sql.NullFloat64, used float64) *float64 {
 	return billing.RemainingWindowAmount(usageBillingNullableFloat64Ptr(limit), used)
-}
-
-// usageBillingSubscriptionAvailable delegates selection of the minimum
-// supplied remainder to billing. Nil window values mean unlimited, and
-// unlimitedAmount is returned when every window is unlimited; callers choose a
-// suitable positive read sentinel or requested allocation basis.
-func usageBillingSubscriptionAvailable(unlimitedAmount float64, values ...*float64) float64 {
-	return billing.SubscriptionAvailableAmount(unlimitedAmount, values...)
 }
 
 // updateUsageBillingSubscription writes all three optional anchors and usage
@@ -1644,13 +1622,12 @@ func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection 
 		return nil, billing.ErrPreferredSubscriptionInsufficient
 	}
 	balanceAmount := remainingBase
-	if usageBillingUsesBaseAmount(allocationCommand) {
-		balanceAmount = remainingBase * usageBillingNonNegativeRate(cmd.BalanceRateMultiplier)
+	if billing.UsesBaseAmount(allocationCommand) {
+		balanceAmount = remainingBase * billing.NonNegativeRate(cmd.BalanceRateMultiplier)
 	}
-	// Normalize the wallet portion at its eight-place storage precision before
-	// freezing it, so the saved funding split uses the same amount as the guarded
-	// balance update.
-	balanceAmount = normalizeTaskBalanceAmount(balanceAmount)
+	// Quantize the wallet portion using billing's unified decimal quantizer
+	// before freezing it, so the saved funding split matches the guarded update.
+	balanceAmount = billing.QuantizeUsageBillingAmount(balanceAmount)
 
 	balanceCommand := *cmd
 	balanceCommand.HoldAmount = balanceAmount
@@ -1670,7 +1647,7 @@ func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection 
 			Type:           billing.BillingAllocationTypeBalance,
 			AmountUSD:      balanceAmount,
 			BaseAmountUSD:  remainingBase,
-			RateMultiplier: usageBillingNonNegativeRate(cmd.BalanceRateMultiplier),
+			RateMultiplier: billing.NonNegativeRate(cmd.BalanceRateMultiplier),
 		})
 	}
 	result.HoldAmountUSD = subscriptionAmount + balanceAmount
@@ -1708,7 +1685,7 @@ func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection 
 // retained allocations with wallet observations. A later wallet or refund
 // error can follow earlier subscription writes, so the transaction owner
 // recovers the whole attempt before publishing success.
-func captureUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
+func captureUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, providerOutbox ...ProviderQuotaOutbox) (*billing.TaskFundsResult, error) {
 	// Recorded source or allowance metadata makes capture depend on the supplied
 	// reserve-key/API-Key pair being visible. Legacy frozen-only snapshots bypass
 	// this identity check, leaving the owner responsible for their held wallet
@@ -1750,6 +1727,25 @@ func captureUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billin
 	balanceResult.EstimatedAmountUSD = plan.ActualAmountUSD
 	balanceResult.ActualAmountUSD = plan.ActualAmountUSD
 	balanceResult.BillingAllocations = plan.BillingAllocations
+	// Apply optional API-key or Bedrock provider spending quota increments inside
+	// the same capture transaction so deduplicated replays never double-count
+	// provider usage, while tolerating a deleted provider during delayed recovery.
+	if cmd != nil && cmd.ProviderID > 0 && cmd.ProviderQuotaCost > 0 &&
+		(strings.EqualFold(strings.TrimSpace(cmd.ProviderType), capability.ProviderTypeAPIKey) ||
+			strings.EqualFold(strings.TrimSpace(cmd.ProviderType), capability.ProviderTypeBedrock)) {
+		quotaAmount := billing.QuantizeUsageBillingAmount(cmd.ProviderQuotaCost)
+		if quotaAmount > 0 {
+			var outbox ProviderQuotaOutbox
+			if len(providerOutbox) > 0 {
+				outbox = providerOutbox[0]
+			}
+			quotaState, quotaErr := incrementUsageBillingProviderQuota(ctx, tx, cmd.ProviderID, quotaAmount, outbox)
+			if quotaErr != nil && !errors.Is(quotaErr, billing.ErrProviderNotFound) {
+				return nil, quotaErr
+			}
+			balanceResult.QuotaState = quotaState
+		}
+	}
 	return balanceResult, nil
 }
 
@@ -1918,7 +1914,8 @@ func taskBillingResultForCommand(cmd *billing.TaskFundsCommand, operation taskAl
 // after subscription updates, so the owner rolls back the surrounding
 // reservation on either failure.
 func reserveUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
-	if cmd.HoldAmount <= 0 {
+	holdAmount := billing.QuantizeUsageBillingAmount(cmd.HoldAmount)
+	if holdAmount <= 0 {
 		return &billing.TaskFundsResult{}, nil
 	}
 	var balance, frozen float64
@@ -1929,7 +1926,7 @@ func reserveUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	`, holdAmount, cmd.UserID).Scan(&balance, &frozen)
 	if err == nil {
 		return &billing.TaskFundsResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
@@ -1963,8 +1960,8 @@ func captureUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 	// Round both task wallet operands before the excess check and frozen-balance
 	// adjustment. The comparison therefore uses the same eight-place amounts sent
 	// to wallet SQL.
-	holdAmount := normalizeTaskBalanceAmount(cmd.HoldAmount)
-	actualAmount := normalizeTaskBalanceAmount(cmd.ActualAmount)
+	holdAmount := billing.QuantizeUsageBillingAmount(cmd.HoldAmount)
+	actualAmount := billing.QuantizeUsageBillingAmount(cmd.ActualAmount)
 	if holdAmount <= 0 && actualAmount <= 0 {
 		return &billing.TaskFundsResult{}, nil
 	}
@@ -2015,7 +2012,7 @@ func captureUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 func releaseUsageBillingTaskFrozenBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (*billing.TaskFundsResult, error) {
 	// Round the task refund to eight fractional dollars before its frozen-fund
 	// guard; saved wallet amounts use that precision.
-	amount = normalizeTaskBalanceAmount(amount)
+	amount = billing.QuantizeUsageBillingAmount(amount)
 	if amount <= 0 {
 		return &billing.TaskFundsResult{}, nil
 	}
@@ -2043,16 +2040,6 @@ func releaseUsageBillingTaskFrozenBalance(ctx context.Context, tx *sql.Tx, userI
 		return nil, billing.ErrUserNotFound
 	}
 	return nil, errors.New("batch image frozen balance is insufficient")
-}
-
-// normalizeTaskBalanceAmount rounds a task wallet amount to eight decimal
-// places after binary floating-point scaling. Capture and release use it
-// before frozen-balance comparisons; ordinary request amounts instead use
-// billing's decimal quantizer, and callers validate finiteness separately.
-func normalizeTaskBalanceAmount(amount float64) float64 {
-	// Eight fractional dollar places match users.balance and users.frozen_balance
-	// storage used by guarded task wallet comparisons.
-	return math.Round(amount*1e8) / 1e8
 }
 
 // taskHoldClaimExists reports whether the original reserve-key/API-Key pair is
@@ -2153,9 +2140,10 @@ func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID 
 
 // incrementUsageBillingAPIKeyRateLimit adds decimal-quantized completed usage
 // to the original Key's rolling counters, including soft-deleted records. It
-// uses the shared SQL window rules and reports ErrAPIKeyNotFound for zero
-// affected rows; the caller owns the charging transaction and its recovery.
-func incrementUsageBillingAPIKeyRateLimit(ctx context.Context, tx *sql.Tx, apiKeyID int64, cost float64) error {
+// uses the shared SQL window rules with caller-supplied calendar anchors and
+// reports ErrAPIKeyNotFound for zero affected rows; the caller owns the
+// charging transaction and its recovery.
+func incrementUsageBillingAPIKeyRateLimit(ctx context.Context, tx *sql.Tx, apiKeyID int64, cost float64, anchors billing.APIKeyRateLimitWindowAnchors) error {
 	// Use the same decimal eight-place amount as wallet and total-quota
 	// arithmetic, preventing opposite rounding directions from splitting the
 	// recorded financial effect across counters.
@@ -2164,7 +2152,7 @@ func incrementUsageBillingAPIKeyRateLimit(ctx context.Context, tx *sql.Tx, apiKe
 		UPDATE api_keys SET
 `+apiKeyRateLimitUsageSetSQL+`
 		WHERE id = $2
-	`, cost, apiKeyID)
+	`, cost, apiKeyID, anchors.Now, anchors.DayStart, anchors.WeekStart)
 	if err != nil {
 		return err
 	}

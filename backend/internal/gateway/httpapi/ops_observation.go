@@ -8,7 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -428,26 +428,6 @@ func OpsClientBusinessLimitedReason(c *gin.Context) string {
 	return strings.TrimSpace(reason)
 }
 
-// BeginOpsStreamTurn advances the 1-based WebSocket turn counter on c and
-// clears live rule and upstream-error fields before the new turn executes,
-// leaving earlier turn failure snapshots intact on opsRequestState.
-func BeginOpsStreamTurn(c *gin.Context, turn int) {
-	if c == nil || turn <= 0 {
-		return
-	}
-	state := getOrCreateOpsRequestState(c)
-	state.streamTurn = turn
-	// Reset live per-turn rule and upstream fields so the next turn starts clean
-	// while prior turn snapshots remain preserved in state.streamErrors.
-	c.Set(OpsSkipPassthroughKey, false)
-	c.Set(opsLocalForwardFailureKey, "")
-	c.Set(OpsSkipSLAPassthroughKey, false)
-	c.Set(OpsUpstreamErrorsKey, []*ops.OpsUpstreamErrorEvent{})
-	c.Set(OpsUpstreamStatusCodeKey, 0)
-	c.Set(OpsUpstreamErrorMessageKey, "")
-	c.Set(OpsUpstreamErrorDetailKey, "")
-}
-
 // MarkOpsStreamError records the first ordinary in-band failure for the current
 // HTTP request or WebSocket turn without forcing SLA failure status.
 func MarkOpsStreamError(c *gin.Context, errType, message string, intendedStatus int) {
@@ -671,7 +651,7 @@ func AppendOpsUpstreamError(c *gin.Context, ev ops.OpsUpstreamErrorEvent, dispat
 	existing := GetOpsUpstreamErrors(c)
 	if c.Request != nil {
 		number := 0
-		beforeDispatch := ev.Stage == string(forward.GatewayFailureStageProviderAuth) && ev.UpstreamStatusCode == 0
+		beforeDispatch := ev.Stage == string(failover.GatewayFailureStageProviderAuth) && ev.UpstreamStatusCode == 0
 		bound := len(dispatch) > 0 && dispatch[0].Number > 0
 		if !beforeDispatch {
 			if bound {

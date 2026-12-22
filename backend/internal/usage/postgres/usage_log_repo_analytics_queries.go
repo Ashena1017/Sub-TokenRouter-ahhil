@@ -50,7 +50,7 @@ type usageAnalyticsQuery struct {
 // Stream become separate predicates when both are present. Time bounds precede
 // filters, and date-only arguments remain separate from timestamps so consumers
 // can append further parameters by the current list length.
-func (r *Store) buildUsageAnalyticsQuery(ctx context.Context, filters UsageLogFilters, start, end time.Time, useDaily bool) (usageAnalyticsQuery, bool, error) {
+func (r *Store) buildUsageAnalyticsQuery(ctx context.Context, filters usage.UsageLogFilters, start, end time.Time, useDaily bool) (usageAnalyticsQuery, bool, error) {
 	// These dimensions have no rollup representation. Decline combined-source
 	// construction so the caller can apply the complete restriction to raw records.
 	if filters.ProviderID > 0 || strings.TrimSpace(filters.RequestID) != "" || filters.NativeCompactionV2 != nil {
@@ -77,7 +77,7 @@ func (r *Store) buildUsageAnalyticsQuery(ctx context.Context, filters UsageLogFi
 // buildUsageAnalyticsQueryFromWindowWithOwnedTeam constructs the combined CTE,
 // post-combination WHERE clause, and bound parameter list from a pre-validated
 // analytics window and optional pre-resolved ownedTeamID.
-func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters UsageLogFilters, window usageAnalyticsWindow, useDaily bool, ownedTeamID int64) usageAnalyticsQuery {
+func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters usage.UsageLogFilters, window usageAnalyticsWindow, useDaily bool, ownedTeamID int64) usageAnalyticsQuery {
 	args := []any{
 		window.start, window.end, window.aggregateStart, window.aggregateEnd,
 		window.rawTailStart,
@@ -87,6 +87,53 @@ func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters UsageLogFilters, wi
 		// timestamp typing for hourly bounds, preventing an earlier-hour scan.
 		args = append(args, window.dailySplit().args()...)
 	}
+	rawUsageSource, where, args := usageAnalyticsScope(filters, args, ownedTeamID)
+	metricColumns := `
+		user_id, billing_user_id, team_id, api_key_id, group_id, requested_model,
+		request_type, stream, billing_type, billing_mode, platform, inbound_endpoint, request_source,
+		total_requests, input_tokens, output_tokens, cache_creation_tokens,
+		cache_read_tokens, total_cost, actual_cost, provider_cost,
+		total_duration_ms, duration_count, incomplete_cost_requests`
+	parts := make([]string, 0, 4)
+	if useDaily {
+		parts = append(parts, `
+			SELECT bucket_date::timestamp AT TIME ZONE 'UTC' AS occurred_at, `+metricColumns+`
+			FROM usage_analytics_daily
+			WHERE bucket_date >= $8::date AND bucket_date < $9::date`)
+	}
+	hourlyRange := "bucket_start >= $3 AND bucket_start < $4"
+	if useDaily {
+		hourlyRange = "((bucket_start >= $3 AND bucket_start < $6) OR (bucket_start >= $7 AND bucket_start < $4))"
+	}
+	parts = append(parts, `
+		SELECT bucket_start AS occurred_at, `+metricColumns+`
+		FROM usage_analytics_hourly
+		WHERE `+hourlyRange)
+	parts = append(parts, `
+		SELECT
+			ul.created_at AS occurred_at,
+`+usageAnalyticsRawDimensionsSQL+`
+			1, ul.input_tokens, ul.output_tokens, ul.cache_creation_tokens,
+			ul.cache_read_tokens, ul.total_cost, ul.actual_cost,
+			COALESCE(ul.provider_stats_cost, ul.total_cost) * COALESCE(ul.provider_rate_multiplier, 1),
+			COALESCE(ul.duration_ms, 0), CASE WHEN ul.duration_ms IS NULL THEN 0 ELSE 1 END,
+			CASE WHEN ul.system_usage->>'cost_state' IN ('unknown','partial') THEN 1 ELSE 0 END
+		FROM `+rawUsageSource+`
+		LEFT JOIN groups g ON g.id = ul.group_id
+		LEFT JOIN providers a ON a.id = ul.provider_id
+		WHERE (ul.created_at >= $1 AND ul.created_at < $3)
+		   OR (ul.created_at >= $5 AND ul.created_at < $2)`)
+
+	return usageAnalyticsQuery{
+		cte:   "WITH combined AS NOT MATERIALIZED (" + strings.Join(parts, " UNION ALL ") + ")",
+		where: where,
+		args:  args,
+	}
+}
+
+// usageAnalyticsScope binds dimension predicates shared by all reports that
+// combine normalized raw records with stored hourly or daily totals.
+func usageAnalyticsScope(filters usage.UsageLogFilters, args []any, ownedTeamID int64) (string, string, []any) {
 	rawUsageSource := "usage_logs ul"
 	conditions := make([]string, 0, 10)
 	addCondition := func(format string, value any) {
@@ -146,47 +193,7 @@ func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters UsageLogFilters, wi
 	}
 
 	conditions, args = appendRequestSourceCondition(conditions, args, filters.RequestSource, "")
-	metricColumns := `
-		user_id, billing_user_id, team_id, api_key_id, group_id, requested_model,
-		request_type, stream, billing_type, billing_mode, platform, inbound_endpoint, request_source,
-		total_requests, input_tokens, output_tokens, cache_creation_tokens,
-		cache_read_tokens, total_cost, actual_cost, provider_cost,
-		total_duration_ms, duration_count, incomplete_cost_requests`
-	parts := make([]string, 0, 4)
-	if useDaily {
-		parts = append(parts, `
-			SELECT bucket_date::timestamp AT TIME ZONE 'UTC' AS occurred_at, `+metricColumns+`
-			FROM usage_analytics_daily
-			WHERE bucket_date >= $8::date AND bucket_date < $9::date`)
-	}
-	hourlyRange := "bucket_start >= $3 AND bucket_start < $4"
-	if useDaily {
-		hourlyRange = "((bucket_start >= $3 AND bucket_start < $6) OR (bucket_start >= $7 AND bucket_start < $4))"
-	}
-	parts = append(parts, `
-		SELECT bucket_start AS occurred_at, `+metricColumns+`
-		FROM usage_analytics_hourly
-		WHERE `+hourlyRange)
-	parts = append(parts, `
-		SELECT
-			ul.created_at AS occurred_at,
-`+usageAnalyticsRawDimensionsSQL+`
-			1, ul.input_tokens, ul.output_tokens, ul.cache_creation_tokens,
-			ul.cache_read_tokens, ul.total_cost, ul.actual_cost,
-			COALESCE(ul.provider_stats_cost, ul.total_cost) * COALESCE(ul.provider_rate_multiplier, 1),
-			COALESCE(ul.duration_ms, 0), CASE WHEN ul.duration_ms IS NULL THEN 0 ELSE 1 END,
-			CASE WHEN ul.system_usage->>'cost_state' IN ('unknown','partial') THEN 1 ELSE 0 END
-		FROM `+rawUsageSource+`
-		LEFT JOIN groups g ON g.id = ul.group_id
-		LEFT JOIN providers a ON a.id = ul.provider_id
-		WHERE (ul.created_at >= $1 AND ul.created_at < $3)
-		   OR (ul.created_at >= $5 AND ul.created_at < $2)`)
-
-	return usageAnalyticsQuery{
-		cte:   "WITH combined AS NOT MATERIALIZED (" + strings.Join(parts, " UNION ALL ") + ")",
-		where: buildWhere(conditions),
-		args:  args,
-	}
+	return rawUsageSource, buildWhere(conditions), args
 }
 
 // getUsageStatsFromAnalytics returns combined totals when filters provide a
@@ -199,7 +206,7 @@ func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters UsageLogFilters, wi
 // their nonnull count, retaining the raw AVG(duration_ms) rule across
 // aggregates. TotalProviderCost is allocated even for zero sums, and TotalTokens
 // includes creation and read-cache tokens as well as input/output tokens.
-func (r *Store) getUsageStatsFromAnalytics(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
+func (r *Store) getUsageStatsFromAnalytics(ctx context.Context, filters usage.UsageLogFilters) (*usage.UsageStats, bool, error) {
 	if filters.StartTime == nil || filters.EndTime == nil || !filters.EndTime.After(*filters.StartTime) {
 		return nil, false, nil
 	}
@@ -217,11 +224,11 @@ func (r *Store) getUsageStatsFromAnalytics(ctx context.Context, filters UsageLog
 // scanUsageStatsFromAnalyticsQuery executes query and aggregates the combined
 // totals into UsageStats. SQL scan errors return nil so callers can discard the
 // partial attempt.
-func (r *Store) scanUsageStatsFromAnalyticsQuery(ctx context.Context, query usageAnalyticsQuery) (*UsageStats, error) {
-	stats := &UsageStats{}
+func (r *Store) scanUsageStatsFromAnalyticsQuery(ctx context.Context, query usageAnalyticsQuery) (*usage.UsageStats, error) {
+	stats := &usage.UsageStats{}
 	var totalDuration, durationCount int64
 	var totalProviderCost float64
-	err := scanSingleRow(ctx, r.sql, query.cte+`
+	err := postgresinfra.ScanSingleRow(ctx, r.sql, query.cte+`
 		SELECT
 			COALESCE(SUM(total_requests), 0), COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
@@ -251,7 +258,7 @@ func (r *Store) scanUsageStatsFromAnalyticsQuery(ctx context.Context, query usag
 // reporting timezone. Unsupported dimensions or unavailable coverage return
 // false; granularity uses safeDateFormat, and the named timezone is appended
 // after the source's current bound arguments.
-func (r *Store) getUsageTrendFromAnalytics(ctx context.Context, start, end time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, bool, error) {
+func (r *Store) getUsageTrendFromAnalytics(ctx context.Context, start, end time.Time, granularity string, filters usage.UsageLogFilters) ([]usage.TrendDataPoint, bool, error) {
 	query, ok, err := r.buildUsageAnalyticsQuery(ctx, filters, start, end, false)
 	if err != nil || !ok {
 		return nil, false, err
@@ -283,7 +290,7 @@ func (r *Store) getUsageTrendFromAnalytics(ctx context.Context, start, end time.
 // model. Upstream/mapping groupings return false, while eligible reports retain
 // separate base cost, user charge, and provider cost values and order by total
 // tokens.
-func (r *Store) getModelStatsFromAnalytics(ctx context.Context, start, end time.Time, filters UsageLogFilters) ([]ModelStat, bool, error) {
+func (r *Store) getModelStatsFromAnalytics(ctx context.Context, start, end time.Time, filters usage.UsageLogFilters) ([]usage.ModelStat, bool, error) {
 	if usage.NormalizeModelSource(filters.ModelFilterSource) != usage.ModelSourceRequested {
 		// Upstream and mapping identities were not retained in these rollups, so
 		// grouping by them requires a complete raw query to keep models distinct.
@@ -316,7 +323,7 @@ func (r *Store) getModelStatsFromAnalytics(ctx context.Context, start, end time.
 // display names. Unusable sources return false; zero group IDs remain the
 // missing-group bucket, and locale-aware user presentation chooses localized
 // names while costs retain separate meanings.
-func (r *Store) getGroupStatsFromAnalytics(ctx context.Context, start, end time.Time, filters UsageLogFilters) ([]usage.GroupStat, bool, error) {
+func (r *Store) getGroupStatsFromAnalytics(ctx context.Context, start, end time.Time, filters usage.UsageLogFilters) ([]usage.GroupStat, bool, error) {
 	query, ok, err := r.buildUsageAnalyticsQuery(ctx, filters, start, end, true)
 	if err != nil || !ok {
 		return nil, false, err
@@ -357,7 +364,7 @@ func (r *Store) getGroupStatsFromAnalytics(ctx context.Context, start, end time.
 // inbound endpoint. Null or blank endpoints use unknown; unavailable analytics
 // returns false, and totals include requests, all token buckets, base costs, and
 // user charges.
-func (r *Store) getInboundEndpointStatsFromAnalytics(ctx context.Context, start, end time.Time, filters UsageLogFilters) ([]EndpointStat, bool, error) {
+func (r *Store) getInboundEndpointStatsFromAnalytics(ctx context.Context, start, end time.Time, filters usage.UsageLogFilters) ([]usage.EndpointStat, bool, error) {
 	query, ok, err := r.buildUsageAnalyticsQuery(ctx, filters, start, end, true)
 	if err != nil || !ok {
 		return nil, false, err
@@ -375,9 +382,9 @@ func (r *Store) getInboundEndpointStatsFromAnalytics(ctx context.Context, start,
 	// Release the acquired report rows after scanning or an early return. Close
 	// errors are ignored here; query, scan, and iteration errors reject the result.
 	defer func() { _ = rows.Close() }()
-	results := make([]EndpointStat, 0)
+	results := make([]usage.EndpointStat, 0)
 	for rows.Next() {
-		var row EndpointStat
+		var row usage.EndpointStat
 		if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost); err != nil {
 			return nil, false, err
 		}
@@ -398,8 +405,8 @@ func (r *Store) getInboundEndpointStatsFromAnalytics(ctx context.Context, start,
 // after that selection; request counts come from total_requests and tokens
 // include cache creation/read. Timezone and limit parameters are appended after
 // the source arguments, keeping their positions correct for hourly-only queries.
-func (r *Store) getAPIKeyUsageTrendFromAnalytics(ctx context.Context, start, end time.Time, granularity string, limit int) ([]APIKeyUsageTrendPoint, bool, error) {
-	query, ok, err := r.buildUsageAnalyticsQuery(ctx, UsageLogFilters{RequestSource: usage.SourceUser}, start, end, false)
+func (r *Store) getAPIKeyUsageTrendFromAnalytics(ctx context.Context, start, end time.Time, granularity string, limit int) ([]usage.APIKeyUsageTrendPoint, bool, error) {
+	query, ok, err := r.buildUsageAnalyticsQuery(ctx, usage.UsageLogFilters{RequestSource: usage.SourceUser}, start, end, false)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -434,9 +441,9 @@ func (r *Store) getAPIKeyUsageTrendFromAnalytics(ctx context.Context, start, end
 	// Release the acquired report rows after scanning or an early return. Close
 	// errors are ignored here; query, scan, and iteration errors reject the result.
 	defer func() { _ = rows.Close() }()
-	results := make([]APIKeyUsageTrendPoint, 0)
+	results := make([]usage.APIKeyUsageTrendPoint, 0)
 	for rows.Next() {
-		var row APIKeyUsageTrendPoint
+		var row usage.APIKeyUsageTrendPoint
 		if err := rows.Scan(&row.Date, &row.APIKeyID, &row.KeyName, &row.Requests, &row.Tokens); err != nil {
 			return nil, false, err
 		}
@@ -457,8 +464,8 @@ func (r *Store) getAPIKeyUsageTrendFromAnalytics(ctx context.Context, start, end
 // from users at query time, while actor identity stays in the source for other
 // scopes. The appended named timezone determines display buckets, and
 // cost/actual_cost remain separate base and charged amounts.
-func (r *Store) getUserUsageTrendFromAnalytics(ctx context.Context, start, end time.Time, granularity string, limit int) ([]UserUsageTrendPoint, bool, error) {
-	query, ok, err := r.buildUsageAnalyticsQuery(ctx, UsageLogFilters{RequestSource: usage.SourceUser}, start, end, false)
+func (r *Store) getUserUsageTrendFromAnalytics(ctx context.Context, start, end time.Time, granularity string, limit int) ([]usage.UserUsageTrendPoint, bool, error) {
+	query, ok, err := r.buildUsageAnalyticsQuery(ctx, usage.UsageLogFilters{RequestSource: usage.SourceUser}, start, end, false)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -497,9 +504,9 @@ func (r *Store) getUserUsageTrendFromAnalytics(ctx context.Context, start, end t
 	// Release the acquired report rows after scanning or an early return. Close
 	// errors are ignored here; query, scan, and iteration errors reject the result.
 	defer func() { _ = rows.Close() }()
-	results := make([]UserUsageTrendPoint, 0)
+	results := make([]usage.UserUsageTrendPoint, 0)
 	for rows.Next() {
-		var row UserUsageTrendPoint
+		var row usage.UserUsageTrendPoint
 		if err := rows.Scan(&row.Date, &row.UserID, &row.Email, &row.Username, &row.Requests, &row.Tokens, &row.Cost, &row.ActualCost); err != nil {
 			return nil, false, err
 		}
@@ -520,8 +527,8 @@ func (r *Store) getUserUsageTrendFromAnalytics(ctx context.Context, start, end t
 // carry totals for every payer. Current email and username are joined for
 // display after selection, keeping identity changes independent of historical
 // analytics buckets.
-func (r *Store) getUserSpendingRankingFromAnalytics(ctx context.Context, start, end time.Time, limit int) (*UserSpendingRankingResponse, bool, error) {
-	query, ok, err := r.buildUsageAnalyticsQuery(ctx, UsageLogFilters{RequestSource: usage.SourceUser}, start, end, true)
+func (r *Store) getUserSpendingRankingFromAnalytics(ctx context.Context, start, end time.Time, limit int) (*usage.UserSpendingRankingResponse, bool, error) {
+	query, ok, err := r.buildUsageAnalyticsQuery(ctx, usage.UsageLogFilters{RequestSource: usage.SourceUser}, start, end, true)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -558,9 +565,9 @@ func (r *Store) getUserSpendingRankingFromAnalytics(ctx context.Context, start, 
 	// Release the acquired report rows after scanning or an early return. Close
 	// errors are ignored here; query, scan, and iteration errors reject the result.
 	defer func() { _ = rows.Close() }()
-	result := &UserSpendingRankingResponse{Ranking: make([]UserSpendingRankingItem, 0)}
+	result := &usage.UserSpendingRankingResponse{Ranking: make([]usage.UserSpendingRankingItem, 0)}
 	for rows.Next() {
-		var row UserSpendingRankingItem
+		var row usage.UserSpendingRankingItem
 		if err := rows.Scan(&row.UserID, &row.Email, &row.Username, &row.ActualCost, &row.Requests, &row.Tokens,
 			&result.TotalActualCost, &result.TotalRequests, &result.TotalTokens); err != nil {
 			return nil, false, err
@@ -596,8 +603,8 @@ func usageRankingAnalyticsEligibility(sortBy usage.UsageRankingSortBy) string {
 // same fixed tie-breaking SQL as the raw implementation. Current avatar and
 // identity rows supply display data; rankingDisplayName trims usernames and
 // masks emails when a username is absent.
-func (r *Store) getUsageRankingFromAnalytics(ctx context.Context, start, end time.Time, limit int, sortBy usage.UsageRankingSortBy) (*UsageRankingResponse, bool, error) {
-	query, ok, err := r.buildUsageAnalyticsQuery(ctx, UsageLogFilters{}, start, end, true)
+func (r *Store) getUsageRankingFromAnalytics(ctx context.Context, start, end time.Time, limit int, sortBy usage.UsageRankingSortBy) (*usage.UsageRankingResponse, bool, error) {
+	query, ok, err := r.buildUsageAnalyticsQuery(ctx, usage.UsageLogFilters{}, start, end, true)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -645,9 +652,9 @@ func (r *Store) getUsageRankingFromAnalytics(ctx context.Context, start, end tim
 	// Release the acquired report rows after scanning or an early return. Close
 	// errors are ignored here; query, scan, and iteration errors reject the result.
 	defer func() { _ = rows.Close() }()
-	result := &UsageRankingResponse{Ranking: make([]UsageRankingItem, 0)}
+	result := &usage.UsageRankingResponse{Ranking: make([]usage.UsageRankingItem, 0)}
 	for rows.Next() {
-		var row UsageRankingItem
+		var row usage.UsageRankingItem
 		var email, username string
 		if err := rows.Scan(
 			&row.Rank, &row.UserID, &email, &username, &row.AvatarURL,
@@ -686,7 +693,7 @@ func (r *Store) getUserBreakdownStatsFromAnalytics(ctx context.Context, start, e
 	if dim.Endpoint != "" && dim.EndpointType != "" && dim.EndpointType != "inbound" {
 		return nil, false, nil
 	}
-	filters := UsageLogFilters{
+	filters := usage.UsageLogFilters{
 		UserID: dim.UserID, APIKeyID: dim.APIKeyID, GroupID: dim.GroupID,
 		RequestSource: usage.SourceUser,
 		Model:         dim.Model, ModelFilterSource: modelSource,
@@ -766,7 +773,7 @@ func (r *Store) getUserBreakdownStatsFromAnalytics(ctx context.Context, start, e
 // one complete raw summary.
 func (r *Store) getAllGroupUsageSummaryFromAnalytics(ctx context.Context, todayStart time.Time) ([]usage.GroupUsageSummary, bool, error) {
 	var sourceOldest sql.NullTime
-	if err := scanSingleRow(ctx, r.sql, `
+	if err := postgresinfra.ScanSingleRow(ctx, r.sql, `
 		SELECT source_oldest_at
 		FROM usage_analytics_aggregation_state
 		WHERE id = 1
@@ -777,7 +784,7 @@ func (r *Store) getAllGroupUsageSummaryFromAnalytics(ctx context.Context, todayS
 		return nil, false, nil
 	}
 	now := r.calendar.Now().UTC()
-	totalQuery, ok, err := r.buildUsageAnalyticsQuery(ctx, UsageLogFilters{}, sourceOldest.Time, now, true)
+	totalQuery, ok, err := r.buildUsageAnalyticsQuery(ctx, usage.UsageLogFilters{}, sourceOldest.Time, now, true)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -789,9 +796,9 @@ func (r *Store) getAllGroupUsageSummaryFromAnalytics(ctx context.Context, todayS
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	todayQuery := buildUsageAnalyticsQueryFromWindowWithOwnedTeam(UsageLogFilters{}, todayWindow, false, 0)
+	todayQuery := buildUsageAnalyticsQueryFromWindowWithOwnedTeam(usage.UsageLogFilters{}, todayWindow, false, 0)
 	yesterdayStart := todayStart.AddDate(0, 0, -1)
-	yesterdayQuery, ok, err := r.buildUsageAnalyticsQuery(ctx, UsageLogFilters{}, yesterdayStart, todayStart, false)
+	yesterdayQuery, ok, err := r.buildUsageAnalyticsQuery(ctx, usage.UsageLogFilters{}, yesterdayStart, todayStart, false)
 	if err != nil || !ok {
 		return nil, false, err
 	}

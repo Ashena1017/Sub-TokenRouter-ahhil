@@ -182,14 +182,16 @@ func (EmbeddingsExecutor) Execute(ctx context.Context, input upstream.AttemptInp
 	result.UpstreamHeaders = resp.Header
 	result.Model = input.ResponseModel
 	result.UpstreamModel = t.Model
-	result.Usage = upstream.TokenUsage{
+	result.Usage = protocol.TokenUsage{
 		InputTokens:              usage.InputTokens,
 		OutputTokens:             usage.OutputTokens,
 		CacheReadInputTokens:     usage.CacheReadInputTokens,
 		CacheCreationInputTokens: usage.CacheCreationInputTokens,
 	}
 	result.ImageInputTokens = usage.ImageInputTokens
-	result.HasUsage = gjson.GetBytes(body, "usage").IsObject()
+	node := gjson.GetBytes(body, "usage")
+	result.HasUsage = node.IsObject()
+	result.UsageState = protocol.InspectUsage(node)
 	result.Served = len(gjson.GetBytes(body, "data").Array()) > 0
 	result.HTTPCommitted = output.Writer.Written()
 	return result, nil

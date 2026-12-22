@@ -258,7 +258,7 @@ func TestProcessModes(t *testing.T) {
 	})
 	fixture := newDatabaseFixture(t)
 	ctx := context.Background()
-	rdb, err := rediscontainer.Run(ctx, "redis:8.4-alpine")
+	rdb, err := rediscontainer.Run(ctx, rediscontainer.DefaultImage)
 	// Register Redis even when startup fails. Child processes finish subtest
 	// cleanup before this parent fixture is removed, keeping their cache available.
 	if rdb != nil {
@@ -336,7 +336,7 @@ func TestProcessModes(t *testing.T) {
 			// worker or cleanup runtime's stop log, which precedes Redis closure.
 			require.Equal(t, 1, strings.Count(logs, "[Lifecycle] stopped TaskRequestsAndDownloads"))
 			require.Less(t, strings.Index(logs, "stopped HTTPRequests"), strings.Index(logs, "stopped TaskRequestsAndDownloads"))
-			for _, name := range []string{"CreativeWorkerRuntime", "BatchImageWorkerRuntime", "BatchImageCleanupService"} {
+			for _, name := range []string{"CreativeWorkerRuntime"} {
 				require.Equal(t, 1, strings.Count(logs, "[Lifecycle] started "+name), name)
 				require.Equal(t, 1, strings.Count(logs, "[Lifecycle] stopped "+name), name)
 				require.Less(t, strings.Index(logs, "stopped TaskRequestsAndDownloads"), strings.Index(logs, "stopped "+name), name)
@@ -394,7 +394,7 @@ func TestProcessModes(t *testing.T) {
 				require.Less(t, strings.Index(logs, "stopped HTTPRequests"), strings.Index(logs, "stopped "+name), name)
 				require.Less(t, strings.Index(logs, "stopped "+name), strings.Index(logs, "stopped Redis"), name)
 			}
-			for _, name := range []string{"OpsWSRuntime", "OpsErrorLogWorkers", "UsageLogBatchers", "UsageExportArtifactStore"} {
+			for _, name := range []string{"OpsErrorLogWorkers", "UsageLogBatchers", "UsageExportArtifactStore"} {
 				require.Equal(t, 1, strings.Count(logs, "[Lifecycle] stopped "+name), name)
 				require.Less(t, strings.Index(logs, "stopped HTTPRequests"), strings.Index(logs, "stopped "+name), name)
 				require.Less(t, strings.Index(logs, "stopped "+name), strings.Index(logs, "stopped Redis"), name)
@@ -459,7 +459,6 @@ func TestProcessModes(t *testing.T) {
 			require.Less(t, strings.Index(logs, "stopped OpenAIQuotaActions"), strings.Index(logs, "stopped HTTPRequests"))
 			require.Less(t, strings.Index(logs, "stopped OpenAIQuotaActions"), strings.Index(logs, "stopped OpenAIQuotaService"))
 			require.Less(t, strings.Index(logs, "stopped QoderRequestsAndAttempts"), strings.Index(logs, "stopped QoderCredentialSessions"))
-			require.NotContains(t, logs, "[Lifecycle] started OpenAILiveObservers")
 			require.NotContains(t, logs, "[Lifecycle] started TLSFingerprintCollectorService")
 			// Count sessions by the child's PGAPPNAME while polling cleanup,
 			// leaving fixture connections out; read errors keep the poll unsatisfied.

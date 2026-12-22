@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 )
 
@@ -33,14 +34,6 @@ const (
 	approximatedHashSentinel = "<approximated_schema>"
 	loweredToolSentinel      = "<lowered_tool>"
 	loweredArgsSentinel      = "<lowered_arguments>"
-
-	// relocatedToolMediaMarker matches the synthetic placeholder written onto Chat
-	// role="tool" messages when tool-result media moves to a following user message.
-	relocatedToolMediaMarker = "[Tool output media moved to the following user message]"
-
-	// geminiPlaceholderThoughtSignature matches the compatibility thoughtSignature
-	// injected onto unsigned cross-protocol Gemini functionCall parts when required.
-	geminiPlaceholderThoughtSignature = "skip_thought_signature_validator"
 )
 
 // lossDispatch maps each supported ir.LossKind constant to the phase-one
@@ -103,6 +96,9 @@ type trackedTool struct {
 
 // trackedDoc holds the fixed-index shadow tree mutated during phase-one loss recording.
 type trackedDoc struct {
+	image                    *ir.ImageOptions           // independent image controls with digested mask
+	mergeImageHistory        bool                       // visible text joined across roles
+	approximateImageSize     bool                       // allow size projection only
 	system                   []trackedPart              // fixed-index System part slots
 	messages                 []trackedMsg               // fixed-index Message slots
 	tools                    []trackedTool              // fixed-index Tool declaration slots
@@ -155,7 +151,7 @@ type pendingMsg struct {
 	fromMissingToolResultID bool            // whether this RoleUser turn came from a missing_tool_call_id tool_result
 }
 
-// SupportedLossKinds returns all ir.LossKind values handled by ApplyLoss and
+// SupportedLossKinds returns all ir.LossKind values handled by ApplyLosses and
 // VerifyEssence in deterministic lexical order.
 func SupportedLossKinds() []ir.LossKind {
 	kinds := make([]ir.LossKind, 0, len(lossDispatch))
@@ -164,13 +160,6 @@ func SupportedLossKinds() []ir.LossKind {
 	}
 	slices.Sort(kinds)
 	return kinds
-}
-
-// ApplyLoss returns an independent copy of doc after applying a single Loss
-// entry without mutating caller-owned slices or nested pointers. Unknown
-// LossKind values or out-of-range IR paths return descriptive errors.
-func ApplyLoss(doc ir.EssenceDoc, loss ir.Loss) (ir.EssenceDoc, error) {
-	return ApplyLosses(doc, []ir.Loss{loss})
 }
 
 // ApplyLosses returns an independent copy of doc after recording and
@@ -243,9 +232,12 @@ func VerifyEssence(src, dst ir.EssenceDoc, losses []ir.Loss) ([]JSONDiffItem, er
 	return JSONDiff(srcBytes, dstBytes)
 }
 
-// buildLossDispatch constructs the complete dispatch table of 24 LossKind handlers.
+// buildLossDispatch constructs the complete dispatch table of LossKind handlers.
 func buildLossDispatch() map[ir.LossKind]lossRecordHandler {
 	return map[ir.LossKind]lossRecordHandler{
+		ir.LossImageOptionDropped:       recordImageLoss,
+		ir.LossImageHistoryMerged:       recordImageLoss,
+		ir.LossImageSizeApproximated:    recordImageLoss,
 		ir.LossExtraDropped:             recordExtraDropped,
 		ir.LossOpaqueItemDropped:        recordOpaqueItemDropped,
 		ir.LossReplayTokenDropped:       recordReplayTokenDropped,
@@ -295,6 +287,7 @@ func newTrackedDoc(src ir.EssenceDoc) (*trackedDoc, error) {
 		return nil, err
 	}
 	td := &trackedDoc{
+		image:             cloned.Image,
 		system:            wrapTrackedParts(cloned.System),
 		messages:          make([]trackedMsg, len(cloned.Messages)),
 		tools:             make([]trackedTool, len(cloned.Tools)),
@@ -1141,6 +1134,15 @@ func recordIDRewritten(doc *trackedDoc, loss ir.Loss) error {
 // relocations, and pairs surviving tools, messages, and parts against dst. Any
 // turns marked with parts_reordered are sorted after ordinal pairing completes.
 func materializeAndAlign(td *trackedDoc, dst *ir.EssenceDoc, hasDst bool) (ir.EssenceDoc, error) {
+	if td.mergeImageHistory {
+		mergeImageMessages(td)
+	}
+	if hasDst && td.approximateImageSize {
+		if dst.Image == nil || (dst.Image.Size == "" && dst.Image.AspectRatio == "") {
+			return ir.EssenceDoc{}, fmt.Errorf("target omitted approximated image dimensions")
+		}
+		td.image.Size, td.image.AspectRatio = dst.Image.Size, dst.Image.AspectRatio
+	}
 	if hasDst {
 		if td.toolChoiceApproximated {
 			dst.ToolChoice = nil
@@ -1229,6 +1231,7 @@ func materializeAndAlign(td *trackedDoc, dst *ir.EssenceDoc, hasDst bool) (ir.Es
 	}
 
 	out := ir.EssenceDoc{
+		Image:             td.image,
 		System:            sysParts,
 		Messages:          outMsgs,
 		Tools:             survivingTools,
@@ -2235,7 +2238,7 @@ func alignCarrierAndBareTokens(srcPart, dstPart *ir.EssencePart) {
 
 	if srcPart.Call != nil && dstPart.Call != nil {
 		if srcPart.Call.Token == nil && dstPart.Call.Token != nil &&
-			dstPart.Call.Token.Data == geminiPlaceholderThoughtSignature {
+			dstPart.Call.Token.Data == protocol.DummyThoughtSignature {
 			// Cross-protocol Gemini requests inject Dialect.PlaceholderToken onto
 			// step-initial unsigned calls that carried no source wire signature.
 			dstPart.Call.Token = nil
@@ -2339,7 +2342,7 @@ func rewriteCallIDAcrossDoc(doc *ir.EssenceDoc, startMsg int, oldID, newID strin
 
 // stripRelocatedMediaAttributionOnDst removes synthetic "[Tool output media...]"
 // attribution text parts adjacent to relocated media hashes on dst user turns
-// and strips relocatedToolMediaMarker from correlated dst RoleTool results.
+// and strips ir.RelocatedToolMediaMarker from correlated dst RoleTool results.
 func stripRelocatedMediaAttributionOnDst(dst *ir.EssenceDoc, moved []ir.EssencePart, relocatedCallIDs []string) {
 	hashes := make(map[string]bool, len(moved))
 	for _, m := range moved {
@@ -2386,17 +2389,17 @@ func stripRelocatedMediaAttributionOnDst(dst *ir.EssenceDoc, moved []ir.EssenceP
 }
 
 // stripRelocatedMediaMarkerOnResult removes standalone or newline-appended
-// relocatedToolMediaMarker strings from res.Content so relocated tool results
+// ir.RelocatedToolMediaMarker strings from res.Content so relocated tool results
 // reconcile against source ToolResult text parts.
 func stripRelocatedMediaMarkerOnResult(res *ir.EssenceToolResult) {
 	if res == nil || len(res.Content) == 0 {
 		return
 	}
-	suffix := "\n" + relocatedToolMediaMarker
+	suffix := "\n" + ir.RelocatedToolMediaMarker
 	filtered := make([]ir.EssencePart, 0, len(res.Content))
 	for _, p := range res.Content {
 		if p.Kind == ir.PartText {
-			if p.Text == relocatedToolMediaMarker {
+			if p.Text == ir.RelocatedToolMediaMarker {
 				continue
 			}
 			if after, ok := strings.CutSuffix(p.Text, suffix); ok {
@@ -2788,4 +2791,94 @@ func cleanupEmptyCollections(doc *ir.EssenceDoc) {
 	} else {
 		doc.Messages = kept
 	}
+}
+
+// recordImageLoss validates the original location before dropping a single
+// option. An approximation cannot authorize changes to the reference images.
+func recordImageLoss(doc *trackedDoc, loss ir.Loss) error {
+	o := doc.image
+	if o == nil {
+		return fmt.Errorf("image loss on a non-image request")
+	}
+	switch loss.Kind {
+	case ir.LossImageHistoryMerged:
+		if loss.Path != "messages" {
+			return fmt.Errorf("unexpected history path %q", loss.Path)
+		}
+		doc.mergeImageHistory = true
+	case ir.LossImageSizeApproximated:
+		if loss.Path != "image.size" {
+			return fmt.Errorf("unexpected geometry path %q", loss.Path)
+		}
+		doc.approximateImageSize = true
+	case ir.LossImageOptionDropped:
+		switch loss.Path {
+		case "image.quality":
+			o.Quality = ""
+		case "image.style":
+			o.Style = ""
+		case "image.complexity":
+			o.Complexity = ""
+		case "image.background":
+			o.Background = ""
+		case "image.thinking_level":
+			o.ThinkingLevel = ""
+			doc.reasoning = nil
+		case "reasoning":
+			doc.reasoning = nil
+		case "max_output_tokens":
+			doc.maxOutputTokens = nil
+		case "output":
+			doc.output = nil
+		case "image.moderation":
+			o.Moderation = ""
+		case "image.input_fidelity":
+			o.InputFidelity = ""
+		case "image.output_format":
+			o.OutputFormat = ""
+		case "image.output_compression":
+			o.OutputCompression = nil
+		case "image.partial_images":
+			o.PartialImages = nil
+		default:
+			return fmt.Errorf("unexpected image control %q", loss.Path)
+		}
+	}
+	return nil
+}
+
+// mergeImageMessages reconstructs the prompt independently of the encoder.
+// Retain every non-text survivor so missing media losses stay detectable.
+func mergeImageMessages(doc *trackedDoc) {
+	var lines []string
+	var kept []trackedPart
+	collect := func(role ir.Role, parts []trackedPart) {
+		var text []string
+		for _, p := range parts {
+			if p.dropped {
+				continue
+			}
+			if p.part.Kind == ir.PartText {
+				if strings.TrimSpace(p.part.Text) != "" {
+					text = append(text, p.part.Text)
+				}
+			} else {
+				kept = append(kept, p)
+			}
+		}
+		if len(text) > 0 {
+			joined := strings.Join(text, "\n")
+			if len(doc.messages) > 1 || len(doc.system) > 0 {
+				joined = string(role) + ": " + joined
+			}
+			lines = append(lines, joined)
+		}
+	}
+	collect(ir.RoleSystem, doc.system)
+	for _, m := range doc.messages {
+		collect(m.role, m.parts)
+	}
+	prompt := trackedPart{part: ir.EssencePart{Kind: ir.PartText, Text: strings.TrimSpace(strings.Join(lines, "\n\n"))}}
+	doc.messages = []trackedMsg{{role: ir.RoleUser, parts: append([]trackedPart{prompt}, kept...)}}
+	doc.system = nil
 }

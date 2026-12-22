@@ -4,9 +4,8 @@ import (
 	"context"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
-	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
+	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // model_attributes_marketplace.go resolves display ranges for public models and
@@ -26,8 +25,11 @@ import (
 // MarketplaceModelAttributes contains overall and per-protocol available ranges
 // for one publicly requestable model.
 type MarketplaceModelAttributes struct {
-	Presentation modelcatalog.Presentation                           // overall available attribute range
-	Protocols    map[capability.ProtocolID]modelcatalog.Presentation // client protocol attribute ranges
+	serviceTiers       map[modelrules.TargetKey]*[]string                    // private route pricing evidence
+	Presentation       modelcatalog.Presentation                             // overall available attribute range
+	Protocols          map[protocolcore.ProtocolID]modelcatalog.Presentation // client protocol attribute ranges
+	VideoReadProtocols []protocolcore.ProtocolID                             // client protocols advertising video_read tools
+	Author             string                                                // unanimous verified canonical author ID
 }
 
 // ResolveMarketplaceGroups batch-loads visible group profiles and resolves both
@@ -41,39 +43,31 @@ type MarketplaceModelAttributes struct {
 // without inventing a client protocol or publishing internal target information.
 func (s *ModelAttributeService) ResolveMarketplaceGroups(ctx context.Context, groups map[int64][]RequestableModel) (map[int64]map[string]MarketplaceModelAttributes, error) {
 	result := make(map[int64]map[string]MarketplaceModelAttributes, len(groups))
-	ids := make([]int64, 0, len(groups))
-	for id, models := range groups {
-		if len(models) > 0 {
-			ids = append(ids, id)
-		}
+	session, ids, err := s.displayGroups(ctx, groups)
+	if err != nil {
+		return nil, err
 	}
-	if len(ids) == 0 {
-		return result, nil
-	}
-	configs := map[int64]*ModelAttributeConfig{}
-	if s.Repo != nil {
-		var err error
-		configs, err = s.Repo.ForGroups(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-	}
-	view := s.viewForContext(ctx)
-	candidates := s.identityCandidates()
-	language := locale.FromContext(ctx)
 	for _, id := range ids {
 		models := make(map[string]MarketplaceModelAttributes, len(groups[id]))
-		cache := make(map[modelrules.TargetKey]modelcatalog.Attributes)
 		for _, model := range groups[id] {
-			resolved := s.resolveModelRoutes(view, configs[id], model, language, candidates, cache)
+			resolved, err := session.resolveModelRoutes(ctx, id, model)
+			if err != nil {
+				return nil, err
+			}
 			presentation := modelcatalog.Union(resolved.values)
 			presentation.SearchTerms = resolved.searchTerms
 			presentation.LocalizationResolution = resolved.resolution
-			protocols := make(map[capability.ProtocolID]modelcatalog.Presentation, len(resolved.byProtocol))
+			protocols := make(map[protocolcore.ProtocolID]modelcatalog.Presentation, len(resolved.byProtocol))
 			for protocol, values := range resolved.byProtocol {
 				protocols[protocol] = modelcatalog.Union(values)
 			}
-			models[model.ID] = MarketplaceModelAttributes{Presentation: presentation, Protocols: protocols}
+			models[model.ID] = MarketplaceModelAttributes{
+				Presentation:       presentation,
+				serviceTiers:       resolved.serviceTiers,
+				Protocols:          protocols,
+				VideoReadProtocols: resolved.videoReadProtocols,
+				Author:             resolved.author,
+			}
 		}
 		result[id] = models
 	}

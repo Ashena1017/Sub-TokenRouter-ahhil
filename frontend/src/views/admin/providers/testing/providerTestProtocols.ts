@@ -1,5 +1,10 @@
 import type { Provider } from '@/api/admin/providers.types'
-import type { ProtocolID } from '@/api/protocols.types'
+import { nativeProtocolOptions, protocolCatalog } from '@/api/admin/protocolCapabilities'
+import {
+  DEEPSEEK_TOOL_PROTOCOLS,
+  type DeepSeekToolProtocol,
+  type ProtocolID,
+} from '@/api/protocols.types'
 
 /**
  * providerTestProtocols.ts builds endpoint choices and initial protocol selection for provider
@@ -20,7 +25,7 @@ import type { ProtocolID } from '@/api/protocols.types'
  * ProviderTestProtocol names explicit endpoint selectors accepted by the provider-test request.
  */
 export type ProviderTestProtocol =
-  'responses' | 'chat_completions' | 'anthropic' | 'systemone' | 'gemini'
+  'responses' | 'chat_completions' | 'anthropic' | 'systemone' | 'gemini' | DeepSeekToolProtocol
 
 /**
  * ProviderTestProtocolOption pairs a request selector with its human-readable endpoint display.
@@ -60,6 +65,11 @@ const ENABLED_PROTOCOLS: Array<{
   { id: 'openai_responses', value: 'responses' },
   { id: 'gemini_generate_content', value: 'gemini' },
   { id: 'systemone', value: 'systemone' },
+  { id: 'deepseek_search', value: 'deepseek_search' },
+  { id: 'deepseek_fetch', value: 'deepseek_fetch' },
+  { id: 'deepseek_ocr', value: 'deepseek_ocr' },
+  { id: 'deepseek_tts', value: 'deepseek_tts' },
+  { id: 'deepseek_asr', value: 'deepseek_asr' },
 ]
 
 /**
@@ -85,7 +95,19 @@ const ENABLED_PROTOCOL_PLATFORMS: Partial<Record<string, EnabledProtocolPlatform
   minimax: { legacy: legacyCNProtocols },
   opencode: {
     auto: option('native', 'Auto', 'OpenCode'),
-    legacy: () => ENABLED_PROTOCOLS.map((item) => item.value),
+    legacy: (provider) => {
+      const catalogProtocols = protocolCatalog.value
+        ? nativeProtocolOptions(provider.platform, provider.type)
+        : []
+      if (catalogProtocols.length > 0) {
+        return ENABLED_PROTOCOLS.filter((item) => catalogProtocols.includes(item.id)).map(
+          (item) => item.value,
+        )
+      }
+      return ENABLED_PROTOCOLS.filter((item) => !isDeepSeekToolTestProtocol(item.value)).map(
+        (item) => item.value,
+      )
+    },
   },
 }
 
@@ -147,9 +169,37 @@ function protocolOption(value: ProviderTestProtocol, platform: string) {
       return option('gemini', 'Gemini', ':generateContent')
     case 'systemone':
       return systemOneOption()
+    case 'deepseek_search':
+      return option('deepseek_search', 'DeepSeek Search', '/v1/tools/search')
+    case 'deepseek_fetch':
+      return option('deepseek_fetch', 'DeepSeek Fetch', '/v1/tools/fetch')
+    case 'deepseek_ocr':
+      return option('deepseek_ocr', 'DeepSeek OCR', '/v1/tools/ocr')
+    case 'deepseek_tts':
+      return option('deepseek_tts', 'DeepSeek TTS', '/v1/tools/tts')
+    case 'deepseek_asr':
+      return option('deepseek_asr', 'DeepSeek ASR', '/v1/tools/asr')
     default:
       return responsesOption(platform)
   }
+}
+
+/**
+ * isDeepSeekToolTestProtocol reports whether value selects one of the five standalone DeepSeek
+ * tool endpoints.
+ */
+export function isDeepSeekToolTestProtocol(
+  value: string | undefined,
+): value is DeepSeekToolProtocol {
+  return typeof value === 'string' && (DEEPSEEK_TOOL_PROTOCOLS as readonly string[]).includes(value)
+}
+
+/**
+ * hasNonToolTestProtocol reports whether plan contains at least one text or decision protocol
+ * option outside the standalone DeepSeek tool set.
+ */
+export function hasNonToolTestProtocol(plan: ProviderTestProtocolPlan): boolean {
+  return plan.options.some((item) => !isDeepSeekToolTestProtocol(item.value))
 }
 
 /**
@@ -169,7 +219,13 @@ function enabledProtocols(provider: Provider): ProtocolID[] | null {
  */
 function legacyCNProtocols(provider: Provider): ProviderTestProtocol[] {
   const legacy = provider.credentials?.api_protocol
-  const nativeResponses = provider.platform !== 'zhipu'
+  const catalogProtocols = protocolCatalog.value
+    ? nativeProtocolOptions(provider.platform, provider.type)
+    : []
+  const nativeResponses =
+    catalogProtocols.length > 0
+      ? catalogProtocols.includes('openai_responses')
+      : provider.platform !== 'zhipu'
   if (legacy === 'adaptive') {
     return nativeResponses
       ? ['chat_completions', 'anthropic', 'responses']

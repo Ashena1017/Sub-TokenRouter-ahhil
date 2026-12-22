@@ -2,12 +2,16 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
@@ -89,22 +93,24 @@ func readGatewayRequestBodyWithMaxPrealloc(req *http.Request, maxInitCap int) ([
 
 // ReadLenientJSONRequestBodyWithPrealloc reads and decodes the body before
 // escaping raw control bytes inside JSON strings. maxNormalizedBytes limits the
-// normalized result; read, size, and field-ambiguity failures stop processing,
-// while successful reads record decoded payload bytes and decode CPU time.
+// normalized result. Cancellation after upload skips normalization; successful
+// reads record decoded payload bytes and elapsed decode time.
 func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedBytes int64) ([]byte, error) {
 	if req == nil {
 		return nil, nil
 	}
 	startedAt := time.Now()
-	body, compressed, err := readGatewayRequestBodyWithMaxPrealloc(req, gatewayRequestBodyMaxInitCap)
+	maxInitCap := gatewayRequestBodyMaxInitCap
+	if maxNormalizedBytes > 0 && maxNormalizedBytes < int64(maxInitCap) {
+		maxInitCap = int(maxNormalizedBytes)
+	}
+	body, compressed, err := readGatewayRequestBodyWithMaxPrealloc(req, maxInitCap)
 	if err != nil {
 		return nil, err
 	}
-	release, err := acquireBodyParser(req.Context(), len(body))
-	if err != nil {
+	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
-	defer release()
 	normalized, err := NormalizeLenientJSONRequestBody(body, maxNormalizedBytes)
 	if err != nil {
 		return nil, err
@@ -112,7 +118,7 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 	if err := reserveRequestBody(req.Context(), int64(len(normalized))); err != nil {
 		return nil, err
 	}
-	if err := rejectAmbiguousJSONObject(normalized); err != nil {
+	if err := rejectAmbiguousJSONObject(req.Context(), normalized); err != nil {
 		return nil, err
 	}
 	if req != nil {
@@ -141,7 +147,8 @@ func NormalizeLenientJSONRequestBody(body []byte, limit int64) ([]byte, error) {
 // the body; successful decoding updates encoding and length metadata, while callers
 // that need to reread input install a replacement body themselves.
 //
-// httpx rejects decoded bytes exceeding 64 MiB. Decoded JSON
+// Cancellation after upload skips field validation. The compression reader
+// rejects decoded bytes exceeding 64 MiB. Decoded JSON
 // objects with duplicate or case-ambiguous fields fail with
 // wirejson.RequestFieldError, while multipart and non-JSON payloads pass
 // through unchanged for the endpoint's own parser.
@@ -154,12 +161,10 @@ func ReadRequestBodyWithPrealloc(req *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	release, err := acquireBodyParser(req.Context(), len(body))
-	if err != nil {
+	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
-	defer release()
-	if err := rejectAmbiguousJSONObject(body); err != nil {
+	if err := rejectAmbiguousJSONObject(req.Context(), body); err != nil {
 		return nil, err
 	}
 	if req != nil {
@@ -188,13 +193,27 @@ func RequestBodyParseErrorMessage(err error) string {
 	return "Failed to parse request body"
 }
 
+// ensureRequestValidationMemo attaches a per-request BodyValidationMemo to
+// c.Request's context when absent so shared readers, handlers, and gateway
+// parsers reuse strict object validation on identical immutable slices.
+func ensureRequestValidationMemo(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	ctx := c.Request.Context()
+	withMemo := requeststate.WithBodyValidationMemo(ctx)
+	if withMemo != ctx {
+		c.Request = c.Request.WithContext(withMemo)
+	}
+}
+
 // rejectAmbiguousJSONObject returns wirejson.RequestFieldError when body is a
 // syntactically valid JSON object with colliding or non-canonical protocol
-// member names, and nil for malformed JSON or non-object payloads. Protocol handlers retain
-// their endpoint-specific parse errors for those other invalid inputs.
-func rejectAmbiguousJSONObject(body []byte) error {
+// member names, and nil for malformed JSON or non-object payloads while caching
+// the underlying validation result on ctx for the exact trimmed subslice.
+func rejectAmbiguousJSONObject(ctx context.Context, body []byte) error {
 	trimmed := bytes.TrimPrefix(body, utf8ByteOrderMark)
-	err := wirejson.ValidateRequestObject(trimmed)
+	err := requeststate.ValidateRequestObject(ctx, trimmed)
 	if fieldErr, ok := errors.AsType[*wirejson.RequestFieldError](err); ok {
 		return fieldErr
 	}

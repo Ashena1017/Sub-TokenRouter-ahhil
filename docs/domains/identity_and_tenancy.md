@@ -2,7 +2,6 @@
 
 用户的运营身份分组见[用户身份分组](user_identity_groups.md#membership)。它与邮箱、OAuth 等登录认证身份分别存储。
 
-本文说明用户、登录身份、会话、管理员权限和团队之间的关系，以及认证和归属变更需要遵守的约束。端点格式和配置见 [HTTP 接口](../interfaces/http_api.md)和[配置](../interfaces/configuration.md)。
 本文说明用户、外部登录身份、会话、管理员权限和团队之间的关系，以及认证与归属变更需遵守的约束。端点格式和配置见 [HTTP 接口](../interfaces/http_api.md)和[配置](../interfaces/configuration.md)。
 
 ## 章节导航
@@ -49,17 +48,14 @@
 - 角色隔离：`User.role` 中的 `admin` 是全局后台角色，`TeamMember.role` 的 `owner` 和 `member` 仅在单团队内有效。请求授权由用户状态、团队状态、成员关系和资源归属共同决定。
 - MCP 专用令牌：归属签发管理员，保存独立权限、有效期和撤销状态；认证校验摘要，完整令牌加密存储供所属管理员复制。每次调用读取当前用户和令牌，内部请求使用 `mcp_token` 身份，敏感操作默认需所属管理员浏览器会话确认（单令牌可配置跳过，近期 TOTP 要求仍生效）。
 - MCP OAuth 应用授权：维护独立客户端、权限与撤销记录，使用短期访问凭据和轮换刷新凭据，以来源类型加稳定授权 ID 区分归属，刷新不改变确认归属。详见 [MCP 管理接口](../interfaces/mcp_management.md#access_tokens)。
-- 管理用户列表查询：最近使用时间取自事务内维护的[用户活动汇总](../operations/observability_and_data_lifecycle.md#user_activity_summary)。排序在筛选后、分页前执行，升序空值在前、降序空值在后，相同时间按同方向用户 ID 排序。搜索按邮箱、用户名、备注和 API Key 分别查候选用户 ID 后去重合并，计数与分页共用条件。
-- 语言与属性原文：`User.preferred_locale` 为可空账户语言偏好，选择顺序见[用户侧国际化](../interfaces/user_localization.md#language_selection)。管理员用户属性表单的定义和值按原文保存。
-
-管理员用户搜索使用同一个 `search` 参数。邮箱、用户名、备注和 API Key 按内容匹配；输入由十进制数字组成、取值在正 `int64` 范围内时，还会精确匹配用户 ID，允许前导零。数字输入也参与文本匹配，零、带符号、非数字或超出范围的输入按文本搜索。各项查询的候选用户 ID 去重合并后，再应用身份组、状态、角色、分组和属性等筛选。软删除选择、计数和分页使用同一组条件，浏览器始终以字符串发送搜索词，避免大整数精度丢失。
-
-`User.preferred_locale` 是可为空的账户语言偏好，当前用户资料接口负责查询和修改。主动选择使用规范语言代码，登录、浏览器保存和邮件选择的顺序见[用户侧国际化](../interfaces/user_localization.md#language_selection)。管理员用户属性表单的定义和值按原文保存。
+- 管理列表活动排序：最近使用时间取自事务内维护的[用户活动汇总](../operations/observability_and_data_lifecycle.md#user_activity_summary)。排序在筛选后、分页前执行，升序空值在前、降序空值在后，同时间按同方向用户 ID 排序。
+- 管理列表多维搜索：浏览器以字符串发送 `search`，避免大整数精度丢失。服务端按邮箱、用户名、备注和 API Key 模糊匹配。去掉首尾空白后，若搜索词是无前导零、无符号且在 `int64` 范围内的十进制正整数，还会精确匹配用户 ID。例如 `001201` 只匹配文本，`1201` 也匹配 ID 为 1201 的用户。候选用户去重后再按身份组、状态、角色、分组和属性等筛选。计数和分页共用筛选与软删除条件。
+- 语言与属性原文：当前用户资料接口可查询和修改 `User.preferred_locale`。该字段可为空，用户主动选择时保存规范语言代码。登录、浏览器保存和邮件选择的顺序见[用户侧国际化](../interfaces/user_localization.md#language_selection)。管理员用户属性表单的定义和值按原文保存。
 
 <a id="authentication_boundaries"></a>
 ## 认证入口
 
-面板认证路由由 `RegisterAuthRoutes` 注册。公开的登录、注册、验证码、Passkey 登录、token 刷新、密码找回和高风险校验各有服务端限流；依赖 Redis 的限流器在缓存故障时拒绝请求（fail-close）。OAuth 的 start 和 callback 建立外部身份流程，受保护账户管理入口附加 JWT 中间件。
+公开的登录、注册、验证码、Passkey 登录、token 刷新、密码找回和高风险校验各有服务端限流；依赖 Redis 的限流器在缓存故障时拒绝请求（fail-close）。OAuth 的 start 和 callback 建立外部身份流程，受保护账户管理入口附加 JWT 中间件。
 
 ### 注册邮箱域名
 
@@ -80,10 +76,10 @@
 
 公开认证入口统一在 Cloudflare Turnstile、腾讯天御和阿里云验证码 2.0 间择一启用，三者互斥：
 
-- 覆盖范围：普通登录、注册、发验证码和密码找回校验当前启用的验证码。腾讯天御和阿里云还保护 Passkey 登录的 begin 和 OAuth 登录的 start；票据仅随触发操作提交，finish 和 callback 不再复用。
+- 覆盖范围：普通登录、注册、发验证码和密码找回校验当前启用的验证码。腾讯天御和阿里云还保护 Passkey 登录的 begin 和 OAuth 登录的 start；票据仅随触发操作提交，finish 和 callback 不复用该票据。
 - 豁免与缺失处理：OAuth 当前用户绑定的 start 要求已登录，不校验匿名登录验证码。验证码已启用但服务或凭据配置不完整时拒绝请求。
 - 腾讯天御站点要求：`cn` 和 `intl` 要求前端 SDK 与服务端校验 endpoint 一致。国际站在当前表单容器展示 checkbox，票据仅缓存给一次操作，过期、失败或手动重置后立即销毁并重新初始化。
-- 插件可选校验：`VerifyOptionalCaptcha` 返回当前配置是否启用验证码供插件判断关闭时的行为；认证入口 `VerifyCaptcha` 仍在该结果上执行启动配置中的必需验证码检查。
+- 插件可选校验：插件可查询当前配置是否启用验证码以决定关闭时行为；核心认证入口在此基础上强制执行启动配置中的必需验证码检查。
 
 ### Google One Tap
 
@@ -91,7 +87,7 @@ Google One Tap 是 Google 登录的浏览器端凭据入口，身份类型仍为
 
 - 前端展示条件（须全部满足）：用户未登录、公开设置完整、非 backend mode、Origin 安全、满足登录协议要求，且腾讯与阿里云验证码均关闭（Turnstile 不覆盖此入口）。
 - 服务端验签：只接受经 Google 官方验证器校验过签名、`aud`、`iss`、`exp` 的 ID Token，并要求 `sub` 非空、带邮箱且 `email_verified=true`。
-- 归属与拒绝：`sub` 为稳定主体。已有用户直接检查状态并签发 token pair；新用户写入 `PendingAuthSession` 进入密码、邀请码、邮箱策略、注册开关和优惠码补全流程。One Tap 关闭、Google OAuth 配置不完整、验证码启用、backend mode、注册关闭或身份不可登录时均拒绝；原始 token 和完整 claims 不写日志。
+- 归属与拒绝：`sub` 为稳定主体，已有用户验状态后签发 token 对，新用户写 `PendingAuthSession` 补全密码、邀请码、邮箱策略、注册开关与优惠码；One Tap 关闭、OAuth 未配齐、验证码启用、backend mode、注册关闭或不可登录时拒绝，原始 token 与 claims 不写日志。
 
 ### JWT 校验
 
@@ -99,14 +95,10 @@ Google One Tap 是 Google 登录的浏览器端凭据入口，身份类型仍为
 
 1. 仅接受配置的 HMAC 签名方法，限制 token 长度，解析签发与过期时间。
 2. 从数据库读取当前用户，不存在、已删除或未启用时拒绝。
-3. 核对声明中的 `token_version` 与 `ResolvedTokenVersion` 计算出的当前凭据指纹（由规范化邮箱和 `password_hash` 推导），不一致时拒绝。
+3. 核对声明中的 `token_version` 与当前凭据指纹（由规范化邮箱和 `password_hash` 推导），不一致时拒绝。
 4. 开启会话绑定时核对客户端绑定摘要 `bnd`，通过后将用户 ID、邮箱和角色写入 Gin 上下文。
 
-管理员路由接受两种凭据：
-
-- 管理员 JWT：照常校验用户状态和 `token_version`。
-- `x-api-key` 管理密钥：代表配置中的第一个实际管理员账户。敏感设置开启 step-up 后，管理密钥无法通过二次验证，须改用带有效 `sid` 的管理员 JWT。
-- WebSocket：可从约定子协议读取 JWT，同样核对当前用户。
+管理 REST 入口仅接受管理员 Bearer JWT。WebSocket 升级优先校验子协议里的非空 `jwt.<token>`，缺失时读取 Bearer JWT。两者都按上述流程核对当前账户和管理员角色，`x-api-key` 不参与身份选择。[MCP 管理接口](../interfaces/mcp_management.md#access_tokens)在服务端独立授权后分派请求。
 
 ## 会话生命周期
 
@@ -128,7 +120,7 @@ Google One Tap 是 Google 登录的浏览器端凭据入口，身份类型仍为
 - 主动登出删除提交的 refresh token；安全登出或绑定异常可撤销整个 `sid`。
 - 用户停用由状态检查拒绝既有凭据；邮箱或密码变更由凭据指纹拒绝旧 token。
 - 刷新发现用户失效、版本或客户端绑定不匹配时，删除对应会话族并停止签发。
-- `RevokeAllUserTokens` 先确认用户存在再尝试删除其 refresh 会话，清理失败仅记日志。既有 access token 仍按过期时间、用户状态、凭据指纹和绑定校验；`users` 表无独立 `token_version` 列，仅修改内存值无持久撤销效果。
+- 全量会话撤销：确认用户存在后尝试删除其全部 refresh 会话，清理失败仅记日志。既有 access token 仍按过期时间、用户状态、凭据指纹和绑定校验；`users` 表无独立 `token_version` 列，仅修改内存值无持久撤销效果。
 - 可选会话绑定使用安全解析的客户端 IP 和规范化 User-Agent 生成摘要。无摘要的旧 access token 放行至下次刷新；带摘要但不匹配时写审计并撤销会话族。仅在配置可信代理时才信任代理转发头。
 
 <a id="email_challenges"></a>
@@ -147,7 +139,7 @@ Google One Tap 是 Google 登录的浏览器端凭据入口，身份类型仍为
 ## 强认证与敏感操作
 
 - TOTP 与 step-up：TOTP 密钥加密持久化，设置流程与登录挑战使用带 TTL 的缓存状态。管理员修改敏感设置需要绑定 JWT `sid` 的近期 TOTP step-up grant；TOTP 未启用、缺少 `sid`、grant 过期或服务不可用时均按 fail-close 拒绝。
-- Passkey（WebAuthn）：持久凭据与短期 challenge/session 分离，finish 仅消费匹配状态；注册需已登录，登录 finish 签发标准 token 对并受同样会话约束。开启腾讯天御或阿里云验证码时，匿名登录 begin 消费票据，finish 不复用。验证前先消费 session 再交 WebAuthn SDK，响应损坏也无法重放。
+- Passkey（WebAuthn）：持久凭据与短期 challenge/session 分离，注册需已登录，登录 finish 签发标准 token 对并受相同会话约束；开启腾讯或阿里云验证码时匿名 begin 消费票据且 finish 不复用，交由 WebAuthn SDK 校验前先消费 session 以防损坏响应重放。
 
 ## 外部身份接入
 
@@ -196,13 +188,13 @@ Email 绑定与换绑规则：
 
 - 绑定事务校验外部三元组不属他人、当前用户与会话有效、pending 意图与 provider 一致，然后原子写入 identity、channel 和接纳决定。Email 换绑在同一事务中锁住规范化邮箱和收件箱 alias 复查占用者，再更新邮箱和密码哈希。管理员直接绑定遵守同等唯一约束和标准 `provider_key` 规则。
 - 解绑后用户至少保留一个可登录身份。Email 不走第三方解绑；LinuxDo、OIDC、WeChat 和 DingTalk 自助解绑依据当前身份集合判定。
-- 解绑成功且认证服务可用时调用 `RevokeAllUserTokens` 清理 refresh 会话，既有 access token 继续按会话校验规则判定。远端授权是否撤销取决于各 provider 实现，仅删本地记录时远端 token 可能仍有效。
+- 解绑成功且认证服务可用时清理该用户全部 refresh 会话，既有 access token 继续按会话校验规则判定。远端授权是否撤销取决于各 provider 实现，仅删本地记录时远端 token 可能仍有效。
 
 ## 用户属性与来源
 
 精确用户查找：
 
-- 集成侧使用 `UserService.LookupUsersExact`（与管理员模糊搜索分离），仅按 ID、用户名或大小写不敏感邮箱相等匹配未删除账号，最多返回 100 条资料及头像 URL。
+- 集成侧精确用户查找与管理员模糊搜索分离，仅按 ID、用户名或大小写不敏感邮箱相等匹配未删除账号，最多返回 100 条资料及头像 URL。
 - 不返回备注、密码、API Key 或任意身份 metadata；插件的邮箱权限和返回字段筛选由插件模块单独校验。
 
 自定义用户属性：

@@ -11,7 +11,7 @@
       <!-- The provider brand icon follows the shared model-brand display, with monochrome artwork inheriting the current text color. -->
       <span
         v-if="provider"
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-gray-200 bg-gray-50 text-gray-900 dark:border-dark-600 dark:bg-dark-950 dark:text-white"
+        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-gray-200 bg-surface-subtle text-gray-900 dark:border-dark-600 dark:text-white"
       >
         <ProviderIcon v-if="hasProviderBrandIcon" :brand="provider.platform" size="22px" />
         <PlatformIcon
@@ -25,6 +25,7 @@
 
     <template #header-actions>
       <SettingsSegmented
+        v-if="!isToolOnlyPlan"
         v-model="testScope"
         :options="scopeOptions"
         :ariaLabel="t('admin.providers.testDialog.scope')"
@@ -39,9 +40,10 @@
       <!-- The left panel edits parameters for the current test request. -->
       <aside
         :aria-label="t('admin.providers.testDialog.settings')"
-        class="flex shrink-0 flex-col gap-5 border-b border-gray-200 bg-gray-50/70 px-4 py-5 dark:border-dark-600 dark:bg-dark-950 sm:px-6 md:w-72 md:overflow-y-auto md:border-b-0 md:border-r"
+        class="flex shrink-0 flex-col gap-5 border-b border-gray-200 bg-surface-subtle px-4 py-5 dark:border-dark-600 sm:px-6 md:w-72 md:overflow-y-auto md:border-b-0 md:border-r"
       >
         <SettingsSegmented
+          v-if="!isToolOnlyPlan"
           v-model="testScope"
           :options="scopeOptions"
           :ariaLabel="t('admin.providers.testDialog.scope')"
@@ -78,7 +80,7 @@
           />
         </div>
 
-        <div v-if="testScope === 'single'" class="space-y-1.5">
+        <div v-if="testScope === 'single' && requiresModelSelection" class="space-y-1.5">
           <label class="input-label" :for="modelFieldId">{{
             t('admin.providers.testDialog.model')
           }}</label>
@@ -98,7 +100,7 @@
         </div>
 
         <p
-          v-if="!loadingModels && availableModels.length === 0"
+          v-if="requiresModelSelection && !loadingModels && availableModels.length === 0"
           class="input-hint"
           data-testid="provider-test-models-empty"
         >
@@ -113,7 +115,7 @@
             :id="protocolFieldId"
             v-model="testProtocol"
             :options="protocolOptions"
-            :disabled="busy || !protocolPlan.selectable || isCompactTestMode"
+            :disabled="busy || !isProtocolSelectable || isCompactTestMode"
             :placeholder="t('admin.providers.testDialog.protocolNone')"
             data-testid="provider-test-protocol"
           />
@@ -145,6 +147,83 @@
           />
         </div>
 
+        <div v-if="testScope === 'single' && testProtocol === 'deepseek_ocr'" class="space-y-1.5">
+          <label class="input-label" :for="ocrPurposeFieldId">{{
+            t('admin.providers.deepseekToolTest.ocrPurposeLabel')
+          }}</label>
+          <Select
+            :id="ocrPurposeFieldId"
+            v-model="ocrPurpose"
+            :options="ocrPurposeOptions"
+            :disabled="busy"
+            data-testid="provider-test-ocr-purpose"
+          />
+        </div>
+
+        <div v-if="testScope === 'single' && testProtocol === 'deepseek_tts'" class="space-y-1.5">
+          <label class="input-label" :for="ttsVoiceFieldId">{{
+            t('admin.providers.deepseekToolTest.voiceIdLabel')
+          }}</label>
+          <input
+            :id="ttsVoiceFieldId"
+            v-model="ttsVoiceId"
+            type="text"
+            class="input"
+            :placeholder="t('admin.providers.deepseekToolTest.voiceIdPlaceholder')"
+            :disabled="busy"
+            data-testid="provider-test-tts-voice"
+          />
+        </div>
+
+        <div
+          v-if="
+            testScope === 'single' &&
+            (testProtocol === 'deepseek_ocr' || testProtocol === 'deepseek_asr')
+          "
+          class="space-y-1.5"
+        >
+          <label class="input-label" :for="toolFileFieldId">{{
+            t('admin.providers.deepseekToolTest.fileLabel')
+          }}</label>
+          <input
+            :id="toolFileFieldId"
+            ref="toolFileInputRef"
+            type="file"
+            :accept="toolFileAccept"
+            class="sr-only"
+            :disabled="busy"
+            data-testid="provider-test-tool-file"
+            @change="handleToolFileChange"
+          />
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="btn btn-secondary flex-1 truncate"
+              :disabled="busy"
+              data-testid="provider-test-tool-file-trigger"
+              @click="openToolFilePicker"
+            >
+              {{ uploadedToolFile?.name || t('admin.providers.deepseekToolTest.chooseFile') }}
+            </button>
+            <button
+              v-if="uploadedToolFile || toolUploadError"
+              type="button"
+              class="btn-icon-sm text-gray-500 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-700 dark:text-dark-400 dark:enabled:hover:text-dark-100"
+              :disabled="busy"
+              :title="t('admin.providers.deepseekToolTest.clearFile')"
+              :aria-label="t('admin.providers.deepseekToolTest.clearFile')"
+              data-testid="provider-test-tool-file-clear"
+              @click="clearUploadedToolFile"
+            >
+              <Icon name="x" size="sm" />
+            </button>
+          </div>
+          <p v-if="toolUploadError" class="text-xs text-red-600 dark:text-red-400">
+            {{ toolUploadError }}
+          </p>
+          <p v-else class="input-hint">{{ toolFileSampleHint }}</p>
+        </div>
+
         <SystemOneTestForm
           v-if="isDecisionProvider"
           :key="`${provider?.id}-${show}`"
@@ -152,7 +231,7 @@
           @change="updateDecisionForm"
         />
         <TextArea
-          v-else-if="!isCompactTestMode"
+          v-else-if="showPromptInput"
           v-model="testPrompt"
           :label="promptInputLabel"
           :placeholder="promptInputPlaceholder"
@@ -182,9 +261,7 @@
       </section>
     </div>
 
-    <footer
-      class="flex shrink-0 items-center justify-end gap-3 rounded-b-surface border-t border-gray-200 bg-gray-50/70 px-4 py-3 dark:border-dark-600 dark:bg-dark-950 sm:rounded-b-dialog sm:px-6"
-    >
+    <footer class="flex shrink-0 items-center justify-end gap-3 px-4 py-3 sm:px-6">
       <button type="button" class="btn btn-secondary" @click="handleClose">
         {{ t('common.close') }}
       </button>
@@ -260,7 +337,8 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import SettingsSegmented from '@/components/common/settings/SettingsSegmented.vue'
-import { Icon } from '@/components/icons'
+import Icon from '@/components/icons/Icon.vue'
+import { isCnProviderPlatform } from '@/components/provider/form/providerEndpoints'
 import { adminAPI } from '@/api/admin'
 import { platformIconClass } from '@/utils/platformColors'
 import { resolveProviderBrand } from '@/utils/providerBrand'
@@ -273,6 +351,8 @@ import type { SystemOneTestPayload, SystemOneTestPreview } from './systemOneTest
 import { systemOneInputKey } from './systemOneTest'
 import {
   defaultProviderTestProtocol,
+  hasNonToolTestProtocol,
+  isDeepSeekToolTestProtocol,
   providerTestProtocolPlan,
   type ProviderTestProtocol,
 } from './providerTestProtocols'
@@ -286,15 +366,16 @@ import { BATCH_CONCURRENCY_OPTIONS, useProviderBatchTest } from './useProviderBa
 
 /**
  * ProviderTestModal.vue owns provider connection-test controls, model loading, and single or
- * batch execution. Administrators choose the group, model, and output type, while platform and
- * authentication rules determine which protocol selectors and compact modes are available.
- * Decision providers submit the validated SystemOne form instead of a text prompt.
+ * batch execution. Administrators choose the group, model, output type, or standalone DeepSeek
+ * tool parameters, while platform and authentication rules determine which protocol selectors
+ * and compact modes are available. Decision providers submit the validated SystemOne form
+ * instead of a text prompt.
  *
- * The dialog aborts active requests when visibility or provider identity changes and on
- * unmount. Single output and batch rows have separate state, with a shared busy condition
- * preventing a second interactive start. Opening resets controls before loading the model
- * catalog. Catalog requests themselves have no cancellation or generation check, so their
- * completion is separate from the test-request lifecycle.
+ * The dialog aborts active requests and invalidates pending local file reads via toolFileReadSeq
+ * when visibility or provider identity changes and on unmount. Single output and batch rows have
+ * separate state, with a shared busy condition preventing a second interactive start. Opening
+ * resets controls before loading the model catalog. Catalog requests themselves have no
+ * cancellation or generation check, so their completion is separate from the test lifecycle.
  */
 
 /**
@@ -326,13 +407,22 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 /**
- * Field identifiers connect the dialog labels to model, protocol, mode, and concurrency
- * controls in its template.
+ * Field identifiers connect the dialog labels to model, protocol, mode, concurrency, and
+ * standalone DeepSeek tool controls in its template.
  */
 const modelFieldId = 'provider-test-model'
 const protocolFieldId = 'provider-test-protocol'
 const modeFieldId = 'provider-test-mode'
 const concurrencyFieldId = 'provider-test-concurrency'
+const ocrPurposeFieldId = 'provider-test-ocr-purpose'
+const ttsVoiceFieldId = 'provider-test-tts-voice'
+const toolFileFieldId = 'provider-test-tool-file'
+
+/**
+ * MAX_TOOL_TEST_FILE_BYTES caps optional OCR and ASR test uploads to 10 MiB before base64
+ * encoding so administrator probes stay bounded in browser and server memory.
+ */
+const MAX_TOOL_TEST_FILE_BYTES = 10 * 1024 * 1024
 
 /**
  * testScope and scopeOptions select single output or the batch panel while retaining their
@@ -416,9 +506,33 @@ function updateDecisionForm(payload: SystemOneTestPayload | null, preview: Syste
  * saved provider credential configuration.
  */
 const isOpenAIProvider = computed(() => props.provider?.platform === 'openai')
-const isCNProvider = computed(() =>
-  ['kimi', 'zhipu', 'deepseek', 'minimax'].includes(props.provider?.platform ?? ''),
-)
+const isCNProvider = computed(() => isCnProviderPlatform(props.provider?.platform))
+
+/**
+ * UploadedToolFile retains an optional administrator file decoded as base64 for standalone
+ * DeepSeek OCR or ASR connection tests.
+ */
+interface UploadedToolFile {
+  name: string // selected filename sent in multipart framing
+  mimeType: string // browser-reported or empty MIME type
+  base64: string // raw base64-encoded file bytes
+}
+
+/**
+ * Standalone DeepSeek tool controls hold OCR purpose, TTS voice_id, and optional multipart
+ * file upload state scoped to the active single-endpoint test.
+ */
+const ocrPurpose = ref<'rich_layout_recognition' | 'text_recognition'>('rich_layout_recognition')
+const ttsVoiceId = ref('stella')
+const uploadedToolFile = ref<UploadedToolFile | null>(null)
+const toolUploadError = ref('')
+const readingToolFile = ref(false)
+const toolFileInputRef = ref<HTMLInputElement | null>(null)
+let toolFileReadSeq = 0
+const ocrPurposeOptions = [
+  { value: 'rich_layout_recognition' as const, label: 'rich_layout_recognition' },
+  { value: 'text_recognition' as const, label: 'text_recognition' },
+]
 
 /**
  * Protocol state combines provider endpoint capabilities with an administrator choice used only
@@ -426,30 +540,60 @@ const isCNProvider = computed(() =>
  */
 const protocolPlan = computed(() => providerTestProtocolPlan(props.provider))
 const testProtocol = ref<ProviderTestProtocol | 'native' | 'all'>('native')
+const isDeepSeekToolProtocol = computed(() => isDeepSeekToolTestProtocol(testProtocol.value))
+const isToolOnlyPlan = computed(
+  () => protocolPlan.value.options.length > 0 && !hasNonToolTestProtocol(protocolPlan.value),
+)
+const hasDeepSeekToolOptions = computed(() =>
+  protocolPlan.value.options.some((item) => isDeepSeekToolTestProtocol(item.value)),
+)
+const requiresModelSelection = computed(
+  () => !isDeepSeekToolProtocol.value && !(testProtocol.value === 'all' && isToolOnlyPlan.value),
+)
 /**
- * protocolOptions adds the all-protocol choice for selectable CN providers and otherwise
- * displays the available endpoint labels and paths.
+ * protocolOptions omits model-less standalone DeepSeek tools in batch scope and appends the
+ * all-protocol choice only when two or more non-tool CN protocols are available.
  */
 const protocolOptions = computed(() => {
+  const visiblePlanOptions =
+    testScope.value === 'batch'
+      ? protocolPlan.value.options.filter((item) => !isDeepSeekToolTestProtocol(item.value))
+      : protocolPlan.value.options
   const options: Array<{
     value: typeof testProtocol.value // protocol selector option value
     label: string // protocol selector display label
-  }> = protocolPlan.value.options.map((item) => ({
+  }> = visiblePlanOptions.map((item) => ({
     value: item.value,
     label: `${item.label} · ${item.path}`,
   }))
-  // Selectable CN providers can omit a single protocol override and let the test endpoint
-  // exercise its configured protocol sequence.
-  if (isCNProvider.value && protocolPlan.value.selectable) {
+  const visibleNonToolCount = visiblePlanOptions.filter(
+    (item) => !isDeepSeekToolTestProtocol(item.value),
+  ).length
+  // Selectable CN providers with multiple text endpoints can omit a single protocol override
+  // so the test endpoint exercises its configured text protocol sequence.
+  if (isCNProvider.value && visibleNonToolCount > 1) {
     options.push({ value: 'all', label: t('admin.providers.testDialog.protocolAll') })
   }
   return options
 })
-// A provider change can remove the current choice; reset it before subsequent requests use an
-// unsupported protocol selection.
-watch(protocolPlan, (plan) => {
-  if (!protocolOptions.value.some((item) => item.value === testProtocol.value)) {
-    testProtocol.value = defaultProviderTestProtocol(props.provider, plan)
+/**
+ * isProtocolSelectable enables the protocol dropdown only when the provider plan allows
+ * switching and the active single-or-batch scope exposes at least two choices.
+ */
+const isProtocolSelectable = computed(
+  () => protocolPlan.value.selectable && protocolOptions.value.length > 1,
+)
+// A provider or scope change can remove the current choice; reset it before subsequent requests
+// use an unsupported protocol selection.
+watch(protocolOptions, (options) => {
+  if (!options.some((item) => item.value === testProtocol.value)) {
+    testProtocol.value =
+      options[0]?.value ?? defaultProviderTestProtocol(props.provider, protocolPlan.value)
+  }
+})
+watch(isToolOnlyPlan, (toolOnly) => {
+  if (toolOnly && testScope.value !== 'single') {
+    testScope.value = 'single'
   }
 })
 
@@ -479,8 +623,11 @@ const openAITestModeOptions = computed(() => [
 ])
 const protocolHint = computed(() => {
   if (isCompactTestMode.value) return t('admin.providers.testDialog.protocolCompact')
-  if (protocolPlan.value.options.length === 0) return ''
-  if (!protocolPlan.value.selectable) return t('admin.providers.testDialog.protocolFixed')
+  if (protocolOptions.value.length === 0) return ''
+  if (!isProtocolSelectable.value) return t('admin.providers.testDialog.protocolFixed')
+  if (testProtocol.value === 'all' && hasDeepSeekToolOptions.value && !isToolOnlyPlan.value) {
+    return t('admin.providers.testDialog.protocolAllSkipsTools')
+  }
   return ''
 })
 
@@ -494,11 +641,16 @@ const concurrencyOptions = BATCH_CONCURRENCY_OPTIONS.map((value) => ({
 }))
 
 /**
- * requestProtocol omits explicit protocol for image tests, fixed endpoints, and all-protocol
- * selection, while compact text requests choose Responses.
+ * requestProtocol omits explicit protocol for image tests, fixed text endpoints, and
+ * all-protocol selection, while preserving explicit standalone DeepSeek tool protocols even
+ * when a provider enables only one tool endpoint.
  */
 const requestProtocol = computed<ProviderTestProtocol | undefined>(() => {
-  if (testType.value !== 'text' || !protocolPlan.value.selectable) return undefined
+  if (testType.value !== 'text') return undefined
+  if (testScope.value === 'single' && isDeepSeekToolTestProtocol(testProtocol.value)) {
+    return testProtocol.value
+  }
+  if (!isProtocolSelectable.value) return undefined
   if (isCompactTestMode.value) return 'responses'
   if (testProtocol.value === 'native' || testProtocol.value === 'all') return undefined
   return testProtocol.value
@@ -531,28 +683,158 @@ const testTypeOptions = computed(() => [
 ])
 
 /**
- * Prompt labels and placeholders follow the chosen output type so the editor describes the
- * request currently being constructed.
+ * Prompt visibility, labels, placeholders, and optional file accept rules follow the chosen
+ * output type and standalone DeepSeek tool endpoint so the editor describes the active request.
  */
-const promptInputLabel = computed(() =>
-  testType.value === 'image'
-    ? t('admin.providers.imagePromptLabel')
-    : t('admin.providers.textPromptLabel'),
+const showPromptInput = computed(
+  () =>
+    !isCompactTestMode.value &&
+    testProtocol.value !== 'deepseek_ocr' &&
+    testProtocol.value !== 'deepseek_asr',
 )
-const promptInputPlaceholder = computed(() =>
-  testType.value === 'image'
-    ? t('admin.providers.imagePromptPlaceholder')
-    : t('admin.providers.textPromptPlaceholder'),
+const toolFileAccept = computed(() =>
+  testProtocol.value === 'deepseek_ocr' ? '.png,.jpg,.jpeg,.webp,.pdf' : '.wav,.opus,.mp3,.ogg',
 )
+const toolFileSampleHint = computed(() =>
+  testProtocol.value === 'deepseek_ocr'
+    ? t('admin.providers.deepseekToolTest.ocrSampleHint')
+    : t('admin.providers.deepseekToolTest.asrSampleHint'),
+)
+const promptInputLabel = computed(() => {
+  if (testType.value === 'image') return t('admin.providers.imagePromptLabel')
+  if (testProtocol.value === 'deepseek_search') {
+    return t('admin.providers.deepseekToolTest.searchQueryLabel')
+  }
+  if (testProtocol.value === 'deepseek_fetch') {
+    return t('admin.providers.deepseekToolTest.fetchUrlLabel')
+  }
+  if (testProtocol.value === 'deepseek_tts') {
+    return t('admin.providers.deepseekToolTest.ttsTextLabel')
+  }
+  return t('admin.providers.textPromptLabel')
+})
+const promptInputPlaceholder = computed(() => {
+  if (testType.value === 'image') return t('admin.providers.imagePromptPlaceholder')
+  if (testProtocol.value === 'deepseek_search') {
+    return t('admin.providers.deepseekToolTest.searchQueryPlaceholder')
+  }
+  if (testProtocol.value === 'deepseek_fetch') {
+    return t('admin.providers.deepseekToolTest.fetchUrlPlaceholder')
+  }
+  if (testProtocol.value === 'deepseek_tts') {
+    return t('admin.providers.deepseekToolTest.ttsTextPlaceholder')
+  }
+  return t('admin.providers.textPromptPlaceholder')
+})
 
 /**
- * canTestSingle requires an idle dialog, a selected model, and a valid decision payload when
- * testing the Jev platform.
+ * bytesToBase64 encodes raw binary upload bytes into standard base64 in bounded chunks so large
+ * test media files cannot overflow argument-list limits.
+ */
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize)
+    binary += String.fromCharCode(...slice)
+  }
+  return btoa(binary)
+}
+
+/**
+ * openToolFilePicker triggers the hidden file input for OCR or ASR sample replacement.
+ */
+function openToolFilePicker() {
+  toolFileInputRef.value?.click()
+}
+
+/**
+ * clearUploadedToolFile advances toolFileReadSeq to invalidate any in-flight file read and
+ * clears custom OCR or ASR media alongside upload validation errors. Resetting the underlying
+ * input element lets the administrator reselect the same local file path on a subsequent attempt.
+ */
+function clearUploadedToolFile() {
+  toolFileReadSeq++
+  readingToolFile.value = false
+  uploadedToolFile.value = null
+  toolUploadError.value = ''
+  if (toolFileInputRef.value) {
+    toolFileInputRef.value.value = ''
+  }
+}
+
+/**
+ * handleToolFileChange validates that a selected OCR or ASR upload is non-empty and at most
+ * 10 MiB before decoding its bytes into base64. Empty or oversized files clear the file input
+ * immediately and surface a localized error that can be dismissed to restore built-in samples.
+ *
+ * Asynchronous arrayBuffer reads are guarded by toolFileReadSeq while readingToolFile disables
+ * submission until decoding finishes. If the user clears the selection, picks another file,
+ * changes protocols, or closes the dialog mid-read, stale completions are discarded without
+ * overwriting newer state.
+ */
+async function handleToolFileChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) {
+    clearUploadedToolFile()
+    return
+  }
+  const seq = ++toolFileReadSeq
+  if (file.size === 0) {
+    readingToolFile.value = false
+    uploadedToolFile.value = null
+    toolUploadError.value = t('admin.providers.deepseekToolTest.fileEmpty')
+    if (input) input.value = ''
+    return
+  }
+  if (file.size > MAX_TOOL_TEST_FILE_BYTES) {
+    readingToolFile.value = false
+    uploadedToolFile.value = null
+    toolUploadError.value = t('admin.providers.deepseekToolTest.fileTooLarge')
+    if (input) input.value = ''
+    return
+  }
+  readingToolFile.value = true
+  toolUploadError.value = ''
+  try {
+    const buffer = await file.arrayBuffer()
+    // Drop late arrayBuffer completions when clear, replacement upload, protocol change, or modal close advanced toolFileReadSeq.
+    if (seq !== toolFileReadSeq) return
+    if (buffer.byteLength === 0) {
+      uploadedToolFile.value = null
+      toolUploadError.value = t('admin.providers.deepseekToolTest.fileEmpty')
+      if (input) input.value = ''
+      return
+    }
+    uploadedToolFile.value = {
+      name: file.name,
+      mimeType: file.type || '',
+      base64: bytesToBase64(new Uint8Array(buffer)),
+    }
+    toolUploadError.value = ''
+  } catch {
+    if (seq !== toolFileReadSeq) return
+    uploadedToolFile.value = null
+    toolUploadError.value = t('admin.providers.deepseekToolTest.fileReadFailed')
+    if (input) input.value = ''
+  } finally {
+    if (seq === toolFileReadSeq) {
+      readingToolFile.value = false
+    }
+  }
+}
+
+/**
+ * canTestSingle requires an idle dialog, completed file reading, a model when testing
+ * model-scoped endpoints, no file validation error, and a valid decision payload for SystemOne.
  */
 const canTestSingle = computed(
   () =>
     !busy.value &&
-    !!selectedModelId.value &&
+    !readingToolFile.value &&
+    (!requiresModelSelection.value || !!selectedModelId.value.trim()) &&
+    !toolUploadError.value &&
     (!isDecisionProvider.value || !!decisionPayload.value),
 )
 
@@ -574,22 +856,67 @@ const selectedBatchModels = computed(() =>
   batch.models.filter((model) => batch.selected.has(model)),
 )
 
+// Cancel test requests before resetting dialog controls; catalog loading then repopulates model
+// choices for the opening provider selection.
+watch(
+  () => [props.show, props.provider?.id] as const,
+  async ([open]) => {
+    abortAll()
+    if (open && props.provider) {
+      selectedGroupId.value =
+        groupOptions.value.find((group) => group.value === props.initialGroupId)?.value ??
+        groupOptions.value[0]?.value
+      testScope.value = 'single'
+      testPrompt.value = ''
+      lastDefaultPrompt = ''
+      testMode.value = 'default'
+      testType.value = 'text'
+      ocrPurpose.value = 'rich_layout_recognition'
+      ttsVoiceId.value = 'stella'
+      clearUploadedToolFile()
+      testProtocol.value = defaultProviderTestProtocol(props.provider, protocolPlan.value)
+      updateDefaultPrompt()
+      resetProviderTestRun(singleRun)
+      batch.reset([])
+      await loadAvailableModels()
+    }
+  },
+)
+
+/**
+ * resolveDefaultPrompt selects the default text, image, search, fetch, or TTS input matching
+ * the currently selected output type and protocol.
+ */
+function resolveDefaultPrompt(): string {
+  if (testType.value === 'image') return t('admin.providers.imagePromptDefault')
+  if (testProtocol.value === 'deepseek_search') {
+    return t('admin.providers.deepseekToolTest.searchQueryDefault')
+  }
+  if (testProtocol.value === 'deepseek_fetch') {
+    return t('admin.providers.deepseekToolTest.fetchUrlDefault')
+  }
+  if (testProtocol.value === 'deepseek_tts') {
+    return t('admin.providers.deepseekToolTest.ttsTextDefault')
+  }
+  return t('admin.providers.textPromptDefault')
+}
+
 /**
  * updateDefaultPrompt replaces an empty or previously automatic prompt with the current
- * output-type default. A nonempty custom prompt remains intact when model selection or test
- * type changes.
+ * output-type or tool default. A nonempty custom prompt remains intact when model selection or
+ * protocol changes.
  */
 function updateDefaultPrompt() {
-  const nextDefaultPrompt =
-    testType.value === 'image'
-      ? t('admin.providers.imagePromptDefault')
-      : t('admin.providers.textPromptDefault')
+  const nextDefaultPrompt = resolveDefaultPrompt()
   if (!testPrompt.value.trim() || testPrompt.value === lastDefaultPrompt) {
     testPrompt.value = nextDefaultPrompt
     lastDefaultPrompt = nextDefaultPrompt
   }
 }
-watch([selectedModelId, testType], updateDefaultPrompt)
+watch([selectedModelId, testType, testProtocol], updateDefaultPrompt)
+watch(testProtocol, () => {
+  clearUploadedToolFile()
+})
 
 watch(testType, (nextType) => {
   if (nextType === 'image') {
@@ -599,16 +926,13 @@ watch(testType, (nextType) => {
 
 /**
  * loadAvailableModels fetches the current provider catalog and resets batch selection after
- * settlement. Failure clears the catalog; Jev keeps its manual default model, and other
- * platforms require an administrator selection.
+ * settlement. All inference tests start with an empty manual selection.
  */
 const loadAvailableModels = async () => {
   if (!props.provider) return
 
   loadingModels.value = true
-  // Jev starts with its manual model identifier; other platforms keep selection empty until the
-  // administrator chooses or enters a model.
-  selectedModelId.value = props.provider.platform === 'jev' ? 'jev-latest' : ''
+  selectedModelId.value = ''
   try {
     const models = await adminAPI.providers.getAvailableModels(props.provider.id)
     availableModels.value = models
@@ -617,7 +941,7 @@ const loadAvailableModels = async () => {
     // Clearing failed catalog results leaves manual model entry available and prevents the
     // batch panel from offering stale catalog models.
     availableModels.value = []
-    selectedModelId.value = props.provider.platform === 'jev' ? 'jev-latest' : ''
+    selectedModelId.value = ''
   } finally {
     loadingModels.value = false
     batch.reset(availableModels.value.map((model) => model.id))
@@ -626,8 +950,8 @@ const loadAvailableModels = async () => {
 
 /**
  * buildRequestBody builds one request using the current dialog controls. Decision payloads take
- * precedence for Jev, compact requests suppress prompt text, and optional mode or protocol
- * fields follow platform selection rules. Every request carries the selected group profile.
+ * precedence for Jev, compact requests suppress prompt text, single-scope DeepSeek tools attach
+ * deepseek_tool parameters, and every request carries the selected group profile.
  */
 const buildRequestBody = (model: string): ProviderTestRequestBody => {
   if (isDecisionProvider.value && decisionPayload.value) {
@@ -642,7 +966,7 @@ const buildRequestBody = (model: string): ProviderTestRequestBody => {
   const body: ProviderTestRequestBody = {
     group_id: selectedGroupId.value,
     model_id: model,
-    prompt: isCompactTestMode.value ? '' : testPrompt.value.trim(),
+    prompt: showPromptInput.value ? testPrompt.value.trim() : '',
     test_type: testType.value,
   }
   if (isOpenAIProvider.value) {
@@ -651,15 +975,43 @@ const buildRequestBody = (model: string): ProviderTestRequestBody => {
   if (requestProtocol.value) {
     body.protocol = requestProtocol.value
   }
+  if (testScope.value === 'single' && testProtocol.value === 'deepseek_ocr') {
+    body.deepseek_tool = {
+      purpose: ocrPurpose.value,
+      ...(uploadedToolFile.value
+        ? {
+            file_base64: uploadedToolFile.value.base64,
+            file_name: uploadedToolFile.value.name,
+            mime_type: uploadedToolFile.value.mimeType || undefined,
+          }
+        : {}),
+    }
+  } else if (
+    testScope.value === 'single' &&
+    testProtocol.value === 'deepseek_asr' &&
+    uploadedToolFile.value
+  ) {
+    body.deepseek_tool = {
+      file_base64: uploadedToolFile.value.base64,
+      file_name: uploadedToolFile.value.name,
+      mime_type: uploadedToolFile.value.mimeType || undefined,
+    }
+  } else if (testScope.value === 'single' && testProtocol.value === 'deepseek_tts') {
+    body.deepseek_tool = {
+      voice_id: ttsVoiceId.value.trim() || 'stella',
+    }
+  }
   return body
 }
 
 /**
- * abortAll cancels the single request and asks the batch scheduler to abort active requests. It
+ * abortAll cancels single and batch test requests and invalidates pending local file reads. It
  * clears the single controller immediately, while batch state cleanup follows asynchronous
  * worker settlement.
  */
 const abortAll = () => {
+  toolFileReadSeq++
+  readingToolFile.value = false
   singleController?.abort()
   singleController = null
   batch.abort()
@@ -676,7 +1028,8 @@ const handleClose = () => {
 }
 
 /**
- * startTest begins a single request when a provider and valid model selection are available. It
+ * startTest begins a single request when a provider is present and canTestSingle holds (either a
+ * selected model for model-scoped endpoints or a ready standalone DeepSeek tool selection). It
  * replaces the prior controller and awaits the shared executor, which owns output and terminal
  * status updates.
  */
@@ -687,7 +1040,7 @@ const startTest = async () => {
   await executeProviderTest({
     providerId: props.provider.id,
     providerName: props.provider.name,
-    body: buildRequestBody(selectedModelId.value),
+    body: buildRequestBody(requiresModelSelection.value ? selectedModelId.value : ''),
     run: singleRun,
     signal: singleController.signal,
     t,

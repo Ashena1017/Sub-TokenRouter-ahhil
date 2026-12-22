@@ -19,20 +19,22 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/config"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // gateway_opencode_native_scenario_test.go exercises gateway_google.go,
-// gateway_messages_http.go, gateway_media_http.go, and gateway_systemone.go through
+// gateway_text_http.go, gateway_media_http.go, and gateway_systemone.go through
 // their public native HTTP handlers. Production authorization, protocol admission,
 // provider selection, forwarding, and completion connect an in-memory provider
 // repository to a local upstream with independently observed request evidence.
@@ -107,8 +109,8 @@ func TestOpenCodePublicNativeHTTP(t *testing.T) {
 				cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 				cfg.Gateway.Failover.MaxProviderSwitches = 1
 				record := &provider.Record{
-					ID: 71, Name: "OpenCode native", Platform: provider.PlatformOpenCode,
-					Type: provider.ProviderTypeAPIKey, Status: "active", Schedulable: true,
+					ID: 71, Name: "OpenCode native", Platform: capability.PlatformOpenCode,
+					Type: capability.ProviderTypeAPIKey, Status: "active", Schedulable: true,
 					Concurrency: 1, GroupIDs: []int64{groupID},
 					Credentials: map[string]any{
 						"api_key": "upstream-secret", "base_url": upstream.URL, "provider_mode": "go",
@@ -168,7 +170,7 @@ func TestOpenCodePublicNativeHTTP(t *testing.T) {
 				recording.Options.DefaultMultiplier = 1
 				recording.Dependencies.Calculator = calculator
 				recording.Dependencies.Prices = prices
-				recorders := GatewayCompletionRecorders{Forward: recording.Core(nil, false), OpenAI: recording.Core(nil, true)}
+				recorders := GatewayCompletionRecorders{Forward: recording.Core(nil), OpenAI: recording.Core(nil)}
 				auth := provideAPIKeyAuth(keys, nil, cfg)
 				middleware := provideGatewayRouteMiddleware(auth, keys, nil, nil, cfg, nil, nil, nil, nil, nil)
 				guards := gatewayhttp.NewRouteGuards(middleware)
@@ -178,18 +180,22 @@ func TestOpenCodePublicNativeHTTP(t *testing.T) {
 						Reads:  selection.Reads{Providers: providers},
 						Shared: selection.Shared{Concurrency: concurrency},
 					}, selection.DefaultOptions())
-					shared := provideMessageHTTPBindings(planner, nil, nil, funding, nil, nil, nil, nil, concurrency, cfg, choices, keys, nil)
-					digest := session.NewDigestSessionStore()
+					textResources := provideOpenAIHTTPResources(concurrency, cfg)
 					gemini := provideGeminiExecutor(provideGeminiForward(providers, nil, nil, nil, transport, nil, cfg, activity, nil, provideGeminiToolCalls()))
-					runtime := provideMessageAttemptRuntime(nil, digest, nil, nil, gemini, funding, keys, recorders, shared, nil, nil, nil, cfg, nil, choices, nil, nil, prices)
-					handler := provideGeminiNativeHTTP(shared, digest, runtime, activity, choices)
+					unified := &gatewayhttp.UnifiedTextExecutor{Gemini: gemini, Pricing: &admission.ModelPricing{Resolver: prices}}
+					compat := selection.NewCompatible(selection.CompatibleDependencies{Generic: choices, Reads: selection.Reads{Providers: providers}, Shared: selection.Shared{Concurrency: concurrency}}, selection.DefaultOptions())
+					services := provideTransportBindings(nil, keys, textResources, nil, nil, nil, recorders, nil, nil, compat, unified)
+					b := provideTextAttemptBindings(services, compat, choices, unified, nil)
+					runtime := provideTextAttemptRuntime(b, nil, unified, nil)
+					handler := provideTextHTTP(nil, funding, keys, textResources, nil, nil, nil, (*promptpolicy.Service)(nil), cfg, runtime, activity, planner, nil, nil, nil, provideGeminiServices(choices, textResources))
+
 					router.POST("/v1beta/models/*modelAction",
 						middleware.GoogleAPIKeyAuth, middleware.RequireGroupGoogle,
 						guards.RequireGeminiGenerateContentProtocol, handler.GeminiV1BetaModels,
 					)
 				} else {
 					source, choices, credentials := newOpenAIExecutionAndSelectionFixture(providers, nil, cfg, nil, nil, nil, transport, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-					common := provideOpenAIAttemptBindings(source.Responses, keys, resources, nil, nil, nil, recorders, nil, nil, choices, nil, nil, funding, nil, planner, nil)
+					common := provideTransportBindings(source.Responses, keys, resources, nil, nil, nil, recorders, nil, nil, choices, nil)
 					executor := provideSystemOneExecutor(cfg, transport, nil, nil, prices, activity)
 					runtime := provideMediaRuntime(source.Responses, credentials, keys, funding, executor, nil, common, resources, nil, cfg, source.Grok, nil, source.Auxiliary, nil, planner, nil)
 					handler := provideAuxiliaryHTTP(runtime, activity)
@@ -245,7 +251,7 @@ func TestOpenCodePublicNativeHTTP(t *testing.T) {
 				require.Equal(t, 1, logs.Calls)
 				require.Equal(t, 1, funds.Calls)
 				require.Equal(t, expectedProvider, logs.LastLog.ProviderID)
-				require.Equal(t, provider.PlatformOpenCode, logs.LastLog.Platform)
+				require.Equal(t, capability.PlatformOpenCode, logs.LastLog.Platform)
 				require.Equal(t, "client-alias", logs.LastLog.RequestedModel)
 				require.NotNil(t, logs.LastLog.UpstreamModel)
 				require.Equal(t, "accepted-model", *logs.LastLog.UpstreamModel)

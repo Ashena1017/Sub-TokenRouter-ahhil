@@ -309,31 +309,25 @@ export async function setLocale(value: string, persistAccount = true): Promise<v
   // Load router and store dependencies after publishing the locale to respect
   // their runtime initialization cycle, then recheck ownership before refreshing
   // page metadata.
-  const { resolveRouteDocumentTitle } = await import('@/router/title')
+  const { applyDocumentTitle } = await import('@/router/title')
   const { default: router } = await import('@/router')
-  const { useAppStore } = await import('@/stores/app')
   const { useAuthStore } = await import('@/stores/auth')
   const { useAdminSettingsStore } = await import('@/stores/adminSettings')
-  const { usePluginsStore } = await import('@/stores/plugins')
   if (generation !== switchGeneration) return
-  const route = router.currentRoute.value
-  const appStore = useAppStore()
   const authStore = useAuthStore()
+  const userID = authStore.user?.id
   const adminSettingsStore = useAdminSettingsStore()
-  const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
-  ]
-  document.title = resolveRouteDocumentTitle(
-    route,
-    appStore.siteName,
-    customMenuItems,
-    usePluginsStore().plugins,
-  )
+  if (authStore.isAdmin && !adminSettingsStore.loaded) {
+    await adminSettingsStore.fetch()
+    if (generation !== switchGeneration) return
+  }
+  applyDocumentTitle(router.currentRoute.value)
   window.dispatchEvent(new CustomEvent('locale-changed', { detail: locale }))
-  if (persistAccount && authStore.isAuthenticated) {
-    const { apiClient } = await import('@/api/client')
-    const userID = authStore.user?.id
+  if (persistAccount && authStore.isAuthenticated && userID != null) {
+    const [{ apiClient }, { readAuthUserRaw, writeAuthUser }] = await Promise.all([
+      import('@/api/client'),
+      import('@/api/authSessionStorage'),
+    ])
     // Recover an earlier failed save so later requests can proceed, and check
     // generation plus user identity when the queued write actually starts.
     accountSave = accountSave
@@ -343,8 +337,18 @@ export async function setLocale(value: string, persistAccount = true): Promise<v
         await apiClient.put('/user', { preferred_locale: locale })
         // A completed write may belong to an older switch or account, so update
         // the local user only while the captured identity and generation match.
-        if (generation === switchGeneration && authStore.user?.id === userID && authStore.user)
+        if (generation === switchGeneration && authStore.user?.id === userID && authStore.user) {
           authStore.user.preferred_locale = locale
+          try {
+            const stored = JSON.parse(readAuthUserRaw() || 'null')
+            if (stored && stored.id === userID) {
+              stored.preferred_locale = locale
+              writeAuthUser(stored)
+            }
+          } catch {
+            return
+          }
+        }
       })
     await accountSave
   }

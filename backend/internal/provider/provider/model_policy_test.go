@@ -13,7 +13,9 @@ import (
 	acct "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/qodermodel"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/routing/modelmap"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // TestProviderSupportsOpenAIEndpointCapability compares authentication
@@ -352,7 +354,7 @@ func TestGrokMediaCapabilityKeepsOnlyUnobservedOAuthAsProbeCandidate(t *testing.
 	inconclusive := &acct.Record{
 		Platform: capability.PlatformGrok,
 		Type:     capability.ProviderTypeOAuth,
-		Extra: map[string]any{acct.GrokUsageBillingExtraKey: &xai.BillingSummary{
+		Extra: map[string]any{acct.GrokUsageBillingExtraKey: &usageview.BillingSummary{
 			StatusCode: http.StatusOK,
 			Partial:    true,
 		}},
@@ -373,11 +375,11 @@ func TestMixedGroupProviderModelScope(t *testing.T) {
 		own      string // platform-associated model example
 		other    string // other platform model example
 	}{
-		{acct.PlatformAnthropic, claude, gpt},
-		{acct.PlatformOpenAI, gpt, claude},
+		{capability.PlatformAnthropic, claude, gpt},
+		{capability.PlatformOpenAI, gpt, claude},
 	} {
 		t.Run(tc.platform, func(t *testing.T) {
-			value := &acct.Record{Platform: tc.platform, Type: acct.ProviderTypeAPIKey}
+			value := &acct.Record{Platform: tc.platform, Type: capability.ProviderTypeAPIKey}
 			require.True(t, value.IsModelSupported(tc.own, ModelDefaults(), ModelRules(value)))
 			require.True(t, value.IsModelSupported(tc.other, ModelDefaults(), ModelRules(value)))
 			require.True(t, value.IsModelSupported("unknown-model", ModelDefaults(), ModelRules(value)))
@@ -857,7 +859,7 @@ func TestProviderGetMappedModel(t *testing.T) {
 				Platform:    tt.platform,
 				Credentials: tt.credentials,
 			}
-			result, _ := acct.ResolveMappedModel(acct.ResolveModelMapping(provider, ModelDefaults()), tt.requestedModel)
+			result, _ := modelmap.ResolveTrimmedFallback(acct.ResolveModelMapping(provider, ModelDefaults()), tt.requestedModel)
 			if result != tt.expected {
 				t.Errorf("GetMappedModel(%q) = %q, want %q", tt.requestedModel, result, tt.expected)
 			}
@@ -1015,7 +1017,7 @@ func TestProviderResolveMappedModel(t *testing.T) {
 				Platform:    tt.platform,
 				Credentials: tt.credentials,
 			}
-			mappedModel, matched := acct.ResolveMappedModel(acct.ResolveModelMapping(provider, ModelDefaults()), tt.requestedModel)
+			mappedModel, matched := modelmap.ResolveTrimmedFallback(acct.ResolveModelMapping(provider, ModelDefaults()), tt.requestedModel)
 			if mappedModel != tt.expectedModel || matched != tt.expectedMatch {
 				t.Fatalf("ResolveMappedModel(%q) = (%q, %v), want (%q, %v)", tt.requestedModel, mappedModel, matched, tt.expectedModel, tt.expectedMatch)
 			}
@@ -1100,7 +1102,7 @@ func TestProviderGetModelMapping_AntigravityRespectsWildcardOverride(t *testing.
 	if _, exists := mapping["gemini-3.1-pro-low"]; exists {
 		t.Fatalf("did not expect explicit gemini-3.1-pro-low passthrough when wildcard already exists")
 	}
-	if mapped, _ := acct.ResolveMappedModel(acct.ResolveModelMapping(provider, ModelDefaults()), "gemini-3-flash"); mapped != "gemini-3.1-pro-high" {
+	if mapped, _ := modelmap.ResolveTrimmedFallback(acct.ResolveModelMapping(provider, ModelDefaults()), "gemini-3-flash"); mapped != "gemini-3.1-pro-high" {
 		t.Fatalf("expected wildcard mapping to stay effective, got: %q", mapped)
 	}
 }
@@ -1483,24 +1485,18 @@ func TestUnrestrictedModels(t *testing.T) {
 					value.Credentials["model_whitelist"] = []any{}
 				}
 				require.Equal(t, platform != "qoder", value.IsModelSupported("unknown-new-model", ModelDefaults(), ModelRules(value)))
-				require.True(t, value.HasUnrestrictedModelScope(ModelDefaults()))
 			}
 			value.Credentials["model_mapping"] = map[string]any{"alias": "unknown-new-model"}
 			value.Credentials["model_whitelist"] = []any{"unknown-*"}
 			require.True(t, value.IsModelSupported("alias", ModelDefaults(), ModelRules(value)))
 			require.False(t, value.IsModelSupported("another-model", ModelDefaults(), ModelRules(value)))
-			require.False(t, value.HasUnrestrictedModelScope(ModelDefaults()))
 		})
 	}
 }
 
-// TestSparkModelScope supplies an OpenAI OAuth shadow with independent Spark
-// scope. It must reject unknown models and report restricted scope while
-// admitting the finite native Spark model.
+// TestSparkModelScope checks that explicit provider whitelists apply to Spark.
 func TestSparkModelScope(t *testing.T) {
-	parent := int64(1)
-	value := &acct.Record{Platform: "openai", Type: "oauth", ParentProviderID: &parent}
-	require.False(t, value.HasUnrestrictedModelScope(ModelDefaults()))
+	value := &acct.Record{Platform: "openai", Type: "oauth", Credentials: map[string]any{"model_whitelist": []string{"gpt-5.3-codex-spark"}}}
 	require.False(t, value.IsModelSupported("unknown-new-model", ModelDefaults(), ModelRules(value)))
 	require.True(t, value.IsModelSupported("gpt-5.3-codex-spark", ModelDefaults(), ModelRules(value)))
 }
@@ -1509,7 +1505,7 @@ func TestSparkModelScope(t *testing.T) {
 // expected target.
 func requireMappedModel(t *testing.T, provider *acct.Record, requested, expected string) {
 	t.Helper()
-	if actual, _ := acct.ResolveMappedModel(acct.ResolveModelMapping(provider, ModelDefaults()), requested); actual != expected {
+	if actual, _ := modelmap.ResolveTrimmedFallback(acct.ResolveModelMapping(provider, ModelDefaults()), requested); actual != expected {
 		t.Fatalf("GetMappedModel(%q) = %q, want %q", requested, actual, expected)
 	}
 }

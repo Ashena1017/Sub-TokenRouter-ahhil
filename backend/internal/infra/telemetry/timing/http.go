@@ -1,7 +1,6 @@
 package timing
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -11,9 +10,8 @@ import (
 
 // http.go records external HTTP durations and tracks pending response headers.
 // External dependency timing ends when Do or RoundTrip returns a response or
-// error, leaving body reads to the caller. A context override selects a sanitized
-// dependency label; ordered hostname checks otherwise choose a fixed label so
-// the raw URL never becomes a metric name.
+// error, leaving body reads to the caller. Ordered hostname checks choose a
+// fixed label so the raw URL never becomes a metric name.
 //
 // Request liveness remains active even when dependency metrics are disabled.
 // Each Do call publishes its header wait before notifying downstream output,
@@ -21,29 +19,12 @@ import (
 // release, giving body consumption its own idle allowance after a long transport
 // wait. Downstream heartbeat commitment cannot end this upstream wait by itself.
 
-// dependencyModuleKey identifies the optional package-private HTTP dependency label override.
-type dependencyModuleKey struct{}
-
 // timingRoundTripper records a transport call's elapsed interval through response return.
 type timingRoundTripper struct {
 	// base retains the caller's transport and response-body ownership rules;
-	// this wrapper delegates each request without closing that transport's resources.
+	// RoundTrip delegates each request without closing resources, while
+	// CloseIdleConnections forwards idle-connection cleanup when supported.
 	base http.RoundTripper
-}
-
-// WithDependencyModule attaches a sanitized dependency label to ctx, using
-// background for nil. Blank sanitized input leaves the context unchanged,
-// including any inherited override; one existing dep_ prefix is removed
-// before storage.
-func WithDependencyModule(ctx context.Context, module string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	module = strings.TrimPrefix(normalizeMetricName(module), dependencyPrefix)
-	if module == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, dependencyModuleKey{}, module)
 }
 
 // WrapRoundTripper records active requests around base.RoundTrip and returns
@@ -134,16 +115,22 @@ func (t *timingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return response, err
 }
 
-// dependencyModule returns a context override or a fixed label chosen by
-// ordered hostname substring checks. Missing URL information and unmatched
-// hosts select http; matches are classification hints rather than validation
-// of a service's ownership.
-func dependencyModule(req *http.Request) string {
-	if req != nil {
-		if module, ok := req.Context().Value(dependencyModuleKey{}).(string); ok && module != "" {
-			return module
-		}
+// CloseIdleConnections forwards idle-connection cleanup to the wrapped
+// transport when it implements CloseIdleConnections. Nil receivers and bases
+// without that method are no-ops.
+func (t *timingRoundTripper) CloseIdleConnections() {
+	if t == nil {
+		return
 	}
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+// dependencyModule returns a fixed label chosen by ordered hostname substring
+// checks. Missing URL information and unmatched hosts select http; matches are
+// classification hints rather than validation of a service's ownership.
+func dependencyModule(req *http.Request) string {
 	if req == nil || req.URL == nil {
 		return "http"
 	}

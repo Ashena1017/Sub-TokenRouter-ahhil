@@ -30,13 +30,17 @@
               :aria-label="t('admin.groups.form.displayBrand')"
               :id="`${idPrefix}-brand`"
               v-model="form.display_brand"
-              :options="providerBrandOptions"
+              :options="defaultProviderBrandOptions"
               :placeholder="t('admin.groups.displayBrandPlaceholder')"
               :search-placeholder="t('admin.groups.displayBrandPlaceholder')"
               :creatable-prefix="t('admin.groups.displayBrandCreatablePrefix')"
               searchable
               creatable
-            />
+            >
+              <template #icon="{ value }">
+                <ProviderIcon :brand="String(value)" size="16px" />
+              </template>
+            </Select>
           </div>
           <div class="md:col-span-2">
             <LocalizedFieldsEditor
@@ -91,6 +95,13 @@
           </div>
         </div>
         <SettingToggleRow
+          :id="`${idPrefix}-rate-visibility`"
+          v-model="showRateMultiplier"
+          :label="t('admin.groups.settings.showRateMultiplier')"
+          :hint="t('admin.groups.settings.showRateMultiplierHint')"
+          setting="show_marketplace_rate_multiplier"
+        />
+        <SettingToggleRow
           :id="`${idPrefix}-exclusive`"
           v-model="form.is_exclusive"
           :label="t('admin.groups.form.exclusive')"
@@ -114,13 +125,6 @@
           :label="t('admin.groups.settings.showMaxDiscount')"
           :hint="t('admin.groups.settings.showMaxDiscountHint')"
           setting="show_marketplace_max_discount"
-        />
-        <SettingToggleRow
-          :id="`${idPrefix}-marketplace-rate-multiplier`"
-          v-model="showMarketplaceRateMultiplier"
-          :label="t('admin.groups.settings.showRateMultiplier')"
-          :hint="t('admin.groups.settings.showRateMultiplierHint')"
-          setting="show_marketplace_rate_multiplier"
         />
         <SettingToggleRow
           :id="`${idPrefix}-marketplace-runtime-metrics`"
@@ -165,6 +169,15 @@
         @select-provider="(rule, provider) => emit('selectProvider', rule, provider)"
         @remove-provider="(rule, id) => emit('removeProvider', rule, id)"
       />
+      <SettingsSection>
+        <SettingToggleRow
+          :id="`${idPrefix}-codex-model-catalog`"
+          v-model="codexModelCatalog"
+          :label="t('admin.groups.settings.codexModelCatalog')"
+          :hint="t('admin.groups.settings.codexModelCatalogHint')"
+          setting="codex_model_catalog"
+        />
+      </SettingsSection>
       <GroupModelsListFields
         :id-prefix="idPrefix"
         :state="modelsList"
@@ -206,7 +219,7 @@
             <span
               v-for="groupId in form.copy_providers_from_group_ids"
               :key="groupId"
-              class="inline-flex max-w-full items-center gap-2 rounded-compact bg-primary-100 px-2 py-1 text-xs text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="inline-flex max-w-full items-center gap-2 rounded-compact border border-black/6 bg-surface-subtle px-2 py-1 text-xs text-gray-700 dark:border-dark-700 dark:text-dark-200"
             >
               <span class="min-w-0 break-all">{{ copyGroupLabel(groupId) }}</span>
               <button
@@ -266,10 +279,10 @@
           <p class="input-hint">{{ t('admin.groups.scheduler.hint') }}</p>
           <div
             v-if="form.scheduler_type === 'advanced'"
-            class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-surface border border-gray-200 bg-gray-50/50 p-4 dark:border-dark-600 dark:bg-dark-800/40"
+            class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-surface border border-gray-200 bg-surface-subtle p-4 dark:border-dark-600"
           >
             <div class="min-w-0">
-              <span class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
+              <span class="text-sm font-medium text-ink-ui">{{
                 t('admin.groups.advancedSchedulerOverrides.label')
               }}</span>
               <p class="input-hint">{{ advancedSummary }}</p>
@@ -306,21 +319,6 @@
               {{ t('admin.groups.unavailableFallback.hint') }}
             </p>
           </div>
-          <div>
-            <label :for="`${idPrefix}-invalid-fallback`" class="input-label">{{
-              t('admin.groups.invalidRequestFallback.title')
-            }}</label>
-            <Select
-              :aria-label="t('admin.groups.invalidRequestFallback.title')"
-              :id="`${idPrefix}-invalid-fallback`"
-              v-model="form.fallback_group_id_on_invalid_request"
-              :options="options.invalidRequestFallback"
-              :placeholder="t('admin.groups.invalidRequestFallback.noFallback')"
-            />
-            <p class="input-hint">
-              {{ t('admin.groups.invalidRequestFallback.hint') }}
-            </p>
-          </div>
         </div>
       </SettingsSection>
       <SettingsSection data-group-field="probe">
@@ -333,7 +331,7 @@
         />
         <div
           v-if="form.availability_probe_enabled"
-          class="grid gap-4 rounded-surface border border-gray-200 bg-gray-50/50 p-4 dark:border-dark-600 dark:bg-dark-800/40 md:grid-cols-2"
+          class="grid gap-4 rounded-surface border border-gray-200 bg-surface-subtle p-4 dark:border-dark-600 md:grid-cols-2"
         >
           <div data-group-field="probe-protocol">
             <label :for="`${idPrefix}-probe-protocol`" class="input-label">{{
@@ -446,6 +444,7 @@
         v-model="form.allowed_protocols"
         v-model:fallbacks="form.protocol_fallbacks"
         v-model:image-policy="form.responses_image_policy"
+        v-model:default-image-model="form.default_image_model"
       />
       <SettingsSection>
         <SettingToggleRow
@@ -462,21 +461,29 @@
           :help="t('admin.groups.claudeCode.tooltip')"
           setting="claude_code_only"
         />
-        <div v-if="form.claude_code_only">
-          <label :for="`${idPrefix}-client-fallback`" class="input-label">{{
-            t('admin.groups.claudeCode.fallbackGroup')
-          }}</label>
-          <Select
-            :aria-label="t('admin.groups.claudeCode.fallbackGroup')"
-            :id="`${idPrefix}-client-fallback`"
-            v-model="form.fallback_group_id"
-            :options="options.clientFallback"
-            :placeholder="t('admin.groups.claudeCode.noFallback')"
-          />
-          <p class="input-hint">
-            {{ t('admin.groups.claudeCode.fallbackHint') }}
-          </p>
-        </div>
+        <Collapse :open="form.claude_code_only">
+          <SettingsSubpanel class="space-y-4">
+            <ClaudeCodeClientTypesSelector
+              :id-prefix="idPrefix"
+              v-model="form.claude_code_allowed_clients"
+            />
+            <div class="border-t border-black/6 pt-4 dark:border-dark-700">
+              <label :for="`${idPrefix}-client-fallback`" class="input-label">{{
+                t('admin.groups.claudeCode.fallbackGroup')
+              }}</label>
+              <Select
+                :aria-label="t('admin.groups.claudeCode.fallbackGroup')"
+                :id="`${idPrefix}-client-fallback`"
+                v-model="form.fallback_group_id"
+                :options="options.clientFallback"
+                :placeholder="t('admin.groups.claudeCode.noFallback')"
+              />
+              <p class="input-hint">
+                {{ t('admin.groups.claudeCode.fallbackHint') }}
+              </p>
+            </div>
+          </SettingsSubpanel>
+        </Collapse>
       </SettingsSection>
     </template>
 
@@ -517,7 +524,7 @@
           </div>
         </div>
         <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
-          <p class="mb-2 text-sm font-medium text-primary-900 dark:text-dark-50">
+          <p class="mb-2 text-sm font-medium text-ink-ui">
             {{ t('admin.groups.openaiFast.allowedTiers') }}
           </p>
           <div class="space-y-3">
@@ -575,9 +582,66 @@
             />
             <p class="input-hint">{{ t('admin.groups.anthropicPolicy.context1mPolicyHint') }}</p>
           </div>
+          <div>
+            <label :for="`${idPrefix}-anthropic-cache-breakpoint-policy`" class="input-label">
+              {{ t('admin.groups.anthropicPolicy.cacheBreakpointPolicy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-anthropic-cache-breakpoint-policy`"
+              v-model="form.anthropic_cache_breakpoint_policy"
+              data-setting="anthropic_cache_breakpoint_policy"
+              :aria-label="t('admin.groups.anthropicPolicy.cacheBreakpointPolicy')"
+              :options="anthropicCacheBreakpointPolicyOptions"
+              :searchable="false"
+            />
+            <p class="input-hint">
+              {{ t('admin.groups.anthropicPolicy.cacheBreakpointPolicyHint') }}
+            </p>
+          </div>
+          <div>
+            <label :for="`${idPrefix}-anthropic-cache-ttl-policy`" class="input-label">
+              {{ t('admin.groups.anthropicPolicy.cacheTTLPolicy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-anthropic-cache-ttl-policy`"
+              v-model="form.anthropic_cache_ttl_policy"
+              data-setting="anthropic_cache_ttl_policy"
+              :aria-label="t('admin.groups.anthropicPolicy.cacheTTLPolicy')"
+              :options="anthropicCacheTTLPolicyOptions"
+              :searchable="false"
+            />
+            <p class="input-hint">{{ t('admin.groups.anthropicPolicy.cacheTTLPolicyHint') }}</p>
+          </div>
         </div>
+        <Collapse :open="form.anthropic_cache_breakpoint_policy !== 'passthrough'" unmount-on-hide>
+          <SettingsSubpanel>
+            <div>
+              <label :for="`${idPrefix}-anthropic-cache-breakpoint-mode`" class="input-label">
+                {{ t('admin.groups.anthropicPolicy.cacheBreakpointMode') }}
+              </label>
+              <Select
+                :id="`${idPrefix}-anthropic-cache-breakpoint-mode`"
+                v-model="form.anthropic_cache_breakpoint_mode"
+                data-setting="anthropic_cache_breakpoint_mode"
+                :aria-label="t('admin.groups.anthropicPolicy.cacheBreakpointMode')"
+                :options="anthropicCacheBreakpointModeOptions"
+                :searchable="false"
+              />
+              <p class="input-hint">
+                {{ t('admin.groups.anthropicPolicy.cacheBreakpointModeHint') }}
+              </p>
+            </div>
+          </SettingsSubpanel>
+        </Collapse>
       </SettingsSection>
       <SettingsSection :title="t('admin.groups.settings.reasoning')">
+        <SettingToggleRow
+          :id="`${idPrefix}-openai-persistent`"
+          v-model="form.openai_persistent_enabled"
+          :label="t('admin.groups.form.openaiPersistent')"
+          :hint="t('admin.groups.form.openaiPersistentHint')"
+          setting="openai_persistent_enabled"
+        />
         <ReasoningEffortPolicyFields
           ref="reasoningRef"
           data-group-field="reasoning"
@@ -598,6 +662,7 @@ import LocalizedFieldsEditor from '@/components/common/LocalizedFieldsEditor.vue
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import Collapse from '@/components/common/Collapse.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -611,6 +676,7 @@ import GroupRoutingPolicyFields from './GroupRoutingPolicyFields.vue'
 import GroupModelRoutingFields from './GroupModelRoutingFields.vue'
 import GroupModelsListFields from './GroupModelsListFields.vue'
 import GroupClientProtocolSelector from './GroupClientProtocolSelector.vue'
+import ClaudeCodeClientTypesSelector from '@/components/admin/ClaudeCodeClientTypesSelector.vue'
 import ReasoningEffortPolicyFields from './ReasoningEffortPolicyFields.vue'
 import GroupRequestCompatibilityFields from './GroupRequestCompatibilityFields.vue'
 import {
@@ -755,9 +821,23 @@ const savedProbeProtocolLabel = computed(
     )?.name ?? form.value.availability_probe_protocol,
 )
 
-// showMarketplaceMaxDiscount and showMarketplaceRateMultiplier translate stored hide flags
-// into display switches. Missing flags show the tags for existing groups; each setter copies
-// the feature map and replaces the policy through the parent-owned draft's patch event.
+// codexModelCatalog treats missing values on old and new groups as enabled.
+// Editing the independent discovery switch retains all other feature settings.
+const codexModelCatalog = computed({
+  get: () => form.value.routing_policy.features_config.codex_model_catalog !== false,
+  set: (enabled: boolean) => {
+    form.value.routing_policy = {
+      ...form.value.routing_policy,
+      features_config: {
+        ...form.value.routing_policy.features_config,
+        codex_model_catalog: enabled,
+      },
+    }
+  },
+})
+
+// showMarketplaceMaxDiscount controls the marketplace discount badge independently
+// of the group's user-facing rate visibility.
 const showMarketplaceMaxDiscount = computed({
   get: () => form.value.routing_policy.features_config.hide_marketplace_max_discount !== true,
   set: (show: boolean) => {
@@ -770,7 +850,10 @@ const showMarketplaceMaxDiscount = computed({
     }
   },
 })
-const showMarketplaceRateMultiplier = computed({
+
+// showRateMultiplier retains the original storage key so saved marketplace
+// preferences apply to all user views. Existing groups default to visible.
+const showRateMultiplier = computed({
   get: () => form.value.routing_policy.features_config.hide_marketplace_rate_multiplier !== true,
   set: (show: boolean) => {
     form.value.routing_policy = {
@@ -868,10 +951,6 @@ function setRuntimeMetricEnabled(key: MarketplaceRuntimeMetricKey, enabled: bool
     [key]: enabled,
   })
 }
-// providerBrandOptions, statusOptions, schedulerOptions, fastOptions, and
-// fastDisallowedActionOptions supply the supported values shown by the general, scheduling, and
-// request policy controls.
-const providerBrandOptions = defaultProviderBrandOptions
 // statusOptions offers active and inactive values for the existing group editor, using the same
 // translated activation labels as provider controls.
 const statusOptions = computed(() =>
@@ -903,8 +982,9 @@ const fastDisallowedActionOptions = computed(() => [
   { value: 'block', label: t('admin.groups.openaiFast.actionBlock') },
   { value: 'filter', label: t('admin.groups.openaiFast.actionFilter') },
 ])
-// anthropicFastPolicyOptions and anthropicContext1MPolicyOptions provide localized choices for
-// group-scoped Anthropic Fast Mode and 1M context handling.
+// anthropicFastPolicyOptions, anthropicContext1MPolicyOptions, and the three
+// anthropicCache* option lists provide localized choices for group-scoped Anthropic Fast Mode,
+// 1M context, and prompt-cache policies.
 const anthropicFastPolicyOptions = computed(() => [
   { value: 'follow_request', label: t('admin.groups.anthropicPolicy.fastFollowRequest') },
   { value: 'force_fast', label: t('admin.groups.anthropicPolicy.fastForceFast') },
@@ -915,6 +995,27 @@ const anthropicContext1MPolicyOptions = computed(() => [
   { value: 'pass', label: t('admin.groups.anthropicPolicy.context1mPass') },
   { value: 'filter', label: t('admin.groups.anthropicPolicy.context1mFilter') },
   { value: 'block', label: t('admin.groups.anthropicPolicy.context1mBlock') },
+])
+const anthropicCacheBreakpointPolicyOptions = computed(() => [
+  { value: 'passthrough', label: t('admin.groups.anthropicPolicy.cacheBreakpointPassthrough') },
+  {
+    value: 'converted_only',
+    label: t('admin.groups.anthropicPolicy.cacheBreakpointConvertedOnly'),
+  },
+  {
+    value: 'inject_if_missing',
+    label: t('admin.groups.anthropicPolicy.cacheBreakpointInjectIfMissing'),
+  },
+  { value: 'rewrite', label: t('admin.groups.anthropicPolicy.cacheBreakpointRewrite') },
+])
+const anthropicCacheBreakpointModeOptions = computed(() => [
+  { value: 'explicit', label: t('admin.groups.anthropicPolicy.cacheBreakpointModeExplicit') },
+  { value: 'top_level', label: t('admin.groups.anthropicPolicy.cacheBreakpointModeTopLevel') },
+])
+const anthropicCacheTTLPolicyOptions = computed(() => [
+  { value: 'follow_request', label: t('admin.groups.anthropicPolicy.cacheTTLFollowRequest') },
+  { value: '5m', label: t('admin.groups.anthropicPolicy.cacheTTL5m') },
+  { value: '1h', label: t('admin.groups.anthropicPolicy.cacheTTL1h') },
 ])
 // normalizedAllowedFastTiers, allowPriorityTier, allowUltrafastTier, priorityTierToggleDisabled,
 // ultrafastTierToggleDisabled, and fastDisallowedActionDisabled derive toggle values and disable

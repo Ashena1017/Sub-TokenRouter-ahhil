@@ -2,8 +2,6 @@ package chat
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"fmt"
 	"maps"
@@ -24,21 +22,6 @@ import (
 // pruned alongside orphan results. Tool-result attachments relocate into
 // attributed following user turns, while empty ReasoningHistory preserves
 // consecutive Chat assistant messages verbatim for single-protocol Law Q2 fixed points.
-
-const (
-	// customToolInputSchemaJSON defines the {"input": "..."} wrapper schema used
-	// when a standalone Chat request encodes an unlowered custom tool.
-	customToolInputSchemaJSON = `{"type":"object","properties":{"input":{"type":"string","description":"The raw input for this tool, passed through verbatim."}},"required":["input"]}`
-
-	// toolSearchProxyName and toolSearchProxySchemaJSON define the function proxy
-	// used when a standalone Chat request encodes an unlowered tool_search tool.
-	toolSearchProxyName       = "tool_search"
-	toolSearchProxySchemaJSON = `{"type":"object","properties":{"query":{"type":"string","description":"Search query for tools or connectors to load."},"limit":{"type":"integer","description":"Maximum number of tool groups to return."}},"required":["query"]}`
-
-	// defaultChatToolNameMaxBytes bounds flattened namespace function names to
-	// OpenAI Chat Completions' 64-byte function identifier limit.
-	defaultChatToolNameMaxBytes = 64
-)
 
 // partGroupOrder records a surviving part's original slice index and its wire
 // serialization group rank (0=reasoning, 1=content, 2=refusal, 3=tool_calls).
@@ -110,7 +93,7 @@ type stageTurn struct {
 // duplicate CallIDs, and orphan tool replies report exact source paths before
 // pairAndEncodeStages resolves turn-level pairing and media relocation.
 func legalizeMessages(req *ir.Request, dialect ir.Dialect, losses *[]ir.Loss) ([]wireOutMessage, error) {
-	maxNameBytes := defaultChatToolNameMaxBytes
+	maxNameBytes := ir.DefaultToolNameMaxBytes
 	if dialect.ToolNameMaxBytes > 0 {
 		maxNameBytes = dialect.ToolNameMaxBytes
 	}
@@ -289,12 +272,12 @@ func prepareAssistantToolCall(
 		}
 		args = string(wrapped)
 		if call.Tool.Namespace != "" {
-			name = flattenChatToolName(call.Tool.Namespace, name, maxNameBytes)
+			name = ir.FlattenNamespaceToolName(call.Tool.Namespace, name, maxNameBytes)
 		}
 		lowered = true
 
 	case ir.ToolClientSearch:
-		name = toolSearchProxyName
+		name = ir.ToolSearchProxyName
 		if strings.TrimSpace(args) == "" {
 			args = "{}"
 		}
@@ -302,7 +285,7 @@ func prepareAssistantToolCall(
 
 	case ir.ToolFunction:
 		if call.Tool.Namespace != "" {
-			name = flattenChatToolName(call.Tool.Namespace, name, maxNameBytes)
+			name = ir.FlattenNamespaceToolName(call.Tool.Namespace, name, maxNameBytes)
 			lowered = true
 		}
 	}
@@ -1042,7 +1025,7 @@ func encodeAssistantStageTurn(
 // Chat role="tool" messages accept only text content, so nested tool_reference
 // items lower into text with LossToolLowered and supported image, audio, or
 // document attachments inside result.Content move into a following user message
-// with "[Tool output media for call <id>]" while leaving toolOutputMediaMarker
+// with "[Tool output media for call <id>]" while leaving ir.RelocatedToolMediaMarker
 // inside the role="tool" content and recording LossMediaRelocated. Error results
 // wrap joined text inside {"error": "...", "is_error": true}.
 func encodePairedToolReply(slot *trackedToolResultSlot, losses *[]ir.Loss) (wireOutMessage, []jsontext.Value, error) {
@@ -1134,7 +1117,7 @@ func encodePairedToolReply(slot *trackedToolResultSlot, losses *[]ir.Loss) (wire
 }
 
 // encodeToolResultContent serializes surviving tool_result text parts, adding
-// toolOutputMediaMarker when media was relocated and wrapping structured errors
+// ir.RelocatedToolMediaMarker when media was relocated and wrapping structured errors
 // inside the two-key {"error": "...", "is_error": true} envelope.
 func encodeToolResultContent(
 	textParts []trackedReqPart,
@@ -1152,9 +1135,9 @@ func encodeToolResultContent(
 		errMsg := strings.Join(errTexts, "\n")
 		if sawSupportedMedia {
 			if len(errTexts) == 0 {
-				errMsg = toolOutputMediaMarker
+				errMsg = ir.RelocatedToolMediaMarker
 			} else {
-				errMsg = errMsg + "\n" + toolOutputMediaMarker
+				errMsg = errMsg + "\n" + ir.RelocatedToolMediaMarker
 			}
 		}
 		envJSON, err := marshalDeterministic(struct {
@@ -1183,16 +1166,16 @@ func encodeToolResultContent(
 		return nil, err
 	}
 	if len(serialized) == 0 {
-		rawMarker, err := marshalDeterministic(toolOutputMediaMarker)
+		rawMarker, err := marshalDeterministic(ir.RelocatedToolMediaMarker)
 		return jsontext.Value(rawMarker), err
 	}
 	if len(serialized) == 1 && singlePlainText != nil {
-		rawJoined, err := marshalDeterministic(*singlePlainText + "\n" + toolOutputMediaMarker)
+		rawJoined, err := marshalDeterministic(*singlePlainText + "\n" + ir.RelocatedToolMediaMarker)
 		return jsontext.Value(rawJoined), err
 	}
 	markerPart, err := marshalDeterministic(wireContentPart{
 		Type: "text",
-		Text: toolOutputMediaMarker,
+		Text: ir.RelocatedToolMediaMarker,
 	})
 	if err != nil {
 		return nil, err
@@ -1235,36 +1218,6 @@ func recordPartMetadataLosses(p ir.Part, path string, checkID bool, losses *[]ir
 	if p.Token != nil {
 		*losses = append(*losses, ir.Loss{Kind: ir.LossReplayTokenDropped, Path: path})
 	}
-}
-
-// flattenChatToolName flattens a scoped namespace/name pair into a bounded
-// function identifier. Default "" and "functions" namespaces return name
-// unchanged, while names exceeding maxBytes truncate on a UTF-8 rune boundary
-// and append a deterministic 8-hex SHA-256 suffix.
-func flattenChatToolName(namespace, name string, maxBytes int) string {
-	if namespace == "" || namespace == "functions" {
-		return name
-	}
-	full := namespace + "__" + name
-	if maxBytes <= 0 || len(full) <= maxBytes {
-		return full
-	}
-	sum := sha256.Sum256([]byte(full))
-	suffix := "__" + hex.EncodeToString(sum[:4])
-	if maxBytes <= len(suffix) {
-		return suffix[len(suffix)-maxBytes:]
-	}
-	prefixLimit := maxBytes - len(suffix)
-	var b strings.Builder
-	// Truncate on whole UTF-8 runes so multi-byte characters never split mid-sequence
-	// before appending the deterministic collision-avoidance hash suffix.
-	for _, ch := range full {
-		if b.Len()+len(string(ch)) > prefixLimit {
-			break
-		}
-		_, _ = b.WriteRune(ch)
-	}
-	return b.String() + suffix
 }
 
 // isLoweredToolRef reports whether ref represents a custom, client_search, or

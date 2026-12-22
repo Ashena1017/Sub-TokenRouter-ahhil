@@ -9,9 +9,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/codec/generatecontent"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
 // multi_turn_scenario_test.go verifies Law M1 (two-turn conversion and replay
@@ -55,9 +57,9 @@ var (
 		{
 			name:     "anthropic_strict",
 			upstream: protocol.ProtocolAnthropicMessages,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:         "anthropic",
-				Tools:        ToolSupportFunction | ToolSupportHostedWebSearch,
+				Tools:        ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ReplayScheme: ir.SchemeAnthropic,
 			},
 			validation: testkit.RequestValidationOptions{StrictTopLevel: true},
@@ -65,10 +67,10 @@ var (
 		{
 			name:     "anthropic_passback",
 			upstream: protocol.ProtocolAnthropicMessages,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:             "deepseek-messages",
-				Tools:            ToolSupportFunction,
-				ReasoningHistory: HistoryToolTurns,
+				Tools:            ir.ToolSupportFunction,
+				ReasoningHistory: ir.HistoryToolTurns,
 			},
 			validation: testkit.RequestValidationOptions{
 				StrictTopLevel: true,
@@ -78,10 +80,10 @@ var (
 		{
 			name:     "responses_openai_acct101",
 			upstream: protocol.ProtocolOpenAIResponses,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:         "openai-101",
 				ProviderID:   101,
-				Tools:        ToolSupportAllResponses,
+				Tools:        ir.ToolSupportAllResponses,
 				ReplayScheme: ir.SchemeOpenAI,
 			},
 			validation: testkit.RequestValidationOptions{},
@@ -89,10 +91,10 @@ var (
 		{
 			name:     "responses_openai_acct202_switch",
 			upstream: protocol.ProtocolOpenAIResponses,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:         "openai-202",
 				ProviderID:   202,
-				Tools:        ToolSupportAllResponses,
+				Tools:        ir.ToolSupportAllResponses,
 				ReplayScheme: ir.SchemeOpenAI,
 			},
 			validation: testkit.RequestValidationOptions{},
@@ -100,10 +102,10 @@ var (
 		{
 			name:     "responses_xai_fn_only",
 			upstream: protocol.ProtocolOpenAIResponses,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:                "xai-grok",
 				ProviderID:          303,
-				Tools:               ToolSupportFunction,
+				Tools:               ir.ToolSupportFunction,
 				ReplayScheme:        ir.SchemeXAI,
 				OmitStoreAndInclude: true,
 			},
@@ -114,10 +116,10 @@ var (
 		{
 			name:     "chat_deepseek_thinking",
 			upstream: protocol.ProtocolOpenAIChatCompletions,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:             "deepseek-chat",
-				Tools:            ToolSupportFunction,
-				ReasoningHistory: HistoryToolTurns,
+				Tools:            ir.ToolSupportFunction,
+				ReasoningHistory: ir.HistoryToolTurns,
 			},
 			validation: testkit.RequestValidationOptions{
 				DialectRules: []string{"deepseek-thinking"},
@@ -126,11 +128,11 @@ var (
 		{
 			name:     "gemini_strict_signature",
 			upstream: protocol.ProtocolGeminiGenerateContent,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:             "gemini",
-				Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+				Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ReplayScheme:     ir.SchemeGemini,
-				SchemaDialect:    SchemaGemini,
+				SchemaDialect:    ir.SchemaGemini,
 				PlaceholderToken: geminiPlaceholderSignature,
 			},
 			validation: testkit.RequestValidationOptions{
@@ -140,11 +142,11 @@ var (
 		{
 			name:     "antigravity_claude",
 			upstream: protocol.ProtocolGeminiGenerateContent,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:             "antigravity",
-				Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+				Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ReplayScheme:     ir.SchemeAntigravityClaude,
-				SchemaDialect:    SchemaAntigravity,
+				SchemaDialect:    ir.SchemaAntigravity,
 				PlaceholderToken: "",
 			},
 			validation: testkit.RequestValidationOptions{
@@ -154,11 +156,11 @@ var (
 		{
 			name:     "antigravity_gemini",
 			upstream: protocol.ProtocolGeminiGenerateContent,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:             "antigravity",
-				Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+				Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ReplayScheme:     ir.SchemeGemini,
-				SchemaDialect:    SchemaAntigravity,
+				SchemaDialect:    ir.SchemaAntigravity,
 				PlaceholderToken: geminiPlaceholderSignature,
 			},
 			validation: testkit.RequestValidationOptions{
@@ -168,9 +170,9 @@ var (
 		{
 			name:     "qoder_stateless",
 			upstream: protocol.ProtocolQoderChat,
-			dialect: Dialect{
+			dialect: ir.Dialect{
 				Name:               "qoder",
-				Tools:              ToolSupportFunction,
+				Tools:              ir.ToolSupportFunction,
 				AllowBillingHeader: true,
 			},
 			validation: testkit.RequestValidationOptions{},
@@ -182,7 +184,7 @@ var (
 type turn2Target struct {
 	name       string                           // diagnostic target name
 	upstream   protocol.ProtocolID              // Turn 2 upstream protocol
-	dialect    Dialect                          // Turn 2 upstream Dialect
+	dialect    ir.Dialect                       // Turn 2 upstream Dialect
 	validation testkit.RequestValidationOptions // strict request validator options
 }
 
@@ -418,7 +420,7 @@ func verifyTurn2NativePath(
 	turn2ClientReq []byte,
 ) {
 	t.Helper()
-	nativeBody, losses, err := PrepareNativeReplay(Route{
+	nativeBody, losses, err := prepareNativeReplay(Route{
 		Client:   clientProto,
 		Upstream: target.upstream,
 		Dialect:  target.dialect,
@@ -429,14 +431,21 @@ func verifyTurn2NativePath(
 	}
 
 	if target.upstream == protocol.ProtocolOpenAIResponses &&
-		!target.dialect.Tools.Has(ToolSupportCustom) &&
+		!target.dialect.Tools.Has(ir.ToolSupportCustom) &&
 		NeedsResponsesToolAdaptation(target.dialect, nativeBody, nil) {
 		nativeBody, _, _, err = AdaptResponsesTools(nativeBody, target.dialect, nil)
 		require.NoError(t, err)
 	}
 
+	if target.upstream == protocol.ProtocolGeminiGenerateContent {
+		nativeBody, err = adaptNativeGeminiReplayForTest(nativeBody, target.dialect)
+		require.NoError(t, err)
+	}
+
 	// Confirm no residual trc1: carrier remains on protocol token paths after PrepareNativeReplay.
-	if clientProto == protocol.ProtocolAnthropicMessages || clientProto == protocol.ProtocolOpenAIResponses {
+	if clientProto == protocol.ProtocolAnthropicMessages ||
+		clientProto == protocol.ProtocolOpenAIResponses ||
+		clientProto == protocol.ProtocolGeminiGenerateContent {
 		stillHasCarrier, scanErr := scanNativeTokenPaths(target.upstream, nativeBody)
 		require.NoError(t, scanErr)
 		require.False(t, stillHasCarrier, "residual trc1 carrier remained on token path in %s", string(nativeBody))
@@ -446,7 +455,7 @@ func verifyTurn2NativePath(
 	// bare signature in turn 0 that only passback or cross-protocol conversion repairs.
 	if scenario == "legacy_history" &&
 		clientProto == protocol.ProtocolAnthropicMessages &&
-		target.dialect.ReasoningHistory != HistoryToolTurns {
+		target.dialect.ReasoningHistory != ir.HistoryToolTurns {
 		return
 	}
 
@@ -456,7 +465,7 @@ func verifyTurn2NativePath(
 	// so strict Anthropic rejects it while passback and cross-protocol routes succeed.
 	if clientProto == protocol.ProtocolAnthropicMessages &&
 		variant == testkit.SimVariantMessagesDropThinking &&
-		target.dialect.ReasoningHistory != HistoryToolTurns {
+		target.dialect.ReasoningHistory != ir.HistoryToolTurns {
 		return
 	}
 
@@ -489,6 +498,184 @@ func verifyTurn2NativePath(
 		vNative,
 		string(nativeBody),
 	)
+}
+
+// adaptNativeGeminiReplayForTest simulates the native Gemini and Antigravity
+// gateway forwarding steps applied after PrepareNativeReplay: ensuring
+// PlaceholderToken on unsigned step-first functionCall parts and migrating
+// functionDeclarations schemas under SchemaAntigravity. Unchanged payloads
+// return (body, nil), while malformed JSON objects or invalid schemas return an error.
+func adaptNativeGeminiReplayForTest(body []byte, dialect ir.Dialect) ([]byte, error) {
+	rootMembers, err := wirejson.ParseOrderedObject(body)
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+
+	if dialect.PlaceholderToken != "" {
+		if rawContents, ok := rootMembers.Find("contents"); ok && rawContents.Kind() == '[' {
+			turns, tErr := wirejson.ParseRawArray(rawContents)
+			if tErr != nil {
+				return nil, tErr
+			}
+			contentsChanged := false
+			for mIdx, turn := range turns {
+				if turn.Kind() != '{' {
+					continue
+				}
+				tMembers, mErr := wirejson.ParseOrderedObject(turn)
+				if mErr != nil {
+					return nil, mErr
+				}
+				role, _ := tMembers.String("role")
+				rawParts, hasParts := tMembers.Find("parts")
+				if role != "model" || !hasParts || rawParts.Kind() != '[' {
+					continue
+				}
+				parts, pErr := wirejson.ParseRawArray(rawParts)
+				if pErr != nil {
+					return nil, pErr
+				}
+				inStep := false
+				turnChanged := false
+				for pIdx, part := range parts {
+					if part.Kind() != '{' {
+						inStep = false
+						continue
+					}
+					pMembers, pmErr := wirejson.ParseOrderedObject(part)
+					if pmErr != nil {
+						return nil, pmErr
+					}
+					if _, hasFC := pMembers.Find("functionCall"); hasFC {
+						sig, _ := pMembers.String("thoughtSignature")
+						if !inStep && strings.TrimSpace(sig) == "" {
+							pMembers = pMembers.SetString("thoughtSignature", dialect.PlaceholderToken)
+							encPart, encErr := pMembers.Encode()
+							if encErr != nil {
+								return nil, encErr
+							}
+							parts[pIdx] = encPart
+							turnChanged = true
+						}
+						inStep = true
+						continue
+					}
+					inStep = false
+				}
+				if turnChanged {
+					encParts, encErr := wirejson.EncodeRawArray(parts)
+					if encErr != nil {
+						return nil, encErr
+					}
+					tMembers = tMembers.Set("parts", encParts)
+					encTurn, encErr := tMembers.Encode()
+					if encErr != nil {
+						return nil, encErr
+					}
+					turns[mIdx] = encTurn
+					contentsChanged = true
+				}
+			}
+			if contentsChanged {
+				encContents, encErr := wirejson.EncodeRawArray(turns)
+				if encErr != nil {
+					return nil, encErr
+				}
+				rootMembers = rootMembers.Set("contents", encContents)
+				changed = true
+			}
+		}
+	}
+
+	if dialect.SchemaDialect == ir.SchemaAntigravity {
+		if rawTools, ok := rootMembers.Find("tools"); ok && rawTools.Kind() == '[' {
+			toolsArr, tErr := wirejson.ParseRawArray(rawTools)
+			if tErr != nil {
+				return nil, tErr
+			}
+			toolsChanged := false
+			for tIdx, toolElem := range toolsArr {
+				if toolElem.Kind() != '{' {
+					continue
+				}
+				tMembers, tmErr := wirejson.ParseOrderedObject(toolElem)
+				if tmErr != nil {
+					return nil, tmErr
+				}
+				rawDecls, hasDecls := tMembers.Find("functionDeclarations")
+				if !hasDecls || rawDecls.Kind() != '[' {
+					continue
+				}
+				decls, dErr := wirejson.ParseRawArray(rawDecls)
+				if dErr != nil {
+					return nil, dErr
+				}
+				declsChanged := false
+				for dIdx, declElem := range decls {
+					if declElem.Kind() != '{' {
+						continue
+					}
+					dMembers, dmErr := wirejson.ParseOrderedObject(declElem)
+					if dmErr != nil {
+						return nil, dmErr
+					}
+					var rawSchema jsontext.Value
+					for _, alias := range []string{"parametersJsonSchema", "parameters_json_schema", "parameters"} {
+						if candidate, found := dMembers.Find(alias); found && len(candidate) > 0 && candidate.Kind() != 'n' {
+							rawSchema = candidate
+							break
+						}
+					}
+					dMembers = dMembers.Delete("parametersJsonSchema")
+					dMembers = dMembers.Delete("parameters_json_schema")
+					if len(rawSchema) > 0 {
+						cleaned, _, cErr := generatecontent.CleanAntigravitySchema(rawSchema)
+						if cErr != nil {
+							return nil, cErr
+						}
+						dMembers = dMembers.Set("parameters", cleaned)
+					}
+					encDecl, encErr := dMembers.Encode()
+					if encErr != nil {
+						return nil, encErr
+					}
+					decls[dIdx] = encDecl
+					declsChanged = true
+				}
+				if declsChanged {
+					encDecls, encErr := wirejson.EncodeRawArray(decls)
+					if encErr != nil {
+						return nil, encErr
+					}
+					tMembers = tMembers.Set("functionDeclarations", encDecls)
+					encTool, encErr := tMembers.Encode()
+					if encErr != nil {
+						return nil, encErr
+					}
+					toolsArr[tIdx] = encTool
+					toolsChanged = true
+				}
+			}
+			if toolsChanged {
+				encTools, encErr := wirejson.EncodeRawArray(toolsArr)
+				if encErr != nil {
+					return nil, encErr
+				}
+				rootMembers = rootMembers.Set("tools", encTools)
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		return body, nil
+	}
+	outBytes, err := rootMembers.Encode()
+	if err != nil {
+		return nil, err
+	}
+	return outBytes, nil
 }
 
 // TestLawM1_GeminiContinuityCallMemoryLateSignatureAndUnsignedStep exercises
@@ -559,7 +746,7 @@ func TestLawM1_GeminiContinuityCallMemoryLateSignatureAndUnsignedStep(t *testing
 						continue
 					}
 					if foreign.upstream == spec.route.Client {
-						nativeOut, nLosses, nErr := PrepareNativeReplay(Route{
+						nativeOut, nLosses, nErr := prepareNativeReplay(Route{
 							Client:   spec.route.Client,
 							Upstream: foreign.upstream,
 							Dialect:  foreign.dialect,
@@ -853,13 +1040,13 @@ func TestLawM1_AntigravityClaudeAndGeminiContinuityAndCrossFamilyIsolation(t *te
 	yes := true
 	agClaudeOutLimit := 64000
 	agGeminiOutLimit := 65000
-	agClaudeDialect := Dialect{
+	agClaudeDialect := ir.Dialect{
 		Name:             "antigravity",
-		Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+		Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 		ReplayScheme:     ir.SchemeAntigravityClaude,
-		SchemaDialect:    SchemaAntigravity,
+		SchemaDialect:    ir.SchemaAntigravity,
 		PlaceholderToken: "",
-		Reasoning: ReasoningCapabilities{
+		Reasoning: ir.ReasoningCapabilities{
 			ControlsKnown:  true,
 			Supported:      &yes,
 			Toggle:         true,
@@ -873,13 +1060,13 @@ func TestLawM1_AntigravityClaudeAndGeminiContinuityAndCrossFamilyIsolation(t *te
 			BudgetPadding:  1000,
 		},
 	}
-	agGeminiDialect := Dialect{
+	agGeminiDialect := ir.Dialect{
 		Name:             "antigravity",
-		Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+		Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 		ReplayScheme:     ir.SchemeGemini,
-		SchemaDialect:    SchemaAntigravity,
+		SchemaDialect:    ir.SchemaAntigravity,
 		PlaceholderToken: geminiPlaceholderSignature,
-		Reasoning: ReasoningCapabilities{
+		Reasoning: ir.ReasoningCapabilities{
 			ControlsKnown: true,
 			Supported:     &yes,
 			Toggle:        true,
@@ -1024,7 +1211,7 @@ func TestLawM1_AntigravityClaudeAndGeminiContinuityAndCrossFamilyIsolation(t *te
 						if target.upstream != cl.proto {
 							continue
 						}
-						nativeOut, nLosses, nErr := PrepareNativeReplay(Route{
+						nativeOut, nLosses, nErr := prepareNativeReplay(Route{
 							Client:   cl.proto,
 							Upstream: target.upstream,
 							Dialect:  target.dialect,
@@ -1158,7 +1345,7 @@ func TestLawM1_AntigravityClaudeAndGeminiContinuityAndCrossFamilyIsolation(t *te
 		} {
 			for _, schemeCase := range []struct {
 				name    string
-				dialect Dialect
+				dialect ir.Dialect
 				wantSig string
 				rules   []string
 			}{
@@ -1225,10 +1412,10 @@ func TestLawM1_AntigravityClaudeAndGeminiContinuityAndCrossFamilyIsolation(t *te
 					require.Contains(t, string(up2Same), "![image](data:image/png;base64,"+pngB64+")")
 
 					// PrepareNativeReplay on same-protocol native target strips foreign carrier cleanly.
-					nativePrepared, nativeLosses, err := PrepareNativeReplay(Route{
+					nativePrepared, nativeLosses, err := prepareNativeReplay(Route{
 						Client:   cl.proto,
 						Upstream: cl.proto,
-						Dialect:  Dialect{ReplayScheme: ir.SchemeAnthropic},
+						Dialect:  ir.Dialect{ReplayScheme: ir.SchemeAnthropic},
 					}, turn2ClientReq)
 					require.NoError(t, err)
 					require.NotContains(t, string(nativePrepared), "trc1:")
@@ -1400,7 +1587,7 @@ func TestLawM1_QoderPlainCarrierLoweredToolsAndUpstreamAliasReplay(t *testing.T)
 						continue
 					}
 					if target.upstream == spec.route.Client {
-						nativeOut, _, nErr := PrepareNativeReplay(Route{
+						nativeOut, _, nErr := prepareNativeReplay(Route{
 							Client:   spec.route.Client,
 							Upstream: target.upstream,
 							Dialect:  target.dialect,
@@ -1544,9 +1731,9 @@ func TestMultiTurnMessagesToolReferenceDiscoveryAndLongNameRestoration(t *testin
 	gptRoute := Route{
 		Client:   protocol.ProtocolAnthropicMessages,
 		Upstream: protocol.ProtocolOpenAIResponses,
-		Dialect: Dialect{
+		Dialect: ir.Dialect{
 			Name:             "openai",
-			Tools:            ToolSupportAllResponses,
+			Tools:            ir.ToolSupportAllResponses,
 			ToolNameMaxBytes: 64,
 			ReplayScheme:     ir.SchemeOpenAI,
 		},

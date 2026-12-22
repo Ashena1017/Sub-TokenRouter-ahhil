@@ -41,9 +41,9 @@ type OpsTokenStatsFilter struct {
 type OpsTokenStatsItem struct {
 	Model        string `json:"model"`         // saved usage model dimension
 	RequestCount int64  `json:"request_count"` // model usage observation count
-	// AvgTokensPerSec averages eligible per-usage output speeds from attempt start
-	// to last useful upstream content. The query rounds the mean to two decimals
-	// and returns nil when no complete stream has a valid observed interval.
+	// AvgTokensPerSec averages text output rates measured from upstream start
+	// to completion. The mean is rounded to two decimals and stays nil when
+	// no text request has both complete usage and a positive duration.
 	AvgTokensPerSec *float64 `json:"avg_tokens_per_sec"`
 	// AvgTTFTMs is the mean selected upstream latency in milliseconds, rounded
 	// to two decimals. Nil represents the absence of TTFT latency samples

@@ -12,6 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/querycache"
+	protocolgrok "github.com/TokenFlux/TokenRouter/internal/protocol/grok"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
@@ -38,15 +39,15 @@ type grokOAuthClientStub struct {
 	// refreshResponse is returned directly by RefreshToken, including nil. The
 	// core conversion path determines whether that configured result is a
 	// usable token response.
-	refreshResponse *xai.TokenResponse
+	refreshResponse *protocolgrok.TokenResponse
 	// ssoResponse is returned directly by ConvertSSOToBuild, including nil.
 	// The fixture retains ownership of the supplied pointer used for
 	// claim-conversion assertions.
-	ssoResponse *xai.TokenResponse
+	ssoResponse *protocolgrok.TokenResponse
 	// loginResult is returned by password login after email/password capture.
 	// The configured pointer can be nil; authorization determines whether it
 	// permits SSO conversion.
-	loginResult         *providercore.GrokPasswordLoginResult
+	loginResult         *protocolgrok.PasswordLoginResult
 	loginEmail          string // last password-login email input
 	loginPassword       string // last untrimmed password input
 	exchangeCalls       int    // serial authorization exchange count
@@ -89,7 +90,7 @@ type grokCredentialRaceRepo struct {
 // authorization result.
 func TestGrokOAuthServiceRefreshTokenPreservesOriginalRefreshTokenWhenNotRotated(t *testing.T) {
 	svc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		refreshResponse: &xai.TokenResponse{
+		refreshResponse: &protocolgrok.TokenResponse{
 			AccessToken: "new-access-token",
 			TokenType:   "Bearer",
 			ExpiresIn:   3600,
@@ -275,7 +276,7 @@ func TestGrokOAuthServiceBuildProviderCredentialsDefaultsToSubscriptionProxy(t *
 // input.
 func TestGrokOAuthServiceConvertFromSSOExtractsBuildClaims(t *testing.T) {
 	svc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		ssoResponse: &xai.TokenResponse{
+		ssoResponse: &protocolgrok.TokenResponse{
 			AccessToken:  makeGrokOAuthJWT(map[string]any{"sub": "user-sub", "team_id": "team-1", "tier": 5}),
 			RefreshToken: "refresh-token",
 			IDToken:      makeGrokOAuthJWT(map[string]any{"email": "user@example.com"}),
@@ -305,7 +306,7 @@ func TestGrokOAuthServiceConvertFromSSOExtractsBuildClaims(t *testing.T) {
 // converted and built credentials use the newly observed access-token tier.
 func TestGrokOAuthServiceRefreshProviderTokenOverwritesStaleTierFromNewJWT(t *testing.T) {
 	svc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		refreshResponse: &xai.TokenResponse{
+		refreshResponse: &protocolgrok.TokenResponse{
 			AccessToken: makeGrokOAuthJWT(map[string]any{"sub": "user-sub", "tier": 0}),
 			TokenType:   "Bearer",
 			ExpiresIn:   3600,
@@ -337,7 +338,7 @@ func TestGrokOAuthServiceRefreshProviderTokenOverwritesStaleTierFromNewJWT(t *te
 // It checks the stored Lite tier remains the conversion result.
 func TestGrokOAuthServiceRefreshProviderTokenIgnoresIDTokenTierWhenAccessTokenHasNone(t *testing.T) {
 	svc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		refreshResponse: &xai.TokenResponse{
+		refreshResponse: &protocolgrok.TokenResponse{
 			AccessToken: "opaque-access-token",
 			IDToken:     makeGrokOAuthJWT(map[string]any{"tier": 5}),
 			TokenType:   "Bearer",
@@ -366,7 +367,7 @@ func TestGrokOAuthServiceRefreshProviderTokenIgnoresIDTokenTierWhenAccessTokenHa
 // credential tier remains available in the provider refresh conversion result.
 func TestGrokOAuthServiceRefreshProviderTokenKeepsStoredTierWhenJWTHasNoClaim(t *testing.T) {
 	svc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		refreshResponse: &xai.TokenResponse{
+		refreshResponse: &protocolgrok.TokenResponse{
 			AccessToken: "opaque-access-token",
 			TokenType:   "Bearer",
 			ExpiresIn:   3600,
@@ -395,7 +396,7 @@ func TestGrokOAuthServiceRefreshProviderTokenKeepsStoredTierWhenJWTHasNoClaim(t 
 // exchanged tokens.
 func TestGrokOAuthServiceValidateSSOTokenReturnsOAuthTokensWithoutPersistingSSO(t *testing.T) {
 	svc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		ssoResponse: &xai.TokenResponse{
+		ssoResponse: &protocolgrok.TokenResponse{
 			AccessToken:  "access-from-sso",
 			RefreshToken: "refresh-from-sso",
 			TokenType:    "Bearer",
@@ -421,11 +422,11 @@ func TestGrokOAuthServiceValidateSSOTokenReturnsOAuthTokensWithoutPersistingSSO(
 // stay out of credentials.
 func TestGrokOAuthServiceAuthorizePasswordUsesLoginThenSSOAuthorize(t *testing.T) {
 	client := &grokOAuthClientStub{
-		loginResult: &providercore.GrokPasswordLoginResult{
+		loginResult: &protocolgrok.PasswordLoginResult{
 			Email:    "user@example.com",
 			SSOToken: "password-derived-sso",
 		},
-		ssoResponse: &xai.TokenResponse{
+		ssoResponse: &protocolgrok.TokenResponse{
 			AccessToken:  "access-from-password",
 			RefreshToken: "refresh-from-password",
 			ExpiresIn:    3600,
@@ -492,7 +493,7 @@ func TestGrokTokenProviderRefreshesExpiredTokenOnRequestPath(t *testing.T) {
 	repo.providersByID = map[int64]*providercore.Record{54: provider}
 	cache := &grokTokenCacheForProviderTest{lockResult: true}
 	oauthSvc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		refreshResponse: &xai.TokenResponse{
+		refreshResponse: &protocolgrok.TokenResponse{
 			AccessToken: "new-access-token",
 			TokenType:   "Bearer",
 			ExpiresIn:   3600,
@@ -773,7 +774,7 @@ func TestGrokTokenProviderManualTestRefreshesExpiredTokenWhileUnschedulable(t *t
 	repo.providersByID = map[int64]*providercore.Record{130: provider}
 	cache := &grokTokenCacheForProviderTest{lockResult: true}
 	oauthSvc := newGrokAuthorizationForTest(nil, &grokOAuthClientStub{
-		refreshResponse: &xai.TokenResponse{
+		refreshResponse: &protocolgrok.TokenResponse{
 			AccessToken: "manual-test-refreshed-token",
 			TokenType:   "Bearer",
 			ExpiresIn:   3600,
@@ -913,17 +914,17 @@ func TestGrokTokenProviderRejectsIneligibleSelectedProviderBeforeWarmCache(t *te
 // response. It counts serial invocations and ignores the other supplied
 // inputs. This fixture lets session-validation cases detect whether supplier
 // exchange was reached.
-func (s *grokOAuthClientStub) ExchangeCode(_ context.Context, _, _, redirectURI, _, _ string) (*xai.TokenResponse, error) {
+func (s *grokOAuthClientStub) ExchangeCode(_ context.Context, _, _, redirectURI, _, _ string) (*protocolgrok.TokenResponse, error) {
 	s.exchangeCalls++
 	s.exchangeRedirectURI = redirectURI
-	return &xai.TokenResponse{AccessToken: "access-token"}, nil
+	return &protocolgrok.TokenResponse{AccessToken: "access-token"}, nil
 }
 
 // RefreshToken returns the configured response pointer with no fixture
 // exchange error. All call arguments are unused. A nil configured response
 // deliberately exercises the core's invalid-response conversion instead of
 // inventing default credentials.
-func (s *grokOAuthClientStub) RefreshToken(context.Context, string, string, string) (*xai.TokenResponse, error) {
+func (s *grokOAuthClientStub) RefreshToken(context.Context, string, string, string) (*protocolgrok.TokenResponse, error) {
 	return s.refreshResponse, nil
 }
 
@@ -931,7 +932,7 @@ func (s *grokOAuthClientStub) RefreshToken(context.Context, string, string, stri
 // loginResult. It supplies no error or additional normalization. The borrowed
 // result lets the authorization test distinguish caller email trimming from
 // password preservation.
-func (s *grokOAuthClientStub) LoginWithPassword(_ context.Context, email, password, _ string) (*providercore.GrokPasswordLoginResult, error) {
+func (s *grokOAuthClientStub) LoginWithPassword(_ context.Context, email, password, _ string) (*protocolgrok.PasswordLoginResult, error) {
 	s.loginEmail = email
 	s.loginPassword = password
 	return s.loginResult, nil
@@ -941,7 +942,7 @@ func (s *grokOAuthClientStub) LoginWithPassword(_ context.Context, email, passwo
 // fixture error. Context, SSO input and proxy are unused. The returned pointer
 // remains owned by the fixture and is interpreted by core credential
 // conversion.
-func (s *grokOAuthClientStub) ConvertSSOToBuild(context.Context, string, string) (*xai.TokenResponse, error) {
+func (s *grokOAuthClientStub) ConvertSSOToBuild(context.Context, string, string) (*protocolgrok.TokenResponse, error) {
 	return s.ssoResponse, nil
 }
 

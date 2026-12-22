@@ -263,31 +263,33 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *routi
 		SetStatus(groupIn.Status).
 		SetSessionIsolationEnabled(groupIn.SessionIsolationEnabled).
 		SetAllowImageGeneration(groupIn.AllowImageGeneration).
-		SetAllowBatchImageGeneration(groupIn.AllowBatchImageGeneration).
 		SetRoutingPolicy(routingPolicy).
 		SetClaudeCodeOnly(groupIn.ClaudeCodeOnly).
+		SetClaudeCodeAllowedClients(groupIn.EffectiveClaudeCodeAllowedClients()).
 		SetNillableFallbackGroupID(groupIn.FallbackGroupID).
-		SetNillableFallbackGroupIDOnInvalidRequest(groupIn.FallbackGroupIDOnInvalidRequest).
 		SetNillableUnavailableFallbackGroupID(groupIn.UnavailableFallbackGroupID).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
 		SetMcpXMLInject(groupIn.MCPXMLInject).
 		SetAllowedProtocols(groupIn.AllowedProtocols).
 		SetProtocolFallbacks(groupIn.ProtocolFallbacks).
 		SetResponsesImagePolicy(groupIn.ResponsesImagePolicy).
-		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
-		SetAllowLive(groupIn.AllowLive).
+		SetDefaultImageModel(groupIn.DefaultImageModel).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
 		SetOpenaiFastPolicy(groupIn.EffectiveOpenAIFastPolicy()).
 		SetOpenaiFastAllowedTiers(groupIn.EffectiveOpenAIFastAllowedTiers()).
 		SetOpenaiFastDisallowedAction(groupIn.EffectiveOpenAIFastDisallowedAction()).
 		SetAnthropicFastPolicy(groupIn.EffectiveAnthropicFastPolicy()).
 		SetAnthropicContext1mPolicy(groupIn.EffectiveAnthropicContext1MPolicy()).
+		SetAnthropicCacheBreakpointPolicy(groupIn.EffectiveAnthropicCacheBreakpointPolicy()).
+		SetAnthropicCacheBreakpointMode(groupIn.EffectiveAnthropicCacheBreakpointMode()).
+		SetAnthropicCacheTTLPolicy(groupIn.EffectiveAnthropicCacheTTLPolicy()).
 		SetRequireOauthOnly(groupIn.RequireOAuthOnly).
 		SetRequirePrivacySet(groupIn.RequirePrivacySet).
 		SetDefaultMappedModel(groupIn.DefaultMappedModel).
 		SetModelsListConfig(groupIn.ModelsListConfig).
 		SetAvailabilityProbeConfig(groupIn.AvailabilityProbeConfig).
 		SetRpmLimit(groupIn.RPMLimit).
+		SetOpenaiPersistentEnabled(groupIn.AllowsOpenAIPersistent()).
 		SetMaxReasoningEffort(groupIn.MaxReasoningEffort).
 		SetMaxReasoningEffortOverLimit(groupIn.MaxReasoningEffortOverLimit).
 		SetReasoningEffortMappings(groupIn.ReasoningEffortMappings)
@@ -470,28 +472,31 @@ func (r *GroupStore) Update(ctx context.Context, groupIn *routing.Group) error {
 		SetStatus(groupIn.Status).
 		SetSessionIsolationEnabled(groupIn.SessionIsolationEnabled).
 		SetAllowImageGeneration(groupIn.AllowImageGeneration).
-		SetAllowBatchImageGeneration(groupIn.AllowBatchImageGeneration).
 		SetRoutingPolicy(routingPolicy).
 		SetClaudeCodeOnly(groupIn.ClaudeCodeOnly).
+		SetClaudeCodeAllowedClients(groupIn.EffectiveClaudeCodeAllowedClients()).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
 		SetMcpXMLInject(groupIn.MCPXMLInject).
 		SetAllowedProtocols(groupIn.AllowedProtocols).
 		SetProtocolFallbacks(groupIn.ProtocolFallbacks).
 		SetResponsesImagePolicy(groupIn.ResponsesImagePolicy).
-		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
-		SetAllowLive(groupIn.AllowLive).
+		SetDefaultImageModel(groupIn.DefaultImageModel).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
 		SetOpenaiFastPolicy(groupIn.EffectiveOpenAIFastPolicy()).
 		SetOpenaiFastAllowedTiers(groupIn.EffectiveOpenAIFastAllowedTiers()).
 		SetOpenaiFastDisallowedAction(groupIn.EffectiveOpenAIFastDisallowedAction()).
 		SetAnthropicFastPolicy(groupIn.EffectiveAnthropicFastPolicy()).
 		SetAnthropicContext1mPolicy(groupIn.EffectiveAnthropicContext1MPolicy()).
+		SetAnthropicCacheBreakpointPolicy(groupIn.EffectiveAnthropicCacheBreakpointPolicy()).
+		SetAnthropicCacheBreakpointMode(groupIn.EffectiveAnthropicCacheBreakpointMode()).
+		SetAnthropicCacheTTLPolicy(groupIn.EffectiveAnthropicCacheTTLPolicy()).
 		SetRequireOauthOnly(groupIn.RequireOAuthOnly).
 		SetRequirePrivacySet(groupIn.RequirePrivacySet).
 		SetDefaultMappedModel(groupIn.DefaultMappedModel).
 		SetModelsListConfig(groupIn.ModelsListConfig).
 		SetAvailabilityProbeConfig(groupIn.AvailabilityProbeConfig).
 		SetRpmLimit(groupIn.RPMLimit).
+		SetOpenaiPersistentEnabled(groupIn.AllowsOpenAIPersistent()).
 		SetMaxReasoningEffort(groupIn.MaxReasoningEffort).
 		SetMaxReasoningEffortOverLimit(groupIn.MaxReasoningEffortOverLimit).
 		SetReasoningEffortMappings(groupIn.ReasoningEffortMappings)
@@ -503,12 +508,6 @@ func (r *GroupStore) Update(ctx context.Context, groupIn *routing.Group) error {
 		builder = builder.SetFallbackGroupID(*groupIn.FallbackGroupID)
 	} else {
 		builder = builder.ClearFallbackGroupID()
-	}
-
-	if groupIn.FallbackGroupIDOnInvalidRequest != nil {
-		builder = builder.SetFallbackGroupIDOnInvalidRequest(*groupIn.FallbackGroupIDOnInvalidRequest)
-	} else {
-		builder = builder.ClearFallbackGroupIDOnInvalidRequest()
 	}
 
 	if groupIn.UnavailableFallbackGroupID != nil {
@@ -989,8 +988,7 @@ func (r *GroupStore) DeleteProviderGroupsByGroupID(ctx context.Context, groupID 
 // DeleteCascade removes group permissions and provider memberships before
 // invoking the Ent deletion hook on a locked group. It starts a transaction
 // through the retained client or reuses that client's existing transaction. A
-// missing locked group returns ErrGroupNotFound; successful calls return a nil
-// user-ID slice.
+// missing locked group returns ErrGroupNotFound.
 //
 // The row lock and participant writes use the same transaction client, so a
 // later failure can roll back permission and membership removal with group
@@ -998,18 +996,16 @@ func (r *GroupStore) DeleteProviderGroupsByGroupID(ctx context.Context, groupID 
 // commits before scheduler notification, whose failure is logged; an already
 // transactional retained client leaves completion to its caller. Notification
 // uses the retained SQL executor even when the group client is transactional.
-func (r *GroupStore) DeleteCascade(ctx context.Context, id int64) ([]int64, error) {
-	g, err := r.client.Group.Query().Where(group.IDEQ(id)).Only(ctx)
-	if err != nil {
-		return nil, translatePersistenceError(err, routing.ErrGroupNotFound, nil)
+func (r *GroupStore) DeleteCascade(ctx context.Context, id int64) error {
+	if _, err := r.client.Group.Query().Where(group.IDEQ(id)).Only(ctx); err != nil {
+		return translatePersistenceError(err, routing.ErrGroupNotFound, nil)
 	}
-	_ = GroupFromEnt(g)
 
 	// Use one transaction client for the group lock and both participant deletes;
 	// a later delete failure then rolls back their preceding writes.
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return nil, err
+		return err
 	}
 	exec := r.client
 	txClient := r.client
@@ -1026,38 +1022,36 @@ func (r *GroupStore) DeleteCascade(ctx context.Context, id int64) ([]int64, erro
 	// deleted after the initial read.
 	rows, err := exec.QueryContext(ctx, "SELECT id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var lockedID int64
 	if rows.Next() {
 		if err := rows.Scan(&lockedID); err != nil {
 			_ = rows.Close()
-			return nil, err
+			return err
 		}
 	}
 	if err := rows.Close(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if lockedID == 0 {
-		return nil, routing.ErrGroupNotFound
+		return routing.ErrGroupNotFound
 	}
-
-	var affectedUserIDs []int64
 
 	if err := r.options.Users(exec).Delete(ctx, id); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err := r.options.Providers(exec).Clear(ctx, id); err != nil {
-		return nil, err
+		return err
 	}
 
 	// Invoke deletion after both participant clears on the transaction client, so
 	// the normal soft-delete hook retains the row with its removed associations.
 	if _, err := txClient.Group.Delete().Where(group.IDEQ(id)).Exec(ctx); err != nil {
-		return nil, err
+		return err
 	}
 
 	// Complete an owned cascade transaction before the separate notification
@@ -1065,7 +1059,7 @@ func (r *GroupStore) DeleteCascade(ctx context.Context, id int64) ([]int64, erro
 	// removals.
 	if tx != nil {
 		if err := tx.Commit(); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	// Attempt notification through the default executor after any owned commit;
@@ -1075,7 +1069,7 @@ func (r *GroupStore) DeleteCascade(ctx context.Context, id int64) ([]int64, erro
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group cascade delete failed: group=%d err=%v", id, err)
 	}
 
-	return affectedUserIDs, nil
+	return nil
 }
 
 // loadProviderCounts groups membership totals and current scheduling

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
@@ -41,8 +41,8 @@ type openAIRawChatAdapter struct {
 }
 
 // Profile describes this selected provider and its Grok OAuth mode.
-func (p *openAIRawChatAdapter) Profile() openaiexecution.MessagesProfile {
-	return openaiexecution.MessagesProfile{Profile: openAIForwardProfile(p.provider), ID: p.provider.Record.ID, GrokOAuth: p.provider.View().IsGrokOAuth()}
+func (p *openAIRawChatAdapter) Profile() gatewayprovider.MessagesProfile {
+	return gatewayprovider.MessagesProfile{Profile: openAIForwardProfile(p.provider), ID: p.provider.Record.ID, GrokOAuth: p.provider.View().IsGrokOAuth()}
 }
 
 // Error writes a committed Chat rejection for this provider attempt.
@@ -55,6 +55,10 @@ func (p *openAIRawChatAdapter) Error(status int, kind, message string) {
 // permission error; the runner stops before upstream sending on that returned
 // error.
 func (p *openAIRawChatAdapter) FastRaw(ctx context.Context, m string, b []byte) ([]byte, error) {
+	if err := gatewayprovider.CheckNativeChatFunctionTools(ctx, p.provider, m); err != nil {
+		WriteForwardChatError(p.c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 	updated, err := tierpolicy.ApplyBody(b, p.s.FastPolicy.Input(ctx, p.provider, m))
 	if blocked, ok := errors.AsType[*tierpolicy.BlockedError](err); ok {
 		MarkOpsClientBusinessLimited(p.c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
@@ -77,7 +81,7 @@ func (p *openAIRawChatAdapter) RawCredential(ctx context.Context) (string, strin
 // runner for recovery.
 func (p *openAIRawChatAdapter) BridgeImages(ctx context.Context, b []byte, key string) ([]byte, openai.ForwardUsage, bool, error) {
 	updated, usage, changed, err := p.s.Grok.BridgeComposerImages(ctx, p.c, p.provider, b, key)
-	var failover *forwardcore.UpstreamFailoverError
+	var failover *failover.UpstreamFailoverError
 	// A nonrecoverable image-preflight failure needs a client rejection while
 	// the response remains unwritten; typed failover stays available to the provider loop.
 	if err != nil && !errors.As(err, &failover) && p.c != nil && p.c.Writer != nil && !p.c.Writer.Written() {
@@ -129,9 +133,9 @@ func (p *openAIRawChatAdapter) SendRaw(ctx context.Context, url string, b []byte
 // its returned result. The runner retains response cleanup and treats any
 // failover error separately from final protocol output already written by the
 // handler.
-func (p *openAIRawChatAdapter) ChatErrorResponse(r *http.Response, m string) (*openaiexecution.Result, error) {
+func (p *openAIRawChatAdapter) ChatErrorResponse(r *http.Response, m string) (*gatewayexecution.Observation, error) {
 	v, e := p.s.chatError(r, p.c, p.provider, m)
-	return openaiexecution.FromForwardResult(v), e
+	return v.DetachUsage(), e
 }
 
 // RawOptions binds raw Chat response reading to this provider and request. The
@@ -146,37 +150,13 @@ func (p *openAIRawChatAdapter) RawOptions(r *http.Response, billing, model strin
 // same-provider retry decisions for the runner. It combines the health result
 // with provider error settings and Grok payload classification; the runner
 // separately checks its response-output window.
-func (p *openAIRawChatAdapter) GrokDecision(ctx context.Context, resp *http.Response, b []byte, m string) openaiexecution.RawGrokDecision {
+func (p *openAIRawChatAdapter) GrokDecision(ctx context.Context, resp *http.Response, b []byte, m string) *failover.UpstreamFailoverError {
 	d := gatewayprovider.ApplyGrokExecutionHealth(ctx, p.s.Grok.Health, p.provider, resp.StatusCode, resp.Header, b, "", m)
-	return openaiexecution.RawGrokDecision{Failover: d.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(p.provider), resp.StatusCode, gatewayprovider.ShouldFailoverGrokResponse(resp.StatusCode, b)), Generic: d.ShouldReturnGenericError(), RetrySame: d.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(p.provider), resp.StatusCode)}
+	return gatewayprovider.GrokFailure(p.provider, resp.StatusCode, resp.Header, b, d)
 }
 
 // ObserveGrokError records the selected provider's native Chat rejection in
 // request Ops state.
 func (p *openAIRawChatAdapter) ObserveGrokError(r *http.Response, msg, kind string) {
 	AppendOpsUpstreamError(p.c, ops.OpsUpstreamErrorEvent{Platform: p.provider.Record.Platform, ProviderID: p.provider.Record.ID, ProviderName: p.provider.Record.Name, UpstreamStatusCode: r.StatusCode, UpstreamRequestID: requeststate.FirstNonEmpty(r.Header.Get("x-request-id"), r.Header.Get("xai-request-id")), Kind: kind, Message: msg})
-}
-
-// GrokRetry delegates same-provider retry eligibility, delay, deadline and cap
-// calculation. Ineligible failures return empty metadata, while eligible
-// capacity failures add the provider helper's bounded retry policy for the raw
-// runner to enforce.
-func (p *openAIRawChatAdapter) GrokRetry(status int, b []byte) openaiexecution.RawGrokRetry {
-	retry, delay, deadline, max := gatewayprovider.GrokSameProviderRetryMetadata(p.provider, status, b)
-	return openaiexecution.RawGrokRetry{Retryable: retry, Delay: delay, Deadline: deadline, Max: max}
-}
-
-// GrokFailover packages native Grok failure evidence and recovery metadata for
-// the outer loop. It clones response headers and retains the supplied body
-// bytes, so callers leave those bytes stable while the failure is consumed.
-//
-// Same-provider retry is enabled when either retry metadata or healthRetry
-// permits it. RequestScopedTransient uses the narrower condition that retry
-// metadata is eligible and the HTTP status is 429. Delay, deadline and cap are
-// copied from the metadata even when health alone grants eligibility; the
-// runner applies its own request budget and output-window checks.
-func (p *openAIRawChatAdapter) GrokFailover(r *http.Response, b []byte, retry openaiexecution.RawGrokRetry, healthRetry bool) error {
-	// Health can grant retry with empty metadata; carry the metadata as supplied
-	// so the outer loop still applies its own delay, cap and request budget rules.
-	return &forwardcore.UpstreamFailoverError{StatusCode: r.StatusCode, ResponseBody: b, ResponseHeaders: r.Header.Clone(), RetryableOnSameProvider: retry.Retryable || healthRetry, RequestScopedTransient: retry.Retryable && r.StatusCode == http.StatusTooManyRequests, SameProviderRetryDelay: retry.Delay, SameProviderRetryDeadline: retry.Deadline, SameProviderRetryMax: retry.Max}
 }

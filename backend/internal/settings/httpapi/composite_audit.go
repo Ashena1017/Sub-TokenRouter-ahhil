@@ -15,7 +15,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/settings/composite"
-	"github.com/TokenFlux/TokenRouter/internal/site"
+	settingsdto "github.com/TokenFlux/TokenRouter/internal/settings/httpapi/dto"
+	"github.com/TokenFlux/TokenRouter/internal/site/content"
 )
 
 // composite_audit.go computes changed settings labels and emits the
@@ -37,7 +38,7 @@ import (
 // Commit, using authenticated context identity when available. Nil snapshots and
 // an empty change list skip logging; the caller passes prepared values and its
 // audit request before final response readback.
-func (h *Handler) auditSettingsUpdate(c *gin.Context, before *composite.Snapshot, after *composite.Snapshot, beforeAuthSourceDefaults *identity.AuthSourceDefaultSettings, afterAuthSourceDefaults *identity.AuthSourceDefaultSettings, req UpdateSettingsRequest) {
+func (h *Handler) auditSettingsUpdate(c *gin.Context, before *composite.Snapshot, after *composite.Snapshot, beforeAuthSourceDefaults *identity.AuthSourceDefaultSettings, afterAuthSourceDefaults *identity.AuthSourceDefaultSettings, req settingsdto.UpdateSettingsRequest) {
 	if before == nil || after == nil {
 		return
 	}
@@ -67,7 +68,7 @@ func (h *Handler) auditSettingsUpdate(c *gin.Context, before *composite.Snapshot
 // uses ID, title, and body, while supported provider thresholds use 100 for
 // missing entries. Authentication-source grant differences are appended last
 // with nil grant records interpreted as zero defaults.
-func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeAuthSourceDefaults *identity.AuthSourceDefaultSettings, afterAuthSourceDefaults *identity.AuthSourceDefaultSettings, req UpdateSettingsRequest) []string {
+func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeAuthSourceDefaults *identity.AuthSourceDefaultSettings, afterAuthSourceDefaults *identity.AuthSourceDefaultSettings, req settingsdto.UpdateSettingsRequest) []string {
 	changed := make([]string, 0, 20)
 	if before.RegistrationIPIntervalDays != after.RegistrationIPIntervalDays {
 		changed = append(changed, "registration_ip_interval_days")
@@ -164,6 +165,12 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	}
 	if before.MarketplaceAvailabilityBucketMinutes != after.MarketplaceAvailabilityBucketMinutes {
 		changed = append(changed, "marketplace_availability_bucket_minutes")
+	}
+	if before.MarketplaceMetricsMinSamples != after.MarketplaceMetricsMinSamples {
+		changed = append(changed, "marketplace_metrics_min_samples")
+	}
+	if before.MarketplaceMetricsMinInputTokens != after.MarketplaceMetricsMinInputTokens {
+		changed = append(changed, "marketplace_metrics_min_input_tokens")
 	}
 	if before.TotpEnabled != after.TotpEnabled {
 		changed = append(changed, "totp_enabled")
@@ -519,21 +526,6 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	if !equalDefaultSubscriptions(before.DefaultSubscriptions, after.DefaultSubscriptions) {
 		changed = append(changed, "default_subscriptions")
 	}
-	if before.EnableModelFallback != after.EnableModelFallback {
-		changed = append(changed, "enable_model_fallback")
-	}
-	if before.FallbackModelAnthropic != after.FallbackModelAnthropic {
-		changed = append(changed, "fallback_model_anthropic")
-	}
-	if before.FallbackModelOpenAI != after.FallbackModelOpenAI {
-		changed = append(changed, "fallback_model_openai")
-	}
-	if before.FallbackModelGemini != after.FallbackModelGemini {
-		changed = append(changed, "fallback_model_gemini")
-	}
-	if before.FallbackModelAntigravity != after.FallbackModelAntigravity {
-		changed = append(changed, "fallback_model_antigravity")
-	}
 	if before.EnableIdentityPatch != after.EnableIdentityPatch {
 		changed = append(changed, "enable_identity_patch")
 	}
@@ -623,15 +615,6 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	}
 	if before.ClaudeOAuthSystemPromptBlocks != after.ClaudeOAuthSystemPromptBlocks {
 		changed = append(changed, "claude_oauth_system_prompt_blocks")
-	}
-	if before.EnableAnthropicCacheTTL1hInjection != after.EnableAnthropicCacheTTL1hInjection {
-		changed = append(changed, "enable_anthropic_cache_ttl_1h_injection")
-	}
-	if before.RewriteMessageCacheControl != after.RewriteMessageCacheControl {
-		changed = append(changed, "rewrite_message_cache_control")
-	}
-	if before.RequestCaptureEnabled != after.RequestCaptureEnabled {
-		changed = append(changed, "request_capture_enabled")
 	}
 	if before.EnableClientDatelineNormalization != after.EnableClientDatelineNormalization {
 		changed = append(changed, "enable_client_dateline_normalization")
@@ -733,6 +716,18 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	}
 	if before.SubscriptionExpiryNotifyEnabled != after.SubscriptionExpiryNotifyEnabled {
 		changed = append(changed, "subscription_expiry_notify_enabled")
+	}
+	if before.ChatCostGuardEnabled != after.ChatCostGuardEnabled {
+		changed = append(changed, "chat_cost_guard_enabled")
+	}
+	if before.ChatCostGuardMaxRequestCost != after.ChatCostGuardMaxRequestCost {
+		changed = append(changed, "chat_cost_guard_max_request_cost")
+	}
+	if before.ChatCostGuardOverdraftTolerance != after.ChatCostGuardOverdraftTolerance {
+		changed = append(changed, "chat_cost_guard_overdraft_tolerance")
+	}
+	if before.ChatCostGuardEstimateMultiplier != after.ChatCostGuardEstimateMultiplier {
+		changed = append(changed, "chat_cost_guard_estimate_multiplier")
 	}
 	if before.ProviderQuotaNotifyEnabled != after.ProviderQuotaNotifyEnabled {
 		changed = append(changed, "provider_quota_notify_enabled")
@@ -908,7 +903,7 @@ func equalDefaultSubscriptions(a, b []billing.DefaultSubscriptionSetting) bool {
 // equalLoginAgreementDocuments compares ordered legal records by ID, title,
 // and Markdown body. Nil and empty lists compare equal; localization pointers
 // and their revision metadata are outside this helper's selected audit comparison.
-func equalLoginAgreementDocuments(a, b []site.LoginAgreementDocument) bool {
+func equalLoginAgreementDocuments(a, b []content.LoginAgreementDocument) bool {
 	if len(a) != len(b) {
 		return false
 	}

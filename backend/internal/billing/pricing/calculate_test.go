@@ -15,96 +15,7 @@ import (
 // calculate_test.go verifies configured and catalog token charges across
 // cache, image, service-tier, and context rules. Explicit prices and reported
 // token counts let the assertions distinguish absent amounts, zero prices, and
-// overlapping input subsets. Configured context cases also cover surcharge
-// notices when cached usage crosses a price threshold.
-
-// TestConfiguredContextSurchargeUsesChargedUsage applies an explicit context
-// tier to ordinary and cached usage. The recorded marker follows the charge
-// increase, including cache-triggered thresholds and free user rates.
-func TestConfiguredContextSurchargeUsesChargedUsage(t *testing.T) {
-	inputPrice, outputPrice, cachePrice, cacheWritePrice := 2e-6, 10e-6, 0.1e-6, 2.5e-6
-	longInput, longOutput, longCache, longCacheWrite := 4e-6, 15e-6, 0.2e-6, 5e-6
-	fastMultiplier := 2.0
-	card := &ModelPricingEntry{
-		BillingMode: BillingModeToken, InputPrice: &inputPrice, OutputPrice: &outputPrice,
-		CacheReadPrice: &cachePrice, CacheWritePrice: &cacheWritePrice, FastMultiplier: &fastMultiplier,
-		Intervals: []PricingInterval{{
-			MinTokens: 272000, InputPrice: &longInput, OutputPrice: &longOutput,
-			CacheReadPrice: &longCache, CacheWritePrice: &longCacheWrite,
-		}},
-	}
-	for _, enabled := range []bool{false, true} {
-		resolved := ResolvePriceCards(card, nil, PricingSourceUnpriced, enabled)
-		for _, tc := range []struct {
-			name    string      // reported context usage case
-			tokens  UsageTokens // reported disjoint token counts
-			rate    float64     // effective user charge multiplier
-			tier    string      // requested service pricing tier
-			cost    float64     // expected final USD charge
-			applied bool        // expected recorded surcharge flag
-		}{
-			{"cached request", UsageTokens{InputTokens: 3104, CacheReadTokens: 356736, OutputTokens: 159}, 0.4, "", 0.03445928, true},
-			{"threshold equality", UsageTokens{InputTokens: 3104, CacheReadTokens: 268896, OutputTokens: 159}, 0.4, "", (0.006208 + 0.0268896 + 0.00159) * 0.4, false},
-			{"uncached threshold crossed", UsageTokens{InputTokens: 272001}, 0.4, "", 272001 * 4e-6 * 0.4, true},
-			{"cache creation threshold", UsageTokens{InputTokens: 3104, CacheCreationTokens: 356736, OutputTokens: 159}, 0.4, "", (0.012416 + 1.78368 + 0.002385) * 0.4, true},
-			{"free user rate", UsageTokens{InputTokens: 3104, CacheReadTokens: 356736, OutputTokens: 159}, 0, "", 0, false},
-			{"priority tier", UsageTokens{InputTokens: 3104, CacheReadTokens: 356736, OutputTokens: 159}, 0.4, "priority", 0.06891856, true},
-			{"empty context", UsageTokens{OutputTokens: 159}, 0.4, "", 0.000636, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				cost, err := CalculateCost(resolved, CostInput{
-					Model: "configured-context", Tokens: tc.tokens, RateMultiplier: tc.rate, ServiceTier: tc.tier,
-				})
-				require.NoError(t, err)
-				// Decimal token prices accumulate binary rounding; the tolerance is below
-				// the persisted amount precision and keeps each independently priced fixture comparable.
-				require.InDelta(t, tc.cost, cost.ActualCost, 1e-12)
-				require.Equal(t, tc.applied, cost.LongContextBillingApplied)
-			})
-		}
-	}
-}
-
-// TestConfiguredContextSurchargeComparesShortContextPrices varies the normal
-// context price, including cards with no defaults. A notice requires an increase
-// over an available short-context charge for the same reported usage.
-func TestConfiguredContextSurchargeComparesShortContextPrices(t *testing.T) {
-	low, base, high, highest, doubled, zero := 1e-6, 2e-6, 3e-6, 4e-6, 2.0, 0.0
-	shortLimit := 100
-	for _, tc := range []struct {
-		name      string            // configured context pricing case
-		base      *float64          // available default input price
-		intervals []PricingInterval // configured context price ranges
-		cost      float64           // expected final USD charge
-		applied   bool              // expected recorded surcharge flag
-	}{
-		{"multiplier increase", &base, []PricingInterval{{MinTokens: 100, InputMultiplier: &doubled}}, 0.0012, true},
-		{"discounted interval", &base, []PricingInterval{{MinTokens: 100, InputPrice: &low}}, 0.0003, false},
-		{"same price", &base, []PricingInterval{{MinTokens: 100, InputPrice: &base}}, 0.0006, false},
-		{"free interval", &base, []PricingInterval{{MinTokens: 100, InputPrice: &zero}}, 0, false},
-		{"unused output increase", &base, []PricingInterval{{MinTokens: 100, OutputPrice: &high}}, 0.0006, false},
-		{"all contexts overridden", &base, []PricingInterval{{MinTokens: 0, InputPrice: &highest}}, 0.0012, false},
-		{"lower than first interval", &base, []PricingInterval{{MinTokens: 0, MaxTokens: &shortLimit, InputPrice: &highest}, {MinTokens: 100, InputPrice: &high}}, 0.0009, false},
-		{"higher than first interval", &base, []PricingInterval{{MinTokens: 0, MaxTokens: &shortLimit, InputPrice: &low}, {MinTokens: 100, InputPrice: &base}}, 0.0006, true},
-		{"missing short price", nil, []PricingInterval{{MinTokens: 100, InputPrice: &high}}, 0.0009, false},
-		{"intervals without default", nil, []PricingInterval{{MinTokens: 0, MaxTokens: &shortLimit, InputPrice: &low}, {MinTokens: 100, InputPrice: &base}}, 0.0006, true},
-		{"return to default price", &base, []PricingInterval{{MinTokens: 0, MaxTokens: &shortLimit, InputPrice: &low}}, 0.0006, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resolved := ResolvePriceCards(&ModelPricingEntry{
-				BillingMode: BillingModeToken, InputPrice: tc.base, Intervals: tc.intervals,
-			}, nil, PricingSourceUnpriced, true)
-			cost, err := CalculateCost(resolved, CostInput{
-				Model: "configured-context", Tokens: UsageTokens{InputTokens: 300}, RateMultiplier: 1,
-			})
-			require.NoError(t, err)
-			// Decimal token prices accumulate binary rounding; the tolerance is below
-			// the persisted amount precision and keeps each independently priced fixture comparable.
-			require.InDelta(t, tc.cost, cost.ActualCost, 1e-12)
-			require.Equal(t, tc.applied, cost.LongContextBillingApplied)
-		})
-	}
-}
+// overlapping input subsets.
 
 // TestPriorityCacheTTLUsesPricesRegardlessOfSource supplies identical prices
 // with two source labels. Both TTL cost cases and Fast display rates must
@@ -125,12 +36,12 @@ func TestPriorityCacheTTLUsesPricesRegardlessOfSource(t *testing.T) {
 				{UsageTokens{CacheCreationTokens: 100, CacheCreation1hTokens: 100}, 0.0004},
 				{UsageTokens{CacheCreationTokens: 200, CacheCreation5mTokens: 100, CacheCreation1hTokens: 100}, 0.00065},
 			} {
-				cost := ComputeTokenBreakdown(price, tc.tokens, 1, "priority", true)
+				cost := ComputeTokenBreakdownAt(price, tc.tokens, 1, "priority", true, time.Now())
 				// Derived TTL rates include the priority input ratio; allow binary rounding
 				// when comparing their USD costs and display amounts.
 				require.InDelta(t, tc.cost, cost.TotalCost, 1e-12)
 			}
-			fast, ok := FastModeDisplayPricing(price)
+			fast, ok := selectFastModeDisplayPricing(price, time.Now())
 			require.True(t, ok)
 			require.InDelta(t, 2.5e-6, fast.CacheCreation5mPrice, 1e-12)
 			require.InDelta(t, 4e-6, fast.CacheCreation1hPrice, 1e-12)
@@ -145,7 +56,7 @@ func TestPriorityCacheTTLUsesPricesRegardlessOfSource(t *testing.T) {
 func TestPartialImageCardDoesNotDeclareMissingSizesFree(t *testing.T) {
 	zero := 0.0
 	resolved := ResolvePriceCards(&ModelPricingEntry{BillingMode: BillingModeImage, Intervals: []PricingInterval{{TierLabel: "1K", PerRequestPrice: &zero}}}, nil, PricingSourceUnpriced, true)
-	shown, ok := DisplayPricingFromResolved("custom-image", 1, resolved)
+	shown, ok := DisplayPricingFromResolvedAt("custom-image", 1, resolved, time.Now())
 	require.True(t, ok)
 	require.Equal(t, []string{"1K"}, shown.ImagePriceSizes)
 	require.Zero(t, shown.ImagePrice1K)
@@ -184,15 +95,10 @@ func TestContextTierImageOverrides(t *testing.T) {
 	}
 	before := MultiplyModelPricing(base, 1)
 	for _, tc := range []struct {
-		name   string            // subtest display case label
-		config ModelPricingEntry // supplied model-card price overrides
-		// imageInput and imageOutput are expected displayed image-token prices for
-		// the same card case. Cost assertions use ordinary input pricing when
-		// imageInput is zero, while imageOutput zero expects no image-output charge.
-		// imageInput: expected image-input display rate.
-		// imageOutput: expected image-output display rate.
-		imageInput,
-		imageOutput float64
+		name        string            // subtest display case label
+		config      ModelPricingEntry // supplied model-card price overrides
+		imageInput  float64           // displayed image input rate
+		imageOutput float64           // displayed image output rate
 	}{
 		{"custom", ModelPricingEntry{ImageInputPrice: &imageInput, ImageOutputPrice: &imageOutput}, 1e-6, 3e-6},
 		{"scaled", ModelPricingEntry{ImageInputPrice: &imageInput, ImageOutputPrice: &imageOutput, PriceMultiplier: &multiplier}, 2e-6, 6e-6},
@@ -214,9 +120,9 @@ func TestContextTierImageOverrides(t *testing.T) {
 				})
 				require.NoError(t, err)
 				inputPrice := tc.imageInput
-				// A zero displayed image-input rate still charges the reported image-input
-				// tokens at the configured ordinary input rate in this card scenario.
-				if inputPrice == 0 {
+				// Only the omitted card follows text input. Both cases store a zero
+				// amount, so check presence independently of the displayed number.
+				if tc.config.ImageInputPrice == nil {
 					inputPrice = input
 				}
 				// Tier charges and displayed overrides share decimal amounts; permit binary
@@ -225,19 +131,74 @@ func TestContextTierImageOverrides(t *testing.T) {
 				require.InDelta(t, 10*tc.imageOutput, cost.ImageOutputCost, 1e-12)
 			}
 			for _, value := range []*ModelPricing{resolved.BasePricing, ApplyConfigPrice(base, &tc.config)} {
-				intervals := LongContextDisplayPricingIntervals(value, 1)
+				intervals := longContextDisplayPricingIntervalsAt(value, 1, time.Now())
 				require.Len(t, intervals, 3)
 				for _, interval := range intervals {
 					require.InDelta(t, tc.imageInput, interval.ImageInputPricePerToken, 1e-12)
 					require.InDelta(t, tc.imageOutput, interval.ImageOutputPricePerToken, 1e-12)
 				}
 				for _, tier := range value.ContextPrices {
+					require.Equal(t, tc.config.ImageInputPrice != nil, tier.Pricing.ImageInputPriceExplicit)
 					require.True(t, tier.Pricing.ImageOutputPriceExplicit)
 				}
 			}
 			require.Equal(t, before, MultiplyModelPricing(base, 1))
 		})
 	}
+}
+
+// TestImageInputPricePresence starts with free catalog image input and a paid
+// text rate. Clearing the card field must follow the interval's text price,
+// while an explicit zero preserves the cache charge and only frees images.
+func TestImageInputPricePresence(t *testing.T) {
+	base, err := ResolveModelPricing("vision", &CatalogModelPricing{
+		InputCostPerToken:       2,
+		ImageInputPricePresent:  true,
+		CacheReadInputTokenCost: 1,
+	})
+	require.NoError(t, err)
+	tokens := UsageTokens{InputTokens: 10, ImageInputTokens: 8, CacheReadTokens: 2, ImageCacheReadTokens: 2}
+	require.Equal(t, 10.0, ComputeTokenBreakdownAt(base, tokens, 1, "", false, time.Now()).TotalCost)
+
+	card := ModelPricingEntry{Intervals: []PricingInterval{{MinTokens: 5, InputPrice: new(3.0)}}}
+	for _, tc := range []struct {
+		price *float64 // manual image input rate
+		want  float64  // expected uncached image charge
+	}{
+		{nil, 18},
+		{new(0.0), 0},
+		{new(4.0), 24},
+	} {
+		card.ImageInputPrice = tc.price
+		resolved := ResolvePriceCards(&card, base, PricingSourceCatalog, true)
+		cost, err := CalculateTokenCost(resolved, CostInput{Model: "vision", Tokens: tokens, RateMultiplier: 1})
+		require.NoError(t, err)
+		require.Equal(t, 12.0, cost.InputCost)
+		require.Equal(t, tc.want, cost.ImageInputCost)
+		require.Equal(t, 14+tc.want, cost.ActualCost)
+	}
+}
+
+// TestImageInputTierPricePresence exercises standalone catalog prices for
+// Fast and Ultrafast. A manual card must preserve inheritance or free input
+// while a later catalog lookup still sees both original tier prices.
+func TestImageInputTierPricePresence(t *testing.T) {
+	base := &ModelPricing{
+		InputPricePerToken: 2,
+		ServiceTierPrices: []CatalogServicePrice{
+			{Tier: "priority", Amounts: map[string]float64{"input": 4, "image_input": 9}},
+			{Tier: "ultrafast", Amounts: map[string]float64{"image_input": 0}},
+		},
+	}
+	tokens := UsageTokens{InputTokens: 1, ImageInputTokens: 1}
+	card := &ModelPricingEntry{InputPrice: new(2.0)}
+	inherited := ApplyConfigPrice(base, card)
+	require.Equal(t, 4.0, ComputeTokenBreakdownAt(inherited, tokens, 1, "priority", false, time.Now()).ImageInputCost)
+	card.ImageInputPrice = new(0.0)
+	free := ApplyConfigPrice(base, card)
+	require.Zero(t, ComputeTokenBreakdownAt(free, tokens, 1, "priority", false, time.Now()).ImageInputCost)
+	require.Equal(t, 9.0, ComputeTokenBreakdownAt(base, tokens, 1, "priority", false, time.Now()).ImageInputCost)
+	require.Zero(t, ComputeTokenBreakdownAt(base, tokens, 1, "ultrafast", false, time.Now()).ImageInputCost)
 }
 
 // TestPriceCardsPreserveInputsAndPricePresence resolves a modifier card with
@@ -303,108 +264,141 @@ func TestDefaultBillingModeIgnoresModelSpelling(t *testing.T) {
 	}
 }
 
-// TestPerRequestDisplayKeepsDeclaredUnits compares generic per-request prices
-// with an explicitly labeled free image tier. Model spelling cannot change the
-// declared request unit, while case-insensitive image labels preserve compatibility.
-func TestPerRequestDisplayKeepsDeclaredUnits(t *testing.T) {
+// TestPerRequestDisplayQuotesLabeledAndDefaultUnits supplies non-image
+// per-request cards with labeled tiers, uniform default request amounts, and
+// isolated 512 labels. Those cards must stay in per_request display mode, while
+// pure 1K/2K/4K dimension cards retain legacy image display mode.
+func TestPerRequestDisplayQuotesLabeledAndDefaultUnits(t *testing.T) {
 	zero := 0.0
 	generic := &ResolvedPricing{Mode: BillingModePerRequest, Source: PricingSourceConfig, DefaultPerRequestPricePresent: true}
-	result, ok := DisplayPricingFromResolved("gpt-image-unregistered", 1, generic)
+	genericDisplay, ok := DisplayPricingFromResolvedAt("gpt-image-unregistered", 1, generic, time.Now())
 	require.True(t, ok)
-	require.Equal(t, "per_request", result.PricingMode)
-	require.Equal(t, "priced", result.PriceStatus)
-	require.NotNil(t, result.PerRequestPrice)
-	require.Zero(t, *result.PerRequestPrice)
-	require.Empty(t, result.ImagePriceSizes)
+	require.Equal(t, "per_request", genericDisplay.PricingMode)
+	require.Empty(t, genericDisplay.ImagePriceSizes)
+	require.Equal(t, []ModelDisplayRequestUnit{{Unit: "request", USDPerUnit: 0}}, genericDisplay.RequestUnits)
+
+	page := 0.0015
+	call := 0.005
+	labeled := &ResolvedPricing{
+		Mode:   BillingModePerRequest,
+		Source: PricingSourceConfig,
+		RequestTiers: []PricingInterval{
+			{TierLabel: " 页 ", PerRequestPrice: &page},
+			{TierLabel: "次", PerRequestPrice: &call},
+		},
+	}
+	labeledDisplay, ok := DisplayPricingFromResolvedAt("custom-doc-parser", 0.5, labeled, time.Now())
+	require.True(t, ok)
+	require.Equal(t, "per_request", labeledDisplay.PricingMode)
+	require.Len(t, labeledDisplay.RequestUnits, 2)
+	require.Equal(t, "页", labeledDisplay.RequestUnits[0].Label)
+	require.InDelta(t, page*0.5, labeledDisplay.RequestUnits[0].USDPerUnit, 1e-12)
+
+	halfK := 0.02
+	only512 := &ResolvedPricing{
+		Mode:         BillingModePerRequest,
+		Source:       PricingSourceConfig,
+		RequestTiers: []PricingInterval{{TierLabel: "512", PerRequestPrice: &halfK}},
+	}
+	res512, ok := DisplayPricingFromResolvedAt("custom-512", 1, only512, time.Now())
+	require.True(t, ok)
+	require.Equal(t, "per_request", res512.PricingMode)
+	require.Equal(t, []ModelDisplayRequestUnit{{Label: "512", USDPerUnit: halfK}}, res512.RequestUnits)
+
 	image := &ResolvedPricing{Mode: BillingModePerRequest, Source: PricingSourceConfig, RequestTiers: []PricingInterval{{TierLabel: "1k", PerRequestPrice: &zero}}}
-	result, ok = DisplayPricingFromResolved("canvas", 1, image)
-	require.True(t, ok)
-	require.Equal(t, "image", result.PricingMode)
-	require.Equal(t, "priced", result.PriceStatus)
-	require.Equal(t, []string{"1K"}, result.ImagePriceSizes)
-	require.Zero(t, result.ImagePrice1K)
-	require.Nil(t, result.PerRequestPrice)
+	result, ok := DisplayPricingFromResolvedAt("canvas", 1, image, time.Now())
+	if !ok || result.PricingMode != "image" || result.PriceStatus != "priced" || len(result.ImagePriceSizes) != 1 || result.ImagePriceSizes[0] != "1K" || result.ImagePrice1K != 0 {
+		t.Fatalf("explicit free image tier lost its dimension or zero price: %+v", result)
+	}
 }
 
-// TestPerRequestDisplayRequiresOneFixedAmount checks defaults against every
-// declared label and context tier. Missing or variable amounts stay unavailable,
-// and invalid arithmetic cannot escape into a numeric public quote.
-func TestPerRequestDisplayRequiresOneFixedAmount(t *testing.T) {
-	zero, paid, other, doubled := 0.0, 0.25, 0.5, 0.5
-	negative, notANumber, infinite, huge := -0.25, math.NaN(), math.Inf(1), math.MaxFloat64
-	for _, tc := range []struct {
-		name         string            // named availability or arithmetic case
-		defaultPrice *float64          // supplied default, including explicit zero
-		tiers        []PricingInterval // configured labeled or context amounts
-		rate         float64           // display multiplier applied after resolution
-		want         *float64          // nil means no fixed public price
-	}{
-		{name: "paid default", defaultPrice: &paid, rate: 2, want: &doubled},
-		{name: "free default", defaultPrice: &zero, rate: 2, want: &zero},
-		{name: "free group", defaultPrice: &paid, rate: 0, want: &zero},
-		{name: "missing default", rate: 1},
-		{name: "label without default", tiers: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &paid}}, rate: 1},
-		{name: "context without default", tiers: []PricingInterval{{MinTokens: 100, PerRequestPrice: &paid}}, rate: 1},
-		{name: "same labeled amount", defaultPrice: &paid, tiers: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &paid}}, rate: 2, want: &doubled},
-		{name: "same context amount", defaultPrice: &paid, tiers: []PricingInterval{{MinTokens: 100, PerRequestPrice: &paid}}, rate: 2, want: &doubled},
-		{name: "same mixed amounts", defaultPrice: &paid, tiers: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &paid}, {MinTokens: 100, PerRequestPrice: &paid}}, rate: 2, want: &doubled},
-		{name: "free uniform tiers", defaultPrice: &zero, tiers: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &zero}, {MinTokens: 100, PerRequestPrice: &zero}}, rate: 2, want: &zero},
-		{name: "different labeled amount", defaultPrice: &paid, tiers: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &other}}, rate: 1},
-		{name: "different context amount", defaultPrice: &paid, tiers: []PricingInterval{{MinTokens: 100, PerRequestPrice: &other}}, rate: 1},
-		{name: "negative default", defaultPrice: &negative, rate: 1},
-		{name: "negative default and rate", defaultPrice: &negative, rate: -1},
-		{name: "nonfinite default", defaultPrice: &notANumber, rate: 1},
-		{name: "infinite default", defaultPrice: &infinite, rate: 1},
-		{name: "negative output", defaultPrice: &paid, rate: -1},
-		{name: "nonfinite output", defaultPrice: &paid, rate: math.NaN()},
-		{name: "infinite output", defaultPrice: &paid, rate: math.Inf(1)},
-		{name: "overflow output", defaultPrice: &huge, rate: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resolved := &ResolvedPricing{Mode: BillingModePerRequest, Source: PricingSourceConfig, RequestTiers: tc.tiers}
-			if tc.defaultPrice != nil {
-				resolved.DefaultPerRequestPrice = *tc.defaultPrice
-				resolved.DefaultPerRequestPricePresent = true
-			}
-			quote, ok := DisplayPricingFromResolved("request-model", tc.rate, resolved)
-			if tc.want == nil {
-				require.False(t, ok)
-				require.Nil(t, quote.PerRequestPrice)
-				return
-			}
-			require.True(t, ok)
-			require.Equal(t, "per_request", quote.PricingMode)
-			require.Equal(t, "priced", quote.PriceStatus)
-			require.NotNil(t, quote.PerRequestPrice)
-			require.Equal(t, *tc.want, *quote.PerRequestPrice)
-			require.Empty(t, quote.ImagePriceSizes)
-			require.Nil(t, quote.VideoPricePerSecond)
-			resolved.Source = PricingSourceCatalog
-			_, ok = DisplayPricingFromResolved("request-model", tc.rate, resolved)
-			require.False(t, ok, "generic request display requires a configured card")
-		})
+// TestPerRequestDisplayContextVaryingAndScaledOperations supplies context-bound
+// unlabeled intervals alongside scaled, free, missing, and nonfinite operation
+// rates. Context-varying intervals must omit fixed defaults, while operation
+// pricing must preserve explicit zero and reject nil or nonfinite inputs.
+func TestPerRequestDisplayContextVaryingAndScaledOperations(t *testing.T) {
+	base, low, high := 0.05, 0.03, 0.10
+	maxTokens := 128000
+	varying := &ResolvedPricing{
+		Mode:                          BillingModePerRequest,
+		Source:                        PricingSourceConfig,
+		DefaultPerRequestPrice:        base,
+		DefaultPerRequestPricePresent: true,
+		RequestTiers: []PricingInterval{
+			{MinTokens: 0, MaxTokens: &maxTokens, PerRequestPrice: &low},
+			{MinTokens: maxTokens, PerRequestPrice: &high},
+		},
 	}
+	_, ok := DisplayPricingFromResolvedAt("context-unit", 1, varying, time.Now())
+	require.False(t, ok)
+
+	ocrRate := 0.225
+	ocrCost := CalculateScaledOperationCost(3, 1000, &ocrRate, 1.5)
+	require.Equal(t, string(BillingModePerRequest), ocrCost.BillingMode)
+	require.InDelta(t, 3*(0.225/1000), ocrCost.TotalCost, 1e-12)
+	require.InDelta(t, 3*(0.225/1000)*1.5, ocrCost.ActualCost, 1e-12)
+
+	zero := 0.0
+	freeCost := CalculateScaledOperationCost(120, 10000, &zero, 2.0)
+	require.Equal(t, string(BillingModePerRequest), freeCost.BillingMode)
+	require.Zero(t, freeCost.TotalCost)
+	require.Zero(t, freeCost.ActualCost)
+
+	missingCost := CalculateScaledOperationCost(120, 10000, nil, 1.0)
+	require.Empty(t, missingCost.BillingMode)
+	require.Zero(t, missingCost.TotalCost)
+
+	for _, bad := range []*CostBreakdown{
+		CalculateScaledOperationCost(math.NaN(), 1000, &ocrRate, 1.0),
+		CalculateScaledOperationCost(math.Inf(1), 1000, &ocrRate, 1.0),
+		CalculateScaledOperationCost(10, 1000, &ocrRate, math.NaN()),
+		CalculateScaledOperationCost(10, 1000, &ocrRate, math.Inf(1)),
+	} {
+		require.Empty(t, bad.BillingMode)
+		require.Zero(t, bad.TotalCost)
+	}
+
+	// Mixed 1K + 8K cards and case-folded duplicate labels stay in per_request
+	// display while preserving explicit default request fallback rows.
+	oneK, eightK := 0.04, 0.32
+	mixed := &ResolvedPricing{
+		Mode:                          BillingModePerRequest,
+		Source:                        PricingSourceConfig,
+		DefaultPerRequestPrice:        oneK,
+		DefaultPerRequestPricePresent: true,
+		RequestTiers: []PricingInterval{
+			{TierLabel: "1K", PerRequestPrice: &oneK},
+			{TierLabel: "1k", PerRequestPrice: &eightK},
+			{TierLabel: "8K", PerRequestPrice: &eightK},
+		},
+	}
+	mixedDisplay, ok := DisplayPricingFromResolvedAt("mixed-res", 1.0, mixed, time.Now())
+	require.True(t, ok)
+	require.Equal(t, "per_request", mixedDisplay.PricingMode)
+	require.Equal(t, []ModelDisplayRequestUnit{
+		{Label: "1K", USDPerUnit: oneK},
+		{Label: "8K", USDPerUnit: eightK},
+		{Unit: "request", USDPerUnit: oneK},
+	}, mixedDisplay.RequestUnits)
+
+	_, ok = BuildPerRequestDisplayPricing(mixed, math.NaN())
+	require.False(t, ok)
 }
 
 // TestComputeTokenBreakdownImageCache prices an explicit image-cache subdivision.
 // Cached image input is removed from both ordinary image input and aggregate
 // cache input before applying its separate rate, preventing overlapping charges.
-// An administrator's aggregate cache override also prices the image subdivision.
 func TestComputeTokenBreakdownImageCache(t *testing.T) {
 	pricing := &ModelPricing{InputPricePerToken: 5e-6, ImageInputPricePerToken: 8e-6, CacheReadPricePerToken: 1.25e-6, ImageCacheReadPricePerToken: 2e-6, ImageCacheReadPriceExplicit: true}
-	cost := ComputeTokenBreakdown(pricing, UsageTokens{InputTokens: 100, ImageInputTokens: 80, CacheReadTokens: 50, ImageCacheReadTokens: 30}, 1, "", false)
+	cost := ComputeTokenBreakdownAt(pricing, UsageTokens{InputTokens: 100, ImageInputTokens: 80, CacheReadTokens: 50, ImageCacheReadTokens: 30}, 1, "", false, time.Now())
 	require.InDelta(t, 50*5e-6, cost.InputCost, 1e-12)
 	require.InDelta(t, 50*8e-6, cost.ImageInputCost, 1e-12)
 	require.InDelta(t, 20*1.25e-6+30*2e-6, cost.CacheReadCost, 1e-12)
-	cost = ComputeTokenBreakdown(pricing, UsageTokens{CacheReadTokens: 50}, 1, "", false)
+	cost = ComputeTokenBreakdownAt(pricing, UsageTokens{CacheReadTokens: 50}, 1, "", false, time.Now())
 	require.InDelta(t, 50*1.25e-6, cost.CacheReadCost, 1e-12)
 	pricing.ImageCacheReadPricePerToken = 0
-	cost = ComputeTokenBreakdown(pricing, UsageTokens{CacheReadTokens: 50, ImageCacheReadTokens: 50}, 1, "", false)
+	cost = ComputeTokenBreakdownAt(pricing, UsageTokens{CacheReadTokens: 50, ImageCacheReadTokens: 50}, 1, "", false, time.Now())
 	require.Zero(t, cost.CacheReadCost)
-	manualCachePrice := 3e-6
-	ApplyConfigTokenPriceOverrides(pricing, &ModelPricingEntry{CacheReadPrice: &manualCachePrice})
-	cost = ComputeTokenBreakdown(pricing, UsageTokens{CacheReadTokens: 50, ImageCacheReadTokens: 30}, 1, "", false)
-	require.InDelta(t, 50*manualCachePrice, cost.CacheReadCost, 1e-12)
 }
 
 // TestComputeTokenBreakdownProgressiveImageCache prices identical complete and
@@ -419,10 +413,10 @@ func TestComputeTokenBreakdownProgressiveImageCache(t *testing.T) {
 	openai.ParseSSEUsageBytes([]byte(`{"type":"response.completed","response":{"output":[]}}`), &streamed)
 	prices := &ModelPricing{InputPricePerToken: 5e-6, ImageInputPricePerToken: 8e-6, CacheReadPricePerToken: 1.25e-6, ImageCacheReadPricePerToken: 2e-6, ImageCacheReadPriceExplicit: true}
 	for _, usage := range []openai.ForwardUsage{direct, streamed} {
-		cost := ComputeTokenBreakdown(prices, UsageTokens{
+		cost := ComputeTokenBreakdownAt(prices, UsageTokens{
 			InputTokens: usage.InputTokens - usage.CacheReadInputTokens, ImageInputTokens: usage.ImageInputTokens,
 			CacheReadTokens: usage.CacheReadInputTokens, ImageCacheReadTokens: usage.ImageCacheReadTokens,
-		}, 1, "", false)
+		}, 1, "", false, time.Now())
 		require.Equal(t, 30, usage.ImageCacheReadTokens)
 		// Permit binary arithmetic residue beneath the monetary storage precision.
 		require.InDelta(t, 0.000735, cost.ActualCost, 1e-12)

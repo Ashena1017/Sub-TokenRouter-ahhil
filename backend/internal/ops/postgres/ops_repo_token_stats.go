@@ -12,12 +12,12 @@ import (
 // ops_repo_token_stats.go queries model token statistics with ranked or
 // paginated results and nullable latency measurements.
 // Model rankings count saved usage rows by execution model while token-rate and
-// TTFT measurements use different sample sets. TPS requires complete streaming
-// usage and a positive interval from attempt start to last useful content.
+// TTFT measurements use different sample sets. TPS uses completed text requests
+// with final usage and a positive interval from upstream start to finish.
 // Rows without an estimate still contribute to request and output-token totals.
 // TTFT uses each row's captured event mode and includes measured zero latency.
 //
-// A lateral record extracts upstream offsets once per row before grouping.
+// A materialized query computes rates and delays once per row before grouping.
 // The grouped statistics CTE supplies both the ranked selection and the model
 // total in one statement. A left join keeps that total available when
 // pagination selects no model, with has_item distinguishing the synthetic row

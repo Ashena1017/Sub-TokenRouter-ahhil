@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref, type Ref } from 'vue'
 import { opsAPI } from '@/api/admin/ops'
 import type { OpsRealtimeTrafficSummary } from '@/api/admin/ops.types'
+import { isAbortError } from '@/utils/abortError'
 
 /**
  * useOpsRealtimeTraffic.ts coordinates short-window realtime QPS/TPS queries for
@@ -22,26 +23,11 @@ export interface UseOpsRealtimeTrafficOptions {
 }
 
 /**
- * isAbortRejection detects cancellation errors produced by AbortController across
- * Axios and Fetch adapters so superseded requests settle silently.
- */
-function isAbortRejection(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false
-  const record = error as { name?: unknown; code?: unknown }
-  return (
-    record.name === 'AbortError' ||
-    record.name === 'CanceledError' ||
-    record.code === 'ERR_CANCELED'
-  )
-}
-
-/**
  * useOpsRealtimeTraffic manages cancellable realtime traffic fetches and zeroed
  * placeholders when monitoring is disabled.
  */
 export function useOpsRealtimeTraffic(options: UseOpsRealtimeTrafficOptions) {
   const realtimeTrafficSummary = ref<OpsRealtimeTrafficSummary | null>(null)
-  const realtimeTrafficLoading = ref(false)
 
   let requestSeq = 0
   let activeController: AbortController | null = null
@@ -77,21 +63,19 @@ export function useOpsRealtimeTraffic(options: UseOpsRealtimeTrafficOptions) {
   /**
    * loadRealtimeTrafficSummary cancels any superseded request and fetches the
    * latest window, platform, and group summary. Only the newest non-disposed
-   * request generation updates display or loading state.
+   * request generation updates display state.
    */
   async function loadRealtimeTrafficSummary(): Promise<void> {
     const seq = ++requestSeq
     abortInFlight()
 
     if (!options.isMonitoringEnabled()) {
-      realtimeTrafficLoading.value = false
       realtimeTrafficSummary.value = makeZeroRealtimeTrafficSummary()
       return
     }
 
     const controller = new AbortController()
     activeController = controller
-    realtimeTrafficLoading.value = true
 
     try {
       const res = await opsAPI.getRealtimeTrafficSummary(
@@ -106,13 +90,12 @@ export function useOpsRealtimeTraffic(options: UseOpsRealtimeTrafficOptions) {
       }
       realtimeTrafficSummary.value = res?.summary ?? null
     } catch (err) {
-      if (disposed || seq !== requestSeq || isAbortRejection(err)) return
+      if (disposed || seq !== requestSeq || isAbortError(err)) return
       // Clear stale measurements on genuine transport failure while ignoring cancellations.
       console.error('[OpsDashboardHeader] Failed to load realtime traffic summary', err)
       realtimeTrafficSummary.value = null
     } finally {
       if (!disposed && seq === requestSeq) {
-        realtimeTrafficLoading.value = false
         activeController = null
       }
     }
@@ -125,7 +108,6 @@ export function useOpsRealtimeTraffic(options: UseOpsRealtimeTrafficOptions) {
   function applyDisabledMonitoringState() {
     requestSeq++
     abortInFlight()
-    realtimeTrafficLoading.value = false
     realtimeTrafficSummary.value = makeZeroRealtimeTrafficSummary()
   }
 
@@ -137,9 +119,7 @@ export function useOpsRealtimeTraffic(options: UseOpsRealtimeTrafficOptions) {
 
   return {
     realtimeTrafficSummary,
-    realtimeTrafficLoading,
     loadRealtimeTrafficSummary,
     applyDisabledMonitoringState,
-    makeZeroRealtimeTrafficSummary,
   }
 }

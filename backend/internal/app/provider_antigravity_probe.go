@@ -86,13 +86,7 @@ func provideAntigravityRetry(store *providerpostgres.ProviderStore, counter prov
 			return limit
 		},
 
-		LogConfig: func() (bool, int) {
-			return cfg.Gateway.UpstreamErrorBodyLog.Enabled, cfg.Gateway.UpstreamErrorBodyLog.MaxBytes
-		},
-
-		TruncateString: logredact.TruncateUTF8,
-		SafeURL:        logredact.SafeUpstreamURL,
-		Capacity:       antigravity.NewCapacityTracker(),
+		SafeURL: logredact.SafeUpstreamURL,
 	}
 	return core
 }

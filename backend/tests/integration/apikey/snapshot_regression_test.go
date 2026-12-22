@@ -9,9 +9,10 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/apikey/testkit"
-	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/team"
 )
 
@@ -29,11 +30,11 @@ func isolationKey() *apikey.APIKey {
 	return &apikey.APIKey{
 		ID: 1, UserID: 2, Key: "test-test-only", GroupID: &groupID, TeamID: &teamID, PreferredSubscriptionID: &subscriptionID, ExpiresAt: &now,
 		IPWhitelist: []string{"127.0.0.1"}, IPBlacklist: []string{"192.0.2.1"}, ModelMapping: map[string]string{"alias": "original"},
-		User: &identity.User{ID: 2, AllowedGroups: []int64{3}, BalanceNotifyThreshold: &threshold, BalanceNotifyExtraEmails: []billing.NotifyEmailSummary{{Email: "test@example.invalid"}}},
+		User: &identity.User{ID: 2, AllowedGroups: []int64{3}, BalanceNotifyThreshold: &threshold, BalanceNotifyExtraEmails: []contact.Entry{{Email: "test@example.invalid"}}},
 		Team: &team.Team{ID: 4}, TeamMembership: &team.TeamMembership{ID: 6, DailyWindowStart: &now},
 		Group: &routing.Group{
-			ID: 3, ModelRouting: map[string][]int64{"model": {7, 8}}, SupportedModelScopes: []string{"claude"},
-			ModelsListConfig: routing.GroupModelsListConfig{Enabled: true, Models: []string{"model"}},
+			ID: 3, ModelRouting: map[string][]int64{"model": {7, 8}},
+			ModelsListConfig: accessview.GroupModelsListConfig{Enabled: true, Models: []string{"model"}},
 		},
 	}
 }
@@ -59,7 +60,6 @@ func TestAuthSnapshotIsolation(t *testing.T) {
 		},
 		"routing_map":   func(k *apikey.APIKey) { k.Group.ModelRouting["extra"] = []int64{99} },
 		"routing_slice": func(k *apikey.APIKey) { k.Group.ModelRouting["model"][0] = 99 },
-		"scopes":        func(k *apikey.APIKey) { k.Group.SupportedModelScopes[0] = "changed" },
 		"models":        func(k *apikey.APIKey) { k.Group.ModelsListConfig.Models[0] = "changed" },
 	}
 	for name, change := range changes {

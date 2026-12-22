@@ -8,9 +8,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -34,10 +34,7 @@ import (
 // rejection marking refers to the same prepared entry that a repeated request
 // can present. HTTP exchange callbacks carry one token, fingerprint and route
 // preparation through the shared runner's local recovery and response-reading
-// phases. Streaming HTTP exchanges send delayed comment heartbeats while
-// headers are pending, then stop that writer before error or stream readers
-// take over. The shared heartbeat counter keeps those comments outside the
-// provider loop's business-output decision.
+// phases.
 
 // OpenAIResponsesExecutor combines selected-attempt request, output, text and
 // lineage services for Responses forwarding. App assembly shares these
@@ -68,16 +65,22 @@ type OpenAIResponsesExecutor struct {
 // response-body cleanup, local recovery and reading; the outer text loop
 // decides provider switching and completion. Deferred model capture uses the
 // returned result even when failure accompanies partial observations.
-func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte) (out *forwardcore.OpenAIResult, failure error) {
+func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte) (out *gatewayexecution.Observation, failure error) {
 	defer func() { captureResponseModel(c, out) }()
 	var routeErr error
-	provider, routeErr = gatewayprovider.ProviderForProtocolAttempt(ctx, provider)
+	provider, routeErr = gatewayprovider.TextDispatchTarget(ctx, provider)
 	if routeErr != nil {
 		return nil, routeErr
 	}
+	if requeststate.ResponsesFeatures(ctx).Native() {
+		if err := gatewayprovider.CheckResponsesFeatures(ctx, provider, requeststate.NewOpenAIRequestView(body).Model); err != nil {
+			WriteOpenAIModelAttributeError(c, err, c.Writer.Written())
+			return nil, err
+		}
+	}
 	profile := openAIForwardProfile(provider)
 	attemptPrepStart := time.Now()
-	prepared, err := openaiexecution.PreparePrelude(ctx, body, profile, openAIForwardPreludeAdapter{s: s, c: c, provider: provider, ctx: ctx})
+	prepared, err := gatewayresponses.PreparePrelude(ctx, body, profile, openAIForwardPreludeAdapter{s: s, c: c, provider: provider, ctx: ctx})
 	if err != nil {
 		timing.ObserveProviderPrepare(ctx, time.Since(attemptPrepStart))
 		return nil, err
@@ -91,17 +94,17 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	reqModel, reqStream, promptCacheKey := requestView.Model, requestView.Stream, requestView.PromptCacheKey
 	originalModel := reqModel
 	isCodexCLI := prepared.CodexCLI
-	switch prepared.Route {
-	case openaiexecution.DispatchRawChat:
+	switch {
+	case prepared.Upstream == protocol.ProtocolOpenAIChatCompletions:
 		timing.ObserveProviderPrepare(ctx, time.Since(attemptPrepStart))
 		return s.Text.ResponsesViaRawChat(ctx, c, provider, body, tlsRouterMatch)
-	case openaiexecution.DispatchGrok:
+	case profile.Grok:
 		timing.ObserveProviderPrepare(ctx, time.Since(attemptPrepStart))
 		return s.Grok.ForwardResponses(ctx, c, provider, body, originalModel, reqStream, startTime)
-	case openaiexecution.DispatchAnthropic:
+	case prepared.Upstream == protocol.ProtocolAnthropicMessages:
 		return s.Text.NativeResponses(ctx, c, provider, body, reqModel)
-	case openaiexecution.DispatchPassthrough:
-		return s.Text.Passthrough(ctx, c, provider, originalBody, canonicalImageIntentBody, reqModel, prepared.ImageIntentInvalidated, prepared.ReasoningEffort, reqStream, startTime, tlsRouterMatch)
+	case prepared.Passthrough:
+		return s.Text.passthroughWithPreludeState(ctx, c, provider, originalBody, canonicalImageIntentBody, reqModel, prepared.ImageIntentInvalidated, prepared.ReasoningEffort, reqStream, startTime, prepared.SanitizedToolSchemasPlatform, prepared.SanitizedReasoningReplay, prepared.SanitizedInputItemIDs, tlsRouterMatch)
 	}
 
 	nativePrepRecorded := false
@@ -110,7 +113,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 			timing.ObserveProviderPrepare(ctx, time.Since(attemptPrepStart))
 		}
 	}()
-	transformed, err := openaiexecution.TransformRequest(ctx, prepared, profile, openAIForwardTransformAdapter{openAIForwardPreludeAdapter{s: s, c: c, provider: provider, ctx: ctx}})
+	transformed, err := gatewayresponses.TransformRequest(ctx, prepared, profile, openAIForwardTransformAdapter{openAIForwardPreludeAdapter{s: s, c: c, provider: provider, ctx: ctx}})
 	if err != nil {
 		return nil, err
 	}
@@ -209,10 +212,15 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
 
-	reasoningEffort := requeststate.ExtractOpenAIReasoningEffortFromBody(body)
+	reasoningEffort := requeststate.ResponsesEffort(body, isCodexCLI)
 	// The mapped model guides enabled-thinking display effort after request
 	// transformation; this usage fallback does not add another outgoing reasoning control.
-	reasoningEffort = gatewayprovider.ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
+	reasoningEffort = gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(
+		reasoningEffort,
+		body,
+		gatewayprovider.ExecutionModelResolution(ctx, provider, reqModel, s.modelAttributes()),
+		reqModel,
+	)
 	reasoningEffortValue := ""
 	if reasoningEffort != nil {
 		reasoningEffortValue = *reasoningEffort
@@ -222,13 +230,14 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 		firstOutputTimeout = s.Output.FirstOutputTimeout(reasoningEffortValue)
 	}
 
-	input := openaiexecution.HTTPInput{
+	input := gatewayresponses.HTTPInput{
 		Body: body, LineageEntryBody: lineageEntryBody, ProviderID: provider.Record.ID, ProviderName: provider.Record.Name, Platform: provider.Record.Platform,
 		RequestedModel: requestedModel, OriginalModel: originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
 		ReasoningEffort: reasoningEffort, ReasoningEffortValue: reasoningEffortValue,
-		ImageMainModelAdapted: transformed.ImageMainModelAdapted, DefaultInstructions: transformed.DefaultInstructions,
 		ImageBillingModel: imageBillingModel, ImageSizeTier: imageSizeTier, ImageInputSize: imageInputSize,
-		Stream: reqStream, OAuth: provider.View().IsOAuth(), Shadow: provider.View().IsShadow(), Grok: provider.View().IsGrok(), StartedAt: startTime,
+		ImageMainModelAdapted: transformed.ImageMainModelAdapted,
+		DefaultInstructions:   transformed.DefaultInstructions,
+		Stream:                reqStream, OAuth: provider.View().IsOAuth(), Grok: provider.View().IsGrok(), StartedAt: startTime,
 	}
 	exchange := openai.HTTPExchangeOptions{
 		StartedAt:          startTime,
@@ -244,15 +253,13 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 				timing.ObserveProviderPrepare(ctx, time.Since(attemptPrepStart))
 			}
 			resetResponseModel(c)
-			proxyURL := ""
-			if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
-				proxyURL = provider.Record.Proxy.URL()
-			}
-			// Keep the admitted streaming request active during the blocking exchange.
-			// Stopping before response handling serializes subsequent errors and reader output.
 			if reqStream && s.Output.Options.Configured {
 				stop := StartOpenAISSEKeepalive(c, time.Duration(s.Output.Options.StreamKeepaliveInterval)*time.Second)
 				defer stop()
+			}
+			proxyURL := ""
+			if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
+				proxyURL = provider.Record.Proxy.URL()
 			}
 			return s.Requests.Transport.DoWithTLS(request, proxyURL, provider.Record.ID, provider.Record.Concurrency, s.Requests.TLSProfile(provider, tlsRouterMatch))
 		},
@@ -294,8 +301,8 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	// The HTTP runner clears this explicit map reference after a successful
 	// response and before reading output; byte/view state remains available for later recovery decoding.
 	options.ReleaseDecodedRequest = func() { reqBody = nil }
-	result, err := openaiexecution.RunHTTP(ctx, input, options)
-	return openaiexecution.ToForwardResult(result), err
+	result, err := gatewayresponses.RunHTTP(ctx, input, options)
+	return result.DetachUsage(), err
 }
 
 // shouldForwardOpenAIResponsesViaRawChatCompletions delegates raw-Chat routing

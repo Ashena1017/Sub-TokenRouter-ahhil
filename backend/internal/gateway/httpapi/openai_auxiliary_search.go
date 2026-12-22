@@ -15,10 +15,11 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
-	mediaprovider "github.com/TokenFlux/TokenRouter/internal/gateway/media/provider"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaysearch "github.com/TokenFlux/TokenRouter/internal/gateway/search"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
@@ -89,7 +90,7 @@ func (s *OpenAIAuxiliary) ForwardAlphaSearch(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	if s == nil || c == nil || provider == nil {
 		return nil, fmt.Errorf("service, context, and provider are required")
 	}
@@ -98,14 +99,13 @@ func (s *OpenAIAuxiliary) ForwardAlphaSearch(
 	if provider.Record.Platform == capability.PlatformDeepseek {
 		return s.forwardDeepSeekAlphaSearch(ctx, c, provider, body, tlsRouterMatch...)
 	}
-	if _, err := PrepareCodexIdentity(ctx, c, s.Requests.Providers, provider); err != nil {
-		return nil, err
-	}
+	PrepareCodexIdentity(c, provider)
 	modelResult := gjson.GetBytes(body, "model")
 	requestedModel := strings.TrimSpace(modelResult.String())
 	if modelResult.Type != gjson.String || requestedModel == "" {
 		return nil, fmt.Errorf("model is required")
 	}
+	ctx = gatewayprovider.WithClientModelIfAbsent(ctx, requestedModel)
 
 	upstreamModel := gatewayprovider.ExecutionModelPolicy(provider).NormalizeOpenAI(gatewayprovider.ExecutionModelPolicy(provider).Mapped(requestedModel))
 	if upstreamModel != "" && upstreamModel != requestedModel {
@@ -143,7 +143,7 @@ func (s *OpenAIAuxiliary) ForwardAlphaSearch(
 		return nil, err
 	}
 
-	target := &mediaprovider.AlphaSearchOptions{
+	target := &openai.AlphaSearchTarget{
 		ProviderID: provider.Record.ID, Request: req, ResponsesFallback: false, Model: upstreamModel, Enter: s.Enter,
 		Do: func(request *http.Request) (*http.Response, error) {
 			return s.Requests.Transport.DoWithTLS(request, proxyURL, provider.Record.ID, provider.Record.Concurrency, s.Requests.TLSProfile(provider, tlsRouterMatch...))
@@ -157,7 +157,7 @@ func (s *OpenAIAuxiliary) ForwardAlphaSearch(
 		},
 		HTTPError: func(resp *http.Response, respBody []byte) error {
 			upstreamMessage := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(respBody)))
-			return gatewaymedia.ResolveAlphaFailure(resp.StatusCode, gatewaymedia.AlphaFailurePorts{
+			return gatewaysearch.ResolveAlphaFailure(resp.StatusCode, gatewaysearch.AlphaFailurePorts{
 				Failover: func() bool {
 					return gatewayprovider.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMessage, respBody)
 				},
@@ -183,23 +183,18 @@ func (s *OpenAIAuxiliary) ForwardAlphaSearch(
 					if gatewayprovider.IsOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMessage, respBody) {
 						return gatewayprovider.NewOpenAIUpstreamFailure(resp.StatusCode, resp.Header, respBody, upstreamMessage, retryableOnSameProvider)
 					}
-					return &forwardcore.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameProvider: retryableOnSameProvider}
+					return &failover.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameProvider: retryableOnSameProvider}
 				},
 			})
 		},
 		UpdateQuota: func(headers http.Header) {
-			// Shadow quota state comes from its dedicated usage
-			// query, so these response headers update only the
-			// selected nonshadow provider's Codex snapshot here.
-			if !provider.View().IsShadow() {
-				s.CodexUsage.Headers(ctx, provider.Record.ID, headers)
-			}
+			s.CodexUsage.Headers(ctx, provider.Record.ID, headers)
 		},
 		Headers: func(dst, src http.Header) {
 			WriteOpenAIPassthroughResponseHeaders(dst, src, s.Output.Headers)
 		},
 	}
-	result, err := (mediaprovider.AlphaSearch{Options: *target}).Execute(ctx, upstream.AttemptInput{Protocol: protocol.ProtocolAlphaSearch, ResponseModel: requestedModel}, ResponseSink{Writer: c.Writer})
+	result, err := (openai.AlphaSearchExecutor{}).Execute(ctx, upstream.AttemptInput{Protocol: protocol.ProtocolAlphaSearch, ResponseModel: requestedModel, Target: target}, ResponseSink{Writer: c.Writer})
 	if err != nil {
 		return nil, err
 	}
@@ -209,14 +204,13 @@ func (s *OpenAIAuxiliary) ForwardAlphaSearch(
 	if result.SearchCount == 0 {
 		return nil, nil
 	}
-	output := &forwardcore.OpenAIResult{
+	output := &gatewayexecution.Observation{
 		RequestAttempt:  result.RequestAttempt,
 		RequestID:       result.RequestID,
 		UpstreamHeaders: result.UpstreamHeaders,
-		Model:           requestedModel,
-		UpstreamModel:   upstreamModel,
+		ModelIdentity:   gatewayexecution.ModelIdentity{Model: requestedModel, UpstreamModel: upstreamModel},
 		Duration:        result.Duration,
-		WebSearchCalls:  1,
+		ToolResult:      gatewayexecution.ToolResult{WebSearchCalls: 1},
 	}
 	return output, nil
 }
@@ -230,12 +224,13 @@ func (s *OpenAIAuxiliary) forwardDeepSeekAlphaSearch(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	modelResult := gjson.GetBytes(body, "model")
 	requestedModel := strings.TrimSpace(modelResult.String())
 	if modelResult.Type != gjson.String || requestedModel == "" {
 		return nil, fmt.Errorf("model is required")
 	}
+	ctx = gatewayprovider.WithClientModelIfAbsent(ctx, requestedModel)
 	upstreamModel := gatewayprovider.ExecutionModelPolicy(provider).Mapped(requestedModel)
 	if upstreamModel != "" && upstreamModel != requestedModel {
 		body = openaiprotocol.ReplaceModelInBody(body, upstreamModel)
@@ -269,7 +264,7 @@ func (s *OpenAIAuxiliary) forwardDeepSeekAlphaSearch(
 		ReadLimit:  s.Output.Options.ReadLimit,
 		Enter:      s.Enter,
 		ApplyHeaders: func(h http.Header) {
-			gatewayprovider.BindExecutionHeaders(provider)(h)
+			gatewayprovider.ApplyExecutionHeadersWithModel(ctx, provider, upstreamModel, h)
 			gatewayprovider.FinalizeRequestHeaders(provider, targetURL, clientHeaderReader(c), h)
 		},
 		Do: func(req *http.Request) (*http.Response, error) {
@@ -283,18 +278,15 @@ func (s *OpenAIAuxiliary) forwardDeepSeekAlphaSearch(
 	result, err := (deepseek.AlphaSearchExecutor{}).Execute(ctx, target, body, requestedModel, upstreamModel, ResponseSink{Writer: c.Writer})
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, result.Duration.Milliseconds())
 	if result.Served {
-		return &forwardcore.OpenAIResult{
-			RequestAttempt:         result.RequestAttempt,
-			RequestID:              result.RequestID,
-			UpstreamHeaders:        result.UpstreamHeaders,
-			ResponseHeaders:        result.UpstreamHeaders.Clone(),
-			Model:                  requestedModel,
-			UpstreamModel:          upstreamModel,
-			UpstreamEndpoint:       EndpointAlphaSearch,
-			Duration:               result.Duration,
-			DeepSeekSearchCalls:    result.SearchCount,
-			DeepSeekFetchCalls:     result.FetchCount,
-			DeepSeekToolStandalone: true,
+		return &gatewayexecution.Observation{
+			RequestAttempt:   result.RequestAttempt,
+			RequestID:        result.RequestID,
+			UpstreamHeaders:  result.UpstreamHeaders,
+			ResponseHeaders:  result.UpstreamHeaders.Clone(),
+			ModelIdentity:    gatewayexecution.ModelIdentity{Model: requestedModel, UpstreamModel: upstreamModel},
+			UpstreamEndpoint: EndpointAlphaSearch,
+			Duration:         result.Duration,
+			ToolResult:       gatewayexecution.ToolResult{DeepSeekSearchCalls: result.SearchCount, DeepSeekFetchCalls: result.FetchCount, DeepSeekToolStandalone: true},
 		}, nil
 	}
 	if failure, ok := errors.AsType[*deepseek.HTTPError](err); ok {
@@ -322,7 +314,7 @@ func (s *OpenAIAuxiliary) forwardDeepSeekAlphaSearch(
 				!decision.BalanceCooldown &&
 				provider.View().IsPoolMode() &&
 				provider.View().IsPoolModeRetryableStatus(failure.Status)
-			return nil, &forwardcore.UpstreamFailoverError{
+			return nil, &failover.UpstreamFailoverError{
 				Platform:                provider.Record.Platform,
 				StatusCode:              failure.Status,
 				ResponseBody:            failure.Body,
@@ -373,7 +365,7 @@ func (s *OpenAIAuxiliary) forwardAlphaSearchViaResponsesWebSearch(
 	requestedModel string,
 	upstreamModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	if upstreamModel == "" {
 		upstreamModel = requestedModel
 	}
@@ -387,7 +379,7 @@ func (s *OpenAIAuxiliary) forwardAlphaSearchViaResponsesWebSearch(
 	}
 	SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
 
-	target := &mediaprovider.AlphaSearchOptions{
+	target := &openai.AlphaSearchTarget{
 		ProviderID: provider.Record.ID, Request: req, ResponsesFallback: true, Model: upstreamModel, Enter: s.Enter,
 		Do: func(request *http.Request) (*http.Response, error) {
 			return s.Requests.Transport.DoWithTLS(request, proxyURL, provider.Record.ID, provider.Record.Concurrency, s.Requests.TLSProfile(provider, tlsRouterMatch...))
@@ -401,7 +393,7 @@ func (s *OpenAIAuxiliary) forwardAlphaSearchViaResponsesWebSearch(
 		},
 		HTTPError: func(resp *http.Response, respBody []byte) error {
 			upstreamMessage := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(respBody)))
-			return gatewaymedia.ResolveAlphaFailure(resp.StatusCode, gatewaymedia.AlphaFailurePorts{
+			return gatewaysearch.ResolveAlphaFailure(resp.StatusCode, gatewaysearch.AlphaFailurePorts{
 				Failover: func() bool {
 					return gatewayprovider.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMessage, respBody)
 				},
@@ -427,23 +419,18 @@ func (s *OpenAIAuxiliary) forwardAlphaSearchViaResponsesWebSearch(
 					if gatewayprovider.IsOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMessage, respBody) {
 						return gatewayprovider.NewOpenAIUpstreamFailure(resp.StatusCode, resp.Header, respBody, upstreamMessage, retryableOnSameProvider)
 					}
-					return &forwardcore.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameProvider: retryableOnSameProvider}
+					return &failover.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameProvider: retryableOnSameProvider}
 				},
 			})
 		},
 		UpdateQuota: func(headers http.Header) {
-			// Shadow quota state comes from its dedicated usage
-			// query, so these response headers update only the
-			// selected nonshadow provider's Codex snapshot here.
-			if !provider.View().IsShadow() {
-				s.CodexUsage.Headers(ctx, provider.Record.ID, headers)
-			}
+			s.CodexUsage.Headers(ctx, provider.Record.ID, headers)
 		},
 		Headers: func(dst, src http.Header) {
 			WriteOpenAIPassthroughResponseHeaders(dst, src, s.Output.Headers)
 		},
 	}
-	result, err := (mediaprovider.AlphaSearch{Options: *target}).Execute(ctx, upstream.AttemptInput{Protocol: protocol.ProtocolAlphaSearch, ResponseModel: requestedModel}, ResponseSink{Writer: c.Writer})
+	result, err := (openai.AlphaSearchExecutor{}).Execute(ctx, upstream.AttemptInput{Protocol: protocol.ProtocolAlphaSearch, ResponseModel: requestedModel, Target: target}, ResponseSink{Writer: c.Writer})
 	if err != nil {
 		return nil, err
 	}
@@ -453,14 +440,13 @@ func (s *OpenAIAuxiliary) forwardAlphaSearchViaResponsesWebSearch(
 	if result.SearchCount == 0 {
 		return nil, nil
 	}
-	output := &forwardcore.OpenAIResult{
+	output := &gatewayexecution.Observation{
 		RequestAttempt:  result.RequestAttempt,
 		RequestID:       result.RequestID,
 		UpstreamHeaders: result.UpstreamHeaders,
-		Model:           requestedModel,
-		UpstreamModel:   upstreamModel,
+		ModelIdentity:   gatewayexecution.ModelIdentity{Model: requestedModel, UpstreamModel: upstreamModel},
 		Duration:        result.Duration,
-		WebSearchCalls:  1,
+		ToolResult:      gatewayexecution.ToolResult{WebSearchCalls: 1},
 	}
 	output.UpstreamEndpoint = "/v1/responses"
 	output.ResponseHeaders = result.UpstreamHeaders.Clone()
@@ -479,7 +465,8 @@ func openAIAlphaSearchSchedulingModel(provider *gatewayprovider.ExecutionProvide
 // metadata and capability filtering to the selected upstream request builder.
 func (s *OpenAIAuxiliary) buildOpenAIAlphaSearchResponsesWebSearchRequest(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, alphaBody []byte, body []byte, token string, tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult) (*http.Request, error) {
 	targetURL := ChatgptCodexURL
-	options := s.Requests.ResponseOptions(ctx, c, provider, token, targetURL, true, tlsRouterMatch...)
+	wireModel, _ := readOpenAIRoutingBodyFields(body)
+	options := s.Requests.responseOptions(ctx, c, provider, token, targetURL, wireModel, true, "http", tlsRouterMatch...)
 	options.ApplyUserAgent = func(req *http.Request) { s.Requests.ApplyUserAgent(ctx, c, provider, req, true, tlsRouterMatch...) }
 	return openai.BuildAlphaSearchResponsesRequest(ctx, alphaBody, body, openai.AlphaSearchRequestOptions{
 		ResponsesRequestOptions: options,
@@ -494,7 +481,7 @@ func (s *OpenAIAuxiliary) buildOpenAIAlphaSearchResponsesWebSearchRequest(ctx co
 		IdentityWithKey: func(headers http.Header, key int64) {
 			openai.ApplyCodexProviderIdentityHeaders(headers, provideradapter.CodexIdentityNamespace(CodexIdentityRecord(c, provider.View())), key)
 		},
-		ResponsesLiteHeader: gatewaymedia.ResponsesLiteHeaderKey,
+		ResponsesLiteHeader: gatewayimage.ResponsesLiteHeaderKey,
 	})
 }
 
@@ -514,7 +501,8 @@ func (s *OpenAIAuxiliary) buildOpenAIAlphaSearchRequest(
 	if err != nil {
 		return nil, err
 	}
-	options := s.Requests.ResponseOptions(ctx, c, provider, token, targetURL, true, tlsRouterMatch...)
+	wireModel, _ := readOpenAIRoutingBodyFields(body)
+	options := s.Requests.responseOptions(ctx, c, provider, token, targetURL, wireModel, true, "http", tlsRouterMatch...)
 	options.ApplyUserAgent = func(req *http.Request) { s.Requests.ApplyUserAgent(ctx, c, provider, req, true, tlsRouterMatch...) }
 	return openai.BuildAlphaSearchRequest(ctx, body, openai.AlphaSearchRequestOptions{
 		ResponsesRequestOptions: options,
@@ -529,7 +517,7 @@ func (s *OpenAIAuxiliary) buildOpenAIAlphaSearchRequest(
 		IdentityWithKey: func(headers http.Header, key int64) {
 			openai.ApplyCodexProviderIdentityHeaders(headers, provideradapter.CodexIdentityNamespace(CodexIdentityRecord(c, provider.View())), key)
 		},
-		ResponsesLiteHeader: gatewaymedia.ResponsesLiteHeaderKey,
+		ResponsesLiteHeader: gatewayimage.ResponsesLiteHeaderKey,
 	})
 }
 
@@ -578,7 +566,7 @@ func (s *OpenAIAuxiliary) ensureOpenAIAlphaSearchAuthMetadata(ctx context.Contex
 // for API-key targets; OAuth and missing providers do not select this
 // endpoint-recovery rule.
 func isOpenAIAlphaSearchEndpointUnsupported(provider *gatewayprovider.ExecutionProvider, statusCode int) bool {
-	return gatewaymedia.AlphaEndpointUnsupported(provider != nil && provider.Record.Type == capability.ProviderTypeAPIKey, statusCode)
+	return gatewaysearch.AlphaEndpointUnsupported(provider != nil && provider.Record.Type == capability.ProviderTypeAPIKey, statusCode)
 }
 
 // openAIAlphaSearchURL selects a standalone target for supported credential

@@ -43,7 +43,9 @@ HTTP 请求和 WebSocket 轮次的起止时间、总耗时和终态由各自入�
 
 Ops 响应捕获中间件在释放池化状态之前恢复进入时的 writer。复合 Key 或模型恢复包装位于其内层，外层 access 与请求记录因此可以读取有效的最终 HTTP 状态。Responses 上游读取器在成功、失败或取消返回时，按响应携带的固定尝试编号记录终态；流内错误的 HTTP 状态可能仍为 200，但尝试结果为 failed。
 
-尝试在派发上游请求时编号。失败后切换提供商保留原请求 ID、失败尝试及必要的连接阶段诊断，最终 usage 的指标只属于对应尝试。没有 usage 的鉴权、准入和连接失败继续仅保存请求诊断，阶段计时写入 `failure_timings` 及失败尝试的同名字段。历史 `record.timings` 不再读取。`usage_write_state` 区分待写入、确认写入、确认未写入、跳过和结果未知；写入操作本身的错误、时间及耗时属于诊断，不是上游性能。确认写入也不改变已经记录的请求失败或取消状态。队列拒绝和后台写入异常保留必要阶段诊断，不备份内容首尾或整份性能快照；等待超时之后实际出现的 usage 通过普通关联查询展示，之前的超时事实继续可见。
+尝试在派发上游请求时编号。失败后切换提供商保留原请求 ID、失败尝试及必要的连接阶段诊断，最终 usage 的指标只属于对应尝试。没有 usage 的鉴权、准入和连接失败继续仅保存请求诊断，阶段计时写入 `failure_timings` 及失败尝试的同名字段。历史 `record.timings` 不再读取。`usage_write_state` 区分待写入、确认写入、确认未写入、跳过和结果未知；写入操作本身的错误、时间及耗时属于诊断，不是上游性能。
+
+确认写入也不改变已经记录的请求失败或取消状态。队列拒绝和后台写入异常保留必要阶段诊断，不备份内容首尾或整份性能快照；等待超时之后实际出现的 usage 通过普通关联查询展示，之前的超时事实继续可见。
 ## 记录与内存批写
 
 `requestlog` 记录所有到达应用中间件的请求摘要（含成功、拒绝、失败、取消、未完成、健康检查与 404）；应用层之前的网络失败无记录。
@@ -53,9 +55,9 @@ Ops 响应捕获中间件在释放池化状态之前恢复进入时的 writer。
 - `request_records` 保存起止时间、状态、路径、认证归属、模型、失败阶段诊断、上游尝试与关联标识；完整 prompt/报文遵循各业务既有留存规则。
 - 客户端断连即固定已观测结束时间，后台继续读 usage 不延长该生命周期。
 - 正常请求的性能保存在 `usage_logs.timings` 并按尝试编号关联展示；无 usage 的鉴权/准入/连接失败将阶段计时写入 `failure_timings`。
-- 经过跨协议转换、客户端工具降级或 `trc1:` 信封重放的尝试在 `attempts[*].protocol_conversion` 记录有界转换模式、协议对、方言与分类损失计数（含未产出 `usage_logs` 的失败尝试与预检计数，详见[信息丢失上报](../architecture/protocol_conversion.md#loss_accounting)）。
+- 跨协议转换、客户端工具降级或 `trc1:` 重放尝试在 `attempts[*].protocol_conversion` 记录有界模式、协议对、方言与损失计数（含无 `usage_logs` 的失败尝试与预检计数，见[信息丢失上报](../architecture/protocol_conversion.md#loss_accounting)）。
 - `usage_write_state` 区分待写入、确认写入、确认未写入、跳过与结果未知，写入自身异常属于诊断，不改写请求的失败或取消终态。
-- `running` 表示尚未落终态（执行中或异常退出中断）；创作台与批量图片详情直接联查任务表状态；Grok 视频轮询在计费认领前按 `done`/`failed`/`expired`/取消同步摘要终态。
+- `running` 表示尚未落终态（执行中或异常退出中断）；创作台详情直接联查任务表状态；Grok 视频轮询在计费认领前按 `done`/`failed`/`expired`/取消同步摘要终态。
 
 ### 批写参数、失败退避与留存
 
@@ -76,12 +78,10 @@ Ops 响应捕获中间件在释放池化状态之前恢复进入时的 writer。
 <a id="request_query"></a>
 ## 查询与权限
 
-- 接口与角色：管理员通过 `GET /api/v1/admin/requests?request_id=...` 或 `/api/v1/admin/requests/:request_id` 查询（校验管理员角色，单次最多返回 100 条并带 `has_more`），系统模型请求可按父测试 ID 关联多次尝试。普通用户仅可按请求 ID 筛选自己的使用记录并复制 ID，请求 ID 本身不授访问权。
-- 分阶段索引查找：`request_lookup_ids` 优先按主键精确命中本地 ID（命中时不展开同名外部别名），未命中时再查调用方、计费键、上游 ID 与历史日志，收集候选数组供摘要、用量、错误、审计（使用 `(request_id, created_at DESC)` 索引）共享 `= ANY(...)` 查询。父请求同步解析关联子记录的计费键与历史引用。
+- 接口与角色：管理员经 `GET /api/v1/admin/requests?request_id=...` 或 `/:request_id` 查询（单次最多 100 条并带 `has_more`），系统模型请求可按父测试 ID 关联多次尝试。普通用户仅可按 ID 筛选本人使用记录，请求 ID 不授访问权。
+- 分阶段索引查找：`request_lookup_ids` 优先主键命中本地 ID（命中时不展开同名外部别名），未命中再查调用方、计费键、上游 ID 与历史日志，产出候选数组供摘要、用量、错误、审计（`(request_id, created_at DESC)` 索引）共享 `= ANY(...)` 查询，并解析父请求关联子记录。
 - 执行计划约束：详情用量查询按请求 ID、上游 ID、父 ID 三个分支先取轻量化候选并去重、过滤权限、统一排序截断最新 101 行后再回表，避免表达式索引缺统计时退化为时间索引大范围扫描；回归测试用 `auto_explain.log_nested_statements` 验证实际扫描行数。
-- 管理端展示：`/admin/requests` 按总耗时刻度绘制失败阶段与各用量性能时间线，在尝试明细中展示 `protocol_conversion`（`request_records` 过期后的历史摘要回退读取 `usage_logs.protocol_conversion`），并批量回查 `provider_names`（含软删除提供商）。使用记录、错误、系统日志、审计和审核列表均支持按请求 ID 筛选（筛选时忽略日期范围、隐藏趋势图，汇总与导出沿用同一筛选）。
-
-管理员查询按上游尝试和关联标识中的提供商 ID 批量读取当前配置的名称，通过各条详情的 `provider_names` 返回。软删除的提供商仍可通过保留的数据库记录显示名称。页面在查不到名称时显示提供商 ID。
+- 详情回退与跨表筛选：`/admin/requests` 关联失败阶段、用量计时与 `protocol_conversion`（`request_records` 过期回退 `usage_logs.protocol_conversion`），并回查 `provider_names`（含软删）。各列表按请求 ID 筛选时忽略日期，汇总与导出同此。
 
 <a id="request_archive"></a>
 ## 网关请求归档
@@ -90,6 +90,8 @@ Ops 响应捕获中间件在释放池化状态之前恢复进入时的 writer。
 
 归档根目录取 `DATA_DIR`，未设置时取 `storage.dir`，其下为 `request-captures/<UTC 日期>/<入口 UUID 前两位>/<入口 UUID>/`。用响应中的 `X-TokenRouter-Request-ID` 查找；WebSocket 多轮请求使用连接的入口 ID。每个分区跟随 `request_log.retention_days`，按整 UTC 日清理。归档只经主机文件系统读取，目录权限为 `0700`，密钥与归档文件权限为 `0600`。
 
-在 `request-captures` 目录内，用支持混合密钥的 age（已验证库版本 1.4.0）执行 `age -d -i identity.txt <归档路径>/ingress.json.age` 读取入口信息。每次上游 HTTP 尝试另存 `*-upstream.json.age`；`headers` 是交给传输层的头，`written_headers` 是传输编码器报告的头，包含其生成的字段。`upstream_request_id` 可用于同直接上游对账。正文文件名在 `body.file` 中，用同一命令解密；`body.complete` 指示读取是否完整。WebSocket 的 `*-client-message` 与 `*-upstream-message` 记录解码后的消息类型与原始应用数据。
+在 `request-captures` 目录内，用支持混合密钥的 age（已验证库版本 1.4.0）执行 `age -d -i identity.txt <归档路径>/ingress.json.age` 读取入口信息。每次上游 HTTP 尝试另存 `*-upstream.json.age`；`headers` 是交给传输层的头，`written_headers` 是传输编码器报告的头，包含其生成的字段。
+
+`upstream_request_id` 可用于同直接上游对账。正文文件名在 `body.file` 中，用同一命令解密；`body.complete` 指示读取是否完整。WebSocket 的 `*-client-message` 与 `*-upstream-message` 记录解码后的消息类型与原始应用数据。生成图片后，为交付结果而发起的图片下载不进入请求归档。
 
 上传的正文、文件和提示词按原始字节保存，已识别的鉴权头与 URL 查询凭据保存占位符。提前拒绝、部分读取或归档失败的请求可能只有部分正文。HTTP 入口记录应用收到的字段，归档边界止于本机到直接上游的传输；TLS 密文、HTTP/2 压缩帧和中继随后发往其他服务的请求不在此范围。

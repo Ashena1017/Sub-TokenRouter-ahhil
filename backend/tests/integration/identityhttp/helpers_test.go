@@ -28,12 +28,14 @@ import (
 	"github.com/TokenFlux/TokenRouter/ent/redeemcodeusage"
 	dbuser "github.com/TokenFlux/TokenRouter/ent/user"
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
+	audithttp "github.com/TokenFlux/TokenRouter/internal/audit/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	identitycore "github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
 	identityhttp "github.com/TokenFlux/TokenRouter/internal/identity/httpapi"
 	identitypostgres "github.com/TokenFlux/TokenRouter/internal/identity/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/identity/provider"
@@ -47,7 +49,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/promotion"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
-	"github.com/TokenFlux/TokenRouter/internal/server/middleware"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 	"github.com/TokenFlux/TokenRouter/internal/server/runtimeconfig"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/settings/composite"
@@ -254,7 +256,7 @@ type authHTTPFixture struct {
 	// googleIDTokenVerifier is read through googleVerifierFixture on each call. A
 	// nil interface selects GoogleAPIIDTokenVerifier; tests can install an
 	// override after construction and before request dispatch.
-	googleIDTokenVerifier provider.GoogleIDTokenVerifier
+	googleIDTokenVerifier identitycore.GoogleIDTokenVerifier
 }
 
 // googleVerifierFixture resolves the fixture's current Google verifier at each
@@ -415,9 +417,9 @@ CREATE TABLE IF NOT EXISTS user_avatars (
 		},
 	}
 	settingValues := map[string]string{
-		identitycore.SettingKeyRegistrationEnabled: "true",
-		promotion.SettingKeyInvitationCodeEnabled:  boolSettingValue(options.invitationEnabled),
-		identitycore.SettingKeyEmailVerifyEnabled:  boolSettingValue(options.emailVerifyEnabled),
+		settings.SettingKeyRegistrationEnabled:   "true",
+		settings.SettingKeyInvitationCodeEnabled: boolSettingValue(options.invitationEnabled),
+		settings.SettingKeyEmailVerifyEnabled:    boolSettingValue(options.emailVerifyEnabled),
 	}
 	maps.Copy(settingValues, options.settingValues)
 	settingSvc := newAuthSettingsFixture(&oauthPendingFlowSettingRepoStub{values: settingValues}, cfg)
@@ -430,7 +432,7 @@ CREATE TABLE IF NOT EXISTS user_avatars (
 	if options.emailCache != nil {
 		emailService = identitycore.NewEmailChallenges(options.emailCache, notification.NewMailer(&oauthPendingFlowSettingRepoStub{
 			values: map[string]string{
-				identitycore.SettingKeyEmailVerifyEnabled: boolSettingValue(options.emailVerifyEnabled),
+				settings.SettingKeyEmailVerifyEnabled: boolSettingValue(options.emailVerifyEnabled),
 			},
 		}, smtp.New()))
 	}
@@ -1006,7 +1008,7 @@ func (r *oauthPendingFlowUserRepo) GetByID(ctx context.Context, id int64) (*iden
 	entity, err := r.client.User.Get(ctx, id)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return nil, identitycore.ErrUserNotFound
+			return nil, billing.ErrUserNotFound
 		}
 		return nil, err
 	}
@@ -1021,17 +1023,11 @@ func (r *oauthPendingFlowUserRepo) GetByEmail(ctx context.Context, email string)
 	entity, err := r.client.User.Query().Where(dbuser.EmailEQ(email)).Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return nil, identitycore.ErrUserNotFound
+			return nil, billing.ErrUserNotFound
 		}
 		return nil, err
 	}
 	return oauthPendingFlowServiceUser(entity), nil
-}
-
-// GetFirstAdmin rejects unsupported administrator lookup by panicking in this
-// test fixture.
-func (r *oauthPendingFlowUserRepo) GetFirstAdmin(context.Context) (*identitycore.User, error) {
-	panic("unexpected GetFirstAdmin call")
 }
 
 // Update ignores fields and writes the listed scalar snapshot values plus
@@ -1256,13 +1252,13 @@ func (r *oauthPendingFlowUserRepo) DeductBalance(ctx context.Context, id int64, 
 
 // AdjustBalance rejects unsupported reported balance adjustments by panicking
 // in this test fixture.
-func (r *oauthPendingFlowUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (identitycore.BalanceChange, error) {
+func (r *oauthPendingFlowUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (billing.BalanceChange, error) {
 	panic("unexpected AdjustBalance call")
 }
 
 // SetBalance rejects unsupported reported absolute balance writes by panicking
 // in this test fixture.
-func (r *oauthPendingFlowUserRepo) SetBalance(ctx context.Context, id int64, value float64) (identitycore.BalanceChange, error) {
+func (r *oauthPendingFlowUserRepo) SetBalance(ctx context.Context, id int64, value float64) (billing.BalanceChange, error) {
 	panic("unexpected SetBalance call")
 }
 
@@ -1481,7 +1477,7 @@ func newOAuthPendingFlowAffiliateRepo() *oauthPendingFlowAffiliateRepo {
 // mutations of this fixture.
 func (r *oauthPendingFlowAffiliateRepo) EnsureUserAffiliate(_ context.Context, userID int64) (*promotion.AffiliateSummary, error) {
 	if userID <= 0 {
-		return nil, identitycore.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 	if profile := r.profiles[userID]; profile != nil {
 		cloned := *profile
@@ -1935,7 +1931,7 @@ func wechatOAuthTestSettings(mode, appID, secret, frontendRedirect string) map[s
 		identitycore.SettingKeyWeChatConnectAppID:               appID,
 		identitycore.SettingKeyWeChatConnectAppSecret:           secret,
 		identitycore.SettingKeyWeChatConnectMode:                mode,
-		identitycore.SettingKeyWeChatConnectScopes:              identitycore.SettingsDefaultWeChatConnectScopesForMode(mode),
+		identitycore.SettingKeyWeChatConnectScopes:              authconfig.DefaultWeChatConnectScopesForMode(mode),
 		identitycore.SettingKeyWeChatConnectRedirectURL:         "https://api.example.com/api/v1/auth/oauth/wechat/callback",
 		identitycore.SettingKeyWeChatConnectFrontendRedirectURL: frontendRedirect,
 	}
@@ -1984,8 +1980,8 @@ func newWeChatOAuthTestHandlerWithSettings(t *testing.T, invitationEnabled bool,
 		},
 	}
 	values := map[string]string{
-		identitycore.SettingKeyRegistrationEnabled: "true",
-		promotion.SettingKeyInvitationCodeEnabled:  boolSettingValue(invitationEnabled),
+		settings.SettingKeyRegistrationEnabled:   "true",
+		settings.SettingKeyInvitationCodeEnabled: boolSettingValue(invitationEnabled),
 	}
 	maps.Copy(values, wechatOAuthTestSettings("open", "wx-open-app", "wx-open-secret", "/auth/wechat/callback"))
 	maps.Copy(values, extraSettings)
@@ -2205,7 +2201,7 @@ func bindAuthHTTPFixture(t *testing.T, h *authHTTPFixture) {
 	// pending variable so the later NewPendingHandler assignment supplies the
 	// handler used when logout eventually dispatches.
 	var pending *identityhttp.PendingHandler
-	session := identityhttp.NewSessionHandler(h.authService, h.userService, sessionSettings, h.redeemService, h.totpService, flow, identityhttp.SessionHTTPOptions{AuditActor: middleware.SetAuditActor, BackendMode: func(ctx context.Context) bool {
+	session := identityhttp.NewSessionHandler(h.authService, h.userService, sessionSettings, h.redeemService, h.totpService, flow, identityhttp.SessionHTTPOptions{AuditActor: audithttp.SetAuditActor, BackendMode: func(ctx context.Context) bool {
 		if h.settingSvc == nil {
 			return false
 		}
@@ -2218,7 +2214,7 @@ func bindAuthHTTPFixture(t *testing.T, h *authHTTPFixture) {
 		}
 		return h.settingSvc.IsBackendModeEnabled(ctx)
 	}, ClearPendingCookies: func(c *gin.Context) {
-		secure := identityhttp.IsRequestHTTPS(c)
+		secure := httpx.IsRequestHTTPS(c)
 		identityhttp.ClearOAuthPendingSessionCookie(c, secure)
 		identityhttp.ClearOAuthPendingBrowserCookie(c, secure)
 	}, LogoutPending: func(c *gin.Context) {
@@ -2330,7 +2326,7 @@ func bindAuthHTTPFixture(t *testing.T, h *authHTTPFixture) {
 				return strings.TrimSpace(v.FrontendRedirectURL)
 			}
 		}
-		return identityhttp.WechatOAuthDefaultFrontendCB
+		return authconfig.DefaultWeChatConnectFrontendRedirect
 	}}
 	if h.settingSvc != nil {
 		wechatOptions.LoadConfig = func(ctx context.Context, mode string) (identitycore.WeChatOAuthOptions, error) {
@@ -2367,7 +2363,7 @@ func bindAuthHTTPFixture(t *testing.T, h *authHTTPFixture) {
 // audience and context to it. Nil injection selects GoogleAPIIDTokenVerifier,
 // allowing tests to install a fixture after the enclosing HTTP handler has been
 // built.
-func (v googleVerifierFixture) Verify(ctx context.Context, credential, audience string) (*provider.GoogleIDTokenClaims, error) {
+func (v googleVerifierFixture) Verify(ctx context.Context, credential, audience string) (*identitycore.GoogleIDTokenClaims, error) {
 	verifier := v.h.googleIDTokenVerifier
 	if verifier == nil {
 		verifier = provider.GoogleAPIIDTokenVerifier{}
@@ -2411,9 +2407,9 @@ func newAuthSettingsFixture(repo settings.Repository, cfg *config.Config) *authS
 		cfg = &config.Config{}
 	}
 	store := settings.New(repo)
-	oauth := identitycore.NewOAuthSettings(store, &identitycore.OAuthSettingsDefaults{LinuxDo: cfg.Auth.OAuth.LinuxDo, DingTalk: cfg.Auth.OAuth.DingTalk.IdentityDefaults(), OIDC: cfg.Auth.OAuth.OIDC, WeChat: cfg.Auth.OAuth.WeChat.IdentityDefaults(), GitHubOAuth: cfg.Auth.OAuth.GitHub, GoogleOAuth: cfg.Auth.OAuth.Google}, provider.ResolveSettingsOIDCMetadata)
+	oauth := identitycore.NewOAuthSettings(store, &identitycore.OAuthSettingsDefaults{LinuxDo: cfg.Auth.OAuth.LinuxDo, DingTalk: cfg.Auth.OAuth.DingTalk.IdentityDefaults(), OIDC: cfg.Auth.OAuth.OIDC, WeChat: cfg.Auth.OAuth.WeChat.IdentityDefaults(), GitHubOAuth: cfg.Auth.OAuth.GitHub, GoogleOAuth: cfg.Auth.OAuth.Google}, provider.NewSettingsOIDCMetadataResolver(false, true))
 	grants := identitycore.NewGrantSettings(store, identitycore.GrantSettingsOptions{DefaultBalance: cfg.UserDefaults.Balance, DefaultConcurrency: cfg.UserDefaults.Concurrency})
-	value := &authSettingsFixture{RuntimeSettings: identitycore.NewRuntimeSettings(store, settings.ErrSettingNotFound), GrantSettings: grants, DisplaySettings: site.NewDisplaySettings(store, func() string { return cfg.Site.FrontendURL }), oauth: oauth, promotion: promotion.NewRuntimeSettings(store), backend: admission.NewBackendMode(store, nil)}
+	value := &authSettingsFixture{RuntimeSettings: identitycore.NewRuntimeSettings(store), GrantSettings: grants, DisplaySettings: site.NewDisplaySettings(store, func() string { return cfg.Site.FrontendURL }), oauth: oauth, promotion: promotion.NewRuntimeSettings(store), backend: admission.NewBackendMode(store, nil)}
 	value.public = site.NewPublicService(site.NewInputSource(store, site.PublicInputOptions{Auth: func(raw map[string]string) site.PublicAuth {
 		v := oauth.PublicSettingsFromValues(raw)
 		enabled, selfService := team.PublicSettings(raw, cfg.Team.Enabled, cfg.Team.SelfServiceEnabled)
@@ -2421,7 +2417,7 @@ func newAuthSettingsFixture(repo settings.Repository, cfg *config.Config) *authS
 	}, Usage: func(raw map[string]string) site.PublicUsage {
 		v := usage.ParseRankingSettings(raw)
 		return site.PublicUsage{Limit: v.Limit, Enabled: v.Enabled, SortBy: string(v.SortBy), ShowTotalTokens: v.ShowTotalTokens, ShowRequests: v.ShowRequests, ShowActualCost: v.ShowActualCost}
-	}, Version: store.Version}), timezone.NewCalendar(time.Local), "")
+	}, Version: func() string { return "" }}), timezone.NewCalendar(time.Local), "")
 	rules := gateway.AdminSettingsRules{GrokDefaultTextModel: grok.DefaultTextModel, NormalizeUserAgentVersion: antigravity.NormalizeUserAgentVersion, ValidateClaudePromptBlocks: anthropic.ValidateClaudeOAuthSystemPromptBlocksConfig}
 	read := composite.ReadOptions{OAuth: oauth, Gateway: rules, Scheduler: scheduler.DefaultAdminSettingsDefaults(), DefaultBalance: func() float64 { return cfg.UserDefaults.Balance }, DefaultConcurrency: func() int { return cfg.UserDefaults.Concurrency }, Forwarded: func() runtimeconfig.ForwardedInput {
 		v := cfg.ForwardedClientIPSettings()

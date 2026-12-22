@@ -5,18 +5,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewaymessages "github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
-// openai_text_anthropic.go dispatches Messages, Chat, and Responses requests to
-// compatible Anthropic execution.
+// openai_text_anthropic.go dispatches Messages, Chat, Responses, and Gemini
+// GenerateContent requests to compatible Anthropic execution.
 // A selected Anthropic-compatible upstream serves Messages directly or receives
-// requests converted from Chat or Responses. Direct Messages unpacks or strips
-// trc1 continuity envelopes via PrepareNativeReplay, while converted OpenAI
-// flows record raw UpstreamResponseModel observations before returning.
+// requests converted from Chat, Responses, or Gemini GenerateContent. Direct
+// Messages unpacks or strips trc1 continuity envelopes via PrepareNativeReplay,
+// while converted flows record raw UpstreamResponseModel observations before
+// returning.
 
 // NativeMessages executes one selected provider through its native Anthropic
 // endpoint, unpacking or stripping trc1 continuity envelopes before model
@@ -27,13 +28,13 @@ func (s *OpenAITextExecutor) NativeMessages(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	adapter := &openAINativeAnthropicAdapter{
 		openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider},
-		kind:                           openaiexecution.NativeMessages,
+		kind:                           gatewaymessages.NativeMessages,
 	}
-	result, err := openaiexecution.ForwardNativeMessages(ctx, body, defaultMappedModel, adapter)
-	return openaiexecution.ToForwardResult(result), err
+	result, err := gatewaymessages.ForwardNativeMessages(ctx, body, defaultMappedModel, adapter)
+	return result.DetachUsage(), err
 }
 
 // NativeChat executes Chat input through the selected compatible Anthropic
@@ -45,13 +46,13 @@ func (s *OpenAITextExecutor) NativeChat(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	adapter := &openAINativeAnthropicAdapter{
 		openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider},
-		kind:                           openaiexecution.NativeChat,
+		kind:                           gatewaymessages.NativeChat,
 	}
-	result, err := openaiexecution.ForwardConvertedAnthropic(ctx, protocol.ProtocolOpenAIChatCompletions, body, defaultMappedModel, adapter)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewaymessages.ForwardConvertedAnthropic(ctx, protocol.ProtocolOpenAIChatCompletions, body, defaultMappedModel, adapter)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -65,13 +66,31 @@ func (s *OpenAITextExecutor) NativeResponses(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
+	return s.ConvertedAnthropic(ctx, c, provider, protocol.ProtocolOpenAIResponses, body, defaultMappedModel)
+}
+
+// ConvertedAnthropic executes source client input through the selected
+// compatible Anthropic endpoint via ForwardConvertedAnthropic and records raw
+// UpstreamResponseModel observations.
+func (s *OpenAITextExecutor) ConvertedAnthropic(
+	ctx context.Context,
+	c *gin.Context,
+	provider *gatewayprovider.ExecutionProvider,
+	source protocol.ProtocolID,
+	body []byte,
+	defaultMappedModel string,
+) (*gatewayexecution.Observation, error) {
+	kind := gatewaymessages.NativeChat
+	if source == protocol.ProtocolOpenAIResponses {
+		kind = gatewaymessages.NativeResponses
+	}
 	adapter := &openAINativeAnthropicAdapter{
 		openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider},
-		kind:                           openaiexecution.NativeResponses,
+		kind:                           kind,
 	}
-	result, err := openaiexecution.ForwardConvertedAnthropic(ctx, protocol.ProtocolOpenAIResponses, body, defaultMappedModel, adapter)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewaymessages.ForwardConvertedAnthropic(ctx, source, body, defaultMappedModel, adapter)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }

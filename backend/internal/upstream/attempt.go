@@ -52,6 +52,8 @@ type AttemptInput struct {
 // Executors can return partial evidence together with an error; the gateway
 // interprets completion eligibility and retry policy for its request protocol.
 type AttemptResult struct {
+	// UsageState preserves wire validity independently of media completion.
+	UsageState     protocol.UsageState
 	RequestAttempt telemetry.RequestAttemptRef `json:"-"` // originating diagnostic dispatch reference
 	// UpstreamResponseModel records the model declared before client-facing
 	// conversion. Empty means this attempt supplied no retained model declaration.
@@ -77,7 +79,7 @@ type AttemptResult struct {
 	// found in response content and can differ from either requested name.
 	// Model: client-facing model name. UpstreamModel: selected vendor model.
 	Model, UpstreamModel string
-	Usage                TokenUsage // extracted protocol token usage
+	Usage                protocol.TokenUsage // extracted protocol token usage
 	// HasUsage, Served, Stream, and ClientDisconnect retain independent evidence:
 	// observed usage, served output, requested streaming, and a failed client write.
 	// Completion rules interpret these flags alongside errors for the active protocol.
@@ -119,9 +121,6 @@ type Executor interface {
 	// output or usage can precede the failure.
 	Execute(context.Context, AttemptInput, OutputSink) (AttemptResult, error)
 }
-
-// TokenUsage aliases the protocol token counts consumed by attempt completion.
-type TokenUsage = protocol.TokenUsage
 
 // Finish finalizes the exchange's diagnostic outcome and freezes its performance.
 // A conversion error makes final usage ineligible for throughput. A client
@@ -216,7 +215,7 @@ func ObserveToolAdaptedConversion(
 	ctx context.Context,
 	clientProto protocol.ProtocolID,
 	upstreamProto protocol.ProtocolID,
-	dialect convert.Dialect,
+	dialect ir.Dialect,
 	tools *convert.ToolMap,
 	losses []ir.Loss,
 ) *telemetry.ProtocolConversion {
@@ -229,7 +228,7 @@ func ObserveToolAdaptedConversion(
 // ObserveToolConversionCounts stages a tool adaptation confirmed by a request
 // transformer. Callers supply only edits applied to the outbound bytes so
 // native replay and namespace lowering can share the attempt's diagnostic scope.
-func ObserveToolConversionCounts(ctx context.Context, clientProto, upstreamProto protocol.ProtocolID, dialect convert.Dialect, counts map[string]int) *telemetry.ProtocolConversion {
+func ObserveToolConversionCounts(ctx context.Context, clientProto, upstreamProto protocol.ProtocolID, dialect ir.Dialect, counts map[string]int) *telemetry.ProtocolConversion {
 	snap := telemetry.NewProtocolConversion(
 		telemetry.ConversionModeToolAdapted,
 		string(clientProto),
@@ -287,4 +286,16 @@ func CountLosses(losses []ir.Loss) map[string]int {
 		counts[string(loss.Kind)]++
 	}
 	return counts
+}
+
+// TokenState retains the reader's explicit validity when available. Native
+// readers can also flag the presence of zero counters through HasUsage.
+func (r *AttemptResult) TokenState() protocol.UsageState {
+	if r.UsageState != protocol.UsageMissing {
+		return r.UsageState
+	}
+	if r.HasUsage {
+		return protocol.UsageValid
+	}
+	return protocol.UsageMissing
 }

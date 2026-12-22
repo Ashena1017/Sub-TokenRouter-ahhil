@@ -15,6 +15,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -42,36 +43,13 @@ type privacyProviderWriter struct {
 	writes atomic.Int32 // attempted privacy write count
 }
 
-// TestEnsureOpenAIPrivacySkipsShadow supplies a shadow with an access token so
-// eligibility reaches the shadow rule. The privacy client factory must remain
-// unused and Ensure must return an empty mode.
-func TestEnsureOpenAIPrivacySkipsShadow(t *testing.T) {
-	pid := int64(100)
-	shadow := &providercore.Record{
-		ID:               200,
-		Platform:         capability.PlatformOpenAI,
-		Type:             capability.ProviderTypeOAuth,
-		ParentProviderID: &pid,
-
-		Credentials: map[string]any{"access_token": "shadow-passthrough-token"},
-	}
-	privacyCalled := false
-	svc := providercore.NewPrivacyService(nil, nil, PrivacyOptions(func(proxyURL string) (*req.Client, error) {
-		privacyCalled = true
-		return nil, errors.New("should not reach factory for shadow provider")
-	}, openai.PrivacyEndpoints{}))
-	got := svc.EnsureOpenAIPrivacy(context.Background(), shadow)
-	require.Equal(t, "", got)
-	require.False(t, privacyCalled, "privacyClientFactory 不应被影子提供商触发")
-}
-
 // TestAdminService_EnsureOpenAIPrivacy_RetriesNonSuccessModes starts with
 // failed or Cloudflare-blocked privacy state. Ensure must attempt the factory
 // once and return failed state when that factory reports an error.
 func TestAdminService_EnsureOpenAIPrivacy_RetriesNonSuccessModes(t *testing.T) {
 	t.Parallel()
 
-	for _, mode := range []string{openai.PrivacyModeFailed, openai.PrivacyModeCFBlocked} {
+	for _, mode := range []string{protocolopenai.PrivacyModeFailed, protocolopenai.PrivacyModeCFBlocked} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 
@@ -96,7 +74,7 @@ func TestAdminService_EnsureOpenAIPrivacy_RetriesNonSuccessModes(t *testing.T) {
 			svc := providercore.NewPrivacyService(&privacyIdentityWriter{current: *provider}, nil, PrivacyOptions(factory, openai.PrivacyEndpoints{}))
 			got := svc.EnsureOpenAIPrivacy(context.Background(), provider)
 
-			require.Equal(t, openai.PrivacyModeFailed, got)
+			require.Equal(t, protocolopenai.PrivacyModeFailed, got)
 			require.Equal(t, 1, privacyCalls)
 		})
 	}
@@ -109,7 +87,7 @@ func TestAdminService_EnsureOpenAIPrivacy_RetriesNonSuccessModes(t *testing.T) {
 func TestTokenRefreshService_ensureOpenAIPrivacy_RetriesNonSuccessModes(t *testing.T) {
 	t.Parallel()
 
-	for _, mode := range []string{openai.PrivacyModeFailed, openai.PrivacyModeCFBlocked} {
+	for _, mode := range []string{protocolopenai.PrivacyModeFailed, protocolopenai.PrivacyModeCFBlocked} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 

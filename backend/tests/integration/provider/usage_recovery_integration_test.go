@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Usage recovery changes a provider's error state when the observed credential
@@ -25,7 +26,7 @@ func TestUsageRecoveryDatabaseIdentity(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx := context.Background()
 			client := testEntClient(t)
-			row, err := client.Provider.Create().SetName("test-usage-recovery").SetPlatform(provider.PlatformOpenAI).SetType(provider.ProviderTypeOAuth).SetStatus(provider.StatusError).SetErrorMessage("token refresh failed").SetSchedulable(false).SetCredentials(map[string]any{"refresh_token": "observed"}).Save(ctx)
+			row, err := client.Provider.Create().SetName("test-usage-recovery").SetPlatform(capability.PlatformOpenAI).SetType(capability.ProviderTypeOAuth).SetStatus(provider.StatusError).SetErrorMessage("token refresh failed").SetSchedulable(false).SetCredentials(map[string]any{"refresh_token": "observed"}).Save(ctx)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, client.Provider.DeleteOneID(row.ID).Exec(context.Background())) })
 			store := newProviderStoreContract(client, integrationDB, nil)
@@ -60,14 +61,17 @@ func TestUsageRecoveryDatabaseIdentity(t *testing.T) {
 			var outboxBefore int
 			require.NoError(t, integrationDB.QueryRow("SELECT COUNT(*) FROM scheduler_outbox WHERE provider_id=$1", row.ID).Scan(&outboxBefore))
 			applied, err := provider.RecoverUsageProviderError(ctx, observed, store)
-			if change == "cancelled" {
+			switch change {
+			case "cancelled":
 				require.ErrorIs(t, err, context.Canceled)
-			} else {
+			case "outbox_failure":
+				require.Error(t, err)
+			default:
 				require.NoError(t, err)
 			}
 			current, readErr := client.Provider.Get(context.Background(), row.ID)
 			require.NoError(t, readErr)
-			want := change == "none" || change == "name" || change == "outbox_failure"
+			want := change == "none" || change == "name"
 			require.Equal(t, want, applied)
 			require.False(t, current.Schedulable, "恢复错误不等同于显式重新启用调度")
 			var outboxAfter int

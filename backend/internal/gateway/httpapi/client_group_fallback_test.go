@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
@@ -21,10 +20,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
-// Client-group resolution changes the key, subscription, and route that later
-// HTTP phases consume. These scenarios check that text and extended-protocol
-// entries plan with the resolved group, keep the authenticated actor and forced
-// platform, and stop before execution when resolution fails.
+// client_group_fallback_test.go verifies client-group fallback across text and
+// extended-protocol routes while preserving authenticated actor identity and
+// forced platform restrictions. Client-group resolution changes the key,
+// subscription, and route that later HTTP phases consume.
 
 // clientFallbackExecutor records execution input after the handler finishes group resolution.
 type clientFallbackExecutor struct {
@@ -87,7 +86,7 @@ func TestClientGroupFallbackPrecedesPoliciesAndExecution(t *testing.T) {
 			target.Group = &routing.Group{ID: targetID, Status: "active", AllowedProtocols: []protocol.ProtocolID{tc.source}}
 			sub := &billing.UserSubscription{ID: 77}
 			c.Set(string(keyhttp.ContextKeyAPIKey), key)
-			c.Set("subscription", &billing.UserSubscription{ID: 11})
+			c.Set(ContextKeySubscription, &billing.UserSubscription{ID: 11})
 			ctx := requeststate.WithClientProtocol(c.Request.Context(), tc.source)
 			ctx = requeststate.WithGroup(ctx, key.Group)
 			ctx = apikey.WithAccessSnapshot(ctx, apikey.AccessSnapshot{KeyID: key.ID, OwnerUserID: 42, PayerUserID: 42, ActorUserID: 43})
@@ -115,20 +114,21 @@ func TestClientGroupFallbackPrecedesPoliciesAndExecution(t *testing.T) {
 			executor := &clientFallbackExecutor{}
 			prompt := &prefaceBackend{}
 			concurrency := prefaceConcurrency()
-			messages := MessagesBindings{ClientGroupFallback: resolver, PlanRoute: planner, Funding: funds, ClientVersions: func(context.Context) (string, string) { return "", "" }, CachedSession: func(context.Context, *int64, string) (int64, error) { return 0, nil }, ObserveCompatibility: func(*zap.Logger) {}}
-			openai := OpenAITextBindings{ClientGroupFallback: resolver, PlanRoute: planner, Funding: funds, ReplaceModel: openaiprotocol.ReplaceModelInBody, Resources: &OpenAIHTTPResources{Concurrency: concurrency}, Dependencies: OpenAIDependencies{Handler: true, Gateway: true, Keys: true, Funding: true, Concurrency: true}}
+			openai := TextBindings{ClientGroupFallback: resolver, PlanRoute: planner, Funding: funds, ReplaceModel: openaiprotocol.ReplaceModelInBody, Resources: &OpenAIHTTPResources{Concurrency: concurrency}, Dependencies: OpenAIDependencies{Handler: true, Gateway: true, Keys: true, Funding: true, Concurrency: true}}
 			switch tc.name {
 			case "messages":
-				NewBoundOpenAITextHandler(OpenAITextOptions{}, openai, prompt, executor).Messages(c)
+				NewBoundTextHandler(TextOptions{}, openai, prompt, executor).Messages(c)
 			case "responses":
-				NewBoundOpenAITextHandler(OpenAITextOptions{}, openai, prompt, executor).Responses(c)
+				NewBoundTextHandler(TextOptions{}, openai, prompt, executor).Responses(c)
 			case "chat":
-				NewBoundOpenAITextHandler(OpenAITextOptions{}, openai, prompt, executor).ChatCompletions(c)
+				NewBoundTextHandler(TextOptions{}, openai, prompt, executor).ChatCompletions(c)
 			case "forced_messages":
-				NewBoundMessagesHandler(MessagesHTTPOptions{}, messages, prompt, concurrency, executor).Messages(c)
+				NewBoundTextHandler(TextOptions{}, openai, prompt, executor).Messages(c)
 			case "gemini":
 				c.Params = gin.Params{{Key: "modelAction", Value: "/client-model:generateContent"}}
-				NewBoundGeminiNativeHandler(GeminiNativeOptions{}, messages, GeminiHTTPBindings{SafeModelSegment: func(string) bool { return true }}, prompt, concurrency, func() string { return "new" }, executor).GeminiV1BetaModels(c)
+				handler := NewBoundTextHandler(TextOptions{}, openai, prompt, executor)
+				handler.Gemini = GeminiServices{Sessions: GeminiHTTPBindings{ValidateModel: func(string) bool { return true }, Lookup: func(context.Context, *int64, string) (int64, error) { return 0, nil }}, Concurrency: concurrency}
+				handler.GeminiV1BetaModels(c)
 			}
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			require.True(t, resolved)
@@ -180,14 +180,14 @@ func TestClientGroupFallbackFailureKeepsOriginalRequestSnapshot(t *testing.T) {
 }
 
 // TestRouteGuardClientFallbackCoversNonMessageProtocols resolves a restricted group
-// at shared route guards across media, live, WS, and auxiliary entries.
+// at shared route guards across media, WS, and auxiliary entries.
 // Each allowed case must invoke the resolver and expose the target effective key
 // after the guard returns successfully.
 func TestRouteGuardClientFallbackCoversNonMessageProtocols(t *testing.T) {
 	for _, spec := range []struct {
 		method, path string // method: request verb; path: guarded endpoint
 	}{
-		{"POST", "/v1/images/batches"}, {"POST", "/v1/web_search"}, {"POST", "/v1/x_search"}, {"POST", "/v1/images/generations"}, {"POST", "/v1/videos"}, {"POST", "/v1/tts"}, {"GET", "/v1/realtime"}, {"GET", "/v1/responses"}, {"POST", "/v1/live"}, {"POST", "/v1/systemone"}, {"POST", "/v1/embeddings"}, {"POST", "/v1/alpha/search"}, {"POST", "/v1/responses/input_tokens"},
+		{"POST", "/v1/web_search"}, {"POST", "/v1/x_search"}, {"POST", "/v1/images/generations"}, {"POST", "/v1/videos"}, {"POST", "/v1/tts"}, {"GET", "/v1/realtime"}, {"GET", "/v1/responses"}, {"POST", "/v1/systemone"}, {"POST", "/v1/embeddings"}, {"POST", "/v1/alpha/search"}, {"POST", "/v1/responses/input_tokens"},
 	} {
 		t.Run(spec.method+spec.path, func(t *testing.T) {
 			source := ExtendedRouteProtocol(spec.method, spec.path)
@@ -238,7 +238,7 @@ func TestCountTokensResolvesClientGroupBeforeFundingAndPlanning(t *testing.T) {
 	fixture := &countHTTPContract{t: t, group: targetID}
 	funds := &clientFallbackFunding{t: t}
 	ports := CountHTTPPorts{
-		Executor: fixture, Funding: funds, ReadAccess: func(*gin.Context) (*apikey.APIKey, bool) { return source, true }, ObserveCompatibility: func(*zap.Logger) {},
+		Executor: fixture, Funding: funds, ReadAccess: func(*gin.Context) (*apikey.APIKey, bool) { return source, true },
 		ClientGroupFallback: func(ctx context.Context, key *apikey.APIKey, p protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
 			require.False(t, requeststate.IsClaudeCodeClient(ctx))
 			require.Equal(t, protocol.ProtocolAnthropicMessages, p)
@@ -266,11 +266,11 @@ func TestClientGroupFallbackKeepsDetectedClaudeInOriginalGroup(t *testing.T) {
 	c, _ := prefaceContext("")
 	key := &apikey.APIKey{Group: &routing.Group{ID: 10, ClaudeCodeOnly: true}}
 	c.Request = c.Request.WithContext(requeststate.SetClaudeCodeClient(c.Request.Context(), true))
-	backend := messagesHTTPBackend{bindings: MessagesBindings{ClientGroupFallback: func(context.Context, *apikey.APIKey, protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
+	backend := TextBindings{ClientGroupFallback: func(context.Context, *apikey.APIKey, protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
 		t.Fatal("已识别 Claude Code 不应回退")
 		return nil, nil, nil
-	}}}
-	resolved, err := resolveClientGroupForRequest(c, backend, key, protocol.ProtocolAnthropicMessages)
+	}}
+	resolved, err := resolveClientGroupForRequest(c, textHTTPBackend{backend}, key, protocol.ProtocolAnthropicMessages)
 	require.NoError(t, err)
 	require.Same(t, key, resolved)
 }
@@ -297,4 +297,110 @@ func TestRouteGuardClientFallbackRejectsBeforeHandler(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, response.Code)
 	effective, _ := keyhttp.GetAPIKeyFromContext(c)
 	require.Same(t, key, effective)
+}
+
+// TestClientGroupFallbackRoutesDisallowedSurfaceToMatchingRestrictedTarget
+// sends a Claude Code Desktop Messages request to a CLI-only group whose
+// fallback points to a Desktop-only group. Ingress group resolution must
+// invoke the fallback resolver and accept the restricted target group because
+// its surface allowlist admits Desktop traffic.
+func TestClientGroupFallbackRoutesDisallowedSurfaceToMatchingRestrictedTarget(t *testing.T) {
+	sourceID, targetID := int64(10), int64(20)
+	c, _ := prefaceContext("")
+	c.Request = c.Request.WithContext(
+		requeststate.SetClaudeCodeClientType(c.Request.Context(), protocol.ClaudeCodeClientDesktop),
+	)
+
+	key := &apikey.APIKey{
+		ID:      77,
+		GroupID: &sourceID,
+		Group: &routing.Group{
+			ID:                       sourceID,
+			Status:                   routing.StatusActive,
+			ClaudeCodeOnly:           true,
+			ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientCLI},
+			FallbackGroupID:          &targetID,
+			AllowedProtocols:         []protocol.ProtocolID{protocol.ProtocolAnthropicMessages},
+		},
+	}
+
+	backend := TextBindings{
+		ClientGroupFallback: func(_ context.Context, current *apikey.APIKey, source protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
+			resolved := apikey.CopyAPIKey(current)
+			resolved.GroupID = &targetID
+			resolved.Group = &routing.Group{
+				ID:                       targetID,
+				Status:                   routing.StatusActive,
+				ClaudeCodeOnly:           true,
+				ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientDesktop},
+				AllowedProtocols:         []protocol.ProtocolID{source},
+			}
+			return resolved, nil, nil
+		},
+	}
+
+	resolved, err := resolveClientGroupForRequest(c, textHTTPBackend{backend}, key, protocol.ProtocolAnthropicMessages)
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	require.Equal(t, targetID, resolved.Group.ID)
+}
+
+// Standard and forced Messages routes pass the same explicit session to
+// isolation and selection. The forced platform must survive admission.
+func TestMessagesPlatformRestrictionPreservesSessionIdentity(t *testing.T) {
+	const metadata = "c72554f2-1234-5678-abcd-123456789abc"
+	for _, explicit := range []string{"", "explicit-1"} {
+		var first execution.Request
+		for _, forced := range []bool{false, true} {
+			c, rec := prefaceContext(`{"model":"client-model","messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"user_d61f76d0aabbccdd00112233445566778899aabbccddeeff0011223344556677_account__session_c72554f2-1234-5678-abcd-123456789abc"}}`)
+			key := prefaceKey()
+			key.GroupID = new(int64(20))
+			key.Group = &routing.Group{ID: 20, Status: routing.StatusActive, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages}}
+			c.Set(string(keyhttp.ContextKeyAPIKey), key)
+			c.Request.URL.Path = "/v1/messages"
+			if explicit != "" {
+				c.Request.Header.Set("session-id", explicit)
+			}
+			ctx := requeststate.WithGroup(c.Request.Context(), key.Group)
+			ctx = requeststate.WithClientProtocol(ctx, protocol.ProtocolAnthropicMessages)
+			if forced {
+				c.Request.URL.Path = "/antigravity/v1/messages"
+				ctx = apikey.WithForcePlatform(ctx, "antigravity")
+				c.Set(string(keyhttp.ContextKeyForcePlatform), "antigravity")
+			}
+			c.Request = c.Request.WithContext(ctx)
+			executor := &clientFallbackExecutor{}
+			funds := &clientFallbackFunding{t: t}
+			bindings := TextBindings{
+				Funding: funds, Resources: &OpenAIHTTPResources{Concurrency: prefaceConcurrency()},
+				Dependencies: OpenAIDependencies{Handler: true, Gateway: true, Keys: true, Funding: true, Concurrency: true},
+				PlanRoute: func(_ context.Context, key *apikey.APIKey, model string) routing.RoutePlan {
+					return routing.Plan(routing.PlanInput{Group: key.Group, RequestedModel: model, ClientProtocol: protocol.ProtocolAnthropicMessages})
+				},
+			}
+			NewBoundTextHandler(TextOptions{}, bindings, &prefaceBackend{}, executor).Messages(c)
+			require.Equal(t, 200, rec.Code, rec.Body.String())
+			require.Equal(t, 1, executor.calls)
+			require.Equal(t, 1, funds.calls)
+			got := executor.request
+			require.Equal(t, protocol.ProtocolAnthropicMessages, got.Text.Protocol)
+			require.NotEmpty(t, got.SessionHash)
+			if explicit == "" {
+				require.Equal(t, metadata, got.Hints.SessionIsolationHash)
+			} else {
+				require.NotEmpty(t, got.Hints.SessionIsolationHash)
+				require.NotEqual(t, metadata, got.Hints.SessionIsolationHash)
+			}
+			if !forced {
+				first = got
+				require.Empty(t, got.Text.Platform)
+				continue
+			}
+			require.Equal(t, "antigravity", got.Text.Platform)
+			require.Equal(t, first.SessionHash, got.SessionHash)
+			require.Equal(t, first.Text.PromptCacheKey, got.Text.PromptCacheKey)
+			require.Equal(t, first.Hints.SessionIsolationHash, got.Hints.SessionIsolationHash)
+			require.Equal(t, first.Hints.SessionIsolationSource, got.Hints.SessionIsolationSource)
+		}
+	}
 }

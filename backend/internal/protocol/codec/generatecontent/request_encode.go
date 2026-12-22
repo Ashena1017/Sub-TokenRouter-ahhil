@@ -42,7 +42,7 @@ func EncodeRequest(req *ir.Request, dialect ir.Dialect) ([]byte, []ir.Loss, erro
 	}
 
 	var losses []ir.Loss
-	maxNameBytes := defaultGeminiToolNameMaxBytes
+	maxNameBytes := ir.DefaultToolNameMaxBytes
 	if dialect.ToolNameMaxBytes > 0 && dialect.ToolNameMaxBytes < maxNameBytes {
 		maxNameBytes = dialect.ToolNameMaxBytes
 	}
@@ -94,8 +94,6 @@ func EncodeRequest(req *ir.Request, dialect ir.Dialect) ([]byte, []ir.Loss, erro
 		"thinkingLevel",
 	)
 	explicitCustomMime := extractNestedStringMember(topUnknown, "generationConfig", "responseMimeType")
-	validatedModeOverride := extractNestedStringMember(topUnknown, "toolConfig", "functionCallingConfig", "mode")
-	delete(fccUnknown, "mode")
 
 	for _, modeledTop := range []string{
 		"systemInstruction",
@@ -120,18 +118,20 @@ func EncodeRequest(req *ir.Request, dialect ir.Dialect) ([]byte, []ir.Loss, erro
 		}
 	}
 
-	toolsOut, hasFunctions, hasBuiltinTools, err := encodeRequestTools(req.Tools, dialect, maxNameBytes, &losses)
+	search, err := planGoogleSearch(req.Tools, req.ToolChoice, dialect, &losses)
+	if err != nil {
+		return nil, nil, err
+	}
+	toolsOut, hasFunctions, hasBuiltinTools, err := encodeRequestTools(req.Tools, search, dialect, maxNameBytes, &losses)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	toolCfg, err := encodeToolConfig(
-		req.ToolChoice,
-		dialect,
+		search.choice,
 		maxNameBytes,
 		hasFunctions && hasBuiltinTools,
 		explicitIncludeServerSide,
-		validatedModeOverride,
 		tcUnknown,
 		tcWasPresent,
 		fccUnknown,
@@ -178,6 +178,7 @@ func EncodeRequest(req *ir.Request, dialect ir.Dialect) ([]byte, []ir.Loss, erro
 // whereas empty tool slices return (nil, false, false, nil) without allocating.
 func encodeRequestTools(
 	tools []ir.Tool,
+	search googleSearchPlan,
 	dialect ir.Dialect,
 	maxNameBytes int,
 	losses *[]ir.Loss,
@@ -278,9 +279,8 @@ func encodeRequestTools(
 			// Foreign hosted web_search* and code_execution tools promote to Gemini
 			// built-in declarations when Dialect.ToolSupport enables hosted search;
 			// otherwise they drop with LossHostedToolDropped.
-			if (strings.HasPrefix(t.Hosted.Type, "web_search") || t.Hosted.Type == "google_search") &&
-				dialect.Tools.Has(ir.ToolSupportHostedWebSearch) {
-				if emittedHostedSearch {
+			if isHostedSearch(&t) {
+				if emittedHostedSearch || idx != search.index {
 					*losses = append(*losses, ir.Loss{Kind: ir.LossHostedToolDropped, Path: tPath})
 					continue
 				}
@@ -360,16 +360,16 @@ func encodeSingleFunctionTool(
 	switch t.Kind {
 	case ir.ToolCustom:
 		lowered = true
-		schema = jsontext.Value(customToolWrapperSchemaJSON)
+		schema = jsontext.Value(ir.CustomToolInputSchemaJSON)
 	case ir.ToolClientSearch:
 		lowered = true
 		if strings.TrimSpace(rawName) == "" {
-			rawName = clientSearchProxyName
+			rawName = ir.ToolSearchProxyName
 		}
 		if desc == "" {
 			desc = "Search deferred tools and namespaces."
 		}
-		schema = jsontext.Value(clientSearchProxySchemaJSON)
+		schema = jsontext.Value(ir.ToolSearchProxySchemaJSON)
 	}
 
 	if t.Namespace != "" {
@@ -516,11 +516,9 @@ func checkStrictGeminiSchemaMap(m map[string]any) bool {
 // outgoing requests omit empty toolConfig wrappers.
 func encodeToolConfig(
 	tc *ir.ToolChoice,
-	dialect ir.Dialect,
 	maxNameBytes int,
 	hasMixedTools bool,
 	explicitIncludeServerSide *bool,
-	validatedModeOverride string,
 	tcUnknown map[string]jsontext.Value,
 	tcWasPresent bool,
 	fccUnknown map[string]jsontext.Value,
@@ -536,7 +534,7 @@ func encodeToolConfig(
 		switch tc.Mode {
 		case ir.ToolChoiceAuto:
 			fcc.Mode = "AUTO"
-			if strings.EqualFold(validatedModeOverride, "VALIDATED") {
+			if tc.Validated {
 				fcc.Mode = "VALIDATED"
 			}
 			fcc.AllowedFunctionNames, approximated = encodeAllowedToolNames(tc.AllowedTools, maxNameBytes)
@@ -607,7 +605,7 @@ func encodeAllowedToolNames(refs []ir.ToolRef, maxNameBytes int) ([]string, bool
 		}
 		if r.Kind == ir.ToolClientSearch && strings.TrimSpace(name) == "" {
 			approximated = true
-			name = clientSearchProxyName
+			name = ir.ToolSearchProxyName
 		}
 		sanitized := sanitizeGeminiToolName(name, maxNameBytes)
 		if sanitized != r.Name || r.Kind != ir.ToolFunction {
@@ -682,6 +680,28 @@ func encodeGenerationConfig(
 		}
 	}
 	gc.ThinkingConfig = thBytes
+	if opts := req.Image; opts != nil {
+		gc.ResponseModalities = opts.ResponseModalities
+		if len(gc.ResponseModalities) == 0 {
+			gc.ResponseModalities = []string{"TEXT", "IMAGE"}
+		}
+		extra, _ := extractSubObjectUnknown(gcUnknown, "imageConfig", "imageSize", "aspectRatio", "background")
+		delete(gcUnknown, "imageConfig")
+		background := strings.ToUpper(opts.Background)
+		if background == "AUTO" {
+			background = ""
+		}
+		if opts.Size != "" || opts.AspectRatio != "" || background != "" || len(extra) > 0 {
+			gc.ImageConfig = &wireImageConfig{ImageSize: opts.Size, AspectRatio: opts.AspectRatio, Background: background, Unknown: extra}
+		}
+		if opts.ThinkingLevel != "" && req.Reasoning == nil {
+			config, err := marshalDeterministic(wireThinkingConfig{ThinkingLevel: opts.ThinkingLevel, IncludeThoughts: new(false)})
+			if err != nil {
+				return nil, err
+			}
+			gc.ThinkingConfig = config
+		}
+	}
 
 	// Ensure maxOutputTokens strictly exceeds any positive thinkingBudget before
 	// applying the model ceiling so ValidateGeminiRequest GEM-THINKING-BUDGET holds.
@@ -715,7 +735,7 @@ func encodeGenerationConfig(
 		return nil, err
 	}
 
-	hasAnyField := gc.Temperature != nil ||
+	hasAnyField := gc.ImageConfig != nil || len(gc.ResponseModalities) > 0 || gc.Temperature != nil ||
 		gc.TopP != nil ||
 		gc.TopK != nil ||
 		gc.CandidateCount != nil ||

@@ -79,7 +79,7 @@ func (s *Calculator) DefaultModelPrice(model, platform, mode string) pricing.Def
 		result.PriceStatus = "priced"
 		return result
 	}
-	knownImage := raw != nil && len(raw.ImagePrices) > 0
+	knownImage := raw != nil && (len(raw.ImagePrices) > 0 || len(raw.ImagePricesByQuality) > 0)
 	imageModel := mode == "image" || pricing.HasExplicitImageGenerationPricing(raw)
 	// Chat metadata can mention a per-image amount while retaining token pricing;
 	// select image display units when catalog media tables or image/token-absence
@@ -100,8 +100,32 @@ func (s *Calculator) DefaultModelPrice(model, platform, mode string) pricing.Def
 		}
 		// Quote recognized image dimensions independently; missing size-map entries
 		// remain absent instead of borrowing a flat amount outside that table's
-		// available dimensions.
-		for _, size := range []string{"1K", "2K", "4K"} {
+		// available dimensions. Optional 512 and 8K tiers appear only when the
+		// catalog entry explicitly declares them in ImagePrices.
+		candidateSizes := make([]string, 0, 5)
+		if raw != nil {
+			if _, has512 := raw.ImagePrices[pricing.ImageBillingSize512]; has512 {
+				candidateSizes = append(candidateSizes, pricing.ImageBillingSize512)
+			}
+		}
+		candidateSizes = append(candidateSizes, "1K", "2K", "4K")
+		if raw != nil {
+			if _, has8K := raw.ImagePrices[pricing.ImageBillingSize8K]; has8K {
+				candidateSizes = append(candidateSizes, pricing.ImageBillingSize8K)
+			}
+		}
+		if raw.InputPricePerImage != nil {
+			add("input_price_per_image", *raw.InputPricePerImage, "USD/image")
+		}
+		if len(raw.ImagePricesByQuality) > 0 {
+			for _, q := range slices.Sorted(maps.Keys(raw.ImagePricesByQuality)) {
+				for _, sz := range slices.Sorted(maps.Keys(raw.ImagePricesByQuality[q])) {
+					add(q+"."+sz, raw.ImagePricesByQuality[q][sz], "USD/image")
+				}
+			}
+			candidateSizes = nil
+		}
+		for _, size := range candidateSizes {
 			price, ok := pricing.DefaultImagePrice(raw, size)
 			if !ok {
 				continue
@@ -204,7 +228,7 @@ func defaultTokenPrices(base *pricing.ModelPricing, raw *pricing.CatalogModelPri
 			gate++
 		}
 	}
-	quote := func(tokens UsageTokens) *CostBreakdown {
+	quote := func(tokens pricing.UsageTokens) *pricing.CostBreakdown {
 		tokens.InputTokens += gate
 		return pricing.ComputeTokenBreakdownAt(base, tokens, 1, tier, applyLongCtx, at)
 	}
@@ -224,22 +248,22 @@ func defaultTokenPrices(base *pricing.ModelPricing, raw *pricing.CatalogModelPri
 			prices = append(prices, pricing.DefaultPriceValue{Key: prefix + key, Unit: "USD/MTok"})
 		}
 	}
-	add(prefix+"input", perMTok(quote(UsageTokens{InputTokens: 1}).InputCost, 1+gate), "USD/MTok")
+	add(prefix+"input", perMTok(quote(pricing.UsageTokens{InputTokens: 1}).InputCost, 1+gate), "USD/MTok")
 	// Output display uses the same million-token amount unit.
-	addOptional("output", quote(UsageTokens{OutputTokens: 1}).OutputCost, raw == nil || raw.OutputPricePresent || base.OutputPricePerToken > 0)
+	addOptional("output", quote(pricing.UsageTokens{OutputTokens: 1}).OutputCost, raw == nil || raw.OutputPricePresent || base.OutputPricePerToken > 0)
 	readPresent := base.CacheReadPricePerToken > 0 || raw != nil && raw.CacheReadPricePresent
 	writePresent := base.CacheCreationPricePerToken > 0 || base.SupportsCacheBreakdown || raw != nil && raw.CacheCreationPricePresent
-	addOptional("cache_read", quote(UsageTokens{CacheReadTokens: 1}).CacheReadCost, readPresent)
-	addOptional("cache_write", quote(UsageTokens{CacheCreationTokens: 1, CacheCreation5mTokens: 1}).CacheCreationCost, writePresent)
-	addOptional("cache_write_1h", quote(UsageTokens{CacheCreationTokens: 1, CacheCreation1hTokens: 1}).CacheCreationCost, base.SupportsCacheBreakdown)
+	addOptional("cache_read", quote(pricing.UsageTokens{CacheReadTokens: 1}).CacheReadCost, readPresent)
+	addOptional("cache_write", quote(pricing.UsageTokens{CacheCreationTokens: 1, CacheCreation5mTokens: 1}).CacheCreationCost, writePresent)
+	addOptional("cache_write_1h", quote(pricing.UsageTokens{CacheCreationTokens: 1, CacheCreation1hTokens: 1}).CacheCreationCost, base.SupportsCacheBreakdown)
 	if base.CacheCreation30mPrice != nil || base.CacheCreation12hPrice != nil {
-		addOptional("cache_write_30m", quote(UsageTokens{CacheCreationTokens: 1, CacheCreation30mTokens: new(1), CacheCreation12hTokens: new(0)}).CacheCreationCost, true)
-		addOptional("cache_write_12h", quote(UsageTokens{CacheCreationTokens: 1, CacheCreation30mTokens: new(0), CacheCreation12hTokens: new(1)}).CacheCreationCost, true)
+		addOptional("cache_write_30m", quote(pricing.UsageTokens{CacheCreationTokens: 1, CacheCreation30mTokens: new(1), CacheCreation12hTokens: new(0)}).CacheCreationCost, true)
+		addOptional("cache_write_12h", quote(pricing.UsageTokens{CacheCreationTokens: 1, CacheCreation30mTokens: new(0), CacheCreation12hTokens: new(1)}).CacheCreationCost, true)
 	}
-	addOptional("image_input", quote(UsageTokens{InputTokens: 1, ImageInputTokens: 1}).ImageInputCost, base.ImageInputPricePerToken > 0 || raw != nil && (raw.SupportsVision || raw.ImageInputPricePresent))
+	addOptional("image_input", quote(pricing.UsageTokens{InputTokens: 1, ImageInputTokens: 1}).ImageInputCost, base.ImageInputPricePerToken > 0 || raw != nil && (raw.SupportsVision || raw.ImageInputPricePresent))
 	if raw != nil && raw.ImageCacheReadPricePresent {
-		addOptional("image_cache_read", quote(UsageTokens{CacheReadTokens: 1, ImageCacheReadTokens: 1}).CacheReadCost, true)
+		addOptional("image_cache_read", quote(pricing.UsageTokens{CacheReadTokens: 1, ImageCacheReadTokens: 1}).CacheReadCost, true)
 	}
-	addOptional("image_output", quote(UsageTokens{OutputTokens: 1, ImageOutputTokens: 1}).ImageOutputCost, base.ImageOutputPricePerToken > 0 || raw != nil && raw.ImageOutputPricePresent)
+	addOptional("image_output", quote(pricing.UsageTokens{OutputTokens: 1, ImageOutputTokens: 1}).ImageOutputCost, base.ImageOutputPricePerToken > 0 || raw != nil && raw.ImageOutputPricePresent)
 	return prices
 }

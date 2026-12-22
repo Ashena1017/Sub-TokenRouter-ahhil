@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	billingpricing "github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logevent"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
@@ -52,8 +53,8 @@ type inMemoryLogSink struct {
 	// mu guards events while writers append and assertion helpers scan them.
 	// Stored records own their top-level Fields maps, while referenced values
 	// inside those maps remain shared with the logging producer.
-	mu     sync.Mutex          // captured event access lock
-	events []*logging.LogEvent // retained log message records
+	mu     sync.Mutex           // captured event access lock
+	events []*logevent.LogEvent // retained log message records
 }
 
 // stubCatalogRemoteClient supplies configured catalog JSON for forced download
@@ -869,71 +870,6 @@ func TestGetModelPricing_ImageModelDoesNotFallbackToTextModel(t *testing.T) {
 	require.Nil(t, got)
 }
 
-// TestListModelNamesByProvider_ReturnsMatchingModels queries one provider from
-// mixed-provider fixture records. The result must contain exactly its two model
-// identities and retain their asserted alphabetical order for administrative
-// listing.
-func TestListModelNamesByProvider_ReturnsMatchingModels(t *testing.T) {
-	svc := newModelCatalogFixture(modelCatalogFixture{
-		pricingData: map[string]*billingpricing.CatalogModelPricing{
-			"claude-opus-4-5-20251101": {Provider: "anthropic", InputCostPerToken: 1.5e-5},
-			"claude-sonnet-4-5":        {Provider: "anthropic", InputCostPerToken: 3e-6},
-			"gpt-4o":                   {Provider: "openai", InputCostPerToken: 5e-6},
-			"gemini-2.5-pro":           {Provider: "google", InputCostPerToken: 1.25e-6},
-		},
-	})
-
-	got := svc.ListModelNamesByProvider("anthropic")
-	require.ElementsMatch(t, []string{"claude-opus-4-5-20251101", "claude-sonnet-4-5"}, got)
-	require.Equal(t, "claude-opus-4-5-20251101", got[0])
-	require.Equal(t, "claude-sonnet-4-5", got[1])
-}
-
-// TestListModelNamesByProvider_CaseInsensitive stores a mixed-case provider
-// identity and queries lower and upper case. Both queries must return the same
-// model list, protecting provider matching across those spellings.
-func TestListModelNamesByProvider_CaseInsensitive(t *testing.T) {
-	svc := newModelCatalogFixture(modelCatalogFixture{
-		pricingData: map[string]*billingpricing.CatalogModelPricing{
-			"gpt-4o": {Provider: "OpenAI", InputCostPerToken: 5e-6},
-		},
-	})
-
-	got := svc.ListModelNamesByProvider("openai")
-	require.Equal(t, []string{"gpt-4o"}, got)
-
-	got2 := svc.ListModelNamesByProvider("OPENAI")
-	require.Equal(t, []string{"gpt-4o"}, got2)
-}
-
-// TestListModelNamesByProvider_NoMatch queries another provider from a
-// populated fixture catalog. The unmatched result must be a nonnil empty list,
-// allowing callers to enumerate it without a missing-result distinction.
-func TestListModelNamesByProvider_NoMatch(t *testing.T) {
-	svc := newModelCatalogFixture(modelCatalogFixture{
-		pricingData: map[string]*billingpricing.CatalogModelPricing{
-			"gpt-4o": {Provider: "openai", InputCostPerToken: 5e-6},
-		},
-	})
-
-	got := svc.ListModelNamesByProvider("anthropic")
-	require.NotNil(t, got)
-	require.Empty(t, got)
-}
-
-// TestListModelNamesByProvider_EmptyCatalog queries a provider from an empty
-// price map. The result must remain a nonnil empty list, matching the
-// collection shape returned for populated maps with no matches.
-func TestListModelNamesByProvider_EmptyCatalog(t *testing.T) {
-	svc := newModelCatalogFixture(modelCatalogFixture{
-		pricingData: map[string]*billingpricing.CatalogModelPricing{},
-	})
-
-	got := svc.ListModelNamesByProvider("openai")
-	require.NotNil(t, got)
-	require.Empty(t, got)
-}
-
 // TestGetModelModalities combines explicit modality fields, compatibility
 // modes, media prices, and support flags. Sanitized results must match each
 // fixture, while unknown identities and different version spellings retain nil
@@ -1063,7 +999,7 @@ func TestCatalogQueryFreezesOneCandidateFactory(t *testing.T) {
 			return []string{model}
 		}
 	}}
-	service := NewServiceFromSnapshot(options, nil, Snapshot{Data: map[string]*CatalogModelPricing{"priced-model": {InputCostPerToken: 0.001}}})
+	service := NewServiceFromSnapshot(options, nil, Snapshot{Data: map[string]*billingpricing.CatalogModelPricing{"priced-model": {InputCostPerToken: 0.001}}})
 	price := service.GetModelPricing("gpt-9.0-20260101")
 	require.Nil(t, price)
 	require.Equal(t, 1, factories)
@@ -1074,7 +1010,7 @@ func TestCatalogQueryFreezesOneCandidateFactory(t *testing.T) {
 // taking a snapshot. Stored scalar and modality values must remain intact, with
 // empty output modalities and a nil price map retaining their shapes.
 func TestCatalogSnapshotIsIndependent(t *testing.T) {
-	service := NewServiceFromSnapshot(Options{}, nil, Snapshot{Data: map[string]*CatalogModelPricing{"model": {InputCostPerToken: 1, SupportedModalities: []string{"text"}, SupportedOutputModalities: []string{}}}})
+	service := NewServiceFromSnapshot(Options{}, nil, Snapshot{Data: map[string]*billingpricing.CatalogModelPricing{"model": {InputCostPerToken: 1, SupportedModalities: []string{"text"}, SupportedOutputModalities: []string{}}}})
 	snapshot := service.Snapshot()
 	require.NotNil(t, snapshot.Data["model"].SupportedOutputModalities)
 	snapshot.Data["model"].InputCostPerToken = 2
@@ -1228,14 +1164,14 @@ func TestModelsCatalogFallbackOriginAndSupplements(t *testing.T) {
 		require.InDelta(t, 1e-6, reader.GetModelPricing("ollama-cloud/gpt-5.4").InputCostPerToken, 1e-12)
 	}
 	check(service, 5e-6)
-	check(service.ReadOnlySnapshot(), 5e-6)
+	check(readOnlySnapshot(service), 5e-6)
 	require.NoError(t, os.WriteFile(patch, []byte(`{
 		"claude-opus-4-6":{"input_cost_per_token":0},
 		"claude-opus-4-7":{"input_cost_per_token":0.000008,"output_cost_per_token":0.00004}
 	}`), 0o600))
 	require.NoError(t, service.ForceUpdate())
 	check(service, 5e-6)
-	check(service.ReadOnlySnapshot(), 5e-6)
+	check(readOnlySnapshot(service), 5e-6)
 	require.InDelta(t, 8e-6, service.GetModelPricing("claude-opus-4-7").InputCostPerToken, 1e-12)
 }
 
@@ -1246,7 +1182,7 @@ func TestModelsCatalogFallbackDoesNotBorrowRelayOnlyModel(t *testing.T) {
 	remote := &catalogRemoteFixture{body: []byte(`{"relay":{"id":"relay","models":{"claude-opus-4-6":{"id":"claude-opus-4-6","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":1},"output":{"price":2}}}}}},"anthropic":{"id":"anthropic","models":{"claude-opus-4-6":{"id":"claude-opus-4-6","type":"chat","capabilities":{},"canonical_id":"anthropic/claude-opus-4-6","limit":{"context":200000}}}}}`)}
 	service := NewService(Options{DataDir: t.TempDir(), RemoteURL: "https://models.dev/catalog.json"}, remote)
 	require.NoError(t, service.ForceUpdate())
-	for _, reader := range []*Service{service, service.ReadOnlySnapshot()} {
+	for _, reader := range []*Service{service, readOnlySnapshot(service)} {
 		require.Nil(t, reader.GetModelPricing("claude-opus-4-6"))
 		price := reader.GetModelPricing("relay/claude-opus-4-6")
 		require.NotNil(t, price)
@@ -1452,7 +1388,7 @@ func TestModelsCatalogSupplementAndConcurrentReaders(t *testing.T) {
 			for range 10 {
 				_ = s.ModelAttributes("claude-test")
 				_ = s.AttributesSnapshot()
-				_ = s.ReadOnlySnapshot()
+				_ = readOnlySnapshot(s)
 			}
 		})
 	}
@@ -1643,7 +1579,7 @@ func setPricingFixtureRemote(service *Service, remote RemoteClient) {
 // WriteLogEvent records a shallow event copy and a copied top-level Fields map
 // under the sink mutex. Nested field values remain shared; nil events are
 // ignored, and callers keep referenced nested values read-only.
-func (s *inMemoryLogSink) WriteLogEvent(event *logging.LogEvent) {
+func (s *inMemoryLogSink) WriteLogEvent(event *logevent.LogEvent) {
 	if event == nil {
 		return
 	}
@@ -1801,4 +1737,26 @@ func (r *lifecyclePricingRemote) FetchCatalog(context.Context, string, string) (
 	// lifecycle completion.
 	r.calls.Add(1)
 	return []byte(hotReloadCatalogJSON), "", false, nil
+}
+
+// TestAstraOfflinePricing resolves the exact offline Astra identity without
+// access to the live catalog. Audio shares input pricing while video reading
+// must stay independent of upload modalities and long-context price selection.
+func TestAstraOfflinePricing(t *testing.T) {
+	service := newOfflinePricingFixture(t)
+	const model = "gpt-6.3-astra"
+	input, _ := service.GetModelModalities(model)
+	require.Contains(t, input, "audio")
+	require.NotContains(t, input, "video")
+	price := service.GetModelPricing(model)
+	require.NotNil(t, price)
+	require.InDelta(t, 8e-6, price.InputCostPerToken, 1e-12)
+	require.InDelta(t, 40e-6, price.OutputCostPerToken, 1e-12)
+	require.InDelta(t, 0.4e-6, price.CacheReadInputTokenCost, 1e-12)
+	require.Len(t, price.ContextPrices, 1)
+	tier := price.ContextPrices[0]
+	require.Equal(t, 272000, tier.Threshold)
+	require.InDelta(t, 16e-6, tier.Pricing.InputCostPerToken, 1e-12)
+	require.InDelta(t, 60e-6, tier.Pricing.OutputCostPerToken, 1e-12)
+	require.InDelta(t, 0.8e-6, tier.Pricing.CacheReadInputTokenCost, 1e-12)
 }

@@ -36,18 +36,30 @@ import (
 // then normalize the selected usage node into disjoint billing buckets.
 // Callers serialize updates and validate stream framing separately; gjson
 // path extraction does not establish complete JSON validity.
-func ParseSSEUsagePassthrough(data string, usage *protocol.TokenUsage) {
+func ParseSSEUsagePassthrough(data string, usage *protocol.TokenUsage) protocol.UsageState {
 	if usage == nil || data == "" || data == "[DONE]" {
-		return
+		return protocol.UsageMissing
 	}
 	if wirejson.ValidateUsageEnvelope(unsafe.Slice(unsafe.StringData(data), len(data))) != nil {
-		return
+		return protocol.UsageInvalid
 	}
 
 	parsed := gjson.Parse(data)
-	switch parsed.Get("type").String() {
+	kind := parsed.Get("type").String()
+	node := parsed.Get("usage")
+	if kind == "message_start" {
+		node = parsed.Get("message.usage")
+	}
+	mergeEventUsage(parsed, node, kind, usage)
+	return protocol.InspectUsage(node)
+}
+
+// mergeEventUsage reconciles a validated event with its selected usage node.
+// Converted and direct readers use the same precedence for sparse updates.
+func mergeEventUsage(parsed, usageNode gjson.Result, kind string, usage *protocol.TokenUsage) {
+	switch kind {
 	case "message_start":
-		msgUsage := parsed.Get("message.usage")
+		msgUsage := usageNode
 		if msgUsage.Exists() {
 			if speed := strings.TrimSpace(msgUsage.Get("speed").String()); speed != "" {
 				usage.Speed = speed
@@ -66,7 +78,7 @@ func ParseSSEUsagePassthrough(data string, usage *protocol.TokenUsage) {
 			}
 		}
 	case "message_delta":
-		deltaUsage := parsed.Get("usage")
+		deltaUsage := usageNode
 		if deltaUsage.Exists() {
 			if speed := strings.TrimSpace(deltaUsage.Get("speed").String()); speed != "" {
 				usage.Speed = speed
@@ -124,10 +136,6 @@ func ParseSSEUsagePassthrough(data string, usage *protocol.TokenUsage) {
 
 	// Kimi's initial input_tokens can include cached work, unlike its later
 	// uncached count. Normalize the stable prompt total after cache aliases are resolved.
-	usageNode := parsed.Get("usage")
-	if parsed.Get("type").String() == "message_start" {
-		usageNode = parsed.Get("message.usage")
-	}
 	NormalizeAnthropicCompatiblePromptUsage(usageNode, usage)
 	ApplyAnthropicServerToolUse(usageNode, usage)
 }
@@ -235,15 +243,25 @@ func NormalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *prot
 // fields then delegate to NormalizeAnthropicCompatiblePromptUsage so cached
 // work is separated from uncached input before the result reaches billing.
 func ParseClaudeUsageFromResponseBody(body []byte) *protocol.TokenUsage {
+	usage, _ := ReadMessageUsage(body)
+	return usage
+}
+
+// ReadMessageUsage returns validity alongside normalized counters without
+// decoding a second copy of the message or touching the client representation.
+func ReadMessageUsage(body []byte) (*protocol.TokenUsage, protocol.UsageState) {
 	usage := &protocol.TokenUsage{}
-	if len(body) == 0 || wirejson.ValidateUsageEnvelope(body) != nil {
-		return usage
+	if len(body) == 0 {
+		return usage, protocol.UsageMissing
+	}
+	if wirejson.ValidateUsageEnvelope(body) != nil {
+		return usage, protocol.UsageInvalid
 	}
 
 	parsed := gjson.ParseBytes(body)
 	usageNode := parsed.Get("usage")
 	if !usageNode.Exists() {
-		return usage
+		return usage, protocol.UsageMissing
 	}
 
 	usage.InputTokens = int(usageNode.Get("input_tokens").Int())
@@ -272,5 +290,5 @@ func ParseClaudeUsageFromResponseBody(body []byte) *protocol.TokenUsage {
 	}
 	NormalizeAnthropicCompatiblePromptUsage(usageNode, usage)
 	ApplyAnthropicServerToolUse(usageNode, usage)
-	return usage
+	return usage, protocol.InspectUsage(usageNode)
 }

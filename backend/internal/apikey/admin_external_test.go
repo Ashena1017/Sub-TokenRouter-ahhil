@@ -62,11 +62,11 @@ type authCacheInvalidatorStub struct {
 // repository result to administrative binding. It checks the use case returns
 // that load failure remains the result for a requested positive target.
 func TestAdminService_AdminUpdateAPIKeyGroupID_KeyNotFound(t *testing.T) {
-	repo := &apiKeyRepoStubForGroupUpdate{getErr: apikey.ErrAPIKeyNotFound}
+	repo := &apiKeyRepoStubForGroupUpdate{getErr: billing.ErrAPIKeyNotFound}
 	svc := newKeyAdminForTest(repo, nil, nil, nil)
 
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 999, int64Ptr(1))
-	require.ErrorIs(t, err, apikey.ErrAPIKeyNotFound)
+	_, err := svc.UpdateManagedFields(context.Background(), 999, int64Ptr(1), false)
+	require.ErrorIs(t, err, billing.ErrAPIKeyNotFound)
 }
 
 // TestAdminService_AdminUpdateAPIKeyGroupID_NilGroupID_NoOp omits a binding
@@ -77,7 +77,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_NilGroupID_NoOp(t *testing.T) {
 	repo := &apiKeyRepoStubForGroupUpdate{key: existing}
 	svc := newKeyAdminForTest(repo, nil, nil, nil)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, nil)
+	got, err := svc.UpdateManagedFields(context.Background(), 1, nil, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), got.APIKey.ID)
 	// An omitted group ID leaves the key untouched.
@@ -93,7 +93,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind(t *testing.T) {
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(repo, nil, nil, cache)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(0))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(0), false)
 	require.NoError(t, err)
 	require.Nil(t, got.APIKey.GroupID, "group_id should be nil after unbind")
 	require.Nil(t, got.APIKey.Group, "group object should be nil after unbind")
@@ -113,7 +113,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_BindActiveGroup(t *testing.T) {
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, cache)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	require.Equal(t, int64(10), *got.APIKey.GroupID)
@@ -137,7 +137,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_SameGroup_Idempotent(t *testing.T
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, cache)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	require.Equal(t, int64(10), *got.APIKey.GroupID)
@@ -155,7 +155,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_GroupNotFound(t *testing.T) {
 	groupRepo := &groupRepoStubForGroupUpdate{getErr: routing.ErrGroupNotFound}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, nil, nil)
 
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(99))
+	_, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(99), false)
 	require.ErrorIs(t, err, routing.ErrGroupNotFound)
 }
 
@@ -165,10 +165,10 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_GroupNotFound(t *testing.T) {
 func TestAdminService_AdminUpdateAPIKeyGroupID_GroupNotActive(t *testing.T) {
 	existing := &apikey.APIKey{ID: 1, Key: "sk-test"}
 	apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: existing}
-	groupRepo := &groupRepoStubForGroupUpdate{group: &routing.Group{ID: 5, Status: billing.StatusDisabled}}
+	groupRepo := &groupRepoStubForGroupUpdate{group: &routing.Group{ID: 5, Status: routing.StatusDisabled}}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, nil, nil)
 
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(5))
+	_, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(5), false)
 	require.Error(t, err)
 	require.Equal(t, "GROUP_NOT_ACTIVE", apperror.Reason(err))
 }
@@ -181,7 +181,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_UpdateFails(t *testing.T) {
 	repo := &apiKeyRepoStubForGroupUpdate{key: existing, updateErr: errors.New("db write error")}
 	svc := newKeyAdminForTest(repo, nil, nil, nil)
 
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(0))
+	_, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(0), false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "update api key")
 }
@@ -194,7 +194,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_NegativeGroupID(t *testing.T) {
 	apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: existing}
 	svc := newKeyAdminForTest(apiKeyRepo, nil, nil, nil)
 
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(-5))
+	_, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(-5), false)
 	require.Error(t, err)
 	require.Equal(t, "INVALID_GROUP_ID", apperror.Reason(err))
 }
@@ -212,7 +212,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_PointerIsolation(t *testing.T) {
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, cache)
 
 	inputGID := int64(10)
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, &inputGID)
+	got, err := svc.UpdateManagedFields(context.Background(), 1, &inputGID, false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	// The stored group ID must be independent of the input pointer.
@@ -232,7 +232,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_NilCacheInvalidator(t *testing.T)
 	// Cache invalidation is optional.
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, nil)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(7))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(7), false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	require.Equal(t, int64(7), *got.APIKey.GroupID)
@@ -249,7 +249,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_ExclusiveGroup_AddsAllowedGroup(t
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, cache)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	require.Equal(t, int64(10), *got.APIKey.GroupID)
@@ -275,7 +275,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_NonExclusiveGroup_NoAllowedGroupU
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, cache)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	// Public groups do not require an explicit access grant.
@@ -294,7 +294,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_PublicGroupDisabledForUser_Return
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, cache)
 
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	_, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.ErrorIs(t, err, apikey.ErrGroupNotAllowed)
 	require.Nil(t, apiKeyRepo.updated)
 	require.Empty(t, cache.keys)
@@ -312,7 +312,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_DoesNotRequireSubscriptionForBind
 	userRepo := &userRepoStubForGroupUpdate{user: &identity.User{ID: 42}}
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, nil)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.NoError(t, err)
 	require.NotNil(t, got.APIKey.GroupID)
 	require.Equal(t, int64(10), *got.APIKey.GroupID)
@@ -330,7 +330,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_ExclusiveGroup_AllowedGroupAddFai
 	svc := newKeyAdminForTest(apiKeyRepo, groupRepo, userRepo, nil)
 
 	// A failed access grant aborts the key update.
-	_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(10))
+	_, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(10), false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "add group to user allowed groups")
 	require.True(t, userRepo.addGroupCalled)
@@ -348,7 +348,7 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind_NoAllowedGroupUpdate(t *te
 	cache := &authCacheInvalidatorStub{}
 	svc := newKeyAdminForTest(apiKeyRepo, nil, userRepo, cache)
 
-	got, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(0))
+	got, err := svc.UpdateManagedFields(context.Background(), 1, int64Ptr(0), false)
 	require.NoError(t, err)
 	require.Nil(t, got.APIKey.GroupID)
 	// Unbinding a key leaves the user's group permissions unchanged.
@@ -387,7 +387,7 @@ func (s *userRepoStubForGroupUpdate) GetByID(context.Context, int64) (*identity.
 		return nil, s.getErr
 	}
 	if s.user == nil {
-		return nil, identity.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 	clone := *s.user
 	if s.user.AllowedGroups != nil {
@@ -402,12 +402,6 @@ func (s *userRepoStubForGroupUpdate) GetByID(context.Context, int64) (*identity.
 // GetByEmail panics when the administrator group fixture receives an
 // unsupported GetByEmail call.
 func (s *userRepoStubForGroupUpdate) GetByEmail(context.Context, string) (*identity.User, error) {
-	panic("unexpected")
-}
-
-// GetFirstAdmin panics when the administrator group fixture receives an
-// unsupported GetFirstAdmin call.
-func (s *userRepoStubForGroupUpdate) GetFirstAdmin(context.Context) (*identity.User, error) {
 	panic("unexpected")
 }
 
@@ -477,13 +471,13 @@ func (s *userRepoStubForGroupUpdate) DeductBalance(context.Context, int64, float
 
 // AdjustBalance panics when the administrator group fixture receives an
 // unsupported AdjustBalance call.
-func (s *userRepoStubForGroupUpdate) AdjustBalance(ctx context.Context, id int64, delta float64) (identity.BalanceChange, error) {
+func (s *userRepoStubForGroupUpdate) AdjustBalance(ctx context.Context, id int64, delta float64) (billing.BalanceChange, error) {
 	panic("unexpected AdjustBalance call")
 }
 
 // SetBalance panics when the administrator group fixture receives an
 // unsupported SetBalance call.
-func (s *userRepoStubForGroupUpdate) SetBalance(ctx context.Context, id int64, value float64) (identity.BalanceChange, error) {
+func (s *userRepoStubForGroupUpdate) SetBalance(ctx context.Context, id int64, value float64) (billing.BalanceChange, error) {
 	panic("unexpected SetBalance call")
 }
 
@@ -762,7 +756,7 @@ func (s *groupRepoStubForGroupUpdate) Delete(context.Context, int64) error { pan
 
 // DeleteCascade panics when the administrator group fixture receives an
 // unsupported DeleteCascade call.
-func (s *groupRepoStubForGroupUpdate) DeleteCascade(context.Context, int64) ([]int64, error) {
+func (s *groupRepoStubForGroupUpdate) DeleteCascade(context.Context, int64) error {
 	panic("unexpected")
 }
 
@@ -855,7 +849,7 @@ func newKeyAdminForTest(keys apikey.APIKeyRepository, groups *groupRepoStubForGr
 // error and gives supported mutable group configuration independent storage.
 func (p keyGroupsFixture) GetByID(ctx context.Context, id int64) (*routing.Group, error) {
 	value, err := p.source.GetByID(ctx, id)
-	return apikey.GroupFromRouting(value), err
+	return routing.CloneGroup(value), err
 }
 
 // InvalidateAuthCacheByKey records the supplied secret for later administrative

@@ -92,7 +92,7 @@
           <div v-if="row.user_id" class="text-sm">
             <button
               v-if="userClickable && row.user_email"
-              class="font-medium text-primary-600 underline decoration-dashed underline-offset-2 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+              class="text-link font-medium"
               :title="t('admin.usage.clickToViewBalance')"
               @click.stop="emit('userClick', row.user_id, row.user_email)"
             >
@@ -159,8 +159,8 @@
               >{{ row.severity }}</span
             >
             <span
-              v-if="row.request_type != null && row.request_type > 0"
-              class="inline-flex items-center rounded-compact px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-800 dark:bg-dark-700 dark:text-gray-200"
+              v-if="formatRequestType(row.request_type)"
+              class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-200"
               >{{ formatRequestType(row.request_type) }}</span
             >
           </div>
@@ -212,7 +212,7 @@
         <template #cell-actions="{ row }">
           <button
             type="button"
-            class="rounded-compact p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+            class="rounded-compact p-1 text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
             :title="t('admin.ops.errorLog.details')"
             @click.stop="emit('openErrorDetail', row.id)"
           >
@@ -220,7 +220,9 @@
           </button>
         </template>
 
-        <template #empty><EmptyState :message="t('admin.ops.errorLog.noErrors')" /></template>
+        <template #empty
+          ><EmptyState compact :message="t('admin.ops.errorLog.noErrors')"
+        /></template>
       </DataTable>
       <!-- Pagination stays inside the card outside the scrolling table body. -->
       <Pagination
@@ -245,11 +247,12 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
-import type { OpsErrorLog } from '@/api/admin/ops'
+import type { OpsErrorLog } from '@/api/admin/ops.types'
 import type { Column } from '@/components/common/table/types'
 import { getSeverityClass, formatDateTime } from './opsErrorFormatting'
 import { mapErrorCategory } from '@/utils/errorCategory'
 import { mapErrorSortKey, showsLegacyStreamStatus, statusCodeBadgeClass } from '@/utils/errorBadges'
+import { fromNumericRequestType } from '@/utils/usageRequestType'
 
 // OpsErrorLogTable.vue renders error rows with request identities, routing
 // context, separate client and upstream HTTP statuses, and diagnostic messages.
@@ -320,19 +323,21 @@ function displayModel(log: OpsErrorLog): string {
   return String(log.model || '').trim()
 }
 
-// formatRequestType translates the supported synchronous, streaming, WebSocket,
-// and cyber request codes. Missing or unknown codes return an empty label
-// because this table has no matching request-type classification.
+// formatRequestType translates the canonical numeric request type via
+// usageRequestType. Missing or unknown codes return an empty label so the
+// table omits the badge instead of rendering an empty pill.
 function formatRequestType(type: number | null | undefined): string {
-  switch (type) {
-    case 1:
+  switch (fromNumericRequestType(type)) {
+    case 'sync':
       return t('admin.ops.errorLog.requestTypeSync')
-    case 2:
+    case 'stream':
       return t('admin.ops.errorLog.requestTypeStream')
-    case 3:
+    case 'ws_v2':
       return t('admin.ops.errorLog.requestTypeWs')
-    case 4:
+    case 'cyber':
       return t('admin.ops.errorLog.requestTypeCyber')
+    case 'live':
+      return t('admin.ops.errorLog.requestTypeLive')
     default:
       return ''
   }
@@ -381,14 +386,14 @@ function getTypeBadge(log: OpsErrorLog): {
   if (phase === 'internal' && owner === 'platform') {
     return {
       label: t('admin.ops.errorLog.typeInternal'),
-      className: 'bg-gray-100 text-gray-800 dark:bg-dark-700 dark:text-gray-200',
+      className: 'bg-surface-subtle text-gray-800 dark:text-gray-200',
     }
   }
 
   const fallback = phase || owner || t('common.unknown')
   return {
     label: fallback,
-    className: 'bg-gray-100 text-gray-800 dark:bg-dark-700 dark:text-gray-200',
+    className: 'bg-surface-subtle text-gray-800 dark:text-gray-200',
   }
 }
 

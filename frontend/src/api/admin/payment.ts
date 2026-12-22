@@ -2,7 +2,6 @@ import { apiClient } from '../client'
 import type {
   DashboardStats,
   PaymentOrder,
-  PaymentChannel,
   SubscriptionPlan,
   ProviderInstance,
   PaymentDocument,
@@ -114,13 +113,6 @@ export const adminPaymentAPI = {
    */
   getConfig() {
     return apiClient.get<AdminPaymentConfig>('/admin/payment/config')
-  },
-
-  /**
-   * updateConfig updates payment configuration and returns the server result.
-   */
-  updateConfig(data: UpdatePaymentConfigRequest) {
-    return apiClient.put('/admin/payment/config', data)
   },
 
   /**
@@ -239,35 +231,6 @@ export const adminPaymentAPI = {
       `/admin/payment/orders/${id}/refund/query`,
       refundID ? { refund_id: refundID } : undefined,
     )
-  },
-
-  /**
-   * getChannels retrieves payment channel records in the shared client response
-   * object.
-   */
-  getChannels() {
-    return apiClient.get<PaymentChannel[]>('/admin/payment/channels')
-  },
-
-  /**
-   * createChannel creates a payment channel and returns the server result.
-   */
-  createChannel(data: Partial<PaymentChannel>) {
-    return apiClient.post<PaymentChannel>('/admin/payment/channels', data)
-  },
-
-  /**
-   * updateChannel updates a payment channel and returns the server result.
-   */
-  updateChannel(id: number, data: Partial<PaymentChannel>) {
-    return apiClient.put<PaymentChannel>(`/admin/payment/channels/${id}`, data)
-  },
-
-  /**
-   * deleteChannel deletes a payment channel and returns the server result.
-   */
-  deleteChannel(id: number) {
-    return apiClient.delete(`/admin/payment/channels/${id}`)
   },
 
   /**

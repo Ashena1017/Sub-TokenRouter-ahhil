@@ -1,13 +1,9 @@
 package provider
 
 import (
-	"bytes"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
-	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 )
 
 // responses_effort.go reconciles explicit Messages max effort with converted
@@ -22,23 +18,6 @@ import (
 // to xhigh when conversion has not supplied an alternative. Other client effort
 // values pass through as converted. The first supplied attributes control the
 // decision; upstreamModel remains a compatibility argument with no effect.
-
-// OpenAICompatAnthropicReasoningEffort resolves explicit Messages max effort
-// against the first optional attribute set. Requests without an explicit max
-// return convertedEffort unchanged; client comparison trims text and ignores
-// case.
-//
-// Unknown or supported max capability returns the client's canonical max,
-// even when conversion selected another spelling. Known unsupported max keeps
-// convertedEffort unless it also spells max, in which case xhigh supplies the
-// compatible result. Later attribute arguments and upstreamModel do not affect
-// this decision.
-func OpenAICompatAnthropicReasoningEffort(req *protocolanthropic.AnthropicRequest, upstreamModel, convertedEffort string, attributes ...modelcatalog.Attributes) string {
-	if req == nil || req.OutputConfig == nil {
-		return convertedEffort
-	}
-	return OpenAICompatAnthropicReasoningEffortValue(req.OutputConfig.Effort, upstreamModel, convertedEffort, attributes...)
-}
 
 // OpenAICompatAnthropicReasoningEffortValue reconciles an explicit Messages
 // output_config.effort string with convertedEffort and the first optional model
@@ -63,52 +42,4 @@ func OpenAICompatAnthropicReasoningEffortValue(clientEffort, upstreamModel, conv
 		return "xhigh"
 	}
 	return convertedEffort
-}
-
-// ExtractAnthropicOutputEffortBytes reads output_config.effort from raw
-// Anthropic Messages JSON bytes using jsontext without decoding unrelated
-// request fields or rounding large integers. Empty, non-object, malformed, or
-// non-string effort fields return an empty string.
-func ExtractAnthropicOutputEffortBytes(body []byte) string {
-	if len(body) == 0 {
-		return ""
-	}
-	dec := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowInvalidUTF8(true))
-	tok, err := dec.ReadToken()
-	if err != nil || tok.Kind() != '{' {
-		return ""
-	}
-	for dec.PeekKind() != '}' {
-		keyTok, err := dec.ReadToken()
-		if err != nil {
-			return ""
-		}
-		if keyTok.String() != "output_config" {
-			if err := dec.SkipValue(); err != nil {
-				return ""
-			}
-			continue
-		}
-		subTok, err := dec.ReadToken()
-		if err != nil || subTok.Kind() != '{' {
-			return ""
-		}
-		var effort string
-		for dec.PeekKind() != '}' {
-			subKeyTok, err := dec.ReadToken()
-			if err != nil {
-				return ""
-			}
-			subKey := subKeyTok.String()
-			val, err := dec.ReadValue()
-			if err != nil {
-				return ""
-			}
-			if subKey == "effort" {
-				_ = jsonv2.Unmarshal(val, &effort, jsontext.AllowInvalidUTF8(true))
-			}
-		}
-		return effort
-	}
-	return ""
 }

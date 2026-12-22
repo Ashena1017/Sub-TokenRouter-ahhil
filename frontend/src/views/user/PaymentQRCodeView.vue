@@ -4,7 +4,7 @@
       <h2 class="text-xl font-semibold text-gray-900 dark:text-white">
         {{ qrUrl ? scanTitle : t('payment.qr.payInNewWindow') }}
       </h2>
-      <div v-if="qrUrl" class="rounded-surface bg-white p-6 shadow-lg dark:bg-dark-900">
+      <div v-if="qrUrl" class="rounded-surface bg-surface p-6 shadow-lg">
         <canvas ref="qrCanvas" class="mx-auto"></canvas>
       </div>
       <!-- Scan prompt for QR code -->
@@ -61,7 +61,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import { usePaymentStore } from '@/stores/payment'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/utils/payment/paymentMethods'
 import QRCode from 'qrcode'
 import alipayIcon from '@/assets/icons/alipay.svg'

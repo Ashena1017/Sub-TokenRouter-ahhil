@@ -19,8 +19,8 @@ import (
 // independent result.
 func TestHeaderOverrideResultIsolation(t *testing.T) {
 	provider := headerOverrideProvider()
-	provider.HeaderOverrides()["x-test-marker"] = "changed-by-caller"
-	require.Equal(t, "configured", provider.HeaderOverrides()["x-test-marker"])
+	provider.HeaderOverridesWithVars(nil)["x-test-marker"] = "changed-by-caller"
+	require.Equal(t, "configured", provider.HeaderOverridesWithVars(nil)["x-test-marker"])
 }
 
 // TestHeaderOverrideConcurrentReads starts concurrent readers of one stable
@@ -37,7 +37,7 @@ func TestHeaderOverrideConcurrentReads(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for range 20 {
-				if provider.HeaderOverrides()["x-test-marker"] != "configured" {
+				if provider.HeaderOverridesWithVars(nil)["x-test-marker"] != "configured" {
 					t.Error("请求头覆写读取结果发生变化")
 				}
 			}
@@ -67,7 +67,10 @@ func TestIsHeaderOverrideEligible(t *testing.T) {
 		{"deepseek oauth", capability.PlatformDeepseek, capability.ProviderTypeOAuth, false},
 		{"anthropic oauth", capability.PlatformAnthropic, capability.ProviderTypeOAuth, false},
 		{"openai oauth", capability.PlatformOpenAI, capability.ProviderTypeOAuth, false},
-		{"gemini apikey", capability.PlatformGemini, capability.ProviderTypeAPIKey, false},
+		{"gemini apikey", capability.PlatformGemini, capability.ProviderTypeAPIKey, true},
+		{"gemini oauth", capability.PlatformGemini, capability.ProviderTypeOAuth, false},
+		{"gemini service_account", capability.PlatformGemini, capability.ProviderTypeServiceAccount, false},
+		{"opencode apikey", capability.PlatformOpenCode, capability.ProviderTypeAPIKey, true},
 		{"grok apikey", capability.PlatformGrok, capability.ProviderTypeAPIKey, true},
 		{"grok oauth", capability.PlatformGrok, capability.ProviderTypeOAuth, true},
 		{"antigravity apikey", capability.PlatformAntigravity, capability.ProviderTypeAPIKey, false},
@@ -83,7 +86,7 @@ func TestIsHeaderOverrideEligible(t *testing.T) {
 	var nilProvider *provider.Record
 	require.False(t, nilProvider.IsHeaderOverrideEligible())
 	require.False(t, nilProvider.IsHeaderOverrideEnabled())
-	require.Nil(t, nilProvider.HeaderOverrides())
+	require.Nil(t, nilProvider.HeaderOverridesWithVars(nil))
 }
 
 // TestIsHeaderOverrideEnabled supplies true, absent, malformed, and false
@@ -104,11 +107,14 @@ func TestIsHeaderOverrideEnabled(t *testing.T) {
 		"header_override_enabled": false,
 	}).IsHeaderOverrideEnabled())
 
-	// Unsupported platform/type combinations ignore the enabled flag.
+	// Unsupported platform/type combinations ignore the enabled flag, while Gemini API key enables it.
 	require.False(t, headerOverrideTestProvider(capability.PlatformAnthropic, capability.ProviderTypeOAuth, map[string]any{
 		"header_override_enabled": true,
 	}).IsHeaderOverrideEnabled())
-	require.False(t, headerOverrideTestProvider(capability.PlatformGemini, capability.ProviderTypeAPIKey, map[string]any{
+	require.False(t, headerOverrideTestProvider(capability.PlatformGemini, capability.ProviderTypeOAuth, map[string]any{
+		"header_override_enabled": true,
+	}).IsHeaderOverrideEnabled())
+	require.True(t, headerOverrideTestProvider(capability.PlatformGemini, capability.ProviderTypeAPIKey, map[string]any{
 		"header_override_enabled": true,
 	}).IsHeaderOverrideEnabled())
 }
@@ -129,7 +135,7 @@ func TestGetHeaderOverrides(t *testing.T) {
 			"x-padded":      "  padded  ",    // Trim values.
 		},
 	})
-	overrides := acc.HeaderOverrides()
+	overrides := acc.HeaderOverridesWithVars(nil)
 	require.Equal(t, map[string]string{
 		"user-agent": "my-agent/1.0",
 		"x-app":      "cli",
@@ -140,14 +146,14 @@ func TestGetHeaderOverrides(t *testing.T) {
 	disabled := headerOverrideTestProvider(capability.PlatformOpenAI, capability.ProviderTypeAPIKey, map[string]any{
 		"header_overrides": map[string]any{"user-agent": "x"},
 	})
-	require.Nil(t, disabled.HeaderOverrides())
+	require.Nil(t, disabled.HeaderOverridesWithVars(nil))
 
 	// An enabled configuration with only empty values returns nil.
 	empty := headerOverrideTestProvider(capability.PlatformOpenAI, capability.ProviderTypeAPIKey, map[string]any{
 		"header_override_enabled": true,
 		"header_overrides":        map[string]any{"user-agent": ""},
 	})
-	require.Nil(t, empty.HeaderOverrides())
+	require.Nil(t, empty.HeaderOverridesWithVars(nil))
 
 	// Reject oversized values and WebSocket handshake headers even when storage bypassed normalization.
 	oversizedValue := strings.Repeat("a", 8192+1)
@@ -161,7 +167,7 @@ func TestGetHeaderOverrides(t *testing.T) {
 			"x-ok":                     "ok",
 		},
 	})
-	require.Equal(t, map[string]string{"x-ok": "ok"}, defensive.HeaderOverrides())
+	require.Equal(t, map[string]string{"x-ok": "ok"}, defensive.HeaderOverridesWithVars(nil))
 }
 
 // TestApplyHeaderOverrides starts with mixed canonical and wire-cased header
@@ -251,6 +257,38 @@ func TestApplyHeaderOverridesNoOpPaths(t *testing.T) {
 
 	// A nil header map is safe.
 	ApplyProviderHeaderOverrides(blocked, nil)
+}
+
+// TestApplyProviderHeaderOverridesWithVarsRendersGeminiTemplates applies static
+// and dynamic overrides on a Gemini API-key provider. Background probes with
+// nil variables must retain static headers while omitting template entries, and
+// request variables must populate resolved entries while skipping absent ones.
+func TestApplyProviderHeaderOverridesWithVarsRendersGeminiTemplates(t *testing.T) {
+	geminiAcc := headerOverrideTestProvider(capability.PlatformGemini, capability.ProviderTypeAPIKey, map[string]any{
+		"header_override_enabled": true,
+		"header_overrides": map[string]any{
+			"X-End-User-Id": "{{user.id}}",
+			"X-Team-Id":     "{{team.id}}",
+			"X-Static":      "probe-safe",
+		},
+	})
+	probeHeaders := make(http.Header)
+	ApplyProviderHeaderOverrides(geminiAcc, probeHeaders)
+	require.Empty(t, anthropic.GetHeaderRaw(probeHeaders, "x-end-user-id"))
+	require.Equal(t, "probe-safe", anthropic.GetHeaderRaw(probeHeaders, "x-static"))
+
+	gatewayHeaders := make(http.Header)
+	vars := egress.HeaderTemplateVars{egress.HeaderVarUserID: "42"}
+	ApplyProviderHeaderOverridesWithVars(geminiAcc, vars, gatewayHeaders)
+	require.Equal(t, "42", anthropic.GetHeaderRaw(gatewayHeaders, "x-end-user-id"))
+	require.Empty(t, anthropic.GetHeaderRaw(gatewayHeaders, "x-team-id"))
+	require.Equal(t, "probe-safe", anthropic.GetHeaderRaw(gatewayHeaders, "x-static"))
+
+	val, ok := HeaderOverrideValueWithVars(geminiAcc, vars, "x-end-user-id")
+	require.True(t, ok)
+	require.Equal(t, "42", val)
+	_, ok = HeaderOverrideValue(geminiAcc, "x-end-user-id")
+	require.False(t, ok)
 }
 
 // TestNormalizeHeaderOverrideCredentials validates stored override shapes,
@@ -419,7 +457,7 @@ func headerOverrideTestProvider(platform, providerType string, credentials map[s
 // with no configured replacements. Authentication, agent and session fields must
 // remain untouched until the request builder performs final provider preparation.
 func TestOpenCodeHeaderOverridesDoNotInstallIdentity(t *testing.T) {
-	value := &provider.Record{Platform: provider.PlatformOpenCode, Type: provider.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "key"}}
+	value := &provider.Record{Platform: capability.PlatformOpenCode, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "key"}}
 	headers := http.Header{"X-Api-Key": {"wire-key"}, "User-Agent": {"caller"}}
 	before := headers.Clone()
 	ApplyProviderHeaderOverrides(value, headers)

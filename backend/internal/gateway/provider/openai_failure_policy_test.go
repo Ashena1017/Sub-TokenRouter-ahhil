@@ -3,12 +3,10 @@ package provider
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 )
 
 // TestClassifyOpenAIAPIKeyHealthFailureExclusions compares a
@@ -21,12 +19,12 @@ func TestClassifyOpenAIAPIKeyHealthFailureExclusions(t *testing.T) {
 		err      error  // forwarding failure under evaluation
 		eligible bool   // expected provider health eligibility
 	}{
-		{name: "provider attributed 502", err: &forwardcore.UpstreamFailoverError{StatusCode: http.StatusBadGateway}, eligible: true},
-		{name: "request scoped capacity", err: &forwardcore.UpstreamFailoverError{StatusCode: 529, RequestScopedTransient: true}},
-		{name: "provider scoped overload", err: &forwardcore.UpstreamFailoverError{StatusCode: 529, Scope: forwardcore.GatewayFailureScopeShared}},
-		{name: "dedicated same provider retry", err: &forwardcore.UpstreamFailoverError{StatusCode: http.StatusTooManyRequests, RetryableOnSameProvider: true}},
-		{name: "credential disable path", err: &forwardcore.UpstreamFailoverError{StatusCode: http.StatusUnauthorized, Stage: forwardcore.GatewayFailureStageProviderAuth, Scope: forwardcore.GatewayFailureScopeProvider}},
-		{name: "client request", err: &forwardcore.UpstreamFailoverError{StatusCode: http.StatusBadRequest}},
+		{name: "provider attributed 502", err: &failover.UpstreamFailoverError{StatusCode: http.StatusBadGateway}, eligible: true},
+		{name: "request scoped capacity", err: &failover.UpstreamFailoverError{StatusCode: 529, RequestScopedTransient: true}},
+		{name: "provider scoped overload", err: &failover.UpstreamFailoverError{StatusCode: 529, Scope: failover.GatewayFailureScopeShared}},
+		{name: "dedicated same provider retry", err: &failover.UpstreamFailoverError{StatusCode: http.StatusTooManyRequests, RetryableOnSameProvider: true}},
+		{name: "credential disable path", err: &failover.UpstreamFailoverError{StatusCode: http.StatusUnauthorized, Stage: failover.GatewayFailureStageProviderAuth, Scope: failover.GatewayFailureScopeProvider}},
+		{name: "client request", err: &failover.UpstreamFailoverError{StatusCode: http.StatusBadRequest}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,13 +32,4 @@ func TestClassifyOpenAIAPIKeyHealthFailureExclusions(t *testing.T) {
 			require.Equal(t, tt.eligible, eligible)
 		})
 	}
-}
-
-// TestOpenAI429RetryDelayHonorsBoundedRetryAfter evaluates an absent
-// Retry-After header and a value exceeding the retry cap. Delay uses the
-// default for absence and the maximum for the oversized value.
-func TestOpenAI429RetryDelayHonorsBoundedRetryAfter(t *testing.T) {
-	deadline := time.Now().Add(providercore.RuntimeRetryWindow)
-	require.Equal(t, openAIOAuth429RetryDelay, OpenAI429RetryDelay(nil, deadline))
-	require.Equal(t, openAIOAuth429MaxRetryDelay, OpenAI429RetryDelay(http.Header{"Retry-After": []string{"90"}}, deadline))
 }

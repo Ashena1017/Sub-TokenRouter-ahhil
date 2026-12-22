@@ -12,11 +12,17 @@ import (
 
 // HTTP timing tests use callbacks returning controlled responses so
 // instrumentation can be checked without remote requests. The body tracks
-// whether it was read, context labels protect hostname privacy, and
+// whether it was read, hostname classification selects fixed labels, and
 // pointer/type assertions establish shallow client copying and wrapper reuse.
 
 // roundTripFunc adapts a test-owned callback to the outbound HTTP transport surface.
 type roundTripFunc func(*http.Request) (*http.Response, error)
+
+// closableRoundTripper records CloseIdleConnections calls alongside RoundTrip.
+type closableRoundTripper struct {
+	roundTripFunc
+	closed int // number of forwarded idle-close calls
+}
 
 // trackingBody records whether response instrumentation attempted a body read.
 type trackingBody struct {
@@ -26,6 +32,11 @@ type trackingBody struct {
 // RoundTrip delegates the test request to its configured fixture callback.
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+// CloseIdleConnections increments the recorded idle-close count.
+func (c *closableRoundTripper) CloseIdleConnections() {
+	c.closed++
 }
 
 // Read marks the fixture body as accessed and immediately returns EOF with no
@@ -81,32 +92,6 @@ func TestWrapRoundTripperRecordsResponseHeaderLatency(t *testing.T) {
 	header := collector.HeaderValue(time.Now(), "bypass")
 	if !strings.Contains(header, `dep_github;dur=`) || !strings.Contains(header, `deps;dur=`) {
 		t.Fatalf("dependency metrics missing from header: %q", header)
-	}
-}
-
-// TestWrapRoundTripperUsesContextModuleOverride supplies a context module for
-// a private-host request. It requires the sanitized override metric and
-// absence of the raw hostname in the header text.
-func TestWrapRoundTripperUsesContextModuleOverride(t *testing.T) {
-	collector := New(time.Now())
-	ctx := WithDependencyModule(WithCollector(context.Background(), collector), "data-managementd")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://private.example.test/path", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header), Request: req}, nil
-	})
-
-	if _, err := WrapRoundTripper(base).RoundTrip(req); err != nil {
-		t.Fatal(err)
-	}
-	header := collector.HeaderValue(time.Now(), "bypass")
-	if !strings.Contains(header, "dep_data_managementd") {
-		t.Fatalf("module override missing from header: %q", header)
-	}
-	if strings.Contains(header, "private.example") {
-		t.Fatalf("raw host leaked into header: %q", header)
 	}
 }
 
@@ -275,5 +260,29 @@ func TestDoKeepsOverlappingHeaderWaitsSeparate(t *testing.T) {
 	<-finished
 	if stages.UpstreamHeadersPending() {
 		t.Error("all requests finished but headers remained pending")
+	}
+}
+
+// TestTimingRoundTripperCloseIdleConnections verifies that CloseIdleConnections
+// forwards to supporting base transports and safely ignores nil receivers or
+// bases without that method.
+func TestTimingRoundTripperCloseIdleConnections(t *testing.T) {
+	var nilWrapper *timingRoundTripper
+	nilWrapper.CloseIdleConnections()
+
+	plain := &http.Client{Transport: WrapRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))}
+	plain.CloseIdleConnections()
+
+	base := &closableRoundTripper{
+		roundTripFunc: func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		},
+	}
+	client := &http.Client{Transport: WrapRoundTripper(base)}
+	client.CloseIdleConnections()
+	if base.closed != 1 {
+		t.Fatalf("expected 1 forwarded CloseIdleConnections call, got %d", base.closed)
 	}
 }

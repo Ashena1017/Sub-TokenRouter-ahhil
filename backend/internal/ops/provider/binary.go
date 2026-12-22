@@ -301,6 +301,7 @@ func validateDownloadURL(rawURL string) error {
 	// client may redirect.
 	if host != allowedDownloadHost &&
 		!strings.HasSuffix(host, "."+allowedDownloadHost) &&
+		host != "release-assets.githubusercontent.com" &&
 		host != allowedAssetHost &&
 		!strings.HasSuffix(host, "."+allowedAssetHost) {
 		return fmt.Errorf("download from untrusted host: %s", host)

@@ -4,7 +4,7 @@
     :class="
       editing || dirty
         ? 'border-primary-300 bg-primary-50/70 dark:border-primary-700 dark:bg-primary-900/20'
-        : 'border-transparent hover:border-gray-200 hover:bg-gray-50 dark:hover:border-dark-600 dark:hover:bg-dark-700/60'
+        : 'border-transparent hover:bg-surface-hover'
     "
     data-testid="provider-priority-cell"
   >

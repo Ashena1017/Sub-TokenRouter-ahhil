@@ -23,7 +23,16 @@ func TestClassifyImageBillingTier(t *testing.T) {
 		{name: "long edge 1k", size: "1024X768", wantTier: "1K", wantOK: true},
 		{name: "long edge 2k", size: "1280x768", wantTier: "2K", wantOK: true},
 		{name: "long edge 4k", size: "2560x1600", wantTier: "4K", wantOK: true},
+		{name: "panoramic 4k 16:9 stays 4k", size: "5440x3060", wantTier: "4K", wantOK: true},
+		{name: "panoramic 4k 4:1 stays 4k", size: "8192x2048", wantTier: "4K", wantOK: true},
+		{name: "panoramic 4k 8:1 stays 4k", size: "11264x1408", wantTier: "4K", wantOK: true},
+		{name: "8k square", size: "8192x8192", wantTier: "8K", wantOK: true},
+		{name: "8k uhd landscape", size: "7680x4320", wantTier: "8K", wantOK: true},
+		{name: "8k 16:9", size: "10880x6120", wantTier: "8K", wantOK: true},
+		{name: "8k panoramic 8:1", size: "22528x2816", wantTier: "8K", wantOK: true},
+		{name: "tier string 512", size: "512", wantTier: "512", wantOK: true},
 		{name: "tier string 1k", size: "1k", wantTier: "1K", wantOK: true},
+		{name: "tier string 8k", size: "8k", wantTier: "8K", wantOK: true},
 		{name: "empty", size: "", wantOK: false},
 		{name: "auto", size: "auto", wantOK: false},
 		{name: "invalid", size: "not-a-size", wantOK: false},
@@ -101,6 +110,33 @@ func TestResolveImageBillingSize(t *testing.T) {
 			wantOutput:  "auto",
 			wantSource:  ImageSizeSourceInput,
 		},
+		{
+			name:          "explicit 512 input preserves true 512 output tier",
+			inputSize:     "512",
+			outputSizes:   []string{"512x512"},
+			wantBilling:   "512",
+			wantOutput:    "512x512",
+			wantSource:    ImageSizeSourceOutput,
+			wantBreakdown: map[string]int{"512": 1},
+		},
+		{
+			name:          "explicit 512 input promotes larger 1024 output to 1K",
+			inputSize:     "512",
+			outputSizes:   []string{"1024x1024"},
+			wantBilling:   "1K",
+			wantOutput:    "1024x1024",
+			wantSource:    ImageSizeSourceOutput,
+			wantBreakdown: map[string]int{"1K": 1},
+		},
+		{
+			name:          "8K output outranks 4K and populates 8K breakdown",
+			inputSize:     "8K",
+			outputSizes:   []string{"8192x2048", "10880x6120"},
+			wantBilling:   "8K",
+			wantOutput:    "8192x2048",
+			wantSource:    ImageSizeSourceOutput,
+			wantBreakdown: map[string]int{"4K": 1, "8K": 1},
+		},
 	}
 
 	for _, tt := range tests {
@@ -113,4 +149,58 @@ func TestResolveImageBillingSize(t *testing.T) {
 			require.Equal(t, tt.wantBreakdown, got.Breakdown)
 		})
 	}
+}
+
+// TestDefaultImagePrice_512TierAnd1KFallback evaluates explicit 512 catalog
+// and configured image-card entries alongside entries that list only 1K and 2K.
+// Explicit 512 amounts must win first, and omitted 512 amounts must fall back to
+// 1K rather than borrowing the 2K default.
+func TestDefaultImagePrice_512TierAnd1KFallback(t *testing.T) {
+	price, ok := DefaultImagePrice(&CatalogModelPricing{
+		ImagePrices: MediaPrices{"512": 0.045, "1K": 0.067, "2K": 0.101},
+	}, "512")
+	require.True(t, ok)
+	require.InDelta(t, 0.045, price, 1e-12)
+
+	fallback, ok := DefaultImagePrice(&CatalogModelPricing{
+		ImagePrices: MediaPrices{"1K": 0.067, "2K": 0.101},
+	}, "512")
+	require.True(t, ok)
+	require.InDelta(t, 0.067, fallback, 1e-12)
+
+	oneK := 0.04
+	twoK := 0.08
+	cardResolved := &ResolvedPricing{
+		Mode: BillingModeImage,
+		RequestTiers: []PricingInterval{
+			{TierLabel: "1K", PerRequestPrice: &oneK},
+			{TierLabel: "2K", PerRequestPrice: &twoK},
+		},
+	}
+	cardPrice, ok := ConfiguredImageUnitPrice(cardResolved, "512")
+	require.True(t, ok)
+	require.InDelta(t, 0.04, cardPrice, 1e-12)
+}
+
+// TestResolveImageCharge separates the provider's independently priced tier
+// from the original hint and observed output, including non-square images.
+func TestResolveImageCharge(t *testing.T) {
+	for _, tt := range []struct {
+		fixed, want, source string
+	}{
+		{"", "4K", ImageSizeSourceOutput},
+		{"auto", "4K", ImageSizeSourceOutput},
+		{"1024x1024", "4K", ImageSizeSourceOutput},
+		{"unexpected", "4K", ImageSizeSourceOutput},
+		{" 1.5k ", "1.5K", ImageSizeSourceInput},
+	} {
+		got := ResolveImageCharge("2K", []string{"3072x2048"}, tt.fixed, 1)
+		require.Equal(t, tt.want, got.BillingSize, tt.fixed)
+		require.Equal(t, tt.source, got.Source)
+		require.Equal(t, "2K", got.InputSize)
+		require.Equal(t, "3072x2048", got.OutputSize)
+		require.Equal(t, map[string]int{tt.want: 1}, got.Breakdown)
+	}
+	require.Equal(t, "2K", ResolveImageCharge("", []string{"1536x1024"}, "", 1).BillingSize)
+	require.Equal(t, "1.5K", ResolveImageCharge("", nil, "1.5K", 1).BillingSize)
 }

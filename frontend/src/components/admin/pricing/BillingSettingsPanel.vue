@@ -12,7 +12,11 @@
       >
         {{ t(`admin.pricing.billingSettings.platforms.${section.id}`) }}
       </h3>
-      <div v-for="key in section.toggles" :key="key" class="flex items-start justify-between gap-4">
+      <div
+        v-for="key in section.toggles"
+        :key="key"
+        class="flex items-center justify-between gap-4"
+      >
         <div class="min-w-0">
           <label :for="`pricing-${key}`" class="text-sm text-gray-900 dark:text-gray-100">
             {{ t(`admin.pricing.billingSettings.${key}`) }}
@@ -74,12 +78,9 @@
             type="number"
             min="0"
             step="any"
-            :required="key.startsWith('batch_')"
             :aria-describedby="`pricing-${key}-hint`"
             class="input"
-            :placeholder="
-              key.startsWith('batch_') ? undefined : t('admin.pricing.billingSettings.defaultPrice')
-            "
+            :placeholder="t('admin.pricing.billingSettings.defaultPrice')"
           />
           <p
             :id="`pricing-${key}-hint`"
@@ -124,11 +125,6 @@ const sections = [
     prices: ['web_search_price_per_call'],
   },
   {
-    id: 'gemini',
-    toggles: [],
-    prices: ['batch_image_discount_multiplier', 'batch_image_hold_multiplier'],
-  },
-  {
     id: 'grok',
     toggles: [],
     prices: [
@@ -141,7 +137,13 @@ const sections = [
   {
     id: 'deepseek',
     toggles: ['deepseek_model_tool_billing_enabled'],
-    prices: ['deepseek_search_price_per_1k', 'deepseek_fetch_price_per_1k'],
+    prices: [
+      'deepseek_search_price_per_1k',
+      'deepseek_fetch_price_per_1k',
+      'deepseek_ocr_price_per_1k_pages',
+      'deepseek_tts_price_per_10k_chars',
+      'deepseek_asr_price_per_hour',
+    ],
   },
 ] as const
 </script>

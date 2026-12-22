@@ -17,10 +17,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messageforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // nativeQueueProbe records serialization, throttle and release observations
@@ -75,7 +77,7 @@ func TestUnifiedWarmupStopsBeforeQueueAndUpstream(t *testing.T) {
 	queue := &nativeQueueProbe{}
 	executor := &UnifiedTextExecutor{MessageQueue: queue, MessageQueueMode: "serialize"}
 	target := gatewayadapter.NewExecutionProvider(&provider.Record{ID: 1, Platform: "anthropic", Type: "oauth", Credentials: map[string]any{"intercept_warmup_requests": true}})
-	result, err := executor.Messages(ctx, c, target, []byte(`{"model":"claude-sonnet-4-5","max_tokens":20,"messages":[{"role":"user","content":[{"type":"text","text":"Warmup"}]}]}`), "", "")
+	result, err := executor.Exchange(ctx, c, target, TextExchange{Source: protocol.ProtocolAnthropicMessages, Body: []byte(`{"model":"claude-sonnet-4-5","max_tokens":20,"messages":[{"role":"user","content":[{"type":"text","text":"Warmup"}]}]}`), CacheKey: "", MappedModel: ""})
 	require.NoError(t, err)
 	require.Nil(t, result)
 	require.True(t, NativeMessageIntercepted(c))
@@ -148,7 +150,7 @@ func TestUnifiedMessageThrottleAndToolResults(t *testing.T) {
 // GetGroupPolicy returns enabled Bedrock Claude-Code compatibility for every
 // group lookup.
 func (nativeBedrockPolicy) GetGroupPolicy(context.Context, int64) (*routing.GroupPolicyView, error) {
-	return &routing.GroupPolicyView{GroupRoutingPolicy: routing.GroupRoutingPolicy{Enabled: true, FeaturesConfig: map[string]any{"bedrock_cc_compat": map[string]any{"anthropic": true}}}}, nil
+	return &routing.GroupPolicyView{GroupRoutingPolicy: accessview.GroupRoutingPolicy{Enabled: true, FeaturesConfig: map[string]any{"bedrock_cc_compat": map[string]any{"anthropic": true}}}}, nil
 }
 
 // TestUnifiedMessagePreparationKeepsBedrockCompatibility supplies native
@@ -160,7 +162,7 @@ func TestUnifiedMessagePreparationKeepsBedrockCompatibility(t *testing.T) {
 	groupID := int64(7)
 	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{ID: 1, GroupID: &groupID})
 	c.Request.Header.Set("anthropic-beta", "claude-code-20250219")
-	messages := NewMessagesExecutor(messageforward.NewRuntime(messageforward.Dependencies{GroupPolicies: nativeBedrockPolicy{}}, messageforward.Options{}), nil)
+	messages := NewMessagesExecutor(messages.NewRuntime(messages.Dependencies{GroupPolicies: nativeBedrockPolicy{}}, messages.Options{}), nil)
 	executor := &UnifiedTextExecutor{Anthropic: messages}
 	target := gatewayadapter.NewExecutionProvider(&provider.Record{ID: 1, Platform: "anthropic", Type: "bedrock"})
 	parsed, release, _, err := executor.prepareNativeMessages(c, target, []byte(`{"model":"claude-sonnet-4-5","service_tier":"auto","interface_geo":"us","context_management":{},"messages":[{"role":"user","content":"hello"}]}`))

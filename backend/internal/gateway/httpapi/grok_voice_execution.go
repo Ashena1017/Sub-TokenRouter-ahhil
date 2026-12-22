@@ -11,11 +11,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	mediaprovider "github.com/TokenFlux/TokenRouter/internal/gateway/media/provider"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
@@ -38,8 +36,8 @@ type grokUpstreamFrames struct {
 // ForwardGrokVoice executes one selected Grok TTS, STT or custom-voice HTTP
 // resource. It validates platform and endpoint before credentials, uses the
 // inbound method when supplied or POST otherwise, and delegates body cleanup
-// and audio observation to GrokVoice.
-func (s *GrokExecutor) ForwardGrokVoice(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, endpoint string, body []byte, contentType string) (*forwardcore.OpenAIResult, error) {
+// and audio observation to grok.VoiceExecutor.
+func (s *GrokExecutor) ForwardGrokVoice(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, endpoint string, body []byte, contentType string) (*gatewayexecution.Observation, error) {
 	if s == nil || provider == nil {
 		return nil, fmt.Errorf("grok voice service/provider is required")
 	}
@@ -73,7 +71,7 @@ func (s *GrokExecutor) ForwardGrokVoice(ctx context.Context, c *gin.Context, pro
 		if provider.View().IsGrokOAuth() && isGrokCLIProxyTarget(targetURL) {
 			grok.ApplyCLIHeaders(headers)
 		}
-		provideradapter.ApplyProviderHeaderOverrides(gatewayprovider.ExecutionProtocolRecord(provider), headers)
+		gatewayprovider.ApplyExecutionHeaders(upstreamCtx, provider, headers)
 	})
 	if err != nil {
 		return nil, err
@@ -82,9 +80,9 @@ func (s *GrokExecutor) ForwardGrokVoice(ctx context.Context, c *gin.Context, pro
 	if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
 		proxyURL = provider.Record.Proxy.URL()
 	}
-	var handledResult *forwardcore.OpenAIResult
+	var handledResult *gatewayexecution.Observation
 	handled := false
-	target := &mediaprovider.GrokVoiceOptions{
+	target := &grok.VoiceTarget{
 		ProviderID:   provider.Record.ID,
 		Endpoint:     endpoint,
 		BaseEndpoint: baseEndpoint,
@@ -129,21 +127,20 @@ func (s *GrokExecutor) ForwardGrokVoice(ctx context.Context, c *gin.Context, pro
 	case "stt":
 		proto = protocol.ProtocolSTT
 	}
-	result, err := (mediaprovider.GrokVoice{Options: *target}).Execute(upstreamCtx, upstreamcore.AttemptInput{Protocol: proto, Body: body}, sink)
+	result, err := (grok.VoiceExecutor{}).Execute(upstreamCtx, upstreamcore.AttemptInput{Protocol: proto, Body: body, Target: target}, sink)
 	if handled {
 		return handledResult, err
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &forwardcore.OpenAIResult{
+	return &gatewayexecution.Observation{
 		RequestAttempt:  result.RequestAttempt,
 		RequestID:       gatewayprovider.StableAudioBillingRequestID(result.RequestID),
 		UpstreamHeaders: result.UpstreamHeaders,
-		Model:           result.Model,
-		UpstreamModel:   result.UpstreamModel,
+		ModelIdentity:   gatewayexecution.ModelIdentity{Model: result.Model, UpstreamModel: result.UpstreamModel},
 		Duration:        result.Duration,
-		AudioUsage:      result.AudioUsage,
+		AudioResult:     gatewayexecution.AudioResult{AudioUsage: result.AudioUsage},
 	}, nil
 }
 
@@ -158,7 +155,7 @@ func (s *GrokExecutor) OpenGrokRealtime(ctx context.Context, provider *gatewaypr
 	if err != nil {
 		return nil, err
 	}
-	return mediaprovider.DialRealtime(ctx, s.grokRealtimeOptions(provider, base, token, model))
+	return grok.DialRealtime(ctx, s.grokRealtimeOptions(ctx, provider, base, token, model))
 }
 
 // HandleGrokRealtimeUpstreamError observes a failed Realtime handshake before
@@ -191,20 +188,20 @@ func (c grokUpstreamFrames) WriteFrame(ctx context.Context, _ upstreamcore.Frame
 // Close releases the adapted upstream connection through its own close method.
 func (c grokUpstreamFrames) Close() error { return c.conn.Close() }
 
-// grokRealtimeOptions binds provider route, proxy, TLS and headers to the
-// shared WebSocket dialer. OAuth additionally supplies CLI headers; the
-// resulting options preserve selected-provider execution for the platform's
-// Realtime session.
-func (s *GrokExecutor) grokRealtimeOptions(provider *gatewayprovider.ExecutionProvider, base, token, model string) mediaprovider.RealtimeOptions {
+// grokRealtimeOptions binds provider route, proxy, TLS and request-scoped
+// headers to the shared WebSocket dialer. OAuth additionally supplies CLI
+// headers; the resulting options preserve selected-provider execution for the
+// platform's Realtime session.
+func (s *GrokExecutor) grokRealtimeOptions(ctx context.Context, provider *gatewayprovider.ExecutionProvider, base, token, model string) grok.RealtimeDialOptions {
 	proxyURL := ""
 	if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
 		proxyURL = provider.Record.Proxy.URL()
 	}
-	options := mediaprovider.RealtimeOptions{
+	options := grok.RealtimeDialOptions{
 		BaseURL:      base,
 		Token:        token,
 		Model:        model,
-		ApplyHeaders: gatewayprovider.BindExecutionHeaders(provider),
+		ApplyHeaders: gatewayprovider.BindExecutionHeadersWithModel(ctx, provider, model),
 		Enter:        s.Enter,
 		Dial: func(ctx context.Context, target string, headers http.Header) (upstreamcore.FrameConn, int, error) {
 			conn, status, _, err := s.Dialer.Dial(ctx, target, headers, proxyURL, s.TLSProfile(provider))

@@ -115,10 +115,8 @@ type ModelPricingEntry struct {
 	CacheWrite12hPrice *float64 `json:"cache_write_12h_price"` // USD per twelve-hour write token
 	// USD per cache-read token
 	CacheReadPrice *float64 `json:"cache_read_price"`
-	// ImageInputPrice supplies the image-input subset rate. During token-card
-	// application, omitted or zero uses the selected text input amount for that
-	// tier.
-	// USD per image-input token
+	// ImageInputPrice sets the USD rate per uncached image input token.
+	// Nil uses the selected text input rate. Zero makes this subset free.
 	ImageInputPrice *float64 `json:"image_input_price"`
 	// ImageOutputPrice supplies a separately recorded image-output rate. During
 	// token-card application, omitted or zero becomes free instead of inheriting
@@ -261,20 +259,6 @@ func FindMatchingInterval(intervals []PricingInterval, totalTokens int) *Pricing
 		iv := &intervals[i]
 		if totalTokens > iv.MinTokens && (iv.MaxTokens == nil || totalTokens <= *iv.MaxTokens) {
 			return iv
-		}
-	}
-	return nil
-}
-
-// GetTierByLabel returns the first interval with a case-insensitive label
-// match. The receiver must be non-nil; labels are compared without trimming. A
-// miss returns nil, and a matched pointer refers to the receiver's shared
-// interval slice.
-func (p *ModelPricingEntry) GetTierByLabel(label string) *PricingInterval {
-	labelLower := strings.ToLower(label)
-	for i := range p.Intervals {
-		if strings.EqualFold(p.Intervals[i].TierLabel, labelLower) {
-			return &p.Intervals[i]
 		}
 	}
 	return nil
@@ -537,37 +521,4 @@ func FormatMaxTokensLabel(max *int) string {
 		return "∞"
 	}
 	return fmt.Sprintf("%d", *max)
-}
-
-// MatchPriceCard returns a cloned effective card matching the normalized
-// complete model name. It ignores ineffective rows and normalizes case and
-// surrounding whitespace for candidates and patterns. A trailing star matches a
-// prefix; other wildcard syntax has no special meaning.
-//
-// An exact match anywhere in the list takes precedence over wildcard matches.
-// Among wildcard-only matches, the first card and pattern encountered wins.
-// Cloning separates amount pointers, model labels, intervals, and time settings
-// so callers can resolve or edit the selected card independently of the
-// supplied slice.
-func MatchPriceCard(cards []ModelPricingEntry, candidate string) *ModelPricingEntry {
-	candidate = NormalizePriceModelName(candidate)
-	var wildcard *ModelPricingEntry
-	for i := range cards {
-		entry := &cards[i]
-		if !entry.HasEffectivePricing() {
-			continue
-		}
-		for _, pattern := range entry.Models {
-			normalized := NormalizePriceModelName(pattern)
-			if normalized == candidate {
-				cp := entry.Clone()
-				return &cp
-			}
-			if strings.HasSuffix(normalized, "*") && strings.HasPrefix(candidate, strings.TrimSuffix(normalized, "*")) && wildcard == nil {
-				cp := entry.Clone()
-				wildcard = &cp
-			}
-		}
-	}
-	return wildcard
 }

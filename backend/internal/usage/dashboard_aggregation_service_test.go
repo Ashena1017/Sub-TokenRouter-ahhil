@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,10 +28,6 @@ import (
 // supplied range; it does not inspect rebuilt database buckets. Fixture
 // configuration and observations are serialized except for the explicitly
 // synchronized regression helpers.
-
-// SettingKeyPreAggregationSettings names the persisted pre-aggregation JSON
-// key used by runtime configuration fixture reads.
-const SettingKeyPreAggregationSettings = p.SettingKeyPreAggregationSettings
 
 // blockingAggregation holds one repair query and records whether its runtime
 // context was canceled.
@@ -107,20 +104,25 @@ type usageAnalyticsAggregationRepoTestStub struct {
 	dailyCallback  func(context.Context, time.Time, time.Time) error // optional daily outcome injection callback
 }
 
-type (
-	// PreAggregationUsageSettings names runtime usage settings used by
-	// aggregation configuration fixtures.
-	PreAggregationUsageSettings = p.PreAggregationUsageSettings
-	// PreAggregationOpsSettings names runtime Ops settings included in
-	// aggregation configuration fixtures.
-	PreAggregationOpsSettings = p.PreAggregationOpsSettings
-	// runtimeSettingRepoStub stores configuration text under a mutex for runtime
-	// setting tests.
-	runtimeSettingRepoStub struct {
-		mu     sync.Mutex        // fixture setting map access mutex
-		values map[string]string // configured persisted setting text map
-	}
-)
+// runtimeSettingRepoStub stores configuration text under a mutex for runtime
+// setting tests.
+type runtimeSettingRepoStub struct {
+	mu     sync.Mutex        // fixture setting map access mutex
+	values map[string]string // configured persisted setting text map
+}
+
+// modelMetricsAggregationRepoTestStub extends usageAnalyticsAggregationRepoTestStub
+// with configurable hourly group-model metrics backfill behavior.
+type modelMetricsAggregationRepoTestStub struct {
+	*usageAnalyticsAggregationRepoTestStub
+	modelMetricsCallback func(ctx context.Context, start, end time.Time) error // optional hourly metrics backfill hook
+}
+
+type maintenanceCleanupRepoStub struct {
+	DashboardAggregationRepository
+	recomputeCalls int
+	cleanupCalls   int
+}
 
 // RecomputeRange announces one repair query and blocks until its selected
 // release or context-cancellation case. The fixture is configured before its
@@ -411,7 +413,7 @@ func TestDashboardAggregationService_RunScheduledAggregation_EpochUsesLiveLookba
 func TestDashboardAggregationServiceRuntimeDisabledStopsWrites(t *testing.T) {
 	repo := &dashboardAggregationRepoTestStub{watermark: time.Unix(0, 0).UTC()}
 	settingRepo := newRuntimeSettingRepoStub()
-	settingRepo.values[SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
+	settingRepo.values[p.SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
 	cfg := &Options{DashboardAgg: DashboardAggregationConfig{Enabled: true, IntervalSeconds: 60}}
 	settings := NewPreAggregationSettingsService(settingRepo, cfg)
 	svc := NewDashboardAggregationService(repo, nil, cfg)
@@ -420,6 +422,113 @@ func TestDashboardAggregationServiceRuntimeDisabledStopsWrites(t *testing.T) {
 	svc.runScheduledAggregation()
 
 	require.Zero(t, repo.aggregateCalls)
+}
+
+// TestDashboardAggregationServiceRuntimeDisabledRunsMaintenance verifies that
+// disabling runtime usage pre-aggregation keeps partition preparation and
+// retention cleanup running under the singleton lease without writing rollups,
+// consuming lastScheduledAt, or re-acquiring the lease while both throttles are
+// fresh. It also confirms failed partition checks retry without repeating
+// succeeded retention, aggregation errors do not starve retention, and
+// deployment-level disablement skips maintenance.
+func TestDashboardAggregationServiceRuntimeDisabledRunsMaintenance(t *testing.T) {
+	t.Run("runs once then throttles under singleton lease", func(t *testing.T) {
+		repo := &dashboardAggregationRepoTestStub{watermark: time.Unix(0, 0).UTC()}
+		settingRepo := newRuntimeSettingRepoStub()
+		settingRepo.values[p.SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
+		cfg := &Options{DashboardAgg: DashboardAggregationConfig{
+			Enabled:         true,
+			IntervalSeconds: 60,
+			Retention:       DashboardAggregationRetentionConfig{UsageLogsDays: 90, UsageBillingDedupDays: 365, HourlyDays: 180, DailyDays: 730},
+		}}
+		svc := NewDashboardAggregationService(repo, nil, cfg)
+		svc.SetPreAggregationSettings(NewPreAggregationSettingsService(settingRepo, cfg))
+		lockCalls := 0
+		released := 0
+		svc.SetSingletonLocker(func(context.Context, string, string, time.Duration) (func(), bool) {
+			lockCalls++
+			return func() { released++ }, true
+		})
+
+		svc.runScheduledAggregation()
+		require.Zero(t, repo.aggregateCalls)
+		require.Equal(t, 1, repo.ensurePartitionCalls)
+		require.Equal(t, 1, repo.cleanupUsageCalls)
+		require.Equal(t, 1, repo.cleanupDedupCalls)
+		require.Equal(t, 1, lockCalls)
+		require.Equal(t, 1, released)
+		require.Zero(t, svc.lastScheduledAt.Load())
+
+		// Second immediate tick must skip both repo work and lease acquisition.
+		svc.runScheduledAggregation()
+		require.Equal(t, 1, repo.ensurePartitionCalls)
+		require.Equal(t, 1, repo.cleanupUsageCalls)
+		require.Equal(t, 1, repo.cleanupDedupCalls)
+		require.Equal(t, 1, lockCalls)
+	})
+
+	t.Run("skips work when singleton lease is contended", func(t *testing.T) {
+		repo := &dashboardAggregationRepoTestStub{}
+		settingRepo := newRuntimeSettingRepoStub()
+		settingRepo.values[p.SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
+		cfg := &Options{DashboardAgg: DashboardAggregationConfig{Enabled: true, IntervalSeconds: 60}}
+		svc := NewDashboardAggregationService(repo, nil, cfg)
+		svc.SetPreAggregationSettings(NewPreAggregationSettingsService(settingRepo, cfg))
+		svc.SetSingletonLocker(func(context.Context, string, string, time.Duration) (func(), bool) {
+			return nil, false
+		})
+
+		svc.runScheduledAggregation()
+		require.Zero(t, repo.ensurePartitionCalls)
+		require.Zero(t, repo.cleanupUsageCalls)
+		require.Zero(t, repo.cleanupDedupCalls)
+	})
+
+	t.Run("retries failed partition check without repeating succeeded retention", func(t *testing.T) {
+		repo := &dashboardAggregationRepoTestStub{ensurePartitionErr: errors.New("partition lock timeout")}
+		settingRepo := newRuntimeSettingRepoStub()
+		settingRepo.values[p.SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
+		cfg := &Options{DashboardAgg: DashboardAggregationConfig{Enabled: true, IntervalSeconds: 60}}
+		svc := NewDashboardAggregationService(repo, nil, cfg)
+		svc.SetPreAggregationSettings(NewPreAggregationSettingsService(settingRepo, cfg))
+
+		svc.runScheduledAggregation()
+		require.Equal(t, 1, repo.ensurePartitionCalls)
+		require.Equal(t, 1, repo.cleanupUsageCalls)
+		require.Equal(t, 1, repo.cleanupDedupCalls)
+
+		repo.ensurePartitionErr = nil
+		svc.runScheduledAggregation()
+		require.Equal(t, 2, repo.ensurePartitionCalls)
+		require.Equal(t, 1, repo.cleanupUsageCalls)
+		require.Equal(t, 1, repo.cleanupDedupCalls)
+	})
+
+	t.Run("live aggregation failure still runs retention", func(t *testing.T) {
+		repo := &dashboardAggregationRepoTestStub{aggregateErr: errors.New("rollup query failed")}
+		svc := NewDashboardAggregationService(repo, nil, &Options{DashboardAgg: DashboardAggregationConfig{
+			Enabled:         true,
+			IntervalSeconds: 60,
+			LookbackSeconds: 120,
+		}})
+
+		svc.runScheduledAggregation()
+		require.Equal(t, 1, repo.aggregateCalls)
+		require.Equal(t, 1, repo.ensurePartitionCalls)
+		require.Equal(t, 1, repo.cleanupUsageCalls)
+		require.Equal(t, 1, repo.cleanupDedupCalls)
+	})
+
+	t.Run("deployment disablement skips maintenance", func(t *testing.T) {
+		repo := &dashboardAggregationRepoTestStub{}
+		svc := NewDashboardAggregationService(repo, nil, &Options{DashboardAgg: DashboardAggregationConfig{Enabled: false}})
+
+		svc.runScheduledAggregation()
+		require.Zero(t, repo.aggregateCalls)
+		require.Zero(t, repo.ensurePartitionCalls)
+		require.Zero(t, repo.cleanupUsageCalls)
+		require.Zero(t, repo.cleanupDedupCalls)
+	})
 }
 
 // TestDashboardAggregationServiceRuntimeEnableTriggersImmediately starts an
@@ -431,7 +540,7 @@ func TestDashboardAggregationServiceRuntimeEnableTriggersImmediately(t *testing.
 		aggregateStarted: make(chan struct{}, 1),
 	}
 	settingRepo := newRuntimeSettingRepoStub()
-	settingRepo.values[SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
+	settingRepo.values[p.SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
 	cfg := &Options{
 		DashboardAgg: DashboardAggregationConfig{
 			Enabled: true, IntervalSeconds: 60, LookbackSeconds: 120,
@@ -444,9 +553,9 @@ func TestDashboardAggregationServiceRuntimeEnableTriggersImmediately(t *testing.
 	svc.Start()
 	t.Cleanup(svc.Stop)
 
-	_, err := settings.Update(context.Background(), PreAggregationSettings{
-		Usage: PreAggregationUsageSettings{Enabled: true, IntervalSeconds: 60},
-		Ops:   PreAggregationOpsSettings{Enabled: true},
+	_, err := settings.Update(context.Background(), p.PreAggregationSettings{
+		Usage: p.PreAggregationUsageSettings{Enabled: true, IntervalSeconds: 60},
+		Ops:   p.PreAggregationOpsSettings{Enabled: true},
 	})
 	require.NoError(t, err)
 	select {
@@ -484,7 +593,7 @@ func TestDashboardAggregationServiceRunningJobPreservesWakeup(t *testing.T) {
 func TestDashboardAggregationServiceRecomputeRunsWhileRuntimeDisabled(t *testing.T) {
 	repo := &dashboardAggregationRepoTestStub{aggregateStarted: make(chan struct{}, 1)}
 	settingRepo := newRuntimeSettingRepoStub()
-	settingRepo.values[SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
+	settingRepo.values[p.SettingKeyPreAggregationSettings] = `{"usage":{"enabled":false,"interval_seconds":60},"ops":{"enabled":true}}`
 	cfg := &Options{DashboardAgg: DashboardAggregationConfig{Enabled: true, IntervalSeconds: 60}}
 	settings := NewPreAggregationSettingsService(settingRepo, cfg)
 	svc := NewDashboardAggregationService(repo, nil, cfg)
@@ -920,6 +1029,143 @@ func TestDashboardAggregationServiceRecomputeUsesCompleteAnalyticsBuckets(t *tes
 	require.Equal(t, []aggregationRangeCall{{start: start, end: end}}, analyticsRepo.recomputeCalls)
 }
 
+// AggregateGroupModelMetricsHourlyRange invokes modelMetricsCallback when set
+// so tests can simulate slow hours, timeouts, and database failures.
+func (s *modelMetricsAggregationRepoTestStub) AggregateGroupModelMetricsHourlyRange(ctx context.Context, start, end time.Time) error {
+	if s.modelMetricsCallback != nil {
+		return s.modelMetricsCallback(ctx, start, end)
+	}
+	return nil
+}
+
+// TestRunModelMetricsHistoricalBackfillLogging checks that first-hour budget
+// timeouts and query failures emit warnings while multi-hour budget pauses and
+// parent shutdown cancellations remain quiet without corrupting saved cursors.
+func TestRunModelMetricsHistoricalBackfillLogging(t *testing.T) {
+	cursor := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	oldest := cursor.Add(-4 * time.Hour)
+
+	t.Run("logs first-hour budget timeout", func(t *testing.T) {
+		repo := &modelMetricsAggregationRepoTestStub{
+			usageAnalyticsAggregationRepoTestStub: &usageAnalyticsAggregationRepoTestStub{
+				state: UsageAnalyticsAggregationState{
+					ModelMetricsCoverageStart:  timePointer(cursor),
+					ModelMetricsBackfillCursor: timePointer(cursor),
+				},
+			},
+			modelMetricsCallback: func(ctx context.Context, _, _ time.Time) error {
+				<-ctx.Done()
+				return errors.New("pq: canceling statement due to user request")
+			},
+		}
+		var logs []string
+		svc := &DashboardAggregationService{
+			repo:           &dashboardAggregationRepoTestStub{},
+			analyticsRepo:  repo,
+			backfillBudget: 20 * time.Millisecond,
+			reporter: func(_ string, format string, args ...any) {
+				logs = append(logs, fmt.Sprintf(format, args...))
+			},
+		}
+		state := repo.state
+		svc.runModelMetricsHistoricalBackfill(context.Background(), &state, cursor, oldest)
+		require.Len(t, logs, 1)
+		require.Contains(t, logs[0], "exceeded the 20ms work budget")
+		require.Equal(t, cursor, *repo.state.ModelMetricsBackfillCursor)
+	})
+
+	t.Run("pauses quietly after completing one hour", func(t *testing.T) {
+		calls := 0
+		repo := &modelMetricsAggregationRepoTestStub{
+			usageAnalyticsAggregationRepoTestStub: &usageAnalyticsAggregationRepoTestStub{
+				state: UsageAnalyticsAggregationState{
+					ModelMetricsCoverageStart:  timePointer(cursor),
+					ModelMetricsBackfillCursor: timePointer(cursor),
+				},
+			},
+			modelMetricsCallback: func(ctx context.Context, _, _ time.Time) error {
+				calls++
+				if calls == 1 {
+					// Finish one chunk quickly so a later budget expiration models a normal pause.
+					time.Sleep(5 * time.Millisecond)
+					return nil
+				}
+				<-ctx.Done()
+				return errors.New("pq: canceling statement due to user request")
+			},
+		}
+		var logs []string
+		svc := &DashboardAggregationService{
+			repo:           &dashboardAggregationRepoTestStub{},
+			analyticsRepo:  repo,
+			backfillBudget: 30 * time.Millisecond,
+			reporter: func(_ string, format string, args ...any) {
+				logs = append(logs, fmt.Sprintf(format, args...))
+			},
+		}
+		state := repo.state
+		svc.runModelMetricsHistoricalBackfill(context.Background(), &state, cursor, oldest)
+		require.Empty(t, logs)
+		require.Equal(t, cursor.Add(-time.Hour), *repo.state.ModelMetricsBackfillCursor)
+	})
+
+	t.Run("logs non-timeout query error", func(t *testing.T) {
+		repo := &modelMetricsAggregationRepoTestStub{
+			usageAnalyticsAggregationRepoTestStub: &usageAnalyticsAggregationRepoTestStub{
+				state: UsageAnalyticsAggregationState{
+					ModelMetricsCoverageStart:  timePointer(cursor),
+					ModelMetricsBackfillCursor: timePointer(cursor),
+				},
+			},
+			modelMetricsCallback: func(_ context.Context, _, _ time.Time) error {
+				return errors.New("pq: relation missing")
+			},
+		}
+		var logs []string
+		svc := &DashboardAggregationService{
+			repo:           &dashboardAggregationRepoTestStub{},
+			analyticsRepo:  repo,
+			backfillBudget: time.Second,
+			reporter: func(_ string, format string, args ...any) {
+				logs = append(logs, fmt.Sprintf(format, args...))
+			},
+		}
+		state := repo.state
+		svc.runModelMetricsHistoricalBackfill(context.Background(), &state, cursor, oldest)
+		require.Len(t, logs, 1)
+		require.Contains(t, logs[0], "Model metrics backfill failed")
+		require.Contains(t, logs[0], "relation missing")
+	})
+
+	t.Run("stays quiet on parent cancellation", func(t *testing.T) {
+		parentCtx, cancel := context.WithCancel(context.Background())
+		repo := &modelMetricsAggregationRepoTestStub{
+			usageAnalyticsAggregationRepoTestStub: &usageAnalyticsAggregationRepoTestStub{
+				state: UsageAnalyticsAggregationState{
+					ModelMetricsCoverageStart:  timePointer(cursor),
+					ModelMetricsBackfillCursor: timePointer(cursor),
+				},
+			},
+			modelMetricsCallback: func(_ context.Context, _, _ time.Time) error {
+				cancel()
+				return context.Canceled
+			},
+		}
+		var logs []string
+		svc := &DashboardAggregationService{
+			repo:           &dashboardAggregationRepoTestStub{},
+			analyticsRepo:  repo,
+			backfillBudget: time.Second,
+			reporter: func(_ string, format string, args ...any) {
+				logs = append(logs, fmt.Sprintf(format, args...))
+			},
+		}
+		state := repo.state
+		svc.runModelMetricsHistoricalBackfill(parentCtx, &state, cursor, oldest)
+		require.Empty(t, logs)
+	})
+}
+
 // ApplyUsageAnalyticsState merges a field-specific change into the serial
 // fixture's current state. Merge errors retain that state; a successful
 // returned shallow value becomes the configured result for later reads.
@@ -970,4 +1216,121 @@ func NewPreAggregationSettingsService(repo p.Repository, cfg *Options) *p.PreAgg
 		options = &p.Options{Usage: p.UsageOptions{Enabled: cfg.DashboardAgg.Enabled, IntervalSeconds: cfg.DashboardAgg.IntervalSeconds, BackfillEnabled: cfg.DashboardAgg.BackfillEnabled, BackfillMaxDays: cfg.DashboardAgg.BackfillMaxDays}}
 	}
 	return p.NewPreAggregationSettingsService(repo, options)
+}
+
+// BackfillUsagePerformanceHour reuses the fixture's injected hourly writer.
+func (s *modelMetricsAggregationRepoTestStub) BackfillUsagePerformanceHour(ctx context.Context, start, end time.Time) error {
+	return s.hourlyCallback(ctx, start, end)
+}
+
+// TestPerformanceBackfillResumesAfterFailure guards persisted progress and the
+// separate coverage of pre-existing cost and marketplace data.
+func TestPerformanceBackfillResumesAfterFailure(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	oldest := now.Add(-36 * time.Hour)
+	repo := &modelMetricsAggregationRepoTestStub{usageAnalyticsAggregationRepoTestStub: &usageAnalyticsAggregationRepoTestStub{
+		state: UsageAnalyticsAggregationState{
+			PerformanceCoverageStart: &now, CoverageStart: &oldest,
+			ModelMetricsCoverageStart: &oldest, BackfillCursor: &oldest, LiveWatermark: now,
+		},
+	}}
+	next := now
+	attempts := 0
+	repo.hourlyCallback = func(_ context.Context, start, end time.Time) error {
+		require.Equal(t, next, end)
+		require.Equal(t, time.Hour, end.Sub(start))
+		attempts++
+		if attempts == 2 {
+			return errors.New("interrupted hour")
+		}
+		next = start
+		return nil
+	}
+	svc := &DashboardAggregationService{analyticsRepo: repo}
+	state := repo.state
+	for _, hours := range []int{1, 25, 36} {
+		require.True(t, svc.runPerformanceHistoricalBackfill(t.Context(), &state, now, oldest))
+		require.Equal(t, now.Add(-time.Duration(hours)*time.Hour), *repo.state.PerformanceCoverageStart)
+		require.Equal(t, oldest, *repo.state.CoverageStart)
+		require.Equal(t, oldest, *repo.state.BackfillCursor)
+		require.Equal(t, oldest, *repo.state.ModelMetricsCoverageStart)
+		require.Equal(t, now, repo.state.LiveWatermark)
+	}
+	require.False(t, svc.runPerformanceHistoricalBackfill(t.Context(), &state, now, oldest))
+}
+
+func (r *maintenanceCleanupRepoStub) RecomputeRange(context.Context, time.Time, time.Time) error {
+	r.recomputeCalls++
+	return nil
+}
+
+func (r *maintenanceCleanupRepoStub) CleanupAggregates(context.Context, time.Time, time.Time) error {
+	return nil
+}
+
+func (r *maintenanceCleanupRepoStub) CleanupUsageLogs(context.Context, time.Time) error {
+	r.cleanupCalls++
+	return nil
+}
+
+func (r *maintenanceCleanupRepoStub) CleanupUsageBillingDedup(context.Context, time.Time) error {
+	return nil
+}
+
+// TestDashboardAggregationService_RecomputeRangeUsesSingletonLease verifies
+// recomputeRange acquires and releases the distributed singleton lease and
+// returns errDashboardAggregationRunning when contended.
+func TestDashboardAggregationService_RecomputeRangeUsesSingletonLease(t *testing.T) {
+	repo := &maintenanceCleanupRepoStub{}
+	svc := NewDashboardAggregationService(repo, nil, nil)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+
+	svc.SetSingletonLocker(func(context.Context, string, string, time.Duration) (func(), bool) {
+		return nil, false
+	})
+	require.ErrorIs(t, svc.recomputeRange(context.Background(), start, end), errDashboardAggregationRunning)
+	require.Equal(t, 0, repo.recomputeCalls)
+
+	released := 0
+	svc.SetSingletonLocker(func(context.Context, string, string, time.Duration) (func(), bool) {
+		return func() { released++ }, true
+	})
+	require.NoError(t, svc.recomputeRange(context.Background(), start, end))
+	require.Equal(t, 1, repo.recomputeCalls)
+	require.Equal(t, 1, released)
+}
+
+// TestDashboardAggregationService_RetentionCleanupUsesMaintenanceLock verifies
+// usage_logs retention cleanup skips and preserves the retention schedule when
+// the shared maintenance lock is busy, and runs when acquired.
+func TestDashboardAggregationService_RetentionCleanupUsesMaintenanceLock(t *testing.T) {
+	repo := &maintenanceCleanupRepoStub{}
+	svc := NewDashboardAggregationService(repo, nil, &Options{
+		DashboardAgg: DashboardAggregationConfig{
+			Retention: DashboardAggregationRetentionConfig{
+				UsageLogsDays:         30,
+				UsageBillingDedupDays: 30,
+				HourlyDays:            30,
+				DailyDays:             30,
+			},
+		},
+	})
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	svc.SetMaintenanceLocker(func(context.Context) (func(), bool, error) {
+		return nil, false, nil
+	})
+	svc.maybeCleanupRetention(context.Background(), now)
+	require.Equal(t, 0, repo.cleanupCalls)
+	require.True(t, svc.retentionCleanupDue(now))
+
+	released := 0
+	svc.SetMaintenanceLocker(func(context.Context) (func(), bool, error) {
+		return func() { released++ }, true, nil
+	})
+	svc.maybeCleanupRetention(context.Background(), now)
+	require.Equal(t, 1, repo.cleanupCalls)
+	require.Equal(t, 1, released)
+	require.False(t, svc.retentionCleanupDue(now))
 }

@@ -13,12 +13,12 @@ set -eu
 # installation is retried at the next start. One container owns each runtime directory.
 
 if [ "$(id -u)" = "0" ]; then
-    mkdir -p /app/data
-    # Read-only configuration mounts can reject ownership changes while writable
-    # data remains usable, so initialization proceeds and concrete writes report errors.
-    chown -R tokenrouter:tokenrouter /app/data 2>/dev/null || true
-    # Re-enter under the service identity before writing runtime programs so
-    # subsequent update and rollback requests have permission to manage their files.
+    DATA_DIR="${DATA_DIR:-/app/data}"
+    mkdir -p "$DATA_DIR"
+    # Use || true to avoid failure on read-only mounted files (e.g. config.yaml:ro)
+    chown -R tokenrouter:tokenrouter "$DATA_DIR" 2>/dev/null || true
+    # Re-invoke this script as tokenrouter so the flag-detection below
+    # also runs under the correct user.
     exec su-exec tokenrouter "$0" "$@"
 fi
 

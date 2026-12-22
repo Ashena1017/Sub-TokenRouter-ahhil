@@ -32,7 +32,7 @@ import (
 const (
 	// CurrentConfigVersion identifies the YAML structure supported by this binary,
 	// independently of application releases and backward-compatible additions of defaults.
-	CurrentConfigVersion = 2
+	CurrentConfigVersion = 4
 )
 
 var (
@@ -42,7 +42,9 @@ var (
 
 	// upgradeSteps applies each adjacent version transition in ascending order,
 	// keeping historical transformations independent of the current application's schema.
-	upgradeSteps = []upgradeStep{{From: 1, Apply: upgradeV1ToV2}}
+	upgradeSteps = []upgradeStep{{From: 1, Apply: upgradeV1ToV2}, {From: 2, Apply: upgradeV2ToV3}, {From: 3, Apply: upgradeV3ToV4}}
+
+	v4RetiredKeys = []string{"gateway.failover.max_provider_switches_gemini", "gateway.openai.live", "ops.websocket", "scheduling.session_affinity.read_legacy_hash", "scheduling.session_affinity.dual_write_legacy_hash", "usage.aggregation.recompute_days"}
 )
 
 // upgradeEnvironment supplies external observations used by migration and loading.
@@ -198,6 +200,22 @@ func prepareConfigUpgrade(path string, exists bool, env upgradeEnvironment) ([]b
 		root.Content = append([]*yaml.Node{key, configValueNode(CurrentConfigVersion)}, root.Content...)
 	}
 	return raw, doc, version, report, nil
+}
+
+// upgradeV2ToV3 leaves explicit generic limits intact. The new image keys
+// inherit typed defaults even for installations with a low text limit.
+// Expand aliases before replacing the marker, which itself may be an anchor.
+func upgradeV2ToV3(doc *yaml.Node, _ upgradeEnvironment) (upgradeReport, error) {
+	expanded, err := expandConfigAliases(doc, map[*yaml.Node]bool{})
+	if err != nil {
+		return upgradeReport{}, err
+	}
+	*doc = *expanded
+	var report upgradeReport
+	if configPath(doc.Content[0], "gateway.upstream_response_max_bytes") != nil {
+		report.Warnings = append(report.Warnings, "gateway.images.response_max_bytes now controls Images independently of gateway.upstream_response_max_bytes")
+	}
+	return report, nil
 }
 
 // parseConfigDocument accepts one mapping document and a positive integer version.
@@ -439,4 +457,21 @@ func MigrateConfig(source, out string, stdout, stderr io.Writer) error {
 		return err
 	}
 	return WriteConfigFile(out, raw)
+}
+
+// upgradeV3ToV4 retires old affinity hashes, the Gemini-only switch limit, and
+// OpenAI Live settings. Expand merge keys before removing leaves so aliases cannot restore them.
+func upgradeV3ToV4(doc *yaml.Node, _ upgradeEnvironment) (upgradeReport, error) {
+	expanded, err := expandConfigAliases(doc, map[*yaml.Node]bool{})
+	if err != nil {
+		return upgradeReport{}, err
+	}
+	*doc = *expanded
+	var report upgradeReport
+	for _, key := range v4RetiredKeys {
+		if _, v := removeConfigPath(doc.Content[0], key); v != nil {
+			report.Dropped = append(report.Dropped, key+": retired in config_version 4")
+		}
+	}
+	return report, nil
 }

@@ -1,5 +1,11 @@
 <template>
   <div class="filter-options">
+    <!-- Share one static icon across the entire list, including long searchable catalogs. -->
+    <svg class="absolute size-0" aria-hidden="true" focusable="false">
+      <defs>
+        <Icon :id="fallbackIconId" :name="fallbackIcon" size="sm" :animate-on-hover="false" />
+      </defs>
+    </svg>
     <div v-if="showSearch" class="pb-1">
       <FilterTextInput
         ref="searchRef"
@@ -35,11 +41,15 @@
         @focus="focusedIndex = index"
       >
         <span class="check-mark" :data-checked="row.selected" aria-hidden="true"></span>
-        <span v-if="showMarkerColumn" class="filter-option-icon" aria-hidden="true">
+        <span class="filter-option-icon" aria-hidden="true">
           <slot name="icon" :value="row.value" :option="row.option">
             <Icon v-if="row.icon" :name="row.icon" size="sm" :animate-on-hover="false" />
             <span v-else-if="row.dot" class="filter-option-dot" :class="DOT_CLASSES[row.dot]" />
           </slot>
+          <!-- A slotted brand component can render only a comment when artwork is missing. -->
+          <svg class="hidden size-4 text-ink-secondary only:block" focusable="false">
+            <use :href="`#${fallbackIconId}`" />
+          </svg>
         </span>
         <slot name="option" :option="row.option" :label="row.label" :selected="row.selected">
           <span class="min-w-0 flex-1 truncate" :title="row.label">{{ row.label }}</span>
@@ -69,12 +79,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, ref, useSlots, watch } from 'vue'
+import { computed, inject, ref, useId, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import type { IconName } from '@/components/icons/registry'
 import FilterTextInput from './FilterTextInput.vue'
-import type { SelectOption } from './Select.vue'
+import type { SelectOption } from '@/types/ui'
 import {
   FILTER_FIELD_KEY,
   type FilterDotColor,
@@ -102,13 +112,11 @@ import {
 // without selecting, since every selection reloads the filtered data; Enter, Space, or a
 // click selects.
 //
-// Each row can show a marker between the check and the label. Options may carry a line
+// Each row shows a marker between the check and the label. Options may carry a line
 // icon or a status dot color, and the icon slot replaces both with caller artwork such
 // as a brand, platform, or model mark; the slot receives each row's value and option
-// record. When the slot is supplied or any option carries a marker, every row reserves
-// the marker column, including rows without one, which keeps all labels aligned. The
-// pinned and created rows pass a null option, so callers that derive the mark from the
-// value still mark them.
+// record. Pinned and created rows pass a null option, so callers can derive their mark
+// from the value instead.
 
 // OptionValue is the stored value type shared with Select options.
 type OptionValue = SelectOption['value']
@@ -305,11 +313,15 @@ const rows = computed<FilterOptionRow[]>(() => {
   return [...pinned, ...created, ...matched]
 })
 
-// slots exposes whether the caller supplied the icon slot; showMarkerColumn reserves the
-// marker column when that slot exists or any option carries an icon or dot.
+// @project-doc docs/architecture/frontend_ui_conventions.md#filter_panel
+// Plain lists repeat the field icon. Check the whole catalog so searching for a row
+// without artwork never changes its fallback when its siblings disappear.
+const fallbackIconId = useId()
 const slots = useSlots()
-const showMarkerColumn = computed(
-  () => !!slots.icon || catalogRows.value.some((row) => row.icon || row.dot),
+const fallbackIcon = computed(() =>
+  slots.icon || catalogRows.value.some((row) => row.icon || row.dot)
+    ? 'questionCircle'
+    : (field?.icon() ?? 'questionCircle'),
 )
 
 // collapsible reports whether a static list is long enough for the More toggle, and
@@ -442,21 +454,21 @@ function moveFocus(event: KeyboardEvent) {
 /*
   Option rows share the heading row inset, and the 16px check mark sits in the same
   column as the heading icon, so option text starts where the field name starts.
-  Brand tint marks only the checked row; hover stays neutral so it cannot be mistaken
-  for a selection.
+  Selected rows use brand text and the checked box without a resting fill, keeping
+  hover neutral across both selected and unselected rows.
 */
 .filter-option {
   @apply flex h-8 w-full items-center gap-2.5 rounded-compact px-2.5 text-left text-sm;
   @apply text-gray-700 dark:text-dark-200;
   @apply transition-colors duration-fast;
-  @apply hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-800 dark:hover:text-dark-50;
+  @apply hover:bg-surface-hover hover:text-gray-900 dark:hover:text-dark-50;
   @apply outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/50;
   @apply disabled:cursor-not-allowed disabled:opacity-40;
 }
 
 .filter-option-selected {
-  @apply bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500;
-  @apply hover:bg-primary-100 hover:text-primary-700 dark:hover:bg-primary-500/8 dark:hover:text-primary-500;
+  @apply font-medium text-primary-700 dark:text-primary-500;
+  @apply hover:bg-surface-hover hover:text-primary-700 dark:hover:text-primary-500;
 }
 
 /* The marker column matches the check mark size, so labels align across rows. */
@@ -478,7 +490,7 @@ function moveFocus(event: KeyboardEvent) {
 
 .filter-options-more {
   @apply inline-flex h-8 items-center gap-1 rounded-compact px-2.5 text-sm;
-  @apply text-gray-500 hover:text-primary-600 dark:text-dark-400 dark:hover:text-primary-500;
+  @apply text-gray-500 hover:text-gray-900 dark:text-dark-400 dark:hover:text-white;
   @apply transition-colors duration-fast;
   @apply outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/50;
 }

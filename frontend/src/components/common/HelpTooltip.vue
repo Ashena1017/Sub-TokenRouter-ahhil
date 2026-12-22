@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useFloatingMotion } from '@/composables/useFloatingMotion'
+import { useLeavingPresence } from '@/composables/useLeavingPresence'
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
@@ -44,6 +45,7 @@ const props = withDefaults(
     tooltipId?: string // Caller-supplied panel identifier.
     placement?: 'top' | 'bottom' // Preferred vertical panel side.
     widthClass?: string // Panel width class list.
+    unmountOnHide?: boolean // Mount slot content on open and release it after fade-out.
 
     // Shows the panel close button; other enabled dismissal paths remain available
     // when the button is hidden.
@@ -69,7 +71,7 @@ const emit = defineEmits<{
 const generatedId = useId()
 const panelId = computed(() => props.tooltipId ?? (props.interactive ? generatedId : undefined))
 
-// panelObserver follows interactive panel dimensions after mounting, while mounted
+// panelObserver follows tooltip panel dimensions after mounting, while mounted
 // and globalListenersAttached scope document and viewport listeners to visible
 // panels and guarantee teardown before unmount.
 let panelObserver: ResizeObserver | undefined
@@ -101,6 +103,7 @@ const ancestorBlocked = useFloatingMotion(
 const show = computed(() => requestedShow.value && !ancestorBlocked.value)
 // hasOpened retains the teleported subtree after first use so later openings keep
 // its interactive state while the initial page avoids creating unused tooltip content.
+const { present, afterLeave } = useLeavingPresence(() => !props.unmountOnHide || show.value)
 const hasOpened = ref(false)
 watch(
   show,
@@ -364,11 +367,11 @@ function updatePosition() {
 // Observe the rendered element so dynamic content still updates placement, and release
 // any prior element before attaching observation to a replacement or changed mode.
 watch(
-  [tooltipRef, () => props.interactive],
-  ([panel, interactive]) => {
+  tooltipRef,
+  (panel) => {
     panelObserver?.disconnect()
     panelObserver = undefined
-    if (interactive && typeof ResizeObserver !== 'undefined' && panel) {
+    if (typeof ResizeObserver !== 'undefined' && panel) {
       panelObserver = new ResizeObserver(onViewportChange)
       panelObserver.observe(panel)
     }
@@ -380,10 +383,6 @@ watch(
 // measurement observation starts separately when the deferred element is available.
 onMounted(() => {
   mounted = true
-  if (props.interactive && typeof ResizeObserver !== 'undefined' && tooltipRef.value) {
-    panelObserver = new ResizeObserver(onViewportChange)
-    panelObserver.observe(tooltipRef.value)
-  }
   if (show.value) {
     attachGlobalListeners()
     nextTick(updatePosition)
@@ -416,7 +415,7 @@ onBeforeUnmount(() => {
       <Icon
         name="infoCircle"
         size="sm"
-        class="h-4 w-4 cursor-help text-gray-400 transition-colors hover:text-primary-600 dark:text-gray-500 dark:hover:text-primary-400"
+        class="h-4 w-4 cursor-help text-gray-400 transition-colors hover:text-gray-700 dark:text-gray-500 dark:hover:text-dark-200"
       />
     </slot>
 
@@ -426,7 +425,7 @@ onBeforeUnmount(() => {
         The transparent before pseudo-element bridges the gap between tooltip and
         trigger so pointer movement can stay inside their interaction area.
       -->
-      <MotionTransition name="fade" persisted>
+      <MotionTransition name="fade" persisted @after-leave="afterLeave">
         <div
           ref="tooltip"
           :id="panelId"
@@ -467,7 +466,7 @@ onBeforeUnmount(() => {
             >
               <Icon name="x" size="xs" class="h-3.5 w-3.5" />
             </button>
-            <slot>{{ content }}</slot>
+            <slot v-if="present">{{ content }}</slot>
           </div>
           <!-- In dark mode the caret outlines its two outward edges to join the panel border. -->
           <div

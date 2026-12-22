@@ -8,6 +8,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 	"github.com/TokenFlux/TokenRouter/internal/settings/composite"
+	"github.com/TokenFlux/TokenRouter/internal/settings/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/site"
 )
 
@@ -41,7 +42,7 @@ func TestSystemSettingsPromptRouteResponseAndAudit(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"creative_prompt_group_id":17`)
 	require.Contains(t, string(encoded), `"creative_prompt_model":"vision-model"`)
-	changed := DiffSettings(before, after, nil, nil, UpdateSettingsRequest{})
+	changed := DiffSettings(before, after, nil, nil, dto.UpdateSettingsRequest{})
 	require.Contains(t, changed, "creative_prompt_group_id")
 	require.Contains(t, changed, "creative_prompt_model")
 }

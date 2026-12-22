@@ -99,17 +99,12 @@ type FulfillmentStore interface {
 	// payment confirmation uses its accepted current status list.
 	TransitionOrder(context.Context, OrderTransition) (int, error)
 	// ClaimFulfillment changes PAID or FAILED, or sufficiently stale RECHARGING,
-	// to RECHARGING and stores the supplied claim time. The stale threshold is
-	// inclusive and earlier failure fields are cleared by the same update. Zero
-	// count requires the caller to reread completion or competing state.
-	// AcquirePaymentFulfillmentLease rereads the stored timestamp after success
-	// to obtain database precision for subsequent conditional finalization.
-	ClaimFulfillment(context.Context, int64, time.Time, time.Time) (int, error)
-	// HasAudit reports an order audit action for skip and observation decisions.
-	// The PostgreSQL adapter discards the count error and tests the returned
-	// count, so callers receive no separate indication that the history read
-	// failed.
-	HasAudit(context.Context, int64, string) bool
+	// to RECHARGING and returns the stored updated_at timestamp atomically via
+	// RETURNING so callers do not issue a second racy read.
+	ClaimFulfillment(context.Context, int64, time.Time, time.Time) (time.Time, bool, error)
+	// HasAudit reports whether an order audit action exists for skip and observation
+	// decisions, returning storage query errors instead of collapsing them to false.
+	HasAudit(context.Context, int64, string) (bool, error)
 	// ApplyOrderRebate owns the transaction combining an order audit claim with
 	// the injected rebate operation. The order ID correlates the grant, and
 	// applied/skipped audit actions stop completed replay. The PostgreSQL adapter
@@ -124,18 +119,18 @@ type FulfillmentStore interface {
 // usage record.
 type FulfillmentRedeemer interface {
 	// GetByCode reads the order-owned redeem credential and its usage state.
-	// ResolveRedeemAction treats any lookup error or nil result as creation, so
-	// callers keep later creation/redemption failures visible.
 	GetByCode(context.Context, string) (*billing.RedeemCode, error)
 	// CreateCode persists a balance redeem code for an unfinished checkout order.
 	// DoBalance invokes it before redemption when lookup yields no usable code;
 	// uniqueness and errors belong to the redeem implementation.
 	CreateCode(context.Context, *billing.RedeemCode) error
 	// Redeem grants the supplied user the order code's balance entitlement and
-	// records usage under billing rules. Payment passes
-	// ContextSkipRedeemAffiliate, then applies its separate order rebate before
-	// marking completion.
+	// records usage under billing rules.
 	Redeem(context.Context, int64, string) (*billing.RedeemCode, error)
+	// IssueAndRedeem atomically creates (when absent) and redeems a single-use
+	// credential in one transaction, returning idempotently when the same user
+	// already consumed a code with matching terms.
+	IssueAndRedeem(context.Context, billing.IssueAndRedeemInput) (*billing.RedeemCode, error)
 }
 
 // FulfillmentSubscriptions grants source-order subscriptions and reads current

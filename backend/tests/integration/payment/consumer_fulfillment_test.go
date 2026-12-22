@@ -571,7 +571,7 @@ func TestExecuteBalanceFulfillmentRecoversAfterRedeemWithoutCreditingAgain(t *te
 		},
 	}
 	settingSvc := promotion.NewRuntimeSettings(&paymentFulfillmentSettingRepoStub{values: map[string]string{
-		promotion.SettingKeyAffiliateEnabled:    "true",
+		settings.SettingKeyAffiliateEnabled:     "true",
 		promotion.SettingKeyAffiliateRebateRate: "20",
 	}})
 	svc := paymenttestkit.Fulfillment(client,
@@ -796,7 +796,7 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebateFromPurchasedPoints
 		},
 	}
 	settingSvc := promotion.NewRuntimeSettings(&paymentFulfillmentSettingRepoStub{values: map[string]string{
-		promotion.SettingKeyAffiliateEnabled:           "true",
+		settings.SettingKeyAffiliateEnabled:            "true",
 		promotion.SettingKeyAffiliateRebateRate:        "20",
 		promotion.SettingKeyAffiliateRebateFreezeHours: "0",
 	}})
@@ -857,7 +857,7 @@ func TestAccrueInviteRebateCapsPurchasedPoints(t *testing.T) {
 		accruedRebate: 175,
 	}
 	settingSvc := promotion.NewRuntimeSettings(&paymentFulfillmentSettingRepoStub{values: map[string]string{
-		promotion.SettingKeyAffiliateEnabled:             "true",
+		settings.SettingKeyAffiliateEnabled:              "true",
 		promotion.SettingKeyAffiliateRebateRate:          "20",
 		promotion.SettingKeyAffiliateRebatePerInviteeCap: "250",
 	}})
@@ -940,7 +940,7 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 		},
 	}
 	settingSvc := promotion.NewRuntimeSettings(&paymentFulfillmentSettingRepoStub{values: map[string]string{
-		promotion.SettingKeyAffiliateEnabled:    "true",
+		settings.SettingKeyAffiliateEnabled:     "true",
 		promotion.SettingKeyAffiliateRebateRate: "20",
 	}})
 	subRepo := billingtestkit.NewSubscriptionRepository()
@@ -985,4 +985,18 @@ func (r *recordedRedeemer) GetByCode(_ context.Context, code string) (*billing.R
 func (r *recordedRedeemer) Redeem(_ context.Context, _ int64, code string) (*billing.RedeemCode, error) {
 	r.repo.useCalls = append(r.repo.useCalls, code)
 	return r.repo.codesByCode[code], nil
+}
+
+// IssueAndRedeem returns an already-used matching code without recording a
+// duplicate call, and otherwise records the redemption in useCalls.
+func (r *recordedRedeemer) IssueAndRedeem(_ context.Context, input billing.IssueAndRedeemInput) (*billing.RedeemCode, error) {
+	if existing := r.repo.codesByCode[input.Code]; existing != nil {
+		if existing.EffectiveStatus() == billing.StatusUsed {
+			return existing, nil
+		}
+		r.repo.useCalls = append(r.repo.useCalls, input.Code)
+		return existing, nil
+	}
+	r.repo.useCalls = append(r.repo.useCalls, input.Code)
+	return &billing.RedeemCode{Code: input.Code, Type: input.Type, Value: input.Value}, nil
 }

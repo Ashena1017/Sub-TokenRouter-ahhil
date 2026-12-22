@@ -6,39 +6,51 @@ import (
 	"net/http"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	protocolforward "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
-	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
-// openai_chat_execution_ports.go binds selected Chat attempts to protocol
-// dispatch, client policy, and request preparation callbacks.
-// Chat requests can execute as native Chat, converted Responses, Anthropic, or
-// Grok depending on the selected attempt profile. The adapter keeps that
-// attempt's provider and request state together while the shared runner
-// chooses a route and owns the network-response lifetime.
+// openai_chat_execution_ports.go binds selected Chat and converted Gemini
+// GenerateContent attempts to protocol dispatch, client policy, and request
+// preparation callbacks.
+// Chat and Gemini requests can execute as native Chat, converted Responses,
+// Anthropic, or Grok depending on the selected attempt profile. The adapter
+// keeps that attempt's provider, source protocol, and request state together
+// while the shared runner chooses a route and owns the network-response lifetime.
 
-// openAIChatExecutionAdapter binds Chat routing to the shared Messages attempt
-// state.
+// openAIChatExecutionAdapter binds Chat and converted Gemini routing to the
+// shared Messages attempt state.
 type openAIChatExecutionAdapter struct {
 	// openAIMessagesExecutionAdapter shares the current attempt provider, context
 	// and services with RunConvertedResponses; mutations during preparation remain visible here.
 	*openAIMessagesExecutionAdapter
+	// source identifies the inbound client protocol; empty defaults to Chat Completions.
+	source protocol.ProtocolID
+}
+
+// effectiveSource returns p.source when non-empty, defaulting to
+// protocol.ProtocolOpenAIChatCompletions for Chat execution adapters.
+func (p *openAIChatExecutionAdapter) effectiveSource() protocol.ProtocolID {
+	if p != nil && p.source != "" {
+		return p.source
+	}
+	return protocol.ProtocolOpenAIChatCompletions
 }
 
 // PrepareChat resolves the attempt provider and resets model, endpoint and
 // tool observations before preparing Codex identity. The resolved provider
 // replaces adapter state even if later identity preparation fails; callers use
 // the returned profile for dispatch.
-func (p *openAIChatExecutionAdapter) PrepareChat(ctx context.Context) (openaiexecution.ChatProfile, error) {
-	provider, err := gatewayprovider.ProviderForProtocolAttempt(ctx, p.provider)
+func (p *openAIChatExecutionAdapter) PrepareChat(ctx context.Context) (gatewayprovider.ChatProfile, error) {
+	provider, err := gatewayprovider.TextDispatchTarget(ctx, p.provider)
 	if err != nil {
-		return openaiexecution.ChatProfile{}, err
+		return gatewayprovider.ChatProfile{}, err
 	}
 	p.provider = provider
 	BeginUpstreamResponseModelObservation(p.c)
@@ -47,33 +59,47 @@ func (p *openAIChatExecutionAdapter) PrepareChat(ctx context.Context) (openaiexe
 		SetActualOpenAIUpstreamEndpoint(p.c, "/v1/chat/completions")
 	}
 	SetCodexToolNameReverse(p.c, nil)
-	if _, err := PrepareCodexIdentity(ctx, p.c, p.s.Requests.Providers, provider); err != nil {
-		return openaiexecution.ChatProfile{}, err
-	}
-	return openaiexecution.ChatProfile{MessagesProfile: openaiexecution.MessagesProfile{Profile: openAIForwardProfile(provider), ID: provider.Record.ID, GrokOAuth: provider.View().IsGrokOAuth(), Shadow: provider.View().IsShadow()}, Protocol: provider.Route.Protocol(), Adaptive: gatewayprovider.ExecutionProtocolTarget(provider).IsAdaptiveAPIProtocol(), NativeResponsesSupported: provider.View().SupportsAPIKeyResponses(), ProtocolSlotDefaults: provider.View().HasProtocolEndpointDefaults(), OpenAIAPIKey: provider.View().IsOpenAIApiKey()}, nil
+	PrepareCodexIdentity(p.c, provider)
+	return gatewayprovider.ChatProfile{MessagesProfile: gatewayprovider.MessagesProfile{Profile: openAIForwardProfile(provider), ID: provider.Record.ID, GrokOAuth: provider.View().IsGrokOAuth()}, Protocol: provider.Route.Protocol(), Adaptive: gatewayprovider.ExecutionProtocolTarget(provider).IsAdaptiveAPIProtocol(), NativeResponsesSupported: provider.View().SupportsAPIKeyResponses(), ProtocolSlotDefaults: provider.View().HasProtocolEndpointDefaults(), OpenAIAPIKey: provider.View().IsOpenAIApiKey()}, nil
 }
 
 // DispatchChat delegates the selected route and converts its forward result
 // for RunConvertedResponses. An unhandled Grok conversion with no error falls back to
 // RawChat using the same body, model, key and TLS selection.
-func (p *openAIChatExecutionAdapter) DispatchChat(ctx context.Context, route openaiexecution.Dispatch, body []byte, key, model string) (*openaiexecution.Result, error) {
-	var r *protocolforward.OpenAIResult
+func (p *openAIChatExecutionAdapter) DispatchChat(ctx context.Context, route protocol.ProtocolID, body []byte, key, model string) (*gatewayexecution.Observation, error) {
+	var r *gatewayexecution.Observation
 	var err error
+	source := p.effectiveSource()
 	switch route {
-	case openaiexecution.DispatchAnthropic:
-		r, err = p.s.NativeChat(ctx, p.c, p.provider, body, model)
-	case openaiexecution.DispatchRawChat:
-		r, err = p.s.RawChat(ctx, p.c, p.provider, body, model, p.tls...)
-	case openaiexecution.DispatchGrok:
-		var handled bool
-		r, handled, err = p.s.Grok.ChatResponses(ctx, p.c, p.provider, body, key, model, p.tls...)
-		// An unhandled Grok bridge leaves the same attempt eligible for native Chat;
-		// a bridge error is returned instead of opening another response.
-		if !handled && err == nil {
+	case protocol.ProtocolAnthropicMessages:
+		if source == protocol.ProtocolGeminiGenerateContent {
+			r, err = p.s.ConvertedAnthropic(ctx, p.c, p.provider, source, body, model)
+		} else {
+			r, err = p.s.NativeChat(ctx, p.c, p.provider, body, model)
+		}
+	case protocol.ProtocolOpenAIChatCompletions:
+		if source == protocol.ProtocolGeminiGenerateContent {
+			r, err = p.s.ConvertedRawChat(ctx, p.c, p.provider, source, body, model, p.tls...)
+		} else {
 			r, err = p.s.RawChat(ctx, p.c, p.provider, body, model, p.tls...)
 		}
+	case protocol.ProtocolOpenAIResponses:
+		var handled bool
+		if source == protocol.ProtocolGeminiGenerateContent {
+			r, handled, err = p.s.Grok.ConvertedResponses(ctx, p.c, p.provider, source, body, key, model, p.tls...)
+			if !handled && err == nil {
+				r, err = p.s.ConvertedRawChat(ctx, p.c, p.provider, source, body, model, p.tls...)
+			}
+		} else {
+			r, handled, err = p.s.Grok.ChatResponses(ctx, p.c, p.provider, body, key, model, p.tls...)
+			// An unhandled Grok bridge leaves the same attempt eligible for native Chat;
+			// a bridge error is returned instead of opening another response.
+			if !handled && err == nil {
+				r, err = p.s.RawChat(ctx, p.c, p.provider, body, model, p.tls...)
+			}
+		}
 	}
-	return openaiexecution.FromForwardResult(r), err
+	return r.DetachUsage(), err
 }
 
 // ClientAllowed evaluates and logs client admission using the first supplied
@@ -97,15 +123,24 @@ func (p *openAIChatExecutionAdapter) PolicyDenied() {
 	MarkOpsClientBusinessLimited(p.c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
 }
 
-// Reject writes a protocol rejection using this attempt's HTTP context.
+// Reject writes a protocol rejection using this attempt's HTTP context and
+// configured client source envelope.
 func (p *openAIChatExecutionAdapter) Reject(status int, kind, message string) {
+	if p.effectiveSource() == protocol.ProtocolGeminiGenerateContent {
+		WriteGoogleError(p.c, status, message)
+		return
+	}
 	WriteOpenAIForwardRejection(p.c, status, kind, message, "")
 }
 
-// ChatError commits response state before writing the Chat protocol rejection.
-// Callers terminate the failed preparation path afterward so the outer attempt
-// handler does not replace this dedicated error.
+// ChatError commits response state before writing a rejection in the inbound
+// client protocol envelope. Callers terminate the failed preparation path
+// afterward so the outer attempt handler does not replace this dedicated error.
 func (p *openAIChatExecutionAdapter) ChatError(status int, kind, message string) {
+	if p.effectiveSource() == protocol.ProtocolGeminiGenerateContent {
+		WriteGoogleError(p.c, status, message)
+		return
+	}
 	MarkResponseCommitted(p.c)
 	WriteOpenAIForwardRejection(p.c, status, kind, message, "")
 }
@@ -113,7 +148,7 @@ func (p *openAIChatExecutionAdapter) ChatError(status int, kind, message string)
 // DefaultChat reports whether attempt protocol policy resolves to Chat
 // Completions.
 func (p *openAIChatExecutionAdapter) DefaultChat() bool {
-	return resolveOpenAITextProtocolForAttempt(p.c, p.provider, providercore.TextProtocolChatCompletions) == providercore.TextProtocolChatCompletions
+	return resolveOpenAITextProtocolForAttempt(p.c, p.provider, protocolopenai.TextProtocolChatCompletions) == protocolopenai.TextProtocolChatCompletions
 }
 
 // IsolateCacheKey namespaces the compatibility seed with the authenticated
@@ -157,7 +192,7 @@ func (p *openAIChatExecutionAdapter) UpstreamSessionKey(id int64, key string) st
 // ChatErrorResponse applies Chat HTTP-error handling to the supplied response
 // and model. It returns the handler error with no result; RunConvertedResponses has already
 // installed the captured error body for this handler to read.
-func (p *openAIChatExecutionAdapter) ChatErrorResponse(r *http.Response, model string) (*openaiexecution.Result, error) {
+func (p *openAIChatExecutionAdapter) ChatErrorResponse(r *http.Response, model string) (*gatewayexecution.Observation, error) {
 	_, err := p.s.chatError(r, p.c, p.provider, model)
 	return nil, err
 }

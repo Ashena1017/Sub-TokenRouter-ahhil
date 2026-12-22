@@ -62,14 +62,14 @@ type CreateUsageCleanupTaskRequest struct {
 	// StartDate and EndDate are required date-only text parsed in Timezone or
 	// the server calendar. Creation expands EndDate by fixed elapsed-day
 	// arithmetic to an inclusive instant.
-	StartDate  string  `json:"start_date"`  // required cleanup start date
-	EndDate    string  `json:"end_date"`    // required cleanup end date
-	UserID     *int64  `json:"user_id"`     // optional actor user selector
-	APIKeyID   *int64  `json:"api_key_id"`  // optional key equality selector
-	ProviderID *int64  `json:"provider_id"` // optional provider equality selector
-	GroupID    *int64  `json:"group_id"`    // optional group equality selector
-	TeamID     *int64  `json:"team_id"`     // optional team equality selector
-	Model      *string `json:"model"`       // optional stored model selector
+	StartDate  string  `json:"start_date" binding:"required"` // required cleanup start date
+	EndDate    string  `json:"end_date" binding:"required"`   // required cleanup end date
+	UserID     *int64  `json:"user_id"`                       // optional actor user selector
+	APIKeyID   *int64  `json:"api_key_id"`                    // optional key equality selector
+	ProviderID *int64  `json:"provider_id"`                   // optional provider equality selector
+	GroupID    *int64  `json:"group_id"`                      // optional group equality selector
+	TeamID     *int64  `json:"team_id"`                       // optional team equality selector
+	Model      *string `json:"model"`                         // optional stored model selector
 	// RequestType takes precedence when its pointer is supplied. Creation parses
 	// the label and clears Stream before forwarding filters, returning a
 	// bad-request response for invalid category text.
@@ -288,23 +288,13 @@ func (h *UsageHandler) List(c *gin.Context) {
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
 
-// Stats returns filtered administrator totals and endpoint charts, optionally
-// using the statistics cache. Both explicit dates select a parsed range;
-// other cases use the requested today, week or month period through the
-// current instant.
-//
-// A request-ID query supplying neither dates nor period clears the default
-// bounds for retained-history lookup. Endpoint-source validation selects all
-// or one chart, and request category takes precedence over legacy stream.
-// nocache bypasses lookup and insertion for this response; it leaves existing
-// entries available to later cached requests. Selected-range totals are clipped
-// to the captured current time and can use cached results. Recent rates use a
-// separate sixty-second query with the same non-date selectors on every response.
-func (h *UsageHandler) Stats(c *gin.Context) {
+// parseStatsScope validates common administrator selectors and calendar bounds.
+// A nil result means a validation error has already been sent.
+func (h *UsageHandler) parseStatsScope(c *gin.Context) *usage.UsageLogFilters {
 	requestSource := strings.TrimSpace(c.Query("request_source"))
 	if !usage.ValidRequestSource(requestSource) {
 		response.BadRequest(c, "Invalid request_source")
-		return
+		return nil
 	}
 
 	var userID, apiKeyID, providerID, groupID, teamID int64
@@ -312,7 +302,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		id, err := strconv.ParseInt(userIDStr, 10, 64)
 		if err != nil {
 			response.BadRequest(c, "Invalid user_id")
-			return
+			return nil
 		}
 		userID = id
 	}
@@ -321,7 +311,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		id, err := strconv.ParseInt(apiKeyIDStr, 10, 64)
 		if err != nil {
 			response.BadRequest(c, "Invalid api_key_id")
-			return
+			return nil
 		}
 		apiKeyID = id
 	}
@@ -330,7 +320,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		id, err := strconv.ParseInt(providerIDStr, 10, 64)
 		if err != nil {
 			response.BadRequest(c, "Invalid provider_id")
-			return
+			return nil
 		}
 		providerID = id
 	}
@@ -339,7 +329,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		id, err := strconv.ParseInt(groupIDStr, 10, 64)
 		if err != nil {
 			response.BadRequest(c, "Invalid group_id")
-			return
+			return nil
 		}
 		groupID = id
 	}
@@ -347,7 +337,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		id, err := strconv.ParseInt(teamIDStr, 10, 64)
 		if err != nil {
 			response.BadRequest(c, "Invalid team_id")
-			return
+			return nil
 		}
 		teamID = id
 	}
@@ -362,7 +352,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		parsed, err := usage.ParseUsageRequestType(requestTypeStr)
 		if err != nil {
 			response.BadRequest(c, err.Error())
-			return
+			return nil
 		}
 		value := int16(parsed)
 		requestType = &value
@@ -370,7 +360,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		val, err := strconv.ParseBool(streamStr)
 		if err != nil {
 			response.BadRequest(c, "Invalid stream value, use true or false")
-			return
+			return nil
 		}
 		stream = &val
 	}
@@ -378,7 +368,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		val, err := strconv.ParseBool(raw)
 		if err != nil {
 			response.BadRequest(c, "Invalid native_compaction_v2 value, use true or false")
-			return
+			return nil
 		}
 		nativeCompactionV2 = &val
 	}
@@ -388,7 +378,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		val, err := strconv.ParseInt(billingTypeStr, 10, 8)
 		if err != nil {
 			response.BadRequest(c, "Invalid billing_type")
-			return
+			return nil
 		}
 		bt := int8(val)
 		billingType = &bt
@@ -406,13 +396,13 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		startTime, _, err = h.calendar.ParseDateTimeInUserLocation(startDateStr, userTZ)
 		if err != nil {
 			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss")
-			return
+			return nil
 		}
 		var dateOnly bool
 		endTime, dateOnly, err = h.calendar.ParseDateTimeInUserLocation(endDateStr, userTZ)
 		if err != nil {
 			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss")
-			return
+			return nil
 		}
 		if dateOnly {
 			// Calendar expansion matches the repository's exclusive bound while covering
@@ -436,18 +426,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		endTime = now
 	}
 
-	endpointSource := c.Query("endpoint_source")
-	switch endpointSource {
-	case "all":
-		endpointSource = ""
-	case "", "inbound", "upstream", "path":
-	default:
-		response.BadRequest(c, "Invalid endpoint_source")
-		return
-	}
-	filters := usage.UsageLogFilters{
-		EndpointSource:     endpointSource,
-		RequestID:          strings.TrimSpace(c.Query("request_id")),
+	return &usage.UsageLogFilters{
 		UserID:             userID,
 		APIKeyID:           apiKeyID,
 		ProviderID:         providerID,
@@ -464,25 +443,83 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		StartTime:          &startTime,
 		EndTime:            &endTime,
 	}
+}
+
+// PerformanceTrend returns the filtered latency and streaming output-speed
+// means for each local hour or day. Request IDs are handled by the list view.
+// @project-doc docs/interfaces/http_api.md#usage_export_tasks_api
+func (h *UsageHandler) PerformanceTrend(c *gin.Context) {
+	filters := h.parseStatsScope(c)
+	if filters == nil {
+		return
+	}
+	granularity := c.DefaultQuery("granularity", "hour")
+	if granularity != "hour" && granularity != "day" {
+		response.BadRequest(c, "Invalid granularity, use hour or day")
+		return
+	}
+	if !filters.EndTime.After(*filters.StartTime) {
+		response.BadRequest(c, "Invalid time range")
+		return
+	}
+	trend, err := h.usageService.GetPerformanceTrend(c.Request.Context(), usage.PerformanceTrendQuery{
+		Filters: *filters, Granularity: granularity,
+		Timezone: h.calendar.NowInUserLocation(c.Query("timezone")).Location().String(),
+	}, response.ParseBoolQueryWithDefault(c.Query("nocache"), false))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, trend)
+}
+
+// Stats returns filtered administrator totals and endpoint charts, optionally
+// using the statistics cache. Both explicit dates select a parsed range;
+// other cases use the requested today, week or month period through the
+// current instant.
+//
+// A request-ID query supplying neither dates nor period clears the default
+// bounds for retained-history lookup. Endpoint-source validation selects all
+// or one chart, and request category takes precedence over legacy stream.
+// nocache bypasses lookup and insertion for this response; it leaves existing
+// entries available to later cached requests.
+func (h *UsageHandler) Stats(c *gin.Context) {
+	scope := h.parseStatsScope(c)
+	if scope == nil {
+		return
+	}
+	filters := *scope
+	endpointSource := c.Query("endpoint_source")
+	switch endpointSource {
+	case "all":
+		endpointSource = ""
+	case "", "inbound", "upstream", "path":
+	default:
+		response.BadRequest(c, "Invalid endpoint_source")
+		return
+	}
+	filters.EndpointSource = endpointSource
+	filters.RequestID = strings.TrimSpace(c.Query("request_id"))
 
 	// Exact request lookup needs all retained history when the caller supplied no
 	// range choice. Remove period defaults while retaining the remaining administrator selectors.
-	if filters.RequestID != "" && startDateStr == "" && endDateStr == "" && c.Query("period") == "" {
+	if filters.RequestID != "" && c.Query("start_date") == "" && c.Query("end_date") == "" && c.Query("period") == "" {
 		filters.StartTime = nil
 		filters.EndTime = nil
 	}
 
+	now := h.calendar.NowInUserLocation(c.Query("timezone"))
 	var stats *usage.UsageStatsWithRates
 	// nocache bypasses this response's lookup and insertion. Existing snapshots remain
 	// available for later callers, so this flag is a read choice rather than cache eviction.
-	if parseBoolQueryWithDefault(c.Query("nocache"), false) {
+	if response.ParseBoolQueryWithDefault(c.Query("nocache"), false) {
 		s, err := h.usageService.GetStatsWithRecentRates(c.Request.Context(), filters, now)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
 		stats = s
-		c.Header("X-Usage-Stats-Cache", "bypass")
+		c.Header(response.HeaderUsageStatsCache, "bypass")
 	} else {
 		s, hit, err := h.getStatsCached(c.Request.Context(), filters, now)
 		if err != nil {
@@ -490,7 +527,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 			return
 		}
 		stats = s
-		c.Header("X-Usage-Stats-Cache", cacheStatusValue(hit))
+		c.Header(response.HeaderUsageStatsCache, cacheStatusValue(hit))
 	}
 
 	response.Success(c, stats)

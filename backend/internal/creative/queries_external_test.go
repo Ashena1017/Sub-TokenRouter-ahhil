@@ -2,12 +2,14 @@ package creative_test
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/creative"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	testassert "github.com/TokenFlux/TokenRouter/internal/testutil/assertion"
 )
 
@@ -60,7 +62,7 @@ func TestCreativeGetOutputContentExpiresToResultLost(t *testing.T) {
 		GroupID:              12,
 		APIKeyID:             900,
 		Model:                "gemini-3.1-flash-image",
-		Operation:            creative.CreativeOperationGenerate,
+		Operation:            image.OperationGenerate,
 		RequestedOutputCount: 1,
 		Status:               creative.CreativeRunStatusSucceeded,
 		EstimatedCost:        0.02,
@@ -91,7 +93,7 @@ func TestCreativeGetOutputContentMissingTransientToResultLost(t *testing.T) {
 		GroupID:              12,
 		APIKeyID:             900,
 		Model:                "gemini-3.1-flash-image",
-		Operation:            creative.CreativeOperationGenerate,
+		Operation:            image.OperationGenerate,
 		RequestedOutputCount: 1,
 		Status:               creative.CreativeRunStatusSucceeded,
 		EstimatedCost:        0.02,
@@ -116,10 +118,13 @@ func TestCreativeGetOutputContentSuccess(t *testing.T) {
 	seedOwnedRun(t, svc, runID, 7, creative.CreativeRunStatusSucceeded)
 	store := testassert.MustType[*creativeFakeTransient](svc.TransientStore)
 	store.outputs[runID+":0"] = []byte("png-bytes")
+	testassert.MustType[*creativeFakeRunRepo](svc.Repo).outputs[runID][0].ByteSize = creativeInt64ValuePtr(9)
 
 	content, err := svc.GetOutputContent(ctx, testCreativeScope(7), runID, 0)
 	require.NoError(t, err)
-	require.Equal(t, []byte("png-bytes"), content.Content)
+	outputBytes, err := io.ReadAll(content.Content)
+	require.NoError(t, err)
+	require.Equal(t, []byte("png-bytes"), outputBytes)
 	require.Equal(t, "image/png", content.ContentType)
 	// Reading available output keeps the task succeeded.
 	require.Equal(t, creative.CreativeRunStatusSucceeded, testassert.MustType[*creativeFakeRunRepo](svc.Repo).runs[runID].Status)
@@ -156,7 +161,7 @@ func seedOwnedRun(t *testing.T, svc *creative.Public, runID string, userID int64
 		GroupID:              12,
 		APIKeyID:             900,
 		Model:                "gemini-3.1-flash-image",
-		Operation:            creative.CreativeOperationGenerate,
+		Operation:            image.OperationGenerate,
 		RequestedOutputCount: 1,
 		Status:               status,
 		EstimatedCost:        0.02,
@@ -176,3 +181,21 @@ func seedOwnedRun(t *testing.T, svc *creative.Public, runID string, userID int64
 // creativeInt64ValuePtr allocates the supplied integer value for optional
 // output metadata in fixtures.
 func creativeInt64ValuePtr(v int64) *int64 { return &v }
+
+// TestCreativeOutputRecordedLength accepts legacy lengths but rejects partial publication.
+func TestCreativeOutputRecordedLength(t *testing.T) {
+	for _, size := range []*int64{nil, creativeInt64ValuePtr(0), creativeInt64ValuePtr(10)} {
+		svc := newCreativeTestService()
+		id := "crun_length"
+		seedOwnedRun(t, svc, id, 7, creative.CreativeRunStatusSucceeded)
+		testassert.MustType[*creativeFakeRunRepo](svc.Repo).outputs[id][0].ByteSize = size
+		testassert.MustType[*creativeFakeTransient](svc.TransientStore).outputs[id+":0"] = []byte("png-bytes")
+		content, err := svc.GetOutputContent(t.Context(), testCreativeScope(7), id, 0)
+		if size != nil && *size != 0 {
+			require.ErrorIs(t, err, creative.ErrCreativeResultLost)
+			continue
+		}
+		require.NoError(t, err)
+		require.EqualValues(t, 9, content.Size)
+	}
+}

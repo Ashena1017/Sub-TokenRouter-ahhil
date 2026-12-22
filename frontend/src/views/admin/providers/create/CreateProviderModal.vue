@@ -3,42 +3,33 @@
     :show="show"
     :title="t('admin.providers.createProvider')"
     width="wide"
-    :body-scroll="false"
+    :body-scroll="step !== 1"
     @close="handleClose"
   >
-    <!-- OAuth providers show the configuration and authorization steps. -->
-    <div v-if="isOAuthFlow" class="mb-4 flex shrink-0 items-center justify-center">
-      <div class="flex items-center gap-4">
-        <div class="flex items-center gap-2">
+    <!-- Only the current OAuth step carries the primary color. Completed
+         steps replace their number with a check as authorization advances. -->
+    <div v-if="isOAuthFlow" class="mb-4 flex shrink-0 items-center justify-center gap-4">
+      <template v-for="position in 2" :key="position">
+        <div v-if="position === 2" class="h-0.5 w-8 bg-surface-strong" aria-hidden="true" />
+        <div class="flex items-center gap-2" :aria-current="step === position ? 'step' : undefined">
           <span
-            :class="[
-              'flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold',
-              step >= 1
-                ? 'bg-primary-600 text-white'
-                : 'bg-gray-200 text-gray-500 dark:bg-dark-600',
-            ]"
-            >1</span
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold"
+            :class="
+              step > position
+                ? 'badge-success'
+                : step === position
+                  ? 'badge-primary'
+                  : 'bg-surface-subtle text-gray-600 dark:text-dark-300'
+            "
           >
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{
-            t('admin.providers.oauth.authMethod')
-          }}</span>
+            <Icon v-if="step > position" name="check" size="sm" :animate-on-hover="false" />
+            <template v-else>{{ position }}</template>
+          </span>
+          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
+            {{ position === 1 ? t('admin.providers.oauth.authMethod') : oauthStepTitle }}
+          </span>
         </div>
-        <div class="h-0.5 w-8 bg-gray-300 dark:bg-dark-600" />
-        <div class="flex items-center gap-2">
-          <span
-            :class="[
-              'flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold',
-              step >= 2
-                ? 'bg-primary-600 text-white'
-                : 'bg-gray-200 text-gray-500 dark:bg-dark-600',
-            ]"
-            >2</span
-          >
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{
-            oauthStepTitle
-          }}</span>
-        </div>
-      </div>
+      </template>
     </div>
 
     <!-- Step one collects provider configuration. -->
@@ -270,7 +261,7 @@
               class="space-y-2"
             >
               <div class="flex items-center gap-1">
-                <span class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
+                <span class="text-sm font-medium text-ink-ui">{{
                   t('admin.providers.cnProviders.zhipuTeam.title')
                 }}</span>
                 <HelpTooltip trigger="click" width-class="w-80">
@@ -653,8 +644,8 @@
                   :class="[
                     'rounded-control border-2 border-dashed px-4 py-4 transition-colors',
                     vertexServiceAccountDragActive
-                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-500/8'
-                      : 'border-gray-300 bg-gray-50 hover:border-primary-400 dark:border-dark-500 dark:bg-dark-800/40 dark:hover:border-primary-500/60',
+                      ? 'border-gray-900 bg-surface-strong dark:border-dark-300'
+                      : 'control-surface bg-surface-subtle',
                   ]"
                   @dragenter.prevent="vertexServiceAccountDragActive = true"
                   @dragover.prevent="vertexServiceAccountDragActive = true"
@@ -663,9 +654,7 @@
                 >
                   <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div class="min-w-0">
-                      <div
-                        class="flex items-center gap-2 text-sm font-medium text-primary-900 dark:text-dark-50"
-                      >
+                      <div class="flex items-center gap-2 text-sm font-medium text-ink-ui">
                         <Icon name="upload" size="sm" />
                         <span>{{
                           vertexClientEmail
@@ -692,7 +681,7 @@
                   </div>
                   <div
                     v-if="vertexClientEmail"
-                    class="mt-3 rounded-control border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 dark:border-dark-600 dark:bg-dark-900 dark:text-gray-300"
+                    class="mt-3 rounded-control border border-gray-200 bg-surface px-3 py-2 text-xs text-gray-700 dark:border-dark-600 dark:text-gray-300"
                   >
                     <div class="truncate">
                       {{ t('admin.providers.vertexProjectId') }}:
@@ -751,10 +740,7 @@
                 />
                 <p class="input-hint">{{ geminiProviderTypeHint }}</p>
               </div>
-              <div
-                v-if="!isCNPlatform || apiProtocol !== 'adaptive'"
-                data-provider-field="base-url"
-              >
+              <div v-if="!isCNPlatform" data-provider-field="base-url">
                 <label for="create-provider-base-url" class="input-label">{{
                   t('admin.providers.baseUrl')
                 }}</label>
@@ -771,15 +757,6 @@
                   v-if="form.platform === 'grok'"
                   class="mt-2"
                   @select="apiKeyBaseUrl = $event"
-                />
-                <CnBaseUrlPresets
-                  v-if="isCNPlatform"
-                  class="mt-2"
-                  :platform="cnPresetPlatform"
-                  :mode="providerMode"
-                  :protocol="apiProtocol"
-                  :current-url="apiKeyBaseUrl"
-                  @select="onCnPresetSelect"
                 />
               </div>
               <div class="grid gap-4 md:grid-cols-2">
@@ -1163,6 +1140,7 @@
 
           <UpstreamUsageConfigEditor
             v-if="resolvedUpstreamUsageAdapter"
+            v-model:ge-token-balance-query-key="geTokenBalanceQueryKey"
             :enabled="upstreamUsageEnabled"
             :adapter="resolvedUpstreamUsageAdapter"
             :base-url="upstreamUsageBaseUrl"
@@ -1197,6 +1175,17 @@
             "
           />
 
+          <SettingsSection v-if="form.platform === 'gemini'">
+            <SettingToggleRow
+              id="create-provider-gemini-mixed-tools"
+              v-model="geminiMixedToolsEnabled"
+              :label="t('admin.providers.gemini.mixedTools.title')"
+              :hint="t('admin.providers.gemini.mixedTools.hint')"
+              setting="gemini_mixed_tools_enabled"
+              testid="create-provider-gemini-mixed-tools-toggle"
+            />
+          </SettingsSection>
+
           <SettingsSection
             v-if="isApiKeyCredentials && endpointSlots.length > 0"
             :title="t('admin.providers.cnProviders.apiProtocol.endpoints')"
@@ -1214,9 +1203,7 @@
                 :data-testid="`provider-endpoint-${item.slot}`"
               />
               <CnBaseUrlPresets
-                v-if="
-                  isCNPlatform && apiProtocol === 'adaptive' && isCnNativeApiProtocol(item.slot)
-                "
+                v-if="isCNPlatform && isCnNativeApiProtocol(item.slot)"
                 class="mt-2"
                 :platform="cnPresetPlatform"
                 :mode="providerMode"
@@ -1239,6 +1226,34 @@
             />
           </SettingsSection>
 
+          <SettingsSection
+            v-if="showClaudeCodeClientRestriction"
+            data-provider-field="claude-code-restriction"
+          >
+            <SettingToggleRow
+              id="create-provider-claude-code-only"
+              v-model="claudeCodeOnlyEnabled"
+              :label="t('admin.providers.claudeCodeRestriction.title')"
+              :hint="
+                t(
+                  claudeCodeOnlyEnabled
+                    ? 'admin.providers.claudeCodeRestriction.enabled'
+                    : 'admin.providers.claudeCodeRestriction.disabled',
+                )
+              "
+              :help="t('admin.providers.claudeCodeRestriction.hint')"
+              setting="claude_code_only"
+            />
+            <Collapse :open="claudeCodeOnlyEnabled">
+              <SettingsSubpanel>
+                <ClaudeCodeClientTypesSelector
+                  id-prefix="create-provider"
+                  v-model="claudeCodeAllowedClients"
+                />
+              </SettingsSubpanel>
+            </Collapse>
+          </SettingsSection>
+
           <HeaderOverrideFields
             v-if="showHeaderOverride"
             v-model:enabled="headerOverrideEnabled"
@@ -1252,6 +1267,21 @@
               v-model="allowOverages"
               :label="t('admin.providers.allowOverages')"
               :help="t('admin.providers.allowOveragesTooltip')"
+            />
+          </SettingsSection>
+
+          <SettingsSection
+            v-if="form.platform === 'deepseek' && form.type === 'apikey'"
+            :title="t('admin.providers.sections.deepseek')"
+            data-provider-field="deepseek-user-id"
+          >
+            <SettingToggleRow
+              id="create-provider-deepseek-user-id"
+              v-model="deepseekUserIdEnabled"
+              :label="t('admin.providers.deepseekUserId.title')"
+              :hint="t('admin.providers.deepseekUserId.hint')"
+              setting="deepseek_user_id_enabled"
+              testid="create-provider-deepseek-user-id-toggle"
             />
           </SettingsSection>
 
@@ -1479,8 +1509,6 @@
           <AnthropicOAuthRequestFields
             v-if="isAnthropicOAuthCategory"
             v-model:session-id-masking-enabled="sessionIdMaskingEnabled"
-            v-model:cache-ttl-enabled="cacheTTLOverrideEnabled"
-            v-model:cache-ttl-target="cacheTTLOverrideTarget"
             v-model:custom-base-url-enabled="customBaseUrlEnabled"
             v-model:custom-base-url="customBaseUrl"
           />
@@ -1488,8 +1516,8 @@
       </SettingsTabs>
     </form>
 
-    <!-- Step two completes OAuth authorization. -->
-    <div v-else class="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain">
+    <!-- Step two completes OAuth authorization inside the scrolling dialog body. -->
+    <div v-else class="space-y-5">
       <OAuthAuthorizationFlow
         ref="oauthFlowRef"
         :add-method="form.platform === 'anthropic' ? addMethod : 'oauth'"
@@ -1678,7 +1706,7 @@
         </p>
         <div class="overflow-x-auto">
           <table class="w-full text-xs">
-            <thead class="bg-gray-50 dark:bg-dark-600">
+            <thead class="bg-surface">
               <tr>
                 <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.providers.gemini.quotaPolicy.columns.channel') }}
@@ -1691,7 +1719,7 @@
                 </th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-gray-200 dark:divide-dark-600">
+            <tbody class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
               <tr>
                 <td class="px-3 py-2 text-gray-900 dark:text-white">
                   {{ t('admin.providers.gemini.quotaPolicy.rows.gcp.channel') }}
@@ -1802,13 +1830,18 @@ import {
   buildAnthropicOAuthCreateExtra,
   buildAntigravityCreateExtra,
   buildGrokOAuthCreateExtra,
+  withClaudeCodeClientRestrictionExtra,
+  withDeepSeekUserIdExtra,
   withUpstreamRequestIdHeader as applyUpstreamRequestIdHeader,
 } from '../form-model/providerFormExtra'
 import {
   createProviderFormDraft,
   resetPlatformScopedDraft,
   resetProviderFormDraft,
+  supportsClaudeCodeClientRestriction,
   supportsProviderSchedulingThresholdOverridePlatform,
+  supportsTLSFingerprintCapability,
+  type ProviderCreateCategory,
 } from '../form-model/providerFormDraft'
 import {
   applyAntigravityPolicyCredentials,
@@ -1819,7 +1852,9 @@ import {
   applyProviderSchedulingThresholdCredentials,
   applyQoderModelRestriction as writeQoderModelRestriction,
   applyTempUnschedCredentials,
+  applyUpstreamUsageCredentials,
   buildTempUnschedRules,
+  stripRetiredProtocolFields,
 } from '../form-model/providerFormCredentials'
 import CodexImageToolModeSelector from '@/components/provider/CodexImageToolModeSelector.vue'
 import OpenCodeFields from '@/components/provider/form/OpenCodeFields.vue'
@@ -1857,11 +1892,13 @@ import type {
   ProviderPlatform,
   ProviderType,
   CreateProviderRequest,
+  SyncUpstreamModelsResult,
 } from '@/api/admin/providers.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/provider/UpstreamRequestIdHeaderField.vue'
+import ClaudeCodeClientTypesSelector from '@/components/admin/ClaudeCodeClientTypesSelector.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProviderModelMappingEditor from '@/components/provider/ProviderModelMappingEditor.vue'
@@ -1899,7 +1936,6 @@ import {
 import { vSegmented } from '@/directives/segmented'
 import { platformIconClass, platformLabel, platformTextClass } from '@/utils/platformColors'
 import { resolveUpstreamUsageConfig } from '@/utils/upstreamUsage'
-import type { SyncUpstreamModelsResult } from '@/api/admin/providers'
 import { applyInterceptWarmup } from '@/components/provider/credentialsBuilder'
 import {
   applyHeaderOverride,
@@ -1918,10 +1954,8 @@ import {
   isCnNativeApiProtocol,
   isCnProviderPlatform,
   providerModeChoices,
-  type CnApiProtocol,
   type CnBaseUrlPreset,
   type CnNativeApiProtocol,
-  type CnProviderMode,
   type CnProviderPlatform,
   type ProviderMode,
 } from '@/components/provider/form/providerEndpoints'
@@ -1961,11 +1995,12 @@ const {
   balanceAlert,
   upstreamUsageAdapter,
   upstreamUsageBaseUrl,
+  geTokenBalanceQueryKey,
   upstreamUsageWalletAccessToken,
   upstreamUsageWalletUserId,
   geminiProviderType,
+  geminiMixedToolsEnabled,
   geminiAIStudioTier: geminiTierAIStudio,
-  editApiProtocol: apiProtocol,
   editProviderMode: providerMode,
   editZhipuOrganization: zhipuOrganization,
   editZhipuProject: zhipuProject,
@@ -2029,8 +2064,6 @@ const {
   tlsFingerprintProfileId,
   tlsFingerprintRouterId,
   sessionIdMaskingEnabled,
-  cacheTTLOverrideEnabled,
-  cacheTTLOverrideTarget,
   customBaseUrlEnabled,
   customBaseUrl,
   openaiPassthroughEnabled,
@@ -2049,6 +2082,9 @@ const {
   anthropicPassthroughEnabled,
   anthropicAPIKeyAuthScheme,
   webSearchEmulationMode,
+  claudeCodeOnlyEnabled,
+  claudeCodeAllowedClients,
+  deepseekUserIdEnabled,
   editQuotaLimit,
   editQuotaDailyLimit,
   editQuotaWeeklyLimit,
@@ -2073,12 +2109,7 @@ interface OAuthFlowExposed {
   authCode: string // pasted authorization input
   oauthState: string // pasted callback state
   projectId: string // selected Google project
-  sessionKey: string // pasted session keys
   refreshToken: string // pasted refresh tokens
-  sessionToken: string // retained session input
-  codexSession: string // pasted session document
-  codexPAT: string // personal access token
-  ssoCookie: string // pasted Grok cookies
   inputMethod: AuthInputMethod // selected authorization method
   reset: () => void // clears child drafts
 }
@@ -2244,9 +2275,7 @@ const oauthFlowRef = ref<OAuthFlowExposed | null>(null)
 // resetForm restores their defaults when the parent hides the creation dialog.
 const step = ref(1)
 const submitting = ref(false)
-const providerCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>(
-  'oauth-based',
-) // UI selection for provider category
+const providerCategory = ref<ProviderCreateCategory>('oauth-based') // UI selection for provider category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 
 // OpenCode model protocol tables belong to this dialog and are saved with its credential payload.
@@ -2275,10 +2304,9 @@ const cnAdaptiveProtocolOptions = computed<Array<{ value: CnNativeApiProtocol }>
 // adaptive mode edits every native slot prefilled from presets; root-derived platforms
 // edit optional overrides whose placeholders follow the entered or official root.
 const endpointSlots = computed(() => {
-  const slots =
-    isCNPlatform.value && apiProtocol.value === 'adaptive'
-      ? cnAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
-      : derivedEndpointSlots(form.platform, apiKeyBaseUrl.value, providerMode.value)
+  const slots = isCNPlatform.value
+    ? cnAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
+    : derivedEndpointSlots(form.platform, apiKeyBaseUrl.value, providerMode.value)
   return slots.map((item) => ({
     ...item,
     label: protocolName(ENDPOINT_SLOT_PROTOCOLS[item.slot]),
@@ -2297,68 +2325,32 @@ function selectCNPlatform(platform: CnProviderPlatform) {
   form.platform = platform
   form.type = 'apikey'
   providerCategory.value = 'apikey'
-  apiProtocol.value = 'adaptive'
   if (platform !== 'zhipu') {
     zhipuOrganization.value = ''
     zhipuProject.value = ''
   }
-  apiKeyBaseUrl.value = defaultCNBaseUrl(platform, providerMode.value, apiProtocol.value)
+  apiKeyBaseUrl.value = defaultCNBaseUrl(platform, providerMode.value, 'adaptive')
   resetAdaptiveBaseUrls(platform, providerMode.value)
 }
 
 // Mode changes replace only untouched preset endpoints; administrator-edited
-// native URLs survive. Protocol selection then chooses the corresponding URL
-// without changing the resolved credential category.
+// native URLs survive.
 watch(providerMode, (mode, previousMode) => {
   if (!isCNPlatform.value) return
-  if (apiProtocol.value === 'adaptive') {
-    // Compare against the previous mode's defaults before replacing endpoints;
-    // custom URLs must survive billing-mode changes while untouched presets follow the new mode.
-    const previousDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, previousMode)
-    const nextDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, mode)
-    for (const item of cnAdaptiveProtocolOptions.value) {
-      if (
-        !adaptiveBaseUrls.value[item.value] ||
-        adaptiveBaseUrls.value[item.value] === previousDefaults[item.value]
-      ) {
-        adaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
-      }
+  // Compare against the previous mode's defaults before replacing endpoints;
+  // custom URLs must survive billing-mode changes while untouched presets follow the new mode.
+  const previousDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, previousMode)
+  const nextDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, mode)
+  for (const item of cnAdaptiveProtocolOptions.value) {
+    if (
+      !adaptiveBaseUrls.value[item.value] ||
+      adaptiveBaseUrls.value[item.value] === previousDefaults[item.value]
+    ) {
+      adaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
     }
-    apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
-    return
   }
-  apiKeyBaseUrl.value = defaultCNBaseUrl(form.platform, mode, apiProtocol.value)
-})
-watch(apiProtocol, (protocol) => {
-  if (!isCNPlatform.value) return
-  if (protocol === 'adaptive') {
-    // Fill only absent adaptive endpoints when returning from one protocol;
-    // populated URLs remain administrator choices and must not be overwritten with presets.
-    const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, providerMode.value)
-    for (const item of cnAdaptiveProtocolOptions.value) {
-      if (!adaptiveBaseUrls.value[item.value])
-        adaptiveBaseUrls.value[item.value] = defaults[item.value]
-    }
-    apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
-    return
-  }
-  apiKeyBaseUrl.value = defaultCNBaseUrl(form.platform, providerMode.value, protocol)
-})
-
-// onCnPresetSelect selects the preset billing mode and adaptive editing.
-// Native protocol presets replace their endpoint slot before the Chat preview updates.
-// Queued mode and protocol watchers fill remaining defaults while retaining
-// custom entries according to their previous-default and blank-value checks.
-function onCnPresetSelect(preset: {
-  mode: CnProviderMode // preset billing mode
-  protocol: CnApiProtocol // target endpoint slot
-  url: string // preset endpoint URL
-}) {
-  providerMode.value = preset.mode
-  apiProtocol.value = 'adaptive'
-  if (preset.protocol !== 'adaptive') adaptiveBaseUrls.value[preset.protocol] = preset.url
   apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
-}
+})
 
 // onCnAdaptiveSlotPresetSelect applies a regional or official endpoint preset inside the
 // adaptive request tab without overwriting the chosen billing mode. Untouched sibling
@@ -2377,10 +2369,9 @@ function onCnAdaptiveSlotPresetSelect(preset: CnBaseUrlPreset) {
 // Platforms with provider modes also send the drafted mode.
 const syncPreviewCredentials = computed(() => {
   if (!apiKeyValue.value) return undefined
-  const baseUrl =
-    isCNPlatform.value && apiProtocol.value === 'adaptive'
-      ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
-      : apiKeyBaseUrl.value.trim()
+  const baseUrl = isCNPlatform.value
+    ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
+    : apiKeyBaseUrl.value.trim()
   return {
     platform: form.platform,
     type: form.type,
@@ -2548,6 +2539,20 @@ const tlsFingerprintRouterOptions = computed(() => [
 ])
 const webSearchEmulationOptions = useWebSearchEmulationOptions()
 const anthropicAPIKeyAuthSchemeOptions = useAnthropicAPIKeyAuthSchemeOptions()
+
+// showClaudeCodeClientRestriction gates provider-level Claude Code surface
+// controls to Anthropic providers and API Key providers with Anthropic Messages enabled.
+const showClaudeCodeClientRestriction = computed(() => {
+  const authMode =
+    oauthFlowRef.value?.inputMethod === 'codex_pat'
+      ? 'personalAccessToken'
+      : oauthFlowRef.value?.inputMethod === 'agent_identity'
+        ? 'agentIdentity'
+        : ''
+  const effectiveProtocols =
+    upstreamProtocols.value ?? nativeProtocolOptions(form.platform, form.type, authMode)
+  return supportsClaudeCodeClientRestriction(form.platform, form.type, effectiveProtocols)
+})
 
 // Gemini OAuth quota-tier fallback used when auto-detection is unavailable.
 const geminiTierGcp = ref<'gcp_standard' | 'gcp_enterprise'>('gcp_standard')
@@ -2790,10 +2795,10 @@ const showHeaderOverride = computed(
 )
 // TLS fingerprint controls appear only for supported client-emulation flows; null hides the section for other provider categories.
 const tlsFingerprintTestIdPrefix = computed<string | null>(() => {
+  if (!supportsTLSFingerprintCapability(form.platform, form.type)) return null
   if (form.platform === 'qoder') return 'create-qoder-tls-fingerprint'
-  if (isOpenAIOAuthCategory.value) return 'create-openai-tls-fingerprint'
-  if (isAnthropicOAuthCategory.value) return ''
-  return null
+  if (form.platform === 'openai') return 'create-openai-tls-fingerprint'
+  return ''
 })
 // platformApiKeyPreset resolves the selected platform's API-key defaults for the current
 // provider mode; the placeholders below apply the Gemini relay source on top of it.
@@ -3077,6 +3082,7 @@ async function createProtocolProvider(payload: CreateProviderRequest) {
     }
   } else if (payload.platform === 'gemini') {
     applyPersistedModelRestriction(payload.credentials)
+    payload.extra = { ...payload.extra, gemini_mixed_tools_enabled: geminiMixedToolsEnabled.value }
   }
   await loadProtocolCatalog()
   const options = nativeProtocolOptions(
@@ -3084,16 +3090,43 @@ async function createProtocolProvider(payload: CreateProviderRequest) {
     payload.type,
     String(payload.credentials?.auth_mode ?? ''),
   )
+  const resolvedProtocols = (upstreamProtocols.value ?? options).filter((id) =>
+    options.includes(id),
+  )
   payload.credentials = {
     ...payload.credentials,
-    upstream_protocols: (upstreamProtocols.value ?? options).filter((id) => options.includes(id)),
+    upstream_protocols: resolvedProtocols,
   }
+  const claudeRestrictionSupported = supportsClaudeCodeClientRestriction(
+    payload.platform,
+    payload.type,
+    resolvedProtocols,
+  )
+  if (
+    claudeRestrictionSupported &&
+    claudeCodeOnlyEnabled.value &&
+    claudeCodeAllowedClients.value.length === 0
+  ) {
+    throw new Error(t('admin.providers.claudeCodeRestriction.clientsRequired'))
+  }
+  payload.extra = withClaudeCodeClientRestrictionExtra(
+    payload.extra as Record<string, unknown> | undefined,
+    claudeRestrictionSupported,
+    claudeCodeOnlyEnabled.value,
+    claudeCodeAllowedClients.value,
+  )
+  payload.extra = withDeepSeekUserIdExtra(
+    payload.extra as Record<string, unknown> | undefined,
+    payload.platform === 'deepseek' && payload.type === 'apikey',
+    deepseekUserIdEnabled.value,
+  )
   if (payload.platform === 'openai' && payload.type === 'apikey') {
     Object.assign(payload.credentials, imageModes.value)
   }
-  delete payload.credentials.api_protocol
-  delete payload.credentials.openai_workload_capabilities
-  if (payload.extra) delete payload.extra.openai_text_route_mode
+  stripRetiredProtocolFields(
+    payload.credentials,
+    payload.extra as Record<string, unknown> | undefined,
+  )
   return adminAPI.providers.create(payload)
 }
 
@@ -3122,6 +3155,7 @@ const submitCreateProvider = async (
     appStore.showError(
       error.response?.data?.message ||
         error.response?.data?.detail ||
+        error.message ||
         t('admin.providers.failedToCreate'),
     )
     return false
@@ -3494,15 +3528,14 @@ const handleSubmit = async () => {
   }
   if (modeChoices.value.length > 0) credentials.provider_mode = providerMode.value
 
-  // New API wallet queries use a user access token; keep that secret in
-  // Credentials alongside the wallet user ID rather than exposing it through Extra.
-  if (upstreamUsageAdapter.value === 'new_api') {
-    if (upstreamUsageWalletAccessToken.value.trim()) {
-      credentials.new_api_user_access_token = upstreamUsageWalletAccessToken.value.trim()
-    }
-    if (upstreamUsageWalletUserId.value.trim()) {
-      credentials.new_api_user_id = upstreamUsageWalletUserId.value.trim()
-    }
+  const walletError = applyUpstreamUsageCredentials(
+    draft,
+    resolvedUpstreamUsageAdapter.value,
+    credentials,
+  )
+  if (walletError) {
+    failAt(t(walletError), 'getoken-balance-query-key')
+    return
   }
   if (form.platform === 'gemini') {
     credentials.provider_type = geminiProviderType.value
@@ -3518,29 +3551,18 @@ const handleSubmit = async () => {
     Object.assign(credentials, openCodeCredentials(openCodeProtocols.value))
   }
 
-  // CN credentials carry the protocol selector and per-protocol endpoint settings. The
-  // shared creation boundary subsequently replaces the legacy protocol selector
-  // with the supported native protocol set before the provider API receives it.
+  // CN credentials carry per-protocol endpoint settings paired with the shared
+  // Chat base URL.
   if (isCnProviderPlatform(form.platform)) {
-    credentials.api_protocol = apiProtocol.value
-    if (apiProtocol.value === 'adaptive') {
-      const defaults = defaultCNAdaptiveBaseUrls(form.platform, providerMode.value)
-      const protocolBaseUrls: Record<string, string> = {}
-      for (const item of cnAdaptiveProtocolOptions.value) {
-        protocolBaseUrls[item.value] = (
-          adaptiveBaseUrls.value[item.value] || defaults[item.value]
-        ).trim()
-      }
-      credentials.api_base_urls = protocolBaseUrls
-      credentials.base_url = protocolBaseUrls.chat_completions
+    const defaults = defaultCNAdaptiveBaseUrls(form.platform, providerMode.value)
+    const protocolBaseUrls: Record<string, string> = {}
+    for (const item of cnAdaptiveProtocolOptions.value) {
+      protocolBaseUrls[item.value] = (
+        adaptiveBaseUrls.value[item.value] || defaults[item.value]
+      ).trim()
     }
-    const resolvedCNBase = (
-      apiKeyBaseUrl.value.trim() ||
-      defaultCNBaseUrl(form.platform, providerMode.value, apiProtocol.value)
-    ).trim()
-    if (apiProtocol.value !== 'adaptive' && resolvedCNBase) {
-      credentials.base_url = resolvedCNBase
-    }
+    credentials.api_base_urls = protocolBaseUrls
+    credentials.base_url = protocolBaseUrls.chat_completions
     if (form.platform === 'zhipu' && providerMode.value === 'coding') {
       const organization = zhipuOrganization.value.trim()
       const project = zhipuProject.value.trim()
@@ -4469,6 +4491,6 @@ watch(
 
 <style scoped>
 .provider-choice-badge {
-  @apply rounded-compact bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300;
+  @apply rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-300;
 }
 </style>

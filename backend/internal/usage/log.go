@@ -4,8 +4,10 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // log.go defines completed-request usage records and reconciles their request
@@ -24,22 +26,19 @@ import (
 // pricing analysis. Average output TPS uses the completed upstream exchange;
 // generated media and Live sessions are excluded from text-performance samples.
 
-// ProtocolConversion aliases bounded protocol-conversion diagnostic metadata
-// for administrator usage responses and repository persistence.
-type ProtocolConversion = telemetry.ProtocolConversion
-
 // UsageLog is the completed-request analysis row with attribution, measured
 // usage, cost and loaded display relations.
 type UsageLog struct {
-	RequestSource string       // customer or system request source
-	SystemUsage   *SystemUsage // optional internal execution evidence
+	ImageUsage    *pricing.ImageUsage // Optional per-image quality and source evidence.
+	RequestSource string              // customer or system request source
+	SystemUsage   *SystemUsage        // optional internal execution evidence
 	// Timings owns the frozen observations of the exchange producing this usage.
 	// Completion clones it before asynchronous processing and never mutates its values.
 	Timings *timing.Performance
 	// ProtocolConversion retains bounded conversion mode, route, dialect, replay
 	// scheme, and aggregated LossKind counts for administrator diagnostics; nil on
 	// lossless native passthrough rows and omitted from regular user responses.
-	ProtocolConversion *ProtocolConversion
+	ProtocolConversion *telemetry.ProtocolConversion
 
 	ID int64 // usage row identifier
 	// UserID records the acting member, BillingUserID the payer and TeamID
@@ -115,7 +114,7 @@ type UsageLog struct {
 	// CacheWriteAnomaly retains raw upstream cache-write counters for
 	// administrator diagnostics when upstream details differ from the aggregate.
 	// Nil indicates a normal or unrecorded row and is omitted from user responses.
-	CacheWriteAnomaly *billing.CacheWriteAnomaly // administrator cache-write anomaly diagnostics
+	CacheWriteAnomaly *pricing.CacheWriteAnomaly // administrator cache-write anomaly diagnostics
 
 	ImageInputTokens     int     // image input token count
 	ImageCacheReadTokens int     // explicit cached image token subset
@@ -201,7 +200,7 @@ type UsageLog struct {
 	User         *UserView                 // loaded actor account
 	APIKey       *KeyView                  // loaded key display data
 	Provider     *ProviderView             // loaded provider display identity
-	Group        *GroupView                // loaded group display data
+	Group        *accessview.GroupConfig   // loaded group display data
 	Subscription *billing.UserSubscription // loaded subscription display data
 }
 

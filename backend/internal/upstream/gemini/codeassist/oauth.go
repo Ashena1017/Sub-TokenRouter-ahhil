@@ -27,15 +27,9 @@ import (
 // the legacy Generative Language scope to its retriever spelling.
 
 const (
-	// AIStudioBaseURL and GeminiCliBaseURL select the REST and internal account
-	// endpoints used by request builders and Code Assist clients.
-	AIStudioBaseURL  = "https://generativelanguage.googleapis.com"
-	GeminiCliBaseURL = "https://cloudcode-pa.googleapis.com"
-
-	// AuthorizeURL and TokenURL identify the Google consent and token-exchange
-	// endpoints used by the authorization URL and OAuth client.
-	AuthorizeURL = "https://accounts.google.com/o/oauth2/v2/auth"
-	TokenURL     = "https://oauth2.googleapis.com/token"
+	// AIStudioBaseURL selects the REST endpoint used by AI Studio request
+	// builders.
+	AIStudioBaseURL = "https://generativelanguage.googleapis.com"
 
 	// AIStudioOAuthRedirectURI supplies the default loopback callback for the AI
 	// Studio authorization form. The selected OAuth client determines which
@@ -64,57 +58,28 @@ const (
 
 	// GeminiCLIUserAgent supplies the client identity sent with Code Assist and
 	// Resource Manager requests and wrapped internal generation requests.
-	GeminiCLIUserAgent = "GeminiCLI/0.63.0 (linux; x64)"
+	GeminiCLIVersion   = "0.73.0"
+	GeminiCLIUserAgent = "GeminiCLI/" + GeminiCLIVersion + " (linux; x64)"
 )
-
-// OAuthConfig carries the client credential pair and requested authorization
-// scope text.
-type OAuthConfig = google.OAuthConfig
-
-// GenerateRandomBytes returns n bytes through the shared OAuth random helper.
-// Zero returns an empty slice and negative n panics during allocation; the
-// backend crypto/rand runtime fills the buffer or terminates on entropy
-// failure.
-func GenerateRandomBytes(n int) ([]byte, error) {
-	return oauthpkce.RandomBytes(n)
-}
 
 // GenerateState returns unpadded base64url state derived from thirty-two
 // random bytes.
 func GenerateState() (string, error) {
-	bytes, err := GenerateRandomBytes(32)
+	bytes, err := oauthpkce.RandomBytes(32)
 	if err != nil {
 		return "", err
 	}
-	return base64URLEncode(bytes), nil
+	return oauthpkce.Base64URL(bytes), nil
 }
 
 // GenerateSessionID returns thirty-two lowercase hexadecimal characters from
 // sixteen random bytes.
 func GenerateSessionID() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
+	bytes, err := oauthpkce.RandomBytes(16)
 	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(bytes), nil
-}
-
-// GenerateCodeVerifier returns the shared forty-three-character unpadded
-// base64url PKCE verifier.
-func GenerateCodeVerifier() (string, error) {
-	return oauthpkce.Verifier()
-}
-
-// GenerateCodeChallenge returns the unpadded base64url SHA-256 digest of
-// verifier text.
-func GenerateCodeChallenge(verifier string) string {
-	return oauthpkce.Challenge(verifier)
-}
-
-// base64URLEncode returns bytes encoded with the unpadded URL-safe base64
-// alphabet.
-func base64URLEncode(data []byte) string {
-	return oauthpkce.Base64URL(data)
 }
 
 // EffectiveOAuthConfig resolves a trimmed credential pair and normalized
@@ -127,8 +92,8 @@ func base64URLEncode(data []byte) string {
 // Assist defaults when every configured scope is removed. Custom clients retain
 // configured scopes, and AI Studio rewrites the exact legacy Generative
 // Language scope to its retriever spelling.
-func EffectiveOAuthConfig(cfg OAuthConfig, oauthType string) (OAuthConfig, error) {
-	effective := OAuthConfig{
+func EffectiveOAuthConfig(cfg google.OAuthConfig, oauthType string) (google.OAuthConfig, error) {
+	effective := google.OAuthConfig{
 		ClientID:     strings.TrimSpace(cfg.ClientID),
 		ClientSecret: strings.TrimSpace(cfg.ClientSecret),
 		Scopes:       strings.TrimSpace(cfg.Scopes),
@@ -147,12 +112,12 @@ func EffectiveOAuthConfig(cfg OAuthConfig, oauthType string) (OAuthConfig, error
 	if effective.ClientID == "" && effective.ClientSecret == "" {
 		secret := strings.TrimSpace(GeminiCLIOAuthClientSecret)
 		if secret == "" {
-			return OAuthConfig{}, infraerrors.Newf(infraerrors.CategoryBadRequest, "GEMINI_CLI_OAUTH_CLIENT_SECRET_MISSING", "built-in Gemini CLI OAuth client_secret is not configured; provide a custom OAuth client")
+			return google.OAuthConfig{}, infraerrors.Newf(infraerrors.CategoryBadRequest, "GEMINI_CLI_OAUTH_CLIENT_SECRET_MISSING", "built-in Gemini CLI OAuth client_secret is not configured; provide a custom OAuth client")
 		}
 		effective.ClientID = GeminiCLIOAuthClientID
 		effective.ClientSecret = secret
 	} else if effective.ClientID == "" || effective.ClientSecret == "" {
-		return OAuthConfig{}, infraerrors.New(infraerrors.CategoryBadRequest, "GEMINI_OAUTH_CLIENT_NOT_CONFIGURED", "OAuth client not configured: please set both client_id and client_secret (or leave both empty to use the built-in Gemini CLI client)")
+		return google.OAuthConfig{}, infraerrors.New(infraerrors.CategoryBadRequest, "GEMINI_OAUTH_CLIENT_NOT_CONFIGURED", "OAuth client not configured: please set both client_id and client_secret (or leave both empty to use the built-in Gemini CLI client)")
 	}
 
 	isBuiltinClient := effective.ClientID == GeminiCLIOAuthClientID
@@ -210,7 +175,7 @@ func hasRestrictedScope(scope string) bool {
 // credentials/scopes and S256 PKCE parameters. redirectURI is trimmed and
 // required; optional projectID is trimmed, while callers supply state and
 // challenge values for their authorization session.
-func BuildAuthorizationURL(cfg OAuthConfig, state, codeChallenge, redirectURI, projectID, oauthType string) (string, error) {
+func BuildAuthorizationURL(cfg google.OAuthConfig, state, codeChallenge, redirectURI, projectID, oauthType string) (string, error) {
 	effectiveCfg, err := EffectiveOAuthConfig(cfg, oauthType)
 	if err != nil {
 		return "", err
@@ -235,5 +200,5 @@ func BuildAuthorizationURL(cfg OAuthConfig, state, codeChallenge, redirectURI, p
 		params.Set("project_id", strings.TrimSpace(projectID))
 	}
 
-	return fmt.Sprintf("%s?%s", AuthorizeURL, params.Encode()), nil
+	return fmt.Sprintf("%s?%s", google.OAuthAuthorizeURL, params.Encode()), nil
 }

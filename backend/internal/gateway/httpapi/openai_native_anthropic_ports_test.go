@@ -13,13 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewaymessages "github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 )
 
 // openai_native_anthropic_ports_test.go verifies dialect passback detection,
@@ -61,7 +61,7 @@ func TestOpenAINativeAnthropicAdapter_DialectAndCommittedSSE(t *testing.T) {
 			c:        c,
 			provider: claudeProv,
 		},
-		kind: openaiexecution.NativeResponses,
+		kind: gatewaymessages.NativeResponses,
 	}
 
 	claudeDialect, claudePassback, err := adapter.ResolveAnthropicDialect(
@@ -81,7 +81,7 @@ func TestOpenAINativeAnthropicAdapter_DialectAndCommittedSSE(t *testing.T) {
 				Record: provider.Record{ID: 92, Platform: "deepseek", Type: "apikey"},
 			},
 		},
-		kind: openaiexecution.NativeResponses,
+		kind: gatewaymessages.NativeResponses,
 	}
 	dsDialect, dsPassback, err := dsAdapter.ResolveAnthropicDialect(
 		context.Background(),
@@ -90,7 +90,7 @@ func TestOpenAINativeAnthropicAdapter_DialectAndCommittedSSE(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.True(t, dsPassback)
-	assert.Equal(t, convert.HistoryToolTurns, dsDialect.ReasoningHistory)
+	assert.Equal(t, ir.HistoryToolTurns, dsDialect.ReasoningHistory)
 	assert.Empty(t, dsDialect.ReplayScheme)
 
 	assert.True(t, adapter.IsSignatureError(
@@ -180,7 +180,7 @@ func TestConvertedAnthropicOptions_StreamFailureClassifiesAnthropicErrorTypes(t 
 		Header:     http.Header{"X-Request-Id": []string{"req_anth_err"}},
 	}
 
-	newOpts := func() openaiexecution.ConvertedAnthropicOutputOptions {
+	newOpts := func() anthropic.ConvertedOutputOptions {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -191,7 +191,7 @@ func TestConvertedAnthropicOptions_StreamFailureClassifiesAnthropicErrorTypes(t 
 	overloadedPayload := []byte(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
 	fOverload := newOpts().StreamFailure(context.Background(), overloadedPayload, "Overloaded", false)
 	require.NotNil(t, fOverload.Failover)
-	var foErr *forwardcore.UpstreamFailoverError
+	var foErr *failover.UpstreamFailoverError
 	require.True(t, errors.As(fOverload.Failover, &foErr))
 	assert.Equal(t, 529, foErr.StatusCode)
 	assert.Equal(t, 1, store.overloadedCalls)
@@ -249,7 +249,7 @@ func TestConvertedAnthropicOptions_StreamFailureClassifiesAnthropicErrorTypes(t 
 			c:        dsCtx,
 			provider: prov,
 		},
-		kind: openaiexecution.NativeMessages,
+		kind: gatewaymessages.NativeMessages,
 	}
 
 	unchangedLit, err := dsNative.PrepareNativeMessagesReplay(context.Background(), "deepseek-reasoner", msgLiteralOnly)

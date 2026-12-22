@@ -18,8 +18,6 @@ import (
 // Image dimensions are normalized before cost calculation so decoded output
 // sizes can determine the billing tier. normalizeResult mutates the captured
 // result, then emits a downgrade event using the executing provider's identity.
-// That identity can differ from the credential parent used to decide the OpenAI
-// tier exception, so callers supply both observations separately.
 
 // ServiceTierBillingResolution records normalized request, response, and charge
 // tiers selected for a completed attempt.
@@ -42,8 +40,8 @@ type ServiceTierBillingResolution struct {
 // normalization, so a response cannot raise the charge category or replace it
 // merely by naming an equivalent tier.
 func ResolveBillingServiceTier(requested, observed string) ServiceTierBillingResolution {
-	requested = normalizeBillingServiceTier(requested)
-	observed = normalizeBillingServiceTier(observed)
+	requested = pricing.NormalizeBillingServiceTier(requested)
+	observed = pricing.NormalizeBillingServiceTier(observed)
 	resolution := ServiceTierBillingResolution{Requested: requested, Observed: observed, Billing: requested}
 	if observed == "" || observed == requested {
 		return resolution
@@ -67,7 +65,7 @@ func ResolveBillingServiceTier(requested, observed string) ServiceTierBillingRes
 // Standard aliases rank lowest, then Priority and Ultrafast rank higher.
 // Unknown names return the standard rank with known=false for caller selection rules.
 func ServiceTierCostRank(tier string) (rank int, known bool) {
-	switch normalizeBillingServiceTier(tier) {
+	switch pricing.NormalizeBillingServiceTier(tier) {
 	case "", "default", "standard", "auto", "scale":
 		return 1, true
 	case "priority", "fast":
@@ -79,35 +77,21 @@ func ServiceTierCostRank(tier string) (rank int, known bool) {
 	}
 }
 
-// applyCacheOverride reclassifies cache-write detail on a nonnil usage value.
-// The exact target "1h" selects that bucket; other targets select five minutes.
-// Aggregate counts stay unchanged, and initializing missing detail alone returns false.
-func applyCacheOverride(usage *TokenUsage, target string) bool {
-	projected := protocol.TokenUsage{CacheCreationInputTokens: usage.CacheCreationInputTokens, CacheCreation5mTokens: usage.CacheCreation5mTokens, CacheCreation1hTokens: usage.CacheCreation1hTokens}
-	// Protocol usage owns aggregate-versus-detail handling; copy back only TTL detail
-	// so this billing adjustment leaves input, output, and aggregate observations intact.
-	changed := protocol.ApplyCacheTTLOverride(&projected, target)
-	usage.CacheCreation5mTokens = projected.CacheCreation5mTokens
-	usage.CacheCreation1hTokens = projected.CacheCreation1hTokens
-	return changed
-}
-
 // normalizeResult prepares captured image dimensions and the charge tier before
 // pricing. Nil results yield an empty resolution. Image output evidence is used
 // for image usage, except that OpenAI video usage skips that image path.
 //
 // The generic path can derive the requested tier from Anthropic Speed. OpenAI
-// uses billing-provider OAuth eligibility, while downgrade events name the
-// executing observedProvider. Only accepted downgrades replace ServiceTier and an
+// uses the executing provider's OAuth eligibility. Only accepted downgrades replace ServiceTier and an
 // existing Anthropic Speed; other resolutions retain the result's pointer and
 // raw speed evidence. Callers own the captured result during these mutations.
-func (s *Recorder) normalizeResult(r *Result, a *ProviderSnapshot, openAI bool, observedProvider *ProviderSnapshot, requestID string) ServiceTierBillingResolution {
+func (s *Recorder) normalizeResult(r *Result, a *ProviderSnapshot, accounting protocol.InputAccounting, requestID string) ServiceTierBillingResolution {
 	if r == nil {
 		return ServiceTierBillingResolution{}
 	}
 	// Decoded output sizes can override the caller hint; the synthetic 2K default
 	// is excluded as input evidence so it cannot outrank actual output observations.
-	if r.ImageCount > 0 && (!openAI || r.VideoCount <= 0) {
+	if r.ImageCount > 0 && (accounting == protocol.InputDisjoint || r.VideoCount <= 0) {
 		input := strings.TrimSpace(r.ImageInputSize)
 		if input == "" && strings.TrimSpace(r.ImageSize) != pricing.ImageBillingSize2K {
 			input = strings.TrimSpace(r.ImageSize)
@@ -116,15 +100,19 @@ func (s *Recorder) normalizeResult(r *Result, a *ProviderSnapshot, openAI bool, 
 		if len(sizes) == 0 && strings.TrimSpace(r.ImageOutputSize) != "" {
 			sizes = []string{r.ImageOutputSize}
 		}
-		v := pricing.ResolveImageBillingSize(input, sizes)
+		v := pricing.ResolveImageCharge(input, sizes, r.FixedImageTier, r.ImageCount)
+		// Rate lookup, provider costs and the persisted evidence use one tier.
+		if r.ImageUsage != nil {
+			r.ImageUsage.Resolution = v.BillingSize
+		}
 		r.ImageSize, r.ImageInputSize, r.ImageOutputSize, r.ImageSizeSource, r.ImageSizeBreakdown = v.BillingSize, v.InputSize, v.OutputSize, v.Source, v.Breakdown
 	}
 	requested := stringValueOrEmpty(r.ServiceTier)
-	if !openAI && requested == "" {
+	if accounting == protocol.InputDisjoint && requested == "" {
 		requested = strings.TrimSpace(r.Usage.Speed)
 	}
 	resolution := ResolveBillingServiceTier(requested, r.UpstreamResponseServiceTier)
-	if openAI {
+	if accounting == protocol.InputInclusive {
 		resolution = ResolveOpenAIServiceTierBilling(a != nil && a.OAuthLike, requested, r.UpstreamResponseServiceTier)
 	}
 	// Publish a cheaper charge category into the captured result before pricing and
@@ -132,16 +120,16 @@ func (s *Recorder) normalizeResult(r *Result, a *ProviderSnapshot, openAI bool, 
 	if resolution.Downgraded {
 		tier := resolution.Billing
 		r.ServiceTier = &tier
-		if !openAI && r.Usage.Speed != "" {
+		if accounting == protocol.InputDisjoint && r.Usage.Speed != "" {
 			r.Usage.Speed = tier
 		}
 		event := BillingEvent{Kind: "tier_downgrade", Component: "service.gateway", RequestID: strings.TrimSpace(requestID), RequestedTier: resolution.Requested, ObservedTier: resolution.Observed, BilledTier: resolution.Billing}
-		if openAI {
+		if accounting == protocol.InputInclusive {
 			event.Component = "service.openai_gateway"
 		}
-		if observedProvider != nil {
-			event.ProviderID = observedProvider.ID
-			event.Platform = observedProvider.Platform
+		if a != nil {
+			event.ProviderID = a.ID
+			event.Platform = a.Platform
 		}
 		s.observeEvent(event)
 	}
@@ -155,7 +143,7 @@ func ResolveOpenAIServiceTierBilling(oauthLike bool, requested, observed string)
 	// OAuth default echoes do not establish a cheaper served tier; retain outbound
 	// evidence while still allowing explicit standard or priority downgrades below.
 	if oauthLike && CodexOAuthResponseTierIsNonAuthoritative(observed) {
-		return ServiceTierBillingResolution{Requested: normalizeBillingServiceTier(requested), Observed: normalizeBillingServiceTier(observed), Billing: normalizeBillingServiceTier(requested)}
+		return ServiceTierBillingResolution{Requested: pricing.NormalizeBillingServiceTier(requested), Observed: pricing.NormalizeBillingServiceTier(observed), Billing: pricing.NormalizeBillingServiceTier(requested)}
 	}
 	return ResolveBillingServiceTier(requested, observed)
 }
@@ -163,5 +151,5 @@ func ResolveOpenAIServiceTierBilling(oauthLike bool, requested, observed string)
 // CodexOAuthResponseTierIsNonAuthoritative reports whether normalized response
 // evidence is the OpenAI OAuth default echo excluded from downgrade selection.
 func CodexOAuthResponseTierIsNonAuthoritative(observed string) bool {
-	return normalizeBillingServiceTier(observed) == "default"
+	return pricing.NormalizeBillingServiceTier(observed) == "default"
 }

@@ -190,11 +190,12 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 	redeemRepo := &paymentOrderLifecycleRedeemRepo{
 		codesByCode: map[string]*billing.RedeemCode{
 			order.RechargeCode: {
-				ID:     1,
-				Code:   order.RechargeCode,
-				Type:   billing.RedeemTypeBalance,
-				Value:  order.Amount,
-				Status: billing.StatusUnused,
+				ID:      1,
+				Code:    order.RechargeCode,
+				Type:    billing.RedeemTypeBalance,
+				Value:   order.Amount,
+				Status:  billing.StatusUnused,
+				MaxUses: 1,
 			},
 		},
 	}
@@ -212,7 +213,7 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 			Amount:  88,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry,
@@ -287,11 +288,12 @@ func TestVerifyOrderByOutTradeNoRetriesZeroAmountPaidQueryOnce(t *testing.T) {
 	redeemRepo := &paymentOrderLifecycleRedeemRepo{
 		codesByCode: map[string]*billing.RedeemCode{
 			order.RechargeCode: {
-				ID:     1,
-				Code:   order.RechargeCode,
-				Type:   billing.RedeemTypeBalance,
-				Value:  order.Amount,
-				Status: billing.StatusUnused,
+				ID:      1,
+				Code:    order.RechargeCode,
+				Type:    billing.RedeemTypeBalance,
+				Value:   order.Amount,
+				Status:  billing.StatusUnused,
+				MaxUses: 1,
 			},
 		},
 	}
@@ -316,7 +318,7 @@ func TestVerifyOrderByOutTradeNoRetriesZeroAmountPaidQueryOnce(t *testing.T) {
 			},
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry,
@@ -374,11 +376,12 @@ func TestVerifyOrderByOutTradeNoRejectsPaidQueryWithZeroAmount(t *testing.T) {
 	redeemRepo := &paymentOrderLifecycleRedeemRepo{
 		codesByCode: map[string]*billing.RedeemCode{
 			order.RechargeCode: {
-				ID:     1,
-				Code:   order.RechargeCode,
-				Type:   billing.RedeemTypeBalance,
-				Value:  order.Amount,
-				Status: billing.StatusUnused,
+				ID:      1,
+				Code:    order.RechargeCode,
+				Type:    billing.RedeemTypeBalance,
+				Value:   order.Amount,
+				Status:  billing.StatusUnused,
+				MaxUses: 1,
 			},
 		},
 	}
@@ -396,7 +399,7 @@ func TestVerifyOrderByOutTradeNoRejectsPaidQueryWithZeroAmount(t *testing.T) {
 			Amount:  0,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry,
@@ -469,11 +472,12 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 	redeemRepo := &paymentOrderLifecycleRedeemRepo{
 		codesByCode: map[string]*billing.RedeemCode{
 			order.RechargeCode: {
-				ID:     1,
-				Code:   order.RechargeCode,
-				Type:   billing.RedeemTypeBalance,
-				Value:  order.Amount,
-				Status: billing.StatusUnused,
+				ID:      1,
+				Code:    order.RechargeCode,
+				Type:    billing.RedeemTypeBalance,
+				Value:   order.Amount,
+				Status:  billing.StatusUnused,
+				MaxUses: 1,
 			},
 		},
 	}
@@ -491,7 +495,7 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 			Amount:  88,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry,
@@ -544,7 +548,7 @@ func TestVerifyOrderByOutTradeNoDoesNotCancelPendingUpstreamOrder(t *testing.T) 
 			Amount:  88,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry, nil, nil, nil, true)
@@ -597,7 +601,7 @@ func TestCancelOrderStillClosesPendingUpstreamOrder(t *testing.T) {
 			Amount:  0,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry, nil, nil, nil, true)
@@ -679,7 +683,7 @@ func TestCancelOrderReturnsStatusUnavailableWhenProviderQueryFails(t *testing.T)
 	order := createPaymentOrderLifecycleOrder(t, ctx, client, payment.OrderStatusPending, time.Now().Add(time.Hour))
 	provider := &paymentOrderLifecycleQueryProvider{queryErr: errors.New("upstream unavailable")}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	_, err := svc.CancelOrder(ctx, order.ID, order.UserID)
@@ -690,7 +694,9 @@ func TestCancelOrderReturnsStatusUnavailableWhenProviderQueryFails(t *testing.T)
 	reloaded, getErr := client.PaymentOrder.Get(ctx, order.ID)
 	require.NoError(t, getErr)
 	require.Equal(t, payment.OrderStatusPending, reloaded.Status)
-	require.True(t, svc.HasAuditLog(ctx, order.ID, "PAYMENT_CANCEL_FAILED"))
+	hasAudit, auditErr := svc.HasAuditLog(ctx, order.ID, "PAYMENT_CANCEL_FAILED")
+	require.NoError(t, auditErr)
+	require.True(t, hasAudit)
 }
 
 // TestCancelOrderMovesToProcessingWhenCloseRacesWithCheckoutCompletion supplies
@@ -710,7 +716,7 @@ func TestCancelOrderMovesToProcessingWhenCloseRacesWithCheckoutCompletion(t *tes
 		cancelErr: errors.New("checkout session can no longer be expired"),
 	}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	outcome, err := svc.CancelOrder(ctx, order.ID, order.UserID)
@@ -741,7 +747,7 @@ func TestExpireTimedOutOrdersKeepsPendingWhenCloseAndRequeryRemainUncertain(t *t
 		cancelErr: errors.New("temporary stripe error"),
 	}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	expired, err := svc.ExpireTimedOutOrders(ctx)
@@ -753,7 +759,9 @@ func TestExpireTimedOutOrdersKeepsPendingWhenCloseAndRequeryRemainUncertain(t *t
 	reloaded, getErr := client.PaymentOrder.Get(ctx, order.ID)
 	require.NoError(t, getErr)
 	require.Equal(t, payment.OrderStatusPending, reloaded.Status)
-	require.True(t, svc.HasAuditLog(ctx, order.ID, "PAYMENT_CANCEL_FAILED"))
+	hasAudit, auditErr := svc.HasAuditLog(ctx, order.ID, "PAYMENT_CANCEL_FAILED")
+	require.NoError(t, auditErr)
+	require.True(t, hasAudit)
 }
 
 // TestExpireTimedOutOrdersBacksOffAfterProviderFailure scans one overdue order
@@ -767,7 +775,7 @@ func TestExpireTimedOutOrdersBacksOffAfterProviderFailure(t *testing.T) {
 	order := createPaymentOrderLifecycleOrder(t, ctx, client, payment.OrderStatusPending, now.Add(-time.Minute))
 	provider := &paymentOrderLifecycleQueryProvider{queryErr: errors.New("upstream unavailable")}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	expired, err := svc.ExpireTimedOutOrdersAt(ctx, now)
@@ -813,7 +821,7 @@ func TestReconcileProcessingOrdersFinalizesFailureAndAuditsStaleOnlyOnce(t *test
 		resp: &payment.QueryOrderResponse{TradeNo: "pi_stale", Status: payment.ProviderStatusProcessing, Amount: staleOrder.PayAmount},
 	}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	for range 2 {
@@ -835,7 +843,9 @@ func TestReconcileProcessingOrdersFinalizesFailureAndAuditsStaleOnlyOnce(t *test
 	reloaded, err := client.PaymentOrder.Get(ctx, staleOrder.ID)
 	require.NoError(t, err)
 	require.Equal(t, payment.OrderStatusExpired, reloaded.Status)
-	require.True(t, svc.HasAuditLog(ctx, staleOrder.ID, "PAYMENT_FAILED"))
+	hasAudit, auditErr := svc.HasAuditLog(ctx, staleOrder.ID, "PAYMENT_FAILED")
+	require.NoError(t, auditErr)
+	require.True(t, hasAudit)
 }
 
 // TestReconcileProcessingOrdersRecoversPaidOrderAfterServiceRestart constructs
@@ -872,7 +882,7 @@ func TestReconcileProcessingOrdersRecoversPaidOrderAfterServiceRestart(t *testin
 		},
 	}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, &billing.SubscriptionService{}, nil, true)
 
 	recovered, err := svc.ReconcileProcessingOrders(ctx)
@@ -919,7 +929,7 @@ func TestReconcileProcessingOrdersCyclesPastFirstBatch(t *testing.T) {
 		resp: &payment.QueryOrderResponse{Status: payment.ProviderStatusProcessing},
 	}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	for range payment.LifecycleProcessingReconcileLimit + 1 {
@@ -976,7 +986,7 @@ func TestReconcilePaidFulfillmentOrdersRetriesAfterQueryRecoveryFailure(t *testi
 		},
 	}
 	registry := payment.NewRegistry()
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 	svc := paymenttestkit.Lifecycle(client, registry, nil, nil, nil, true)
 
 	recovered, err := svc.ReconcileProcessingOrdersAt(ctx, time.Now())
@@ -1091,11 +1101,12 @@ func TestReconcilePendingPaymentOrdersBackfillsPaidOrder(t *testing.T) {
 	redeemRepo := &paymentOrderLifecycleRedeemRepo{
 		codesByCode: map[string]*billing.RedeemCode{
 			order.RechargeCode: {
-				ID:     1,
-				Code:   order.RechargeCode,
-				Type:   billing.RedeemTypeBalance,
-				Value:  order.Amount,
-				Status: billing.StatusUnused,
+				ID:      1,
+				Code:    order.RechargeCode,
+				Type:    billing.RedeemTypeBalance,
+				Value:   order.Amount,
+				Status:  billing.StatusUnused,
+				MaxUses: 1,
 			},
 		},
 	}
@@ -1117,7 +1128,7 @@ func TestReconcilePendingPaymentOrdersBackfillsPaidOrder(t *testing.T) {
 			},
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry,
@@ -1178,7 +1189,7 @@ func TestReconcilePendingPaymentOrdersQueriesAlipayOrder(t *testing.T) {
 			Status:  payment.ProviderStatusPending,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry, nil, nil, nil, true)
@@ -1242,11 +1253,12 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 	redeemRepo := &paymentOrderLifecycleRedeemRepo{
 		codesByCode: map[string]*billing.RedeemCode{
 			order.RechargeCode: {
-				ID:     1,
-				Code:   order.RechargeCode,
-				Type:   billing.RedeemTypeBalance,
-				Value:  order.Amount,
-				Status: billing.StatusUnused,
+				ID:      1,
+				Code:    order.RechargeCode,
+				Type:    billing.RedeemTypeBalance,
+				Value:   order.Amount,
+				Status:  billing.StatusUnused,
+				MaxUses: 1,
 			},
 		},
 	}
@@ -1264,7 +1276,7 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 			Amount:  88,
 		},
 	}
-	registry.Register(provider)
+	registry.Replace([]payment.Provider{provider})
 
 	svc := paymenttestkit.Lifecycle(client,
 		registry,

@@ -13,7 +13,7 @@
         <label
           :id="`${id}-label`"
           :for="`${id}-enabled`"
-          class="cursor-pointer text-sm font-medium text-primary-900 dark:text-dark-50"
+          class="cursor-pointer text-sm font-medium text-ink-ui"
           >{{ label }}</label
         >
         <p v-if="hint" class="input-hint">{{ hint }}</p>
@@ -21,7 +21,7 @@
       <div
         v-if="$slots.control"
         :id="$slots.default ? undefined : bodyId"
-        class="shrink-0 transition-opacity"
+        class="shrink-0 self-center transition-opacity"
         :class="!active && 'opacity-50'"
         :inert="!active || undefined"
       >

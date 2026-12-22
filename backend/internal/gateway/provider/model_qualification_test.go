@@ -20,20 +20,14 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 )
 
-func TestClientClassFiltersScheduling(t *testing.T) {
-	for _, codex := range []bool{false, true} {
-		ctx := requeststate.WithExecutionHints(context.Background(), requeststate.ExecutionHints{CodexClient: requeststate.Hint[bool]{Value: codex, Set: true}})
-		for _, class := range []string{providercore.ClientClassAny, providercore.ClientClassCodex, providercore.ClientClassNonCodex} {
-			record := &providercore.Record{Platform: providercore.PlatformOpenAI, Type: providercore.ProviderTypeAPIKey, Status: billing.StatusActive, Schedulable: true, Credentials: map[string]any{"model_whitelist": []string{"*"}}, Extra: map[string]any{providercore.OpenAIClientClassExtraKey: class}}
-			policy := ModelPolicy{Record: record}
-			allowed := class == providercore.ClientClassAny || (class == providercore.ClientClassCodex) == codex
-			require.Equal(t, allowed, policy.AllowsClientClass(ctx))
-			require.Equal(t, allowed, policy.Schedulable(ctx, "gpt-5.1"))
-			require.True(t, policy.AllowsClientClass(context.Background()))
-		}
-	}
-}
+// model_qualification_test.go checks Antigravity and per-model rate-limit
+// windows, native upstream protocol options by credential type, and group or
+// provider model eligibility across scheduling policies.
 
+// TestProviderIsSchedulableForModel_AntigravityRateLimits sets and clears a
+// global limit on an active Antigravity target. Both Claude and Gemini model
+// scheduling are rejected during the future window and permitted after
+// removal.
 func TestProviderIsSchedulableForModel_AntigravityRateLimits(t *testing.T) {
 	now := time.Now()
 	future := now.Add(10 * time.Minute)
@@ -70,14 +64,14 @@ func TestProtocolNativeMatrixAndSave(t *testing.T) {
 		{capability.PlatformAnthropic, capability.ProviderTypeAPIKey, "", 1},
 		{capability.PlatformAnthropic, capability.ProviderTypeBedrock, "", 1},
 		{capability.PlatformOpenAI, capability.ProviderTypeAPIKey, "", 8},
-		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, "", 5},
-		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, providercore.OpenAIAuthModePersonalAccessToken, 3},
-		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, providercore.OpenAIAuthModeAgentIdentity, 4},
-		{capability.PlatformDeepseek, capability.ProviderTypeAPIKey, "", 6},
+		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, "", 4},
+		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, capability.OpenAIAuthModePersonalAccessToken, 3},
+		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, capability.OpenAIAuthModeAgentIdentity, 4},
+		{capability.PlatformDeepseek, capability.ProviderTypeAPIKey, "", 9},
 		{capability.PlatformKimi, capability.ProviderTypeAPIKey, "", 3},
 		{capability.PlatformZhipu, capability.ProviderTypeAPIKey, "", 2},
-		{capability.PlatformGemini, capability.ProviderTypeAPIKey, "", 2},
-		{capability.PlatformGemini, capability.ProviderTypeServiceAccount, "", 2},
+		{capability.PlatformGemini, capability.ProviderTypeAPIKey, "", 1},
+		{capability.PlatformGemini, capability.ProviderTypeServiceAccount, "", 1},
 		{capability.PlatformGemini, capability.ProviderTypeOAuth, "", 1},
 		{capability.PlatformAntigravity, capability.ProviderTypeOAuth, "", 1},
 		{capability.PlatformAntigravity, capability.ProviderTypeAPIKey, "", 0},
@@ -331,7 +325,7 @@ func TestIsModelRateLimited(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := (ModelPolicy{Record: tt.provider}).Limited(routing.WithModelAttributes(context.Background(), &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}), tt.requestedModel)
+			result := (ModelPolicy{Record: tt.provider}).LimitRemaining(routing.WithModelAttributes(context.Background(), &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}), tt.requestedModel) > 0
 			if result != tt.expected {
 				t.Errorf("isModelRateLimited(%q) = %v, want %v", tt.requestedModel, result, tt.expected)
 			}
@@ -356,8 +350,8 @@ func TestIsModelRateLimited_OpenAIImageGenerationIntentBlocksTextModelImageTool(
 		},
 	}
 
-	require.False(t, (ModelPolicy{Record: provider}).Limited(context.Background(), "gpt-5.4"))
-	require.True(t, (ModelPolicy{Record: provider}).Limited(requeststate.WithOpenAIImageGenerationIntent(context.Background()), "gpt-5.4"))
+	require.False(t, (ModelPolicy{Record: provider}).LimitRemaining(context.Background(), "gpt-5.4") > 0)
+	require.True(t, (ModelPolicy{Record: provider}).LimitRemaining(requeststate.WithOpenAIImageGenerationIntent(context.Background()), "gpt-5.4") > 0)
 }
 
 // TestIsModelRateLimited_Antigravity_ThinkingAffectsModelKey limits the
@@ -379,7 +373,7 @@ func TestIsModelRateLimited_Antigravity_ThinkingAffectsModelKey(t *testing.T) {
 	}
 
 	ctx := requeststate.WithThinkingEnabled(context.Background(), true)
-	if !(ModelPolicy{Record: provider}).Limited(ctx, "claude-sonnet-4-5") {
+	if (ModelPolicy{Record: provider}).LimitRemaining(ctx, "claude-sonnet-4-5") <= 0 {
 		t.Errorf("expected model to be rate limited")
 	}
 }
@@ -652,8 +646,6 @@ func TestIsModelRateLimited_AnthropicFableFamilyKey(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.requestedModel, func(t *testing.T) {
-			got := (ModelPolicy{Record: provider}).Limited(context.Background(), tc.requestedModel)
-			require.Equal(t, tc.expected, got)
 			remaining := (ModelPolicy{Record: provider}).LimitRemaining(context.Background(), tc.requestedModel)
 			require.Equal(t, tc.expected, remaining > 0)
 		})
@@ -689,7 +681,7 @@ func TestProtocolConversionProviderConstraints(t *testing.T) {
 		{capability.PlatformOpenAI, capability.ProviderTypeAPIKey, "", protocolcore.ProtocolImagesEdits, protocolcore.ProtocolOpenAIResponses, false},
 		{capability.PlatformGrok, capability.ProviderTypeAPIKey, "", protocolcore.ProtocolResponsesWebSocket, protocolcore.ProtocolOpenAIResponses, true},
 		{capability.PlatformGrok, capability.ProviderTypeOAuth, "", protocolcore.ProtocolWebSearch, protocolcore.ProtocolOpenAIResponses, true},
-		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, providercore.OpenAIAuthModePersonalAccessToken, protocolcore.ProtocolAlphaSearch, protocolcore.ProtocolOpenAIResponses, true},
+		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, capability.OpenAIAuthModePersonalAccessToken, protocolcore.ProtocolAlphaSearch, protocolcore.ProtocolOpenAIResponses, true},
 		{capability.PlatformOpenAI, capability.ProviderTypeOAuth, "", protocolcore.ProtocolAlphaSearch, protocolcore.ProtocolOpenAIResponses, false},
 		{capability.PlatformOpenAI, capability.ProviderTypeAPIKey, "", protocolcore.ProtocolEmbeddings, protocolcore.ProtocolOpenAIResponses, false},
 		{capability.PlatformGrok, capability.ProviderTypeAPIKey, "", protocolcore.ProtocolTTS, protocolcore.ProtocolOpenAIResponses, false},
@@ -709,10 +701,60 @@ func TestMixedOutputKeepsTextRequestsOutsideImageCooldown(t *testing.T) {
 	ctx := routing.WithModelAttributes(context.Background(), service)
 	value := &providercore.Record{Platform: "openai", Extra: map[string]any{"model_rate_limits": map[string]any{providercore.OpenAIImageGenerationRateLimitKey: map[string]any{"rate_limit_reset_at": time.Now().Add(time.Hour).Format(time.RFC3339)}}}}
 	policy := ModelPolicy{Record: value}
-	if policy.Limited(ctx, "mixed-output") {
+	if policy.LimitRemaining(ctx, "mixed-output") > 0 {
 		t.Fatal("image capability alone restricted an ordinary text request")
 	}
-	if !policy.Limited(requeststate.WithOpenAIImageGenerationIntent(ctx), "mixed-output") {
+	if policy.LimitRemaining(requeststate.WithOpenAIImageGenerationIntent(ctx), "mixed-output") <= 0 {
 		t.Fatal("explicit image intent bypassed the shared image cooldown")
 	}
+}
+
+// TestModelPolicyAndCompatibleEligibility_ClaudeCodeProviderRestriction checks
+// provider-level Claude Code surface gating across Messages, cross-protocol
+// requests, and internal probe bypass contexts. Restricted providers must
+// reject disallowed surfaces and non-Messages protocols while emitting the
+// explicit claude_code_client_required diagnostic token.
+func TestModelPolicyAndCompatibleEligibility_ClaudeCodeProviderRestriction(t *testing.T) {
+	record := &providercore.Record{
+		ID:          88,
+		Platform:    capability.PlatformAnthropic,
+		Type:        capability.ProviderTypeOAuth,
+		Status:      billing.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"model_whitelist": []string{"claude-sonnet-4-6"},
+		},
+		Extra: map[string]any{
+			providercore.ClaudeCodeOnlyExtraKey:           true,
+			providercore.ClaudeCodeAllowedClientsExtraKey: []string{"cli"},
+		},
+	}
+	policy := ModelPolicy{Record: record}
+	execProv := &ExecutionProvider{Record: *record}
+
+	cliCtx := requeststate.SetClaudeCodeClientType(
+		requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolAnthropicMessages),
+		protocolcore.ClaudeCodeClientCLI,
+	)
+	require.True(t, policy.AllowsProtocol(cliCtx, "claude-sonnet-4-6"))
+	require.Empty(t, CompatibleEligibilityReason(cliCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	desktopCtx := requeststate.SetClaudeCodeClientType(
+		requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolAnthropicMessages),
+		protocolcore.ClaudeCodeClientDesktop,
+	)
+	require.False(t, policy.AllowsProtocol(desktopCtx, "claude-sonnet-4-6"))
+	require.Equal(t, "claude_code_client_required", CompatibleEligibilityReason(desktopCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	nonClaudeMessagesCtx := requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolAnthropicMessages)
+	require.False(t, policy.AllowsProtocol(nonClaudeMessagesCtx, "claude-sonnet-4-6"))
+	require.Equal(t, "claude_code_client_required", CompatibleEligibilityReason(nonClaudeMessagesCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	openAIChatCtx := requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolOpenAIChatCompletions)
+	require.False(t, policy.AllowsProtocol(openAIChatCtx, "claude-sonnet-4-6"))
+	require.Equal(t, "claude_code_client_required", CompatibleEligibilityReason(openAIChatCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	bypassCtx := requeststate.WithClaudeCodeRestrictionBypass(nonClaudeMessagesCtx, true)
+	require.True(t, policy.AllowsProtocol(bypassCtx, "claude-sonnet-4-6"))
+	require.Empty(t, CompatibleEligibilityReason(bypassCtx, execProv, "", "claude-sonnet-4-6", false, ""))
 }

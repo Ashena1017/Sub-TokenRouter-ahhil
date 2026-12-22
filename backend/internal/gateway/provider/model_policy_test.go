@@ -12,6 +12,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/modeltrace"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -319,7 +320,8 @@ func TestResolveBedrockModelID_OfficialVersionlessModels(t *testing.T) {
 					require.Equal(t, wantID, modelID)
 					require.Equal(t, "https://bedrock-runtime."+scope.region+".amazonaws.com/model/"+wantID+"/invoke", bedrock.BuildBedrockURL(scope.region, modelID, false))
 
-					body, err := bedrock.PrepareBedrockRequestBody([]byte(`{"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"hello"}],"max_tokens":16}`), modelID, "")
+					raw := []byte(`{"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"hello"}],"max_tokens":16}`)
+					body, err := bedrock.PrepareBedrockRequestBodyWithTokens(raw, modelID, bedrock.ResolveBedrockBetaTokens("", raw, modelID), false)
 					require.NoError(t, err)
 					require.Equal(t, "1h", gjson.GetBytes(body, "system.0.cache_control.ttl").String())
 				})
@@ -794,11 +796,9 @@ func TestNormalizeOpenAIModelForUpstream(t *testing.T) {
 // platform and credential configurations with both thinking states. Support,
 // upstream, listing, and limit-key results agree for every listed model.
 func TestPreparedModelPolicyParity(t *testing.T) {
-	parent := int64(10)
 	records := []*providercore.Record{
 		{Platform: "openai", Type: "apikey", Credentials: map[string]any{"model_mapping": map[string]any{"draw-*": "gpt-image-2"}, "model_whitelist": []string{"gpt-image-2", "gpt-5.6-sol"}}},
 		{Platform: "openai", Type: "oauth"},
-		{Platform: "openai", Type: "oauth", ParentProviderID: &parent},
 		{Platform: "anthropic", Type: "oauth", Credentials: map[string]any{"model_mapping": map[string]any{"alias": "claude-sonnet-4-6"}}},
 		{Platform: "anthropic", Type: "service_account"},
 		{Platform: "anthropic", Type: "bedrock", Credentials: map[string]any{"aws_region": "us-west-2"}},
@@ -816,7 +816,7 @@ func TestPreparedModelPolicyParity(t *testing.T) {
 				ctx := requeststate.WithThinkingEnabled(context.Background(), thinking)
 				require.Equal(t, live.Supports(ctx, model), prepared.Supports(ctx, model), "%s/%s", record.Platform, model)
 				require.Equal(t, live.UpstreamModel(ctx, model), prepared.UpstreamModel(ctx, model))
-				require.Equal(t, live.ListingModels(ctx, model), prepared.ListingModels(ctx, model))
+				require.Equal(t, live.listingVariants(ctx, model), prepared.listingVariants(ctx, model))
 				require.Equal(t, live.LimitKeys(ctx, model), prepared.LimitKeys(ctx, model))
 			}
 		}
@@ -831,8 +831,8 @@ func TestCapturedOrdinaryEmptyMappingRetainsRequestModel(t *testing.T) {
 		t.Run(platform, func(t *testing.T) {
 			const model = "fixture-model"
 			target := NewExecutionProvider(&providercore.Record{ID: 17, Platform: platform, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{model: ""}}})
-			ctx := requeststate.WithClientProtocol(t.Context(), capability.ProtocolAnthropicMessages)
-			ctx = requeststate.WithRoutePlan(ctx, routing.Plan(routing.PlanInput{RequestedModel: model, ClientProtocol: capability.ProtocolAnthropicMessages}))
+			ctx := requeststate.WithClientProtocol(t.Context(), protocol.ProtocolAnthropicMessages)
+			ctx = requeststate.WithRoutePlan(ctx, routing.Plan(routing.PlanInput{RequestedModel: model, ClientProtocol: protocol.ProtocolAnthropicMessages}))
 			selected, err := ProviderForProtocolAttempt(ctx, target)
 			require.NoError(t, err)
 			require.Equal(t, model, ExecutionModelPolicy(selected).UpstreamModel(ctx, model))
@@ -890,7 +890,11 @@ func TestModelPolicyEffortModelMapping(t *testing.T) {
 	require.Equal(t, []string{"claude-opus-5-5-high"}, policy.LimitKeys(highCtx, "claude-opus-5-5"))
 	require.False(t, policy.AllowsModel(highCtx, "claude-opus-5-5"))
 	require.True(t, policy.AllowsModel(lowCtx, "claude-opus-5-5"))
-	require.Equal(t, []string{"claude-opus-5-5-low"}, policy.ListingModels(emptyCtx, "claude-opus-5-5"))
+	variants := policy.listingVariants(emptyCtx, "claude-opus-5-5")
+	require.Len(t, variants, 1)
+	require.Equal(t, "claude-opus-5-5-low", variants[0].ID)
+	require.False(t, variants[0].Scope.Ordinary)
+	require.Contains(t, variants[0].Scope.Matched, "low")
 
 	require.True(t, policy.ShouldStripWireEffort(highCtx, "claude-opus-5-5"))
 	require.False(t, policy.ShouldStripWireEffort(emptyCtx, "claude-opus-5-5"))

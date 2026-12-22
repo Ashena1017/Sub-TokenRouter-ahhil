@@ -19,9 +19,7 @@ import (
 // Individual provider entries permit extension fields and represent optional
 // values with pointers. Their importer converts omission into the creation
 // API's defaults and resolves proxy keys after importing proxies. Exports can
-// include plaintext credentials and omit Spark shadows, whose parent
-// relationship and independent state cannot be reconstructed from this entry
-// format; the skipped count is informational.
+// include plaintext credentials.
 
 // Archive validation accepts these product identifiers only at the supported
 // version, keeping historical naming compatible while requiring the
@@ -31,13 +29,6 @@ const (
 	// LegacyDataType accepts same-version exports made under the former product name.
 	LegacyDataType = "sub2api-data"
 	DataVersion    = 2 // supported provider archive version
-)
-
-type (
-	// DataProxy aliases the egress proxy entry shared by provider archives.
-	DataProxy = egress.TransferProxy
-	// DataImportError aliases the per-item failures reported by egress imports.
-	DataImportError = egress.TransferError
 )
 
 // DataPayload is the versioned provider/proxy archive exchanged by
@@ -52,17 +43,11 @@ type DataPayload struct {
 	// Proxies and Providers must both be nonnil for header validation; empty
 	// arrays are valid archives. Archive.Import processes proxies before providers
 	// so each provider can resolve its proxy key against that import result.
-	Proxies   []DataProxy    `json:"proxies"`   // exported proxy connection entries
-	Providers []DataProvider `json:"providers"` // exported root provider entries
-	// SkippedShadows reports how many Spark shadow providers export excluded.
-	// Import ignores this informational count; zero is omitted for compatibility.
-	SkippedShadows int `json:"skipped_shadows,omitempty"`
+	Proxies   []egress.TransferProxy `json:"proxies"`   // exported proxy connection entries
+	Providers []DataProvider         `json:"providers"` // exported provider entries
 }
 
 // DataProvider is an administrator archive entry with plaintext credential values.
-// Its format omits parent and quota-dimension links, so importing these entries
-// cannot reconstruct Spark shadows. Export excludes their separate priority,
-// concurrency, group, and health state together with the shadow entry.
 type DataProvider struct {
 	Name string `json:"name"` // provider display name text
 	// Notes is passed through archive cloning and normalized by provider
@@ -121,7 +106,7 @@ type DataImportResult struct {
 	// Errors combines proxy-import failures with provider validation,
 	// proxy-binding and creation failures in processing order; a successful
 	// partial import may still return these entries.
-	Errors []DataImportError `json:"errors,omitempty"` // per-item import failure details
+	Errors []egress.TransferError `json:"errors,omitempty"` // per-item import failure details
 }
 
 // UnmarshalJSON decodes a provider entry through an alias while permitting
@@ -140,6 +125,33 @@ func (a *DataProvider) UnmarshalJSON(data []byte) error {
 
 	*a = DataProvider(decoded)
 	return nil
+}
+
+// JSONSchemaDefinition describes one archive provider entry for management
+// schema generation while permitting extension fields accepted by UnmarshalJSON.
+// Per-entry fields remain optional at schema level so partial-import archives
+// still reach Archive.Import and report per-item errors instead of failing the
+// whole batch upfront.
+func (DataProvider) JSONSchemaDefinition() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "Exported provider entry with plaintext credentials; unknown extension fields are permitted.",
+		"properties": map[string]any{
+			"name":                  map[string]any{"type": "string"},
+			"notes":                 map[string]any{"type": []string{"string", "null"}},
+			"platform":              map[string]any{"type": "string"},
+			"type":                  map[string]any{"type": "string"},
+			"credentials":           map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
+			"extra":                 map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
+			"proxy_key":             map[string]any{"type": []string{"string", "null"}},
+			"concurrency":           map[string]any{"type": []string{"integer", "null"}},
+			"priority":              map[string]any{"type": []string{"integer", "null"}},
+			"rate_multiplier":       map[string]any{"type": []string{"number", "null"}},
+			"expires_at":            map[string]any{"type": []string{"integer", "null"}},
+			"auto_pause_on_expired": map[string]any{"type": []string{"boolean", "null"}},
+		},
+		"additionalProperties": true,
+	}
 }
 
 // ValidateHeader accepts version-two archives using either supported product
@@ -171,7 +183,11 @@ func (p *DataPayload) UnmarshalJSON(data []byte) error {
 	// payload uses the archive fields directly while bypassing this
 	// custom decoder method.
 	type payload DataPayload
-	var value payload
+	var value struct {
+		payload
+		// Older v2 exports included this informational count. Discard it on import.
+		SkippedShadows int `json:"skipped_shadows"`
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	// Reject retired or misspelled outer collections before import consumes them;
 	// provider-entry decoding remains extensible through its separate
@@ -180,6 +196,25 @@ func (p *DataPayload) UnmarshalJSON(data []byte) error {
 	if err := decoder.Decode(&value); err != nil {
 		return err
 	}
-	*p = DataPayload(value)
+	*p = DataPayload(value.payload)
 	return nil
+}
+
+// JSONSchemaDefinition describes the version-two provider/proxy archive
+// envelope for management schema generation while rejecting unknown top-level keys.
+func (DataPayload) JSONSchemaDefinition() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "Version-2 provider and proxy transfer archive (type tokenrouter-data or sub2api-data, version 2).",
+		"required":    []string{"type", "version", "proxies", "providers"},
+		"properties": map[string]any{
+			"type":            map[string]any{"type": "string", "enum": []string{DataType, LegacyDataType}},
+			"version":         map[string]any{"type": "integer", "enum": []int{DataVersion}},
+			"exported_at":     map[string]any{"type": "string"},
+			"proxies":         map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
+			"providers":       map[string]any{"type": "array", "items": (DataProvider{}).JSONSchemaDefinition()},
+			"skipped_shadows": map[string]any{"type": "integer"},
+		},
+		"additionalProperties": false,
+	}
 }

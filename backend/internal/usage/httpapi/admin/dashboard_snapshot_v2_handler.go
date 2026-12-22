@@ -34,7 +34,7 @@ import (
 
 // dashboardSnapshotV2Cache stores process-wide combined administrator
 // responses and ETags for thirty seconds per entry.
-var dashboardSnapshotV2Cache = newSnapshotCache(30 * time.Second)
+var dashboardSnapshotV2Cache = response.NewSnapshotCache(30 * time.Second)
 
 // dashboardSnapshotV2Stats carries administrator totals, optionally actor-scoped
 // minute rates, and the handler's uptime observation.
@@ -137,11 +137,11 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		granularity = "day"
 	}
 
-	includeStats := parseBoolQueryWithDefault(c.Query("include_stats"), true)
-	includeTrend := parseBoolQueryWithDefault(c.Query("include_trend"), true)
-	includeModels := parseBoolQueryWithDefault(c.Query("include_model_stats"), true)
-	includeGroups := parseBoolQueryWithDefault(c.Query("include_group_stats"), false)
-	includeUsersTrend := parseBoolQueryWithDefault(c.Query("include_users_trend"), false)
+	includeStats := response.ParseBoolQueryWithDefault(c.Query("include_stats"), true)
+	includeTrend := response.ParseBoolQueryWithDefault(c.Query("include_trend"), true)
+	includeModels := response.ParseBoolQueryWithDefault(c.Query("include_model_stats"), true)
+	includeGroups := response.ParseBoolQueryWithDefault(c.Query("include_group_stats"), false)
+	includeUsersTrend := response.ParseBoolQueryWithDefault(c.Query("include_users_trend"), false)
 	// Keep the twelve-row default when the supplied limit is outside one to fifty.
 	usersTrendLimit := 12
 	if raw := strings.TrimSpace(c.Query("users_trend_limit")); raw != "" {
@@ -208,12 +208,12 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		c.Header("Vary", "If-None-Match")
 		// Matching validation conditions reuse the stored response identity. End with
 		// 304 before emitting the envelope body, leaving ETag and Vary available to clients.
-		if ifNoneMatchMatched(c.GetHeader("If-None-Match"), cached.ETag) {
+		if response.IfNoneMatchMatched(c.GetHeader("If-None-Match"), cached.ETag) {
 			c.Status(http.StatusNotModified)
 			return
 		}
 	}
-	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
+	c.Header(response.HeaderSnapshotCache, cacheStatusValue(hit))
 	response.Success(c, cached.Payload)
 }
 

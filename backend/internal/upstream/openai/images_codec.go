@@ -10,7 +10,11 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -31,13 +35,9 @@ import (
 // required token fields form a complete valid record, preventing partial tool
 // metadata from replacing observed accounting.
 
-// These values control gateway-built image prompts and the unavailable-tool
-// cooldown key and default lifetime used by provider policy.
+// These values control the unavailable-tool cooldown key and default lifetime
+// used by provider policy.
 const (
-	// ImagesVerbatimPromptInstructions asks the image tool to retain the prompt
-	// text; actual model compliance is evaluated through the response.
-	ImagesVerbatimPromptInstructions = "When invoking the image_generation tool, use the user's image prompt verbatim. Do not rewrite, expand, summarize, embellish, translate, normalize punctuation, or add or remove visual details or constraints. Preserve the original language, wording, capitalization, quotes, and punctuation exactly."
-
 	OpenAIImagesOAuthUnavailableDefaultCooldown = 30 * time.Minute
 	OpenAIImagesOAuthUnavailableReason          = "openai_images_oauth_tool_unavailable"
 )
@@ -57,6 +57,7 @@ type OpenAIResponsesImageResult struct {
 // OpenAIImagesUpstreamError holds image failure evidence for client
 // presentation and provider retry decisions.
 type OpenAIImagesUpstreamError struct {
+	ResultFailure *upstream.ImageFailure // local validation failure, excluded from provider retry policy
 	// StatusCode is presented unchanged when positive; ClientStatusCode uses HTTP
 	// 502 for a nonpositive value, while retry eligibility reads this stored value.
 	StatusCode int
@@ -81,6 +82,14 @@ type OpenAIImagesUpstreamError struct {
 // OpenAIImagesSelfBuiltRequestContextKey identifies gateway-built image
 // requests with controlled tool choice and declarations.
 type OpenAIImagesSelfBuiltRequestContextKey struct{}
+
+// Unwrap preserves the local typed error for non-HTTP image consumers.
+func (e *OpenAIImagesUpstreamError) Unwrap() error {
+	if e == nil || e.ResultFailure == nil {
+		return nil
+	}
+	return e.ResultFailure
+}
 
 // Error formats the available code or error type together with the image
 // failure message. A nil receiver returns an empty string; missing labels and
@@ -151,9 +160,9 @@ func (e *OpenAIImagesUpstreamError) ClientMessage() string {
 }
 
 // IsOpenAIImagesRetryableUpstreamError reports whether a nonnil image error has
-// status 500 or greater.
+// status 500 or greater and originates from the provider.
 func IsOpenAIImagesRetryableUpstreamError(err *OpenAIImagesUpstreamError) bool {
-	return err != nil && err.StatusCode >= http.StatusInternalServerError
+	return err != nil && err.ResultFailure == nil && err.StatusCode >= http.StatusInternalServerError
 }
 
 // OpenAIImagesSSEErrorStatus maps trimmed, lowercased SSE error type and code
@@ -459,12 +468,6 @@ func OpenAIImageOutputMIMEType(outputFormat string) string {
 	}
 }
 
-// OpenAIImageUploadToDataURL delegates upload byte encoding and empty-data
-// rejection to upstream.ImageUploadToDataURL.
-func OpenAIImageUploadToDataURL(upload upstream.ImageUpload) (string, error) {
-	return upstream.ImageUploadToDataURL(upload)
-}
-
 // WithOpenAIImagesSelfBuiltRequest marks a context as carrying a gateway-built
 // Images Responses request. Nil selects context.Background. The marker records
 // request provenance for compatibility policy; the builder's controlled tool
@@ -487,10 +490,9 @@ func IsOpenAIImagesSelfBuiltRequest(ctx context.Context) bool {
 }
 
 // BuildOpenAIImagesResponsesRequest constructs a streaming Responses request
-// from a parsed Images request and image-tool model. Nil input, a blank trimmed
+// from Images IR and the image-tool model. Nil input, a blank trimmed
 // prompt or main model, empty upload data, and edits without an input image
 // return errors.
-// Upload masks take precedence over a supplied mask URL.
 //
 // The Responses model is supplied by provider policy while the tool carries
 // toolModel, keeping text execution separate from image selection. Gateway
@@ -498,109 +500,36 @@ func IsOpenAIImagesSelfBuiltRequest(ctx context.Context) bool {
 // declares image_generation as its selected tool. Response readers still
 // classify replies that produce text instead of an image.
 // Optional numeric fields retain supplied zero values through their pointers; n
-// is sent only for eligible multi-image models.
-func BuildOpenAIImagesResponsesRequest(parsed *upstream.ImageRequest, toolModel, mainModel string) ([]byte, error) {
-	if parsed == nil {
+// is sent only for eligible multi-image models, honoring optional resolved
+// media capabilities before falling back to ShouldPassOpenAIImagesN.
+func BuildOpenAIImagesResponsesRequest(
+	parsed *ir.Request,
+	toolModel, mainModel string,
+	media ...*modelcatalog.MediaCapabilities,
+) ([]byte, error) {
+	if parsed == nil || parsed.Image == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
-	if strings.TrimSpace(mainModel) == "" {
-		return nil, fmt.Errorf("image Responses main model is required")
+	var resolvedMedia *modelcatalog.MediaCapabilities
+	if len(media) > 0 {
+		resolvedMedia = media[0]
 	}
-	prompt := strings.TrimSpace(parsed.Prompt)
-	if prompt == "" {
-		return nil, fmt.Errorf("prompt is required")
+	client := protocol.ProtocolImagesGenerations
+	if parsed.Image.Operation != "generate" {
+		client = protocol.ProtocolImagesEdits
 	}
-
-	inputImages := make([]string, 0, len(parsed.InputImageURLs)+len(parsed.Uploads))
-	for _, imageURL := range parsed.InputImageURLs {
-		if trimmed := strings.TrimSpace(imageURL); trimmed != "" {
-			inputImages = append(inputImages, trimmed)
-		}
-	}
-	for _, upload := range parsed.Uploads {
-		dataURL, err := OpenAIImageUploadToDataURL(upload)
-		if err != nil {
-			return nil, err
-		}
-		inputImages = append(inputImages, dataURL)
-	}
-	if parsed.IsEdits() && len(inputImages) == 0 {
-		return nil, fmt.Errorf("image input is required")
-	}
-
-	// Set the Responses carrier model separately from the image tool model, with
-	// gateway-owned streaming, storage, and tool-choice fields.
-	req := []byte(`{"instructions":"","stream":true,"reasoning":{"effort":"medium","summary":"auto"},"parallel_tool_calls":true,"include":["reasoning.encrypted_content"],"model":"","store":false,"tool_choice":{"type":"image_generation"}}`)
-	req, _ = sjson.SetBytes(req, "model", strings.TrimSpace(mainModel))
-	req, _ = sjson.SetBytes(req, "instructions", ImagesVerbatimPromptInstructions)
-
-	input := []byte(`[{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}]`)
-	input, _ = sjson.SetBytes(input, "0.content.0.text", prompt)
-	for index, imageURL := range inputImages {
-		part := []byte(`{"type":"input_image","image_url":""}`)
-		part, _ = sjson.SetBytes(part, "image_url", imageURL)
-		input, _ = sjson.SetRawBytes(input, fmt.Sprintf("0.content.%d", index+1), part)
-	}
-	req, _ = sjson.SetRawBytes(req, "input", input)
-
-	action := "generate"
-	if parsed.IsEdits() {
-		action = "edit"
-	}
-	tool := []byte(`{"type":"image_generation","action":"","model":""}`)
-	tool, _ = sjson.SetBytes(tool, "action", action)
-	tool, _ = sjson.SetBytes(tool, "model", strings.TrimSpace(toolModel))
-	// The model-specific count rule suppresses n for single-image requests and
-	// dall-e-3 while leaving other supplied multi-image counts for upstream validation.
-	if ShouldPassOpenAIImagesN(toolModel, parsed.N) {
-		tool, _ = sjson.SetBytes(tool, "n", parsed.N)
-	}
-
-	for _, field := range []struct {
-		path  string // image tool option path
-		value string // supplied image option text
-	}{
-		{path: "size", value: parsed.Size},
-		{path: "quality", value: parsed.Quality},
-		{path: "background", value: parsed.Background},
-		{path: "output_format", value: parsed.OutputFormat},
-		{path: "moderation", value: parsed.Moderation},
-		{path: "style", value: parsed.Style},
-	} {
-		if trimmed := strings.TrimSpace(field.value); trimmed != "" {
-			tool, _ = sjson.SetBytes(tool, field.path, trimmed)
-		}
-	}
-	if parsed.FrameCount != nil {
-		tool, _ = sjson.SetBytes(tool, "frame_count", *parsed.FrameCount)
-	}
-	if parsed.FrameDurationMS != nil {
-		tool, _ = sjson.SetBytes(tool, "frame_duration_ms", *parsed.FrameDurationMS)
-	}
-	if parsed.OutputCompression != nil {
-		tool, _ = sjson.SetBytes(tool, "output_compression", *parsed.OutputCompression)
-	}
-	if parsed.PartialImages != nil {
-		tool, _ = sjson.SetBytes(tool, "partial_images", *parsed.PartialImages)
-	}
-
-	maskImageURL := strings.TrimSpace(parsed.MaskImageURL)
-	// A supplied upload mask replaces the URL mask after successful data-URL
-	// conversion, making one representation authoritative for the request.
-	if parsed.MaskUpload != nil {
-		dataURL, err := OpenAIImageUploadToDataURL(*parsed.MaskUpload)
-		if err != nil {
-			return nil, err
-		}
-		maskImageURL = dataURL
-	}
-	if maskImageURL != "" {
-		tool, _ = sjson.SetBytes(tool, "input_image_mask.image_url", maskImageURL)
-	}
-
-	req, _ = sjson.SetRawBytes(req, "tools", []byte(`[]`))
-	req, _ = sjson.SetRawBytes(req, "tools.-1", tool)
-	return req, nil
+	// The encoder borrows the immutable uploads and options across attempts.
+	req := *parsed
+	req.Model = toolModel
+	req.Stream = true
+	body, _, _, err := convert.EncodeImageRequest(&req, convert.Route{
+		Client: client, Upstream: protocol.ProtocolOpenAIResponses,
+		Dialect: ir.Dialect{Image: ir.ImageDialect{
+			OAuth: true, MainModel: mainModel,
+			PassN: ShouldPassOpenAIImagesNForMedia(toolModel, parsed.Image.N, resolvedMedia),
+		}},
+	})
+	return body, err
 }
 
 // OpenAIImagesMainModelError identifies a Codex rejection of the image request's
@@ -642,6 +571,19 @@ func ShouldPassOpenAIImagesN(model string, n int) bool {
 		return false
 	}
 	return !strings.EqualFold(strings.TrimSpace(model), "dall-e-3")
+}
+
+// ShouldPassOpenAIImagesNForMedia reports whether an image tool payload should
+// include n. Counts of one or less are omitted; a resolved MaxOutputCount
+// capability governs when present, and otherwise ShouldPassOpenAIImagesN applies.
+func ShouldPassOpenAIImagesNForMedia(model string, n int, media *modelcatalog.MediaCapabilities) bool {
+	if n <= 1 {
+		return false
+	}
+	if media != nil && media.MaxOutputCount != nil {
+		return *media.MaxOutputCount > 1
+	}
+	return ShouldPassOpenAIImagesN(model, n)
 }
 
 // ExtractOpenAIImagesFromResponsesCompleted reads image_generation_call results
@@ -945,18 +887,6 @@ func IsOpenAIImagesContentPolicyRefusal(text string) bool {
 		}
 	}
 	return false
-}
-
-// ExtractOpenAIImagesModelRefusal returns collected model text when its
-// retained prefix contains a policy-refusal marker. Otherwise it returns an
-// empty string. The no-image reader uses ordinary text through its separate
-// retryable missing-image classification.
-func ExtractOpenAIImagesModelRefusal(body []byte) string {
-	text := ExtractOpenAIImagesModelText(body)
-	if !IsOpenAIImagesContentPolicyRefusal(text) {
-		return ""
-	}
-	return text
 }
 
 // OpenAIImagesTextFallbackError classifies collected model text through
@@ -1309,16 +1239,18 @@ func BuildOpenAIImagesStreamErrorBodyFromUpstream(err *OpenAIImagesUpstreamError
 // merge token fields from different records. Requiring all mandatory tool
 // counters together prevents a partial image-only observation from discarding
 // an otherwise usable Responses usage record.
-func ParseOpenAIImagesSSEUsageBytes(data []byte, usage *wire.ForwardUsage) {
-	wire.ParseSSEUsageBytes(data, usage)
+func ParseOpenAIImagesSSEUsageBytes(data []byte, usage *wire.ForwardUsage) bool {
+	observed := wire.ParseSSEUsageBytes(data, usage)
 	if usage == nil || !gjson.ValidBytes(data) || gjson.GetBytes(data, "type").String() != "response.completed" {
-		return
+		return observed
 	}
 	if toolUsage, ok := OpenAIImagesToolUsageFromGJSON(gjson.GetBytes(data, "response.tool_usage.image_gen")); ok {
 		// Replace the entire value after complete validation, so partial tool
 		// counters cannot mix with accounting fields from ordinary Responses usage.
 		*usage = toolUsage
+		return true
 	}
+	return observed
 }
 
 // OpenAIImagesToolUsageFromGJSON decodes a complete nonnegative image-tool

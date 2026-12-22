@@ -8,6 +8,7 @@ import (
 	"github.com/lib/pq"
 
 	dbent "github.com/TokenFlux/TokenRouter/ent"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 )
 
@@ -84,7 +85,7 @@ func (store *MemberGroupStore) ChangeMembers(ctx context.Context, actorID int64,
 		return err
 	}
 	if found != len(ids) {
-		return identity.ErrUserNotFound
+		return billing.ErrUserNotFound
 	}
 	before, err := store.Memberships(dbent.NewTxContext(ctx, tx), ids)
 	if err != nil {

@@ -193,6 +193,7 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 		if result.UpstreamResponseModel == "" {
 			result.UpstreamResponseModel = observation.Model
 		}
+		result.UsageState = max(result.UsageState, observation.UsageState)
 		result.HasUsage = result.HasUsage || observation.HasUsage
 		result.Served = result.Served || observation.Semantic
 	}
@@ -200,7 +201,7 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 	// Readers update usage incrementally, including after a downstream
 	// disconnect. Copy their current counters into the attempt result while
 	// retaining the existing state-observation callback.
-	response.ObserveState = func(usage *upstream.TokenUsage) {
+	response.ObserveState = func(usage *protocol.TokenUsage) {
 		if priorState != nil {
 			priorState(usage)
 		}
@@ -233,7 +234,7 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 			result.ClientDisconnect = stream.ClientDisconnect
 		}
 	} else {
-		var usage *upstream.TokenUsage
+		var usage *protocol.TokenUsage
 		if target.Passthrough {
 			usage, err = NonStreamResponsePassthrough(ctx, resp, output, response)
 		} else {

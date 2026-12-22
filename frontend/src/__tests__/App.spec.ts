@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 
 import App from '@/App.vue'
 
@@ -26,10 +27,12 @@ const mocks = vi.hoisted(() => ({
     siteLogo: '',
     siteName: 'Test Site',
     fetchPublicSettings: vi.fn(),
+    resetVersionState: vi.fn(),
   },
   authStore: {
     isAuthenticated: true,
     isAdmin: false,
+    user: { id: 1 } as { id: number } | null,
   },
   subscriptionStore: {
     fetchActiveSubscriptions: vi.fn(),
@@ -42,8 +45,14 @@ const mocks = vi.hoisted(() => ({
   },
   adminSettingsStore: {
     customMenuItems: [] as unknown[],
+    fetch: vi.fn(),
+    reset: vi.fn(),
+  },
+  paymentStore: {
+    reset: vi.fn(),
   },
   getSetupStatus: vi.fn(),
+  resetProtocolCapabilitiesCache: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -52,12 +61,30 @@ vi.mock('vue-router', () => ({
   useRouter: () => mocks.router,
 }))
 
-vi.mock('@/stores', () => ({
+let reactiveAuthStore: typeof mocks.authStore
+
+vi.mock('@/stores/app', () => ({
   useAppStore: () => mocks.appStore,
-  useAuthStore: () => mocks.authStore,
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => reactiveAuthStore,
+}))
+
+vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => mocks.subscriptionStore,
+}))
+
+vi.mock('@/stores/announcements', () => ({
   useAnnouncementStore: () => mocks.announcementStore,
+}))
+
+vi.mock('@/stores/adminSettings', () => ({
   useAdminSettingsStore: () => mocks.adminSettingsStore,
+}))
+
+vi.mock('@/stores/payment', () => ({
+  usePaymentStore: () => mocks.paymentStore,
 }))
 
 vi.mock('@/stores/plugins', () => ({ usePluginsStore: () => ({ plugins: [] }) }))
@@ -66,8 +93,14 @@ vi.mock('@/api/setup', () => ({
   getSetupStatus: (...args: unknown[]) => mocks.getSetupStatus(...args),
 }))
 
+vi.mock('@/api/admin/protocolCapabilities', () => ({
+  resetProtocolCapabilitiesCache: (...args: unknown[]) =>
+    mocks.resetProtocolCapabilitiesCache(...args),
+}))
+
 vi.mock('@/router/title', () => ({
   resolveRouteDocumentTitle: () => 'Test Site',
+  applyDocumentTitle: vi.fn(() => 'Test Site'),
 }))
 
 vi.mock('@/components/announcements/AnnouncementPopup.vue', () => ({
@@ -100,13 +133,19 @@ function mountApp(path: string, name?: string) {
 describe('App announcement popup visibility', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.authStore.isAuthenticated = true
+    reactiveAuthStore = reactive({
+      isAuthenticated: true,
+      isAdmin: false,
+      user: { id: 1 } as { id: number } | null,
+    })
     mocks.getSetupStatus.mockResolvedValue({ needs_setup: false })
     mocks.appStore.fetchPublicSettings.mockResolvedValue(undefined)
     mocks.subscriptionStore.fetchActiveSubscriptions.mockResolvedValue(undefined)
+    mocks.adminSettingsStore.fetch.mockResolvedValue(undefined)
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     document.body.style.overflow = ''
   })
 
@@ -134,6 +173,54 @@ describe('App announcement popup visibility', () => {
 
     expect(wrapper.find('[data-testid="announcement-popup"]').exists()).toBe(true)
 
+    wrapper.unmount()
+  })
+
+  // Cancels the three-second delayed announcement timer when the user logs out
+  // before it fires, and resets all user- and admin-scoped caches.
+  it('cancels the fresh-login announcement timer and resets caches on logout', async () => {
+    vi.useFakeTimers()
+    reactiveAuthStore.isAuthenticated = false
+    reactiveAuthStore.user = null
+    const wrapper = mountApp('/dashboard', 'Dashboard')
+    await flushPromises()
+    vi.clearAllMocks()
+
+    reactiveAuthStore.isAuthenticated = true
+    reactiveAuthStore.user = { id: 1 }
+    await flushPromises()
+    expect(mocks.announcementStore.fetchAnnouncements).not.toHaveBeenCalled()
+
+    reactiveAuthStore.isAuthenticated = false
+    reactiveAuthStore.user = null
+    await flushPromises()
+    expect(mocks.subscriptionStore.clear).toHaveBeenCalledTimes(1)
+    expect(mocks.announcementStore.reset).toHaveBeenCalledTimes(1)
+    expect(mocks.adminSettingsStore.reset).toHaveBeenCalledTimes(1)
+    expect(mocks.paymentStore.reset).toHaveBeenCalledTimes(1)
+    expect(mocks.appStore.resetVersionState).toHaveBeenCalledTimes(1)
+    expect(mocks.resetProtocolCapabilitiesCache).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(3500)
+    expect(mocks.announcementStore.fetchAnnouncements).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  // Switching directly from one user ID to another clears cached stores before
+  // starting the next user's reads.
+  it('resets caches when user ID changes directly', async () => {
+    const wrapper = mountApp('/dashboard', 'Dashboard')
+    await flushPromises()
+    vi.clearAllMocks()
+
+    reactiveAuthStore.user = { id: 2 }
+    await flushPromises()
+    expect(mocks.adminSettingsStore.reset).toHaveBeenCalledTimes(1)
+    expect(mocks.paymentStore.reset).toHaveBeenCalledTimes(1)
+    expect(mocks.subscriptionStore.clear).toHaveBeenCalledTimes(1)
+    expect(mocks.announcementStore.reset).toHaveBeenCalledTimes(1)
+    expect(mocks.appStore.resetVersionState).toHaveBeenCalledTimes(1)
+    expect(mocks.resetProtocolCapabilitiesCache).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })

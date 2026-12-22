@@ -5,6 +5,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
 
@@ -43,6 +45,9 @@ const (
 	SubscriptionWeeklyWindow  = 7 * 24 * time.Hour  // seven-day elapsed duration
 	SubscriptionMonthlyWindow = 30 * 24 * time.Hour // thirty-day elapsed duration
 )
+
+// selfRevokeUsageRatio is an exclusive threshold for the longest capped window.
+var selfRevokeUsageRatio = decimal.NewFromFloat(0.90)
 
 // APIKeyBillingContext carries the Key's selected funding mode, source and
 // subscription availability.
@@ -128,6 +133,19 @@ type UserSubscription struct {
 	User           *UserSummary      // optional paying user view
 	Plan           *SubscriptionPlan // optional current plan view
 	AssignedByUser *UserSummary      // optional issuing administrator view
+
+	// continuation belongs only to an automatic funding selection. Persistent
+	// grant reads and explicitly pinned subscriptions have no later candidates.
+	continuation *subscriptionContinuation
+}
+
+// subscriptionContinuation retains the rest of one group-filtered admission
+// query. It lets cost holds visit later grants without repeating the query.
+type subscriptionContinuation struct {
+	groupID int64 // group used for selection
+	// grants shares the read-only tail of the ordered repository result.
+	// Each attempt rechecks eligibility and quota on copies before reserving.
+	grants []UserSubscription
 }
 
 // SubscriptionWindowActivation selects positive-limit windows that can receive
@@ -163,14 +181,6 @@ func SubscriptionRemainingForDisplay(sub *UserSubscription) float64 {
 // Any reports whether at least one quota window requests first activation.
 func (a SubscriptionWindowActivation) Any() bool {
 	return a.Daily || a.Weekly || a.Monthly
-}
-
-// IsActive reports whether a nonnil grant has stored active status and
-// currently lies in its half-open lifetime. Deleted or refund-held grants
-// fail this check. Callers needing derived status use IsEffective.
-func (s *UserSubscription) IsActive() bool {
-	now := time.Now()
-	return s.DeletedAt == nil && s.RefundHoldOperationID == nil && s.Status == SubscriptionStatusActive && !now.Before(s.StartsAt) && now.Before(s.ExpiresAt)
 }
 
 // IsPending reports a nondeleted stored pending grant whose start is still
@@ -226,13 +236,6 @@ func (s *UserSubscription) EffectiveStatus(now time.Time) string {
 	default:
 		return SubscriptionStatusActive
 	}
-}
-
-// IsExpired reports whether a nonnil grant's expiry is at or before the
-// current wall clock. It reads the deadline alone; callers interpret deletion,
-// suspension and future start through the separate status helpers.
-func (s *UserSubscription) IsExpired() bool {
-	return !s.ExpiresAt.After(time.Now())
 }
 
 // DaysRemaining returns whole twenty-four-hour days rounded upward from the
@@ -584,55 +587,37 @@ func (s *UserSubscription) AvailableQuotaUSD() float64 {
 	)
 }
 
-// HighestQuotaExhausted reports consumption of the highest configured positive
-// finite quota for self-revocation. Monthly takes precedence over weekly and
-// then daily; the first qualifying limit decides, so an available outer limit
-// blocks lower exhausted windows. Nil grants or no qualifying limit return
-// false.
-//
-// Zero, negative, NaN and infinite limits do not qualify here. Usage at the
-// selected limit is already exhausted, while status, ownership and window
-// maintenance remain service checks before revocation. Lower windows cannot
-// authorize revocation while the selected outer quota still has remaining
-// amount.
+// MeetsSelfRevokeThreshold checks the longest capped window after quota
+// maintenance. A shorter window can reset while the outer one still has room.
+// The caller checks grant ownership and active status separately.
 // @project-doc docs/domains/payments_and_entitlements.md#subscription_self_revoke
-func (s *UserSubscription) HighestQuotaExhausted() bool {
+func (s *UserSubscription) MeetsSelfRevokeThreshold() bool {
 	if s == nil {
 		return false
 	}
 	for _, quota := range []struct {
-		// limit, used and ok keep each period's amount pair with its finite-positive
-		// eligibility. HighestQuotaExhausted visits these records in monthly,
-		// weekly, daily precedence order.
-		limit float64 // candidate finite quota amount
-		used  float64 // corresponding period consumption amount
-		ok    bool    // positive finite limit eligibility
+		limit *float64 // optional period ceiling
+		used  float64  // usage in the same period
 	}{
-		{limit: ValueOrZeroLimit(s.MonthlyLimitUSD), used: s.MonthlyUsageUSD, ok: FinitePositiveSubscriptionLimit(s.MonthlyLimitUSD)},
-		{limit: ValueOrZeroLimit(s.WeeklyLimitUSD), used: s.WeeklyUsageUSD, ok: FinitePositiveSubscriptionLimit(s.WeeklyLimitUSD)},
-		{limit: ValueOrZeroLimit(s.DailyLimitUSD), used: s.DailyUsageUSD, ok: FinitePositiveSubscriptionLimit(s.DailyLimitUSD)},
+		{s.MonthlyLimitUSD, s.MonthlyUsageUSD},
+		{s.WeeklyLimitUSD, s.WeeklyUsageUSD},
+		{s.DailyLimitUSD, s.DailyUsageUSD},
 	} {
-		if quota.ok {
-			return quota.used >= quota.limit
+		if !FinitePositiveSubscriptionLimit(quota.limit) {
+			continue
 		}
+		if math.IsNaN(quota.used) || math.IsInf(quota.used, 0) {
+			return false
+		}
+		// Compare in decimal so 2.97 of 3.30 stays exactly on the boundary.
+		threshold := decimal.NewFromFloat(*quota.limit).Mul(selfRevokeUsageRatio)
+		return decimal.NewFromFloat(quota.used).GreaterThan(threshold)
 	}
 	return false
 }
 
-// ValueOrZeroLimit returns a pointed-to limit unchanged or zero when absent.
-// It performs no positivity or finite-value validation; HighestQuotaExhausted
-// separately decides which configured windows qualify for its ordered test.
-func ValueOrZeroLimit(value *float64) float64 {
-	if value == nil {
-		return 0
-	}
-	return *value
-}
-
 // FinitePositiveSubscriptionLimit reports a present positive limit that is
-// neither NaN nor infinite. HighestQuotaExhausted uses this stricter predicate
-// for self-revocation; ordinary outer-window protection uses
-// PositiveSubscriptionLimit and can accept positive infinity.
+// neither NaN nor infinite. Self-revocation excludes infinite limits.
 func FinitePositiveSubscriptionLimit(limit *float64) bool {
 	return PositiveSubscriptionLimit(limit) && !math.IsNaN(*limit) && !math.IsInf(*limit, 0)
 }

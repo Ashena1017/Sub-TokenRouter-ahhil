@@ -40,6 +40,9 @@ type ModelGetOptions struct {
 	// FilterHeaders selects returned headers. Its result must be writable when
 	// upstream sends a challenge, because ReadAIStudioModel restores that header.
 	FilterHeaders func(http.Header) http.Header
+	// ApplyHeaders optionally mutates outbound request headers before final
+	// API-key or bearer authentication is written.
+	ApplyHeaders func(http.Header)
 	// Enter optionally registers the read with caller lifecycle tracking. A
 	// successful entry returns a nonnil release callback, invoked after response
 	// reading or any later failure.
@@ -52,22 +55,6 @@ type HTTPResult struct {
 	StatusCode int         // upstream HTTP status code
 	Headers    http.Header // selected upstream response headers
 	Body       []byte      // collected response body prefix
-}
-
-// Model represents a Gemini model resource and its supported generation
-// actions.
-type Model struct {
-	Name        string `json:"name"`                  // model resource name
-	DisplayName string `json:"displayName,omitempty"` // model display name
-	Description string `json:"description,omitempty"` // model descriptive text
-	// supported model action names
-	SupportedGenerationMethods []string `json:"supportedGenerationMethods,omitempty"`
-}
-
-// ModelsListResponse wraps the ordered model resources returned by a Gemini
-// catalogue.
-type ModelsListResponse struct {
-	Models []Model `json:"models"` // ordered model resource collection
 }
 
 // ReadAIStudioModel reads a validated model resource with the selected API-key
@@ -105,6 +92,9 @@ func ReadAIStudioModel(ctx context.Context, path string, options ModelGetOptions
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return nil, err
+	}
+	if options.ApplyHeaders != nil {
+		options.ApplyHeaders(req.Header)
 	}
 
 	switch options.Mode {

@@ -30,7 +30,7 @@
                 <Select
                   v-model="granularity"
                   :options="granularityOptions"
-                  @change="loadChartData"
+                  @change="loadChartData()"
                 />
               </div>
             </div>
@@ -77,34 +77,25 @@
             :filters="breakdownFilters"
           />
           <TokenUsageTrend
+            compact-header
             :trend-data="trendData"
             :loading="chartsLoading"
             :granularity="granularity"
           />
         </div>
+        <UsagePerformanceCharts
+          v-if="!filters.request_id"
+          :points="performancePoints"
+          :loading="performanceLoading"
+          :failed="performanceFailed"
+          :start-date="startDate"
+          :end-date="endDate"
+          :granularity="granularity"
+        />
       </div>
       <!-- Tabs and filters share one card; each data section uses its own surface below. -->
       <div class="card" data-testid="admin-usage-filters-card">
-        <div
-          class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4"
-        >
-          <button
-            v-for="tab in detailTabs"
-            :key="tab.key"
-            type="button"
-            data-testid="usage-detail-tab"
-            class="-mb-px inline-flex h-9 items-center gap-1.5 border-b-2 px-3 py-1.5 text-sm font-medium transition-colors sm:px-4"
-            :class="
-              activeTab === tab.key
-                ? 'border-primary-500 text-primary-600 dark:text-primary-400'
-                : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-dark-500 dark:hover:text-gray-200'
-            "
-            @click="switchTab(tab.key)"
-          >
-            <Icon :name="tab.icon" size="sm" />
-            {{ tab.label }}
-          </button>
-        </div>
+        <UsageDetailTabs :tabs="detailTabs" :active="activeTab" @select="switchTab" />
 
         <UsageFilters
           v-model="filters"
@@ -133,6 +124,7 @@
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
               <button
                 type="button"
+                :aria-expanded="showColumnDropdown"
                 @click="showColumnDropdown = !showColumnDropdown"
                 class="btn btn-secondary shrink-0 btn-icon"
                 :aria-label="t('admin.users.columnSettings')"
@@ -159,7 +151,7 @@
                       v-if="isCurrentColumnVisible(col.key)"
                       name="check"
                       size="sm"
-                      class="text-primary-500"
+                      class="text-primary-700 dark:text-primary-500"
                       :stroke-width="2"
                       :animate-on-hover="false"
                     />
@@ -185,6 +177,7 @@
           :loading="loading"
           :columns="visibleColumns"
           compact-user-column
+          show-hidden-rates
           :show-ip-geo-toolbar="false"
           :show-protocol-conversion="true"
           :server-side-sort="true"
@@ -290,6 +283,7 @@
 </template>
 
 <script setup lang="ts">
+import { isAbortError } from '@/utils/abortError'
 import { formatRequestTimingForExport } from '@/utils/requestTiming'
 import { adminUsageAPI } from '@/api/admin/usage'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
@@ -315,11 +309,13 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import UsagePerformanceCharts from '@/components/admin/usage/UsagePerformanceCharts.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import PerformanceMetricsCard from '@/components/admin/usage/PerformanceMetricsCard.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
+import UsageDetailTabs from '@/components/usage/UsageDetailTabs.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
@@ -327,7 +323,7 @@ import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryM
 import OpsErrorLogTable from '@/components/ops/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/components/ops/OpsErrorDetailModal.vue'
 import { listErrorLogs } from '@/api/admin/ops'
-import type { OpsErrorLog } from '@/api/admin/ops'
+import type { OpsErrorLog } from '@/api/admin/ops.types'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -335,15 +331,30 @@ import EndpointDistributionChart from '@/components/charts/EndpointDistributionC
 import Icon from '@/components/icons/Icon.vue'
 import type {
   AdminUsageLog,
+  DistributionMetric,
+  EndpointSource,
+  ModelSource,
   TrendDataPoint,
   ModelStat,
   GroupStat,
   EndpointStat,
 } from '@/api/usage.types'
 import type { AdminUser } from '@/api/admin/users.types'
-import type { AdminUsageStatsResponse, AdminUsageQueryParams } from '@/api/admin/usage'
+import type {
+  AdminUsageStatsResponse,
+  AdminUsageQueryParams,
+  PerformanceTrendPoint,
+} from '@/api/admin/usage'
 import type { DashboardStats } from '@/api/admin/dashboard.types'
 import type { UsageExportFilterLabel } from '@/types/ui'
+import {
+  formatLocalDate,
+  getGranularityForRange,
+  isRollingRangePreset,
+  rangeEndpointToRFC3339,
+  resolveRollingRange,
+  type RollingRangePreset,
+} from '@/utils/dateRange'
 
 // UsageView.vue loads administrator usage records, summaries, distributions, and error
 // views under shared filters. Request-ID list and summary queries omit date predicates,
@@ -363,16 +374,10 @@ import type { UsageExportFilterLabel } from '@/types/ui'
 // Translation and application notifications provide labels and request feedback for usage
 // records, filters, and export actions.
 const { t } = useI18n()
+const activeRollingPreset = ref<RollingRangePreset | null>(null)
 // Exported charges and standard costs use the site's configured display units.
 const { balanceUnitName, usdUnitName } = useBalanceDisplay()
 const appStore = useAppStore()
-// DistributionMetric selects token count or actual charge for distribution charts.
-type DistributionMetric = 'tokens' | 'actual_cost'
-// EndpointSource selects normalized inbound, upstream, or raw-path endpoint statistics.
-type EndpointSource = 'inbound' | 'upstream' | 'path'
-// ModelDistributionSource selects requested, forwarded, or mapping-grouped model
-// statistics.
-type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 // route provides optional initial user and date filters consumed once during the page mount
 // sequence.
 const route = useRoute()
@@ -400,6 +405,11 @@ const cleanupFilterLabels = ref<UsageExportFilterLabel[]>([])
 const { activeExportCount, handleDialogTasksChanged, handleDialogActiveIdsChanged } =
   useUsageExportIndicator('admin', showExportDialog)
 const trendData = ref<TrendDataPoint[]>([])
+// The two performance cards share one request independently of the dashboard snapshot.
+const performancePoints = ref<PerformanceTrendPoint[]>([])
+const performanceLoading = ref(true)
+const performanceFailed = ref(false)
+let performanceController: AbortController | undefined
 const requestedModelStats = ref<ModelStat[]>([])
 const upstreamModelStats = ref<ModelStat[]>([])
 const mappingModelStats = ref<ModelStat[]>([])
@@ -410,10 +420,10 @@ const modelStatsLoading = ref(false)
 // the displayed metric and endpoint source.
 const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
-const modelDistributionSource = ref<ModelDistributionSource>('requested')
+const modelDistributionSource = ref<ModelSource>('requested')
 // loadedModelSources records which model-source results remain reusable until filters
 // invalidate their individual cache flags.
-const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
+const loadedModelSources = reactive<Record<ModelSource, boolean>>({
   requested: false,
   upstream: false,
   mapping: false,
@@ -528,35 +538,9 @@ const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day') },
   { value: 'hour', label: t('admin.dashboard.hour') },
 ])
-// formatLD formats browser-local calendar components as a year-month-day date string.
-const formatLD = (d: Date) => {
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
 const getTodayRangeDates = (): { start: string; end: string } => {
-  const today = formatLD(new Date())
+  const today = formatLocalDate(new Date())
   return { start: today, end: today }
-}
-// getGranularityForRange chooses hourly buckets for ranges no longer than one day.
-// Date-only strings are interpreted at local midnight, invalid endpoints select daily
-// buckets, and longer ranges use daily buckets.
-const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  // parseRangePoint reads an endpoint timestamp, interpreting date-only input at local
-  // midnight. Invalid dates return null so the enclosing granularity selection can choose
-  // its daily default safely.
-  const parseRangePoint = (value: string) => {
-    const timestamp = new Date(value.length === 10 ? `${value}T00:00:00` : value).getTime()
-    return Number.isFinite(timestamp) ? timestamp : null
-  }
-  const startTime = parseRangePoint(start)
-  const endTime = parseRangePoint(end)
-  if (startTime === null || endTime === null) return 'day'
-  // Round partial elapsed days upward before choosing hourly or daily
-  // buckets.
-  const daysDiff = Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24))
-  return daysDiff <= 1 ? 'hour' : 'day'
 }
 const defaultRange = getTodayRangeDates()
 const startDate = ref(defaultRange.start)
@@ -607,13 +591,16 @@ const getNumericQueryValue = (
 }
 
 // applyRouteQueryFilters imports initial date and user values from the route. Supplied date
-// endpoints replace the default range individually, then filter dates and trend granularity
-// follow the resulting selection.
+// endpoints replace the default range individually and clear automatic rolling-window
+// resampling so explicit route dates stay fixed across manual refreshes.
 const applyRouteQueryFilters = () => {
   const queryStartDate = getSingleQueryValue(route.query.start_date)
   const queryEndDate = getSingleQueryValue(route.query.end_date)
   const queryUserId = getNumericQueryValue(route.query.user_id)
 
+  if (queryStartDate || queryEndDate) {
+    activeRollingPreset.value = null
+  }
   if (queryStartDate) {
     startDate.value = queryStartDate
   }
@@ -663,14 +650,15 @@ const loadRouteUserFilterLabel = async () => {
   }
 }
 
-// onDateRangeChange synchronizes the displayed dates with query filters and chooses trend
-// granularity. It then applies filters, resetting record pagination before dependent usage
-// requests start using the new range.
+// onDateRangeChange synchronizes the displayed dates with query filters, tracks whether a
+// rolling preset is active, and chooses trend granularity. It then applies filters,
+// resetting record pagination before dependent usage requests start using the new range.
 const onDateRangeChange = (range: {
-  startDate: string // beginning calendar date
-  endDate: string // ending calendar date
+  startDate: string // beginning local date or timestamp
+  endDate: string // ending local date or timestamp
   preset: string | null // optional date preset identifier
 }) => {
+  activeRollingPreset.value = isRollingRangePreset(range.preset) ? range.preset : null
   startDate.value = range.startDate
   endDate.value = range.endDate
   filters.value = {
@@ -737,7 +725,7 @@ const loadLogs = async () => {
   } catch (error: any) {
     // Canceled list work stays quiet, while other failures are logged and the previous
     // records remain available for inspection.
-    if (error?.name !== 'AbortError') console.error('Failed to load usage logs:', error)
+    if (!isAbortError(error)) console.error('Failed to load usage logs:', error)
   } finally {
     if (abortController === c) loading.value = false
   }
@@ -861,7 +849,7 @@ const invalidateModelStatsCache = () => {
 // current failure empties its array and clears its flag. Earlier responses are ignored,
 // while invalidation itself retains previously displayed arrays until a current result
 // arrives.
-const loadModelStats = async (source: ModelDistributionSource, force = false) => {
+const loadModelStats = async (source: ModelSource, force = false) => {
   if (!force && loadedModelSources[source]) {
     return
   }
@@ -928,7 +916,42 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 // newer charts, including after unmount or a filter change. Current failures retain
 // the preceding chart arrays. Model statistics use their separate loader and source
 // cache, while snapshots request only the trend and group sections displayed here.
-const loadChartData = async () => {
+const loadPerformanceTrend = async (force: boolean) => {
+  performanceController?.abort()
+  if (filters.value.request_id) return
+  const controller = new AbortController()
+  performanceController = controller
+  performanceLoading.value = true
+  performanceFailed.value = false
+  const requestType = filters.value.request_type
+  const stream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
+  try {
+    const result = await adminAPI.usage.getPerformanceTrend(
+      {
+        ...breakdownFilters.value,
+        start_date: startDate.value,
+        end_date: endDate.value,
+        granularity: granularity.value,
+        model: filters.value.model,
+        stream: stream ?? undefined,
+        billing_mode: filters.value.billing_mode,
+        ...(force ? { nocache: 1 } : {}),
+      },
+      { signal: controller.signal },
+    )
+    if (!controller.signal.aborted) performancePoints.value = result.points
+  } catch {
+    if (controller.signal.aborted) return
+    performancePoints.value = []
+    performanceFailed.value = true
+  } finally {
+    if (!controller.signal.aborted) performanceLoading.value = false
+  }
+}
+
+const loadChartData = async (force = false) => {
+  clearTimeout(initialSnapshotTimer)
+  void loadPerformanceTrend(force)
   const includeCharts = !filters.value.request_id
   // Capture chart ownership before awaiting the snapshot so only the latest
   // request publishes successful arrays and releases loading.
@@ -988,23 +1011,38 @@ const applyFilters = () => {
     errRows.value = []
   }
 }
-// refreshData refreshes usage sections and forces fresh summary and model data. It also
-// reloads active errors and an already mounted ranking, leaving each operation to manage
-// its own completion.
+// refreshData resamples any active rolling range, then refreshes usage sections and forces
+// fresh summary and model data. It also reloads active errors and an already mounted
+// ranking when its props did not change, leaving each operation to manage its own completion.
 const refreshData = () => {
+  let rangeChanged = false
+  if (activeRollingPreset.value) {
+    const refreshed = resolveRollingRange(activeRollingPreset.value)
+    rangeChanged = startDate.value !== refreshed.startDate || endDate.value !== refreshed.endDate
+    startDate.value = refreshed.startDate
+    endDate.value = refreshed.endDate
+    filters.value = {
+      ...filters.value,
+      start_date: refreshed.startDate,
+      end_date: refreshed.endDate,
+    }
+  }
   invalidateModelStatsCache()
   loadLogs()
   loadStats(true)
   loadModelStats(modelDistributionSource.value, true)
-  loadChartData()
+  loadChartData(true)
   if (activeTab.value === 'errors') loadAdminErrors()
-  if (rankingMounted.value) rankingRef.value?.reload()
+  // UserTokenRanking reloads automatically when startDate/endDate props change; invoke
+  // reload explicitly only when endpoints stayed unchanged to avoid duplicate requests.
+  if (rankingMounted.value && !rangeChanged) rankingRef.value?.reload()
 }
-// resetFilters restores the local last-day range and clears query predicates. It
-// recalculates granularity and applies the resulting selection so list, summary, model, and
-// visible error queries use matching filters.
+// resetFilters restores today and clears the rolling preset and query predicates.
+// It recalculates granularity and applies the resulting selection so list, summary, model,
+// and visible error queries use matching filters.
 const resetFilters = () => {
   const range = getTodayRangeDates()
+  activeRollingPreset.value = null
   startDate.value = range.start
   endDate.value = range.end
   filters.value = {
@@ -1477,16 +1515,10 @@ const errSortOrder = ref<'asc' | 'desc'>('desc')
 const showErrorModal = ref(false)
 const selectedErrorId = ref<number | null>(null)
 
-// toRFC3339 converts a calendar date into a local day endpoint expressed in UTC. Missing
-// dates return undefined, and the end flag selects the final millisecond of that local day.
-const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined =>
-  d
-    ? new Date(d.length > 10 ? d : d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString()
-    : undefined
-
 // loadAdminErrors retrieves administrator error records using supported shared and
-// error-specific predicates. Request-ID searches omit time bounds; failures retain earlier
-// rows and report an error, and loading clears after settlement.
+// error-specific predicates. Request-ID searches omit time bounds, date-only bounds expand
+// to local day boundaries while timestamp bounds convert directly to RFC3339, failures
+// retain earlier rows and report an error, and loading clears after settlement.
 const loadAdminErrors = async () => {
   errLoading.value = true
   try {
@@ -1495,8 +1527,12 @@ const loadAdminErrors = async () => {
       page_size: errPageSize.value,
       view: 'all',
       request_id: filters.value.request_id || undefined,
-      start_time: filters.value.request_id ? undefined : toRFC3339(filters.value.start_date),
-      end_time: filters.value.request_id ? undefined : toRFC3339(filters.value.end_date, true),
+      start_time: filters.value.request_id
+        ? undefined
+        : rangeEndpointToRFC3339(filters.value.start_date),
+      end_time: filters.value.request_id
+        ? undefined
+        : rangeEndpointToRFC3339(filters.value.end_date, { endOfDay: true }),
       user_id: filters.value.user_id ?? undefined,
       api_key_id: filters.value.api_key_id ?? undefined,
       provider_id: filters.value.provider_id ?? undefined,
@@ -1604,6 +1640,7 @@ watch(
 // Release page-owned request controllers and the outside-click listener when leaving this
 // view so pending cancelable work cannot retain those resources.
 onUnmounted(() => {
+  performanceController?.abort()
   // Clear deferred dispatch and invalidate active snapshot ownership together
   // so neither scheduled charts nor late summaries can publish data afterward.
   clearTimeout(initialSnapshotTimer)

@@ -331,8 +331,19 @@ function hasConfiguredPrice(val: number | string | null | undefined): boolean {
   return val !== null && val !== undefined && val !== ''
 }
 
+// CatalogPricingDefaults summarizes catalog cache-write and max-effort defaults used for editor
+// mode selection and placeholder hints before explicit card amounts are entered.
+export interface CatalogPricingDefaults {
+  cache_write_price?: number | null // uniform catalog cache-write rate
+  cache_write_5m_price?: number | null // five-minute catalog cache-write rate
+  cache_write_1h_price?: number | null // hourly catalog cache-write rate
+  cache_write_30m_price?: number | null // thirty-minute catalog cache-write rate
+  cache_write_12h_price?: number | null // twelve-hour catalog cache-write rate
+  max_reasoning_effort_multiplier?: number | null // catalog max-effort billing multiplier
+}
+
 // resolveCacheWritePricingMode selects the initial cache-write UI mode from configured card
-// amounts, falling back to model or platform naming when no cache-write field is populated.
+// amounts, consulting resolved catalog defaults before falling back to platform or model naming.
 export function resolveCacheWritePricingMode(
   source: {
     cache_write_price?: number | string | null // uniform write amount
@@ -343,6 +354,7 @@ export function resolveCacheWritePricingMode(
     models?: string[] // optional model patterns
   },
   platform?: string,
+  catalogDefaults?: CatalogPricingDefaults | null,
 ): CacheWritePricingMode {
   if (
     hasConfiguredPrice(source.cache_write_30m_price) ||
@@ -359,10 +371,28 @@ export function resolveCacheWritePricingMode(
   if (hasConfiguredPrice(source.cache_write_price)) {
     return 'uniform'
   }
+  if (catalogDefaults) {
+    if (
+      hasConfiguredPrice(catalogDefaults.cache_write_30m_price) ||
+      hasConfiguredPrice(catalogDefaults.cache_write_12h_price)
+    ) {
+      return '30m_12h'
+    }
+    if (
+      hasConfiguredPrice(catalogDefaults.cache_write_5m_price) ||
+      hasConfiguredPrice(catalogDefaults.cache_write_1h_price)
+    ) {
+      return '5m_1h'
+    }
+    if (hasConfiguredPrice(catalogDefaults.cache_write_price)) {
+      return 'uniform'
+    }
+  }
   const normalizedPlatform = (platform || '').trim().toLowerCase()
   if (normalizedPlatform === 'openai') return '30m_12h'
   if (normalizedPlatform === 'anthropic' || normalizedPlatform === 'kimi') return '5m_1h'
-  const firstModel = (source.models?.[0] || '').trim().toLowerCase()
+  const rawFirstModel = (source.models?.[0] || '').trim().toLowerCase()
+  const firstModel = rawFirstModel.slice(rawFirstModel.lastIndexOf('/') + 1)
   if (/^(gpt-|chatgpt-|o1|o3|o4|codex)/.test(firstModel)) return '30m_12h'
   if (/^(claude-|fable-|kimi)/.test(firstModel)) return '5m_1h'
   return 'uniform'
@@ -684,32 +714,4 @@ function checkIntervalOverlap(sorted: IntervalFormEntry[], t: TranslateFn): stri
     }
   }
   return null
-}
-
-// getPlatformTagClass returns the tag color classes for a recognized provider platform. Unknown
-// platforms use the neutral light and dark classes so callers can render catalog additions
-// consistently.
-export function getPlatformTagClass(platform: string): string {
-  switch (platform) {
-    case 'anthropic':
-      return 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
-    case 'openai':
-      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-    case 'gemini':
-      return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
-    case 'antigravity':
-      return 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
-    case 'grok':
-      return 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-    case 'kimi':
-      return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-400'
-    case 'zhipu':
-      return 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
-    case 'deepseek':
-      return 'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400'
-    case 'minimax':
-      return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
-    default:
-      return 'bg-gray-200/80 text-gray-800 dark:bg-dark-700 dark:text-dark-100'
-  }
 }

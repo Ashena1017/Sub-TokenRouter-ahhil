@@ -8,12 +8,11 @@ import (
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewaypg "github.com/TokenFlux/TokenRouter/internal/gateway/postgres"
 	gatewayredis "github.com/TokenFlux/TokenRouter/internal/gateway/rediscache"
-	gatewaysession "github.com/TokenFlux/TokenRouter/internal/gateway/session"
 )
 
 // assembly_gateway_wire.go registers gateway handlers, execution adapters,
 // completion resources, and error-rule dependencies with Wire.
-// Text, media, and live requests reach platform execution through handlers
+// Text and media requests reach platform execution through handlers
 // assembled around shared request activity and completion records. Persisted
 // error rules and their Redis cache join the same graph, connecting gateway
 // failure handling to administrator rule editing.
@@ -23,27 +22,24 @@ var (
 	// adapters, request activity, and completion dependencies to
 	// initializeApplication.
 	gatewayAssemblyProviders = wire.NewSet(
-		gatewaysession.NewDigestSessionStore,
 		provideQoderRuntime,
 		provideBackendMode,
 		provideMediaHTTP,
 		provideMediaRuntime,
 		provideAuxiliaryHTTP,
-		provideLiveHTTP,
-		provideLiveExecution,
 		gatewaySearchProviders,
-		provideMessageHTTPBindings,
-		provideMessageAttemptRuntime,
-		provideMessagesHTTP,
+		provideClientGroupFallbackResolver,
 		provideGatewayRequestActivity,
 		provideModelsHTTP,
 		provideResponsesWSHTTP,
-		provideOpenAITextHTTP,
-		provideOpenAITextAttemptRuntime,
-		provideOpenAIAttemptBindings,
+		provideTextHTTP,
+		provideTextAttemptRuntime,
+		provideTextAttemptBindings,
+		provideTransportBindings,
+		provideImageConversion,
 		provideUnifiedTextExecutor,
 		provideOpenAITokensHTTP,
-		provideGeminiNativeHTTP,
+		provideGeminiServices,
 		provideCountTokensHTTP,
 		provideGatewayPromptPolicy,
 		ProvideGatewayCompletionRecorders,

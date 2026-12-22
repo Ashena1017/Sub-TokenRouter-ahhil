@@ -16,27 +16,34 @@ import (
 
 // request_decode.go decodes Google Gemini GenerateContent JSON request bodies
 // into validated IR Request structures. Gemini embeds tool execution outputs as
-// functionResponse parts inside user contents turns and allows functionCall and
-// functionResponse parts to omit explicit call identifiers, whereas IR places
-// tool results in dedicated RoleTool turns correlated by non-empty CallID strings.
+// functionResponse parts inside user contents turns, accepts Protobuf JSON
+// snake_case aliases alongside canonical camelCase names, and allows
+// functionCall and functionResponse parts to omit explicit call identifiers,
+// whereas IR places tool results in dedicated RoleTool turns correlated by
+// non-empty CallID strings.
 //
-// Decoding splits mixed user turns into contiguous RoleTool and RoleUser message
-// runs so same-protocol round trips reconstruct the exact wire part order.
-// Omitted functionCall IDs receive deterministic SHA-256 identifiers derived
-// from model-turn ordinal, call ordinal within the model turn, function name,
-// and canonical JSON arguments, and subsequent nameless functionResponse parts
-// claim matching pending calls in turn order before falling back to content hashes.
+// Decoding normalizes recognized Protobuf JSON snake_case request aliases out
+// of embedded Unknown maps before structural validation and splits mixed user
+// turns into contiguous RoleTool and RoleUser message runs so same-protocol
+// round trips reconstruct the exact wire part order. Omitted functionCall IDs
+// receive deterministic SHA-256 identifiers derived from model-turn ordinal,
+// call ordinal within the model turn, function name, and canonical JSON
+// arguments; both explicit and derived model call IDs register in pendingCalls
+// so subsequent nameless functionResponse parts pair in turn order after
+// reserving any explicit functionResponse IDs present in that user turn.
 
-// pendingNamelessCall tracks an unclaimed nameless model functionCall awaiting
-// correlation with a subsequent user functionResponse carrying the same Name.
-type pendingNamelessCall struct {
+// pendingModelCall tracks an unclaimed model functionCall (with either an
+// explicit wire ID or a derived gemcall_ ID) awaiting correlation with a
+// subsequent user functionResponse that omits functionResponse.id.
+type pendingModelCall struct {
 	name    string // FunctionDeclaration name invoked by the call
-	callID  string // deterministic gemcall_ identifier assigned to the call
-	claimed bool   // whether an incoming functionResponse already bound to callID
+	callID  string // explicit wire ID or deterministic gemcall_ identifier
+	claimed bool   // whether an explicit or nameless functionResponse claimed callID
 }
 
 // decodedGenConfig bundles the IR fields extracted from generationConfig.
 type decodedGenConfig struct {
+	image           *ir.ImageOptions    // explicitly requested image output
 	sampling        ir.Sampling         // decoded temperature, topP, topK, seed, penalties, candidateCount
 	maxOutputTokens *int64              // decoded positive maxOutputTokens cap
 	stop            []string            // decoded stopSequences slice
@@ -50,8 +57,15 @@ type decodedGenConfig struct {
 // or empty contents arrays, invalid generationConfig bounds, non-object tool
 // schemas or arguments, or IR structural violations return a descriptive error.
 func DecodeRequest(body []byte) (*ir.Request, error) {
+	return decodeRequest(body, false)
+}
+
+func decodeRequest(body []byte, imageOnly bool) (*ir.Request, error) {
 	var raw wireInboundRequest
 	if err := unmarshalJSONObject(body, &raw); err != nil {
+		return nil, fmt.Errorf("decode generatecontent request: %w", err)
+	}
+	if err := normalizeInboundRequestSnakeAliases(&raw); err != nil {
 		return nil, fmt.Errorf("decode generatecontent request: %w", err)
 	}
 	if raw.Contents == nil || len(*raw.Contents) == 0 {
@@ -86,7 +100,7 @@ func DecodeRequest(body []byte) (*ir.Request, error) {
 		topUnknown = insertRawMember(topUnknown, "toolConfig", tcExtra)
 	}
 
-	genDecoded, err := decodeGenerationConfigField(raw.GenerationConfig)
+	genDecoded, err := decodeGenerationConfigField(raw.GenerationConfig, imageOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +109,7 @@ func DecodeRequest(body []byte) (*ir.Request, error) {
 	}
 
 	req := &ir.Request{
+		Image:           genDecoded.image,
 		System:          sysParts,
 		Messages:        msgs,
 		Tools:           tools,
@@ -105,6 +120,14 @@ func DecodeRequest(body []byte) (*ir.Request, error) {
 		Reasoning:       genDecoded.reasoning,
 		Output:          genDecoded.output,
 		Extra:           toExtra(topUnknown),
+	}
+	if req.Image != nil {
+		if req.ImageIntent().Edit {
+			req.Image.Operation = "edit"
+		}
+		if req.Reasoning != nil {
+			req.Image.ThinkingLevel = req.Reasoning.Effort
+		}
 	}
 	if err := ir.Validate(req); err != nil {
 		return nil, fmt.Errorf("validate decoded generatecontent request: %w", err)
@@ -164,14 +187,15 @@ func decodeSystemPart(raw jsontext.Value) (ir.Part, error) {
 // content.role strings default to "user", whereas roles other than "user" and
 // "model" or functionResponse parts inside model turns return an error.
 //
-// Each model turn increments modelStepOrdinal and collects derived gemcall_
-// entries in pendingCalls so nameless functionResponse parts in the immediately
-// following user turn correlate in invocation order by function name. Mixed
-// user turns containing both functionResponse and ordinary user parts split into
-// contiguous RoleTool and RoleUser messages via splitDecodedUserTurn.
+// Each model turn increments modelStepOrdinal and collects both explicit and
+// derived functionCall entries in pendingCalls so nameless functionResponse
+// parts in the immediately following user turn correlate in invocation order by
+// function name. Mixed user turns containing both functionResponse and ordinary
+// user parts split into contiguous RoleTool and RoleUser messages via
+// splitDecodedUserTurn.
 func decodeRequestContents(rawContents []jsontext.Value) ([]ir.Message, error) {
 	var messages []ir.Message
-	var pendingCalls []pendingNamelessCall
+	var pendingCalls []pendingModelCall
 	modelStepOrdinal := 0
 
 	for cIdx, rawTurn := range rawContents {
@@ -209,8 +233,11 @@ func decodeRequestContents(rawContents []jsontext.Value) ([]ir.Message, error) {
 				}
 				if p.Kind == ir.PartToolCall && p.Call != nil {
 					callOrdinal++
-					if strings.HasPrefix(p.Call.CallID, namelessCallIDPrefix) {
-						pendingCalls = append(pendingCalls, pendingNamelessCall{
+					if p.Call.CallID != "" {
+						// Track both explicit upstream IDs (replayed after cross-protocol
+						// Turn 1 responses) and derived gemcall_ IDs so standard Gemini
+						// SDKs omitting functionResponse.id still pair on Turn 2.
+						pendingCalls = append(pendingCalls, pendingModelCall{
 							name:   p.Call.Tool.Name,
 							callID: p.Call.CallID,
 						})
@@ -241,16 +268,21 @@ func decodeRequestContents(rawContents []jsontext.Value) ([]ir.Message, error) {
 
 // splitDecodedUserTurn partitions a Gemini "user" Content turn's parts into
 // alternating contiguous RoleTool and RoleUser IR messages without reordering
-// parts. Non-zero turnExtra attaches to the first emitted RoleUser run (or to
+// parts. Explicit functionResponse.id values reserve their matching
+// pendingCalls slots before nameless responses claim remaining calls by name,
+// and non-zero turnExtra attaches to the first emitted RoleUser run (or to
 // runs[0] on tool-only turns) so same-protocol round trips restore Content.Extra.
 func splitDecodedUserTurn(
 	cIdx int,
 	rawParts []jsontext.Value,
 	turnExtra ir.Extra,
-	pendingCalls *[]pendingNamelessCall,
+	pendingCalls *[]pendingModelCall,
 ) ([]ir.Message, error) {
 	var runs []ir.Message
 	resultOrdinal := 0
+	if pendingCalls != nil && len(*pendingCalls) > 0 {
+		reserveExplicitFunctionResponseIDs(rawParts, *pendingCalls)
+	}
 
 	for pIdx, rawPart := range rawParts {
 		p, isToolResult, err := decodeContentPart(rawPart, geminiRoleUser, cIdx, resultOrdinal, pendingCalls)
@@ -296,11 +328,14 @@ func decodeContentPart(
 	wireRole string,
 	turnOrd int,
 	itemOrd int,
-	pendingCalls *[]pendingNamelessCall,
+	pendingCalls *[]pendingModelCall,
 ) (ir.Part, bool, error) {
 	trimmed := bytes.TrimSpace(raw)
 	var wp wirePart
 	if err := unmarshalJSONObject(trimmed, &wp); err != nil {
+		return ir.Part{}, false, err
+	}
+	if err := normalizePartSnakeAliases(&wp); err != nil {
 		return ir.Part{}, false, err
 	}
 
@@ -351,6 +386,15 @@ func decodeContentPart(
 	case wp.Text != nil:
 		return decodeTextOrThoughtPart(wp, wireRole)
 	case wp.InlineData != nil:
+		if wp.Thought && wireRole == geminiRoleModel {
+			wp.Thought = false
+			p, err := decodeInlineDataPart(wp)
+			if err != nil {
+				return ir.Part{}, false, err
+			}
+			p.Media.Stage = ir.ImageThought
+			return p, false, nil
+		}
 		p, err := decodeInlineDataPart(wp)
 		return p, false, err
 	case wp.FileData != nil:
@@ -444,7 +488,7 @@ func decodeInlineDataPart(wp wirePart) (ir.Part, error) {
 	if mime == "" {
 		return ir.Part{}, errors.New("inlineData requires non-empty mimeType")
 	}
-	if strings.TrimSpace(wp.InlineData.Data) == "" {
+	if strings.TrimSpace(wp.InlineData.Data.Encoded) == "" {
 		return ir.Part{}, errors.New("inlineData requires non-empty data")
 	}
 	unknown, err := mergeNestedPartUnknown(wp.Unknown, wp.ThoughtSignature, "inlineData", wp.InlineData.Unknown)
@@ -457,7 +501,7 @@ func decodeInlineDataPart(wp wirePart) (ir.Part, error) {
 			Type:   classifyMimeModality(mime, ""),
 			MIME:   mime,
 			Source: ir.MediaSourceBase64,
-			Data:   wp.InlineData.Data,
+			Data:   wp.InlineData.Data.Encoded,
 		},
 		Extra: toExtra(unknown),
 	}, nil
@@ -475,22 +519,19 @@ func decodeFileDataPart(wp wirePart) (ir.Part, error) {
 	if strings.TrimSpace(uri) == "" {
 		return ir.Part{}, errors.New("fileData requires non-empty fileUri")
 	}
-	mime := strings.TrimSpace(wp.FileData.MimeType)
-	srcKind := classifyFileURISource(uri)
+	media := fileMedia(wp.FileData.MimeType, uri)
 	unknown, err := mergeNestedPartUnknown(wp.Unknown, wp.ThoughtSignature, "fileData", wp.FileData.Unknown)
 	if err != nil {
 		return ir.Part{}, err
 	}
 	return ir.Part{
-		Kind: ir.PartMedia,
-		Media: &ir.Media{
-			Type:   classifyMimeModality(mime, uri),
-			MIME:   mime,
-			Source: srcKind,
-			Data:   uri,
-		},
-		Extra: toExtra(unknown),
+		Kind:  ir.PartMedia,
+		Media: &media, Extra: toExtra(unknown),
 	}, nil
+}
+
+func fileMedia(mime, uri string) ir.Media {
+	return ir.Media{Type: classifyMimeModality(mime, uri), MIME: strings.TrimSpace(mime), Source: classifyFileURISource(uri), Data: uri}
 }
 
 // classifyFileURISource maps HTTP, HTTPS, Cloud Storage ("gs://"), and inline
@@ -641,7 +682,7 @@ func decodeFunctionResponsePart(
 	wp wirePart,
 	turnOrd int,
 	resOrd int,
-	pendingCalls *[]pendingNamelessCall,
+	pendingCalls *[]pendingModelCall,
 ) (ir.Part, error) {
 	if wp.Thought {
 		return ir.Part{}, errors.New("functionResponse part cannot set thought=true")
@@ -681,9 +722,10 @@ func decodeFunctionResponsePart(
 	}
 
 	var fallbackTool ir.ToolRef
-	// Populate Result.Tool directly so orphan functionResponse parts retain their
-	// declared Gemini function name while ir.Link still overwrites matched calls.
-	if !matchedPending {
+	// Leave Result.Tool empty only for nameless gemcall_ pairs (whose re-encoded
+	// functionResponse omits wire "id"), while explicit-ID and orphan responses
+	// populate Result.Tool directly so Law Q2 round-trips reach a fixed point.
+	if !matchedPending || !strings.HasPrefix(callID, namelessCallIDPrefix) {
 		fallbackTool = ir.ToolRef{Kind: ir.ToolFunction, Name: fr.Name}
 	}
 
@@ -834,6 +876,9 @@ func decodeGeminiTools(rawTools []jsontext.Value) ([]ir.Tool, error) {
 		if err := unmarshalJSONObject(rawEntry, &entry); err != nil {
 			return nil, fmt.Errorf("tools[%d]: %w", tIdx, err)
 		}
+		if err := normalizeToolEntrySnakeAliases(&entry); err != nil {
+			return nil, fmt.Errorf("tools[%d]: %w", tIdx, err)
+		}
 
 		sawMember := false
 		if entry.FunctionDeclarations != nil {
@@ -926,6 +971,9 @@ func decodeFunctionDeclaration(raw jsontext.Value) (ir.Tool, error) {
 	if err := unmarshalJSONObject(raw, &decl); err != nil {
 		return ir.Tool{}, err
 	}
+	if err := normalizeFunctionDeclSnakeAliases(&decl); err != nil {
+		return ir.Tool{}, err
+	}
 	if strings.TrimSpace(decl.Name) == "" {
 		return ir.Tool{}, errors.New("functionDeclaration requires non-empty name")
 	}
@@ -984,8 +1032,8 @@ func hasMixedDecodedTools(tools []ir.Tool) bool {
 // Omitted or null raw values return (nil, nil, nil), whereas non-object JSON,
 // blank allowedFunctionNames, or unsupported modes return an error.
 //
-// Mode "VALIDATED" maps to ToolChoiceAuto while recording `"mode":"VALIDATED"`
-// in Extra for same-protocol round trips, and mode "ANY" selects ToolChoiceTool
+// Mode "VALIDATED" is schema-constrained automatic selection. Its flag
+// preserves native round trips. Mode "ANY" selects ToolChoiceTool
 // when allowedFunctionNames names a single function or ToolChoiceRequired
 // otherwise. An explicit includeServerSideToolInvocations=true is omitted from
 // Extra when hasMixedTools already implies it, and empty `{}` objects return
@@ -997,6 +1045,9 @@ func decodeToolConfigField(raw jsontext.Value, hasMixedTools bool) (*ir.ToolChoi
 	}
 	var tc wireToolConfig
 	if err := unmarshalJSONObject(trimmed, &tc); err != nil {
+		return nil, nil, fmt.Errorf("decode toolConfig: %w", err)
+	}
+	if err := normalizeToolConfigSnakeAliases(&tc); err != nil {
 		return nil, nil, fmt.Errorf("decode toolConfig: %w", err)
 	}
 
@@ -1015,6 +1066,9 @@ func decodeToolConfigField(raw jsontext.Value, hasMixedTools bool) (*ir.ToolChoi
 	if len(fccTrim) > 0 && !bytes.Equal(fccTrim, []byte("null")) {
 		var fcc wireFunctionCallingConfig
 		if err := unmarshalJSONObject(fccTrim, &fcc); err != nil {
+			return nil, nil, fmt.Errorf("decode toolConfig.functionCallingConfig: %w", err)
+		}
+		if err := normalizeFunctionCallingConfigSnakeAliases(&fcc); err != nil {
 			return nil, nil, fmt.Errorf("decode toolConfig.functionCallingConfig: %w", err)
 		}
 		fccUnknown := cloneValueMap(fcc.Unknown)
@@ -1039,10 +1093,8 @@ func decodeToolConfigField(raw jsontext.Value, hasMixedTools bool) (*ir.ToolChoi
 				fccUnknown = insertRawMember(fccUnknown, "__empty", jsontext.Value("true"))
 			}
 		case "AUTO", "VALIDATED":
-			if mode == "VALIDATED" {
-				fccUnknown = insertRawMember(fccUnknown, "mode", jsontext.Value(`"VALIDATED"`))
-			}
 			choice = &ir.ToolChoice{
+				Validated:    mode == "VALIDATED",
 				Mode:         ir.ToolChoiceAuto,
 				AllowedTools: allowed,
 			}
@@ -1100,14 +1152,20 @@ func decodeToolConfigField(raw jsontext.Value, hasMixedTools bool) (*ir.ToolChoi
 // Omitted or null values return a zero decodedGenConfig, empty `{}` wrappers
 // record `res.extra = "{}"`, and non-positive maxOutputTokens/candidateCount or
 // negative topK values return an error.
-func decodeGenerationConfigField(raw jsontext.Value) (decodedGenConfig, error) {
+func decodeGenerationConfigField(raw jsontext.Value, imageOnly bool) (decodedGenConfig, error) {
 	var res decodedGenConfig
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		if imageOnly {
+			res.image = &ir.ImageOptions{Operation: "generate", N: 1}
+		}
 		return res, nil
 	}
 	var gc wireGenerationConfig
 	if err := unmarshalJSONObject(trimmed, &gc); err != nil {
+		return res, fmt.Errorf("decode generationConfig: %w", err)
+	}
+	if err := normalizeGenerationConfigSnakeAliases(&gc); err != nil {
 		return res, fmt.Errorf("decode generationConfig: %w", err)
 	}
 
@@ -1139,6 +1197,38 @@ func decodeGenerationConfigField(raw jsontext.Value) (decodedGenConfig, error) {
 	}
 
 	gcUnknown := cloneValueMap(gc.Unknown)
+	explicit, infer := imageOutput(gc.ResponseModalities, gc.ImageConfig != nil)
+	if explicit || infer && imageOnly {
+		res.image = &ir.ImageOptions{Operation: "generate", N: 1, ResponseModalities: gc.ResponseModalities}
+		if gc.CandidateCount != nil {
+			res.image.N = int(*gc.CandidateCount)
+		}
+		if im := gc.ImageConfig; im != nil {
+			res.image.Size = im.ImageSize
+			res.image.AspectRatio = im.AspectRatio
+			res.image.Background = strings.ToLower(im.Background)
+			if len(im.Unknown) > 0 {
+				extra, err := marshalUnknownMap(im.Unknown)
+				if err != nil {
+					return res, err
+				}
+				gcUnknown = insertRawMember(gcUnknown, "imageConfig", extra)
+			}
+		}
+	} else if gc.ResponseModalities != nil {
+		rawModalities, err := marshalDeterministic(gc.ResponseModalities)
+		if err != nil {
+			return res, err
+		}
+		gcUnknown = insertRawMember(gcUnknown, "responseModalities", rawModalities)
+		if gc.ImageConfig != nil {
+			rawImage, err := marshalDeterministic(gc.ImageConfig)
+			if err != nil {
+				return res, err
+			}
+			gcUnknown = insertRawMember(gcUnknown, "imageConfig", rawImage)
+		}
+	}
 
 	outFmt, keepMimeInExtra, err := decodeGenerationOutputFormat(gc.ResponseMimeType, gc.ResponseSchema, gc.ResponseJSONSchema)
 	if err != nil {
@@ -1171,7 +1261,7 @@ func decodeGenerationConfigField(raw jsontext.Value) (decodedGenConfig, error) {
 		return res, nil
 	}
 
-	modeledSet := res.maxOutputTokens != nil ||
+	modeledSet := res.image != nil || res.maxOutputTokens != nil ||
 		len(res.stop) > 0 ||
 		res.reasoning != nil ||
 		res.output != nil ||
@@ -1246,6 +1336,9 @@ func decodeThinkingConfigField(raw jsontext.Value) (*ir.ReasoningConfig, jsontex
 	}
 	var tc wireThinkingConfig
 	if err := unmarshalJSONObject(trimmed, &tc); err != nil {
+		return nil, nil, fmt.Errorf("decode generationConfig.thinkingConfig: %w", err)
+	}
+	if err := normalizeThinkingConfigSnakeAliases(&tc); err != nil {
 		return nil, nil, fmt.Errorf("decode generationConfig.thinkingConfig: %w", err)
 	}
 	if tc.ThinkingBudget != nil && *tc.ThinkingBudget < -1 {
@@ -1325,4 +1418,267 @@ func cloneInt64Ptr(p *int64) *int64 {
 	}
 	v := *p
 	return &v
+}
+
+// reserveExplicitFunctionResponseIDs pre-marks pending model calls matched by
+// explicit functionResponse.id fields in rawParts in place. Reserving explicit
+// IDs first prevents earlier nameless functionResponse parts in the same user
+// turn from claiming call IDs owned by later explicit responses.
+func reserveExplicitFunctionResponseIDs(rawParts []jsontext.Value, pending []pendingModelCall) {
+	for _, rawPart := range rawParts {
+		var wp wirePart
+		// Defer malformed JSON or conflicting alias errors to the main sequential
+		// decodeContentPart loop so failures report their exact contents[i].parts[j] index.
+		if unmarshalJSONObject(bytes.TrimSpace(rawPart), &wp) != nil {
+			continue
+		}
+		if normalizePartSnakeAliases(&wp) != nil || wp.FunctionResponse == nil || wp.FunctionResponse.ID == "" {
+			continue
+		}
+		for i := range pending {
+			if !pending[i].claimed && pending[i].callID == wp.FunctionResponse.ID {
+				pending[i].claimed = true
+				break
+			}
+		}
+	}
+}
+
+// consumeRawSnakeAlias extracts a Protobuf JSON snake_case raw member from
+// unknown into dst when present and deletes snakeKey so canonical camelCase
+// re-encoding does not retain duplicate Extra members. Setting both camelCase
+// and snake_case spellings in the same object returns a conflict error.
+func consumeRawSnakeAlias(
+	unknown map[string]jsontext.Value,
+	snakeKey string,
+	camelName string,
+	dst *jsontext.Value,
+) error {
+	if len(unknown) == 0 {
+		return nil
+	}
+	rawVal, ok := unknown[snakeKey]
+	if !ok {
+		return nil
+	}
+	if len(*dst) > 0 {
+		return fmt.Errorf("conflicting %s and %s fields", camelName, snakeKey)
+	}
+	delete(unknown, snakeKey)
+	*dst = rawVal
+	return nil
+}
+
+// consumeTypedSnakeAlias decodes a Protobuf JSON snake_case member from unknown
+// into dst when present and removes snakeKey from unknown. Null JSON values
+// clear snakeKey while leaving dst at its zero value, whereas conflicting
+// camelCase and snake_case members or type mismatches return an error.
+func consumeTypedSnakeAlias[T any](
+	unknown map[string]jsontext.Value,
+	snakeKey string,
+	camelName string,
+	hasCamel bool,
+	dst *T,
+) error {
+	if len(unknown) == 0 {
+		return nil
+	}
+	rawVal, ok := unknown[snakeKey]
+	if !ok {
+		return nil
+	}
+	if hasCamel {
+		return fmt.Errorf("conflicting %s and %s fields", camelName, snakeKey)
+	}
+	delete(unknown, snakeKey)
+	trimmed := bytes.TrimSpace(rawVal)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if err := unmarshalJSONValue(trimmed, dst); err != nil {
+		return fmt.Errorf("%s: %w", snakeKey, err)
+	}
+	return nil
+}
+
+// normalizeInboundRequestSnakeAliases promotes top-level Protobuf JSON
+// snake_case fields (system_instruction, tool_config, generation_config) from
+// raw.Unknown onto raw in place. Setting both camelCase and snake_case spellings
+// for the same field returns a conflict error.
+func normalizeInboundRequestSnakeAliases(raw *wireInboundRequest) error {
+	if len(raw.Unknown) == 0 {
+		return nil
+	}
+	if err := consumeRawSnakeAlias(raw.Unknown, "system_instruction", "systemInstruction", &raw.SystemInstruction); err != nil {
+		return err
+	}
+	if err := consumeRawSnakeAlias(raw.Unknown, "tool_config", "toolConfig", &raw.ToolConfig); err != nil {
+		return err
+	}
+	return consumeRawSnakeAlias(raw.Unknown, "generation_config", "generationConfig", &raw.GenerationConfig)
+}
+
+// normalizePartSnakeAliases promotes part-level and nested media Protobuf JSON
+// snake_case fields (thought_signature, inline_data, file_data, function_call,
+// function_response, mime_type, file_uri) onto wp in place. Dual-case conflicts
+// or invalid snake_case value types return an error before union-branch checks run.
+func normalizePartSnakeAliases(wp *wirePart) error {
+	if len(wp.Unknown) > 0 {
+		if err := consumeTypedSnakeAlias(wp.Unknown, "thought_signature", "thoughtSignature", wp.ThoughtSignature != "", &wp.ThoughtSignature); err != nil {
+			return err
+		}
+		if err := consumeTypedSnakeAlias(wp.Unknown, "inline_data", "inlineData", wp.InlineData != nil, &wp.InlineData); err != nil {
+			return err
+		}
+		if err := consumeTypedSnakeAlias(wp.Unknown, "file_data", "fileData", wp.FileData != nil, &wp.FileData); err != nil {
+			return err
+		}
+		if err := consumeTypedSnakeAlias(wp.Unknown, "function_call", "functionCall", wp.FunctionCall != nil, &wp.FunctionCall); err != nil {
+			return err
+		}
+		if err := consumeTypedSnakeAlias(wp.Unknown, "function_response", "functionResponse", wp.FunctionResponse != nil, &wp.FunctionResponse); err != nil {
+			return err
+		}
+	}
+	if wp.InlineData != nil && len(wp.InlineData.Unknown) > 0 {
+		if err := consumeTypedSnakeAlias(wp.InlineData.Unknown, "mime_type", "mimeType", wp.InlineData.MimeType != "", &wp.InlineData.MimeType); err != nil {
+			return fmt.Errorf("inlineData.%w", err)
+		}
+	}
+	if wp.FileData != nil && len(wp.FileData.Unknown) > 0 {
+		if err := consumeTypedSnakeAlias(wp.FileData.Unknown, "mime_type", "mimeType", wp.FileData.MimeType != "", &wp.FileData.MimeType); err != nil {
+			return fmt.Errorf("fileData.%w", err)
+		}
+		if err := consumeTypedSnakeAlias(wp.FileData.Unknown, "file_uri", "fileUri", wp.FileData.FileURI != "", &wp.FileData.FileURI); err != nil {
+			return fmt.Errorf("fileData.%w", err)
+		}
+	}
+	return nil
+}
+
+// normalizeToolEntrySnakeAliases promotes snake_case tool entry fields
+// (function_declarations, code_execution, url_context) from entry.Unknown onto
+// entry in place. Mixed googleSearch/google_search or camelCase/snake_case
+// duplicates return a conflict error.
+func normalizeToolEntrySnakeAliases(entry *wireToolEntry) error {
+	if len(entry.GoogleSearch) > 0 && len(entry.GoogleSearchSnake) > 0 {
+		return errors.New("conflicting googleSearch and google_search fields")
+	}
+	if len(entry.Unknown) == 0 {
+		return nil
+	}
+	if err := consumeTypedSnakeAlias(entry.Unknown, "function_declarations", "functionDeclarations", entry.FunctionDeclarations != nil, &entry.FunctionDeclarations); err != nil {
+		return err
+	}
+	if err := consumeRawSnakeAlias(entry.Unknown, "code_execution", "codeExecution", &entry.CodeExecution); err != nil {
+		return err
+	}
+	return consumeRawSnakeAlias(entry.Unknown, "url_context", "urlContext", &entry.URLContext)
+}
+
+// normalizeFunctionDeclSnakeAliases promotes parameters_json_schema from
+// decl.Unknown onto decl.ParametersJSONSchema in place and deletes the
+// snake_case key from decl.Unknown. Providing both parametersJsonSchema and
+// parameters_json_schema in the same function declaration returns a conflict error.
+func normalizeFunctionDeclSnakeAliases(decl *wireFunctionDeclaration) error {
+	return consumeRawSnakeAlias(decl.Unknown, "parameters_json_schema", "parametersJsonSchema", &decl.ParametersJSONSchema)
+}
+
+// normalizeToolConfigSnakeAliases promotes function_calling_config and
+// include_server_side_tool_invocations from tc.Unknown onto tc in place while
+// removing consumed keys. Conflicting camelCase and snake_case members or
+// non-boolean flag values return a descriptive validation error.
+func normalizeToolConfigSnakeAliases(tc *wireToolConfig) error {
+	if len(tc.Unknown) == 0 {
+		return nil
+	}
+	if err := consumeRawSnakeAlias(tc.Unknown, "function_calling_config", "functionCallingConfig", &tc.FunctionCallingConfig); err != nil {
+		return err
+	}
+	return consumeTypedSnakeAlias(
+		tc.Unknown,
+		"include_server_side_tool_invocations",
+		"includeServerSideToolInvocations",
+		tc.IncludeServerSideToolInvocations != nil,
+		&tc.IncludeServerSideToolInvocations,
+	)
+}
+
+// normalizeFunctionCallingConfigSnakeAliases promotes allowed_function_names
+// from fcc.Unknown onto fcc.AllowedFunctionNames in place and removes the
+// consumed alias key. Dual-case camelCase and snake_case conflicts or non-array
+// JSON values return a validation error.
+func normalizeFunctionCallingConfigSnakeAliases(fcc *wireFunctionCallingConfig) error {
+	return consumeTypedSnakeAlias(fcc.Unknown, "allowed_function_names", "allowedFunctionNames", fcc.AllowedFunctionNames != nil, &fcc.AllowedFunctionNames)
+}
+
+// normalizeGenerationConfigSnakeAliases promotes Protobuf JSON snake_case
+// generationConfig fields (sampling, output limits, structured output schemas,
+// and thinking_config) from gc.Unknown onto gc in place. Conflicting camelCase
+// and snake_case spellings or invalid scalar types return an error.
+func normalizeGenerationConfigSnakeAliases(gc *wireGenerationConfig) error {
+	if err := consumeTypedSnakeAlias(gc.Unknown, "image_config", "imageConfig", gc.ImageConfig != nil, &gc.ImageConfig); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "response_modalities", "responseModalities", gc.ResponseModalities != nil, &gc.ResponseModalities); err != nil {
+		return err
+	}
+	if im := gc.ImageConfig; im != nil {
+		if err := consumeTypedSnakeAlias(im.Unknown, "image_size", "imageSize", im.ImageSize != "", &im.ImageSize); err != nil {
+			return err
+		}
+		if err := consumeTypedSnakeAlias(im.Unknown, "aspect_ratio", "aspectRatio", im.AspectRatio != "", &im.AspectRatio); err != nil {
+			return err
+		}
+	}
+	if len(gc.Unknown) == 0 {
+		return nil
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "top_p", "topP", gc.TopP != nil, &gc.TopP); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "top_k", "topK", gc.TopK != nil, &gc.TopK); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "candidate_count", "candidateCount", gc.CandidateCount != nil, &gc.CandidateCount); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "max_output_tokens", "maxOutputTokens", gc.MaxOutputTokens != nil, &gc.MaxOutputTokens); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "stop_sequences", "stopSequences", gc.StopSequences != nil, &gc.StopSequences); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "presence_penalty", "presencePenalty", gc.PresencePenalty != nil, &gc.PresencePenalty); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "frequency_penalty", "frequencyPenalty", gc.FrequencyPenalty != nil, &gc.FrequencyPenalty); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(gc.Unknown, "response_mime_type", "responseMimeType", gc.ResponseMimeType != "", &gc.ResponseMimeType); err != nil {
+		return err
+	}
+	if err := consumeRawSnakeAlias(gc.Unknown, "response_schema", "responseSchema", &gc.ResponseSchema); err != nil {
+		return err
+	}
+	if err := consumeRawSnakeAlias(gc.Unknown, "response_json_schema", "responseJsonSchema", &gc.ResponseJSONSchema); err != nil {
+		return err
+	}
+	return consumeRawSnakeAlias(gc.Unknown, "thinking_config", "thinkingConfig", &gc.ThinkingConfig)
+}
+
+// normalizeThinkingConfigSnakeAliases promotes thinking_budget, thinking_level,
+// and include_thoughts from tc.Unknown onto tc in place. Setting both camelCase
+// and snake_case variants or supplying invalid types returns an error.
+func normalizeThinkingConfigSnakeAliases(tc *wireThinkingConfig) error {
+	if len(tc.Unknown) == 0 {
+		return nil
+	}
+	if err := consumeTypedSnakeAlias(tc.Unknown, "thinking_budget", "thinkingBudget", tc.ThinkingBudget != nil, &tc.ThinkingBudget); err != nil {
+		return err
+	}
+	if err := consumeTypedSnakeAlias(tc.Unknown, "thinking_level", "thinkingLevel", tc.ThinkingLevel != "", &tc.ThinkingLevel); err != nil {
+		return err
+	}
+	return consumeTypedSnakeAlias(tc.Unknown, "include_thoughts", "includeThoughts", tc.IncludeThoughts != nil, &tc.IncludeThoughts)
 }

@@ -106,7 +106,6 @@ type RuntimeStats struct {
 	// each record's atomic measurements independently.
 	providers     sync.Map     // provider-indexed atomic feedback records
 	providerCount atomic.Int64 // published provider statistic count
-	switchCount   atomic.Int64 // reported provider switch count
 	// modelTTFTMu serializes reads, updates, and oldest-entry eviction on
 	// modelTTFT so model-specific latency tracking stays bounded in memory.
 	modelTTFTMu sync.RWMutex                      // guards modelTTFT map access
@@ -159,10 +158,6 @@ type modelTTFTRecord struct {
 	samples          int64   // recorded nonnegative sample count
 	lastObservedNano int64   // Unix nanoseconds
 }
-
-// FeedbackConfig selects independent error and TTFT blending coefficients for
-// provider outcome reports.
-type FeedbackConfig = policy.FeedbackConfig
 
 // advancedProviderRuntimeStat stores one provider's atomic EWMA values and
 // independent observation metadata.
@@ -363,29 +358,12 @@ type ScoreGroup struct {
 	PriorityMode string // resolved group priority pool strategy
 }
 
-// NormalizeFeedbackConfig returns usable independent EWMA coefficients through
-// the shared policy rules. Invalid or absent error and TTFT coefficients
-// select their defaults separately so one valid factor can remain effective.
-func NormalizeFeedbackConfig(value FeedbackConfig) FeedbackConfig {
-	return policy.NormalizeFeedback(value)
-}
-
 // NewRuntimeStats constructs empty provider feedback using an optional
 // observation clock. Nil clock uses time.Now, and the returned instance is
 // shared by the advanced selectors whose reports update each provider's
 // observations.
 func NewRuntimeStats(now func() time.Time) *RuntimeStats {
 	return &RuntimeStats{now: now}
-}
-
-// ReportSwitch increments this runtime's provider-switch observation when the
-// receiver exists. A nil receiver skips the counter, allowing the owning
-// selector to invoke optional runtime feedback consistently alongside its
-// separate selection metrics.
-func (s *RuntimeStats) ReportSwitch() {
-	if s != nil {
-		s.switchCount.Add(1)
-	}
 }
 
 // loadOrCreate returns a shared provider statistic or publishes its
@@ -455,7 +433,7 @@ func updateAdvancedSchedulerEWMA(target *atomic.Uint64, sample float64, alpha fl
 // latency without model-specific latency bucketing. Nil receiver or
 // nonpositive provider ID skips the report, and the first optional feedback
 // configuration supplies independently normalized blending factors.
-func (s *RuntimeStats) Report(providerID int64, success bool, ttftMs *int, feedback ...FeedbackConfig) {
+func (s *RuntimeStats) Report(providerID int64, success bool, ttftMs *int, feedback ...policy.FeedbackConfig) {
 	s.ReportForModel(providerID, "", success, ttftMs, feedback...)
 }
 
@@ -470,16 +448,16 @@ func (s *RuntimeStats) Report(providerID int64, success bool, ttftMs *int, feedb
 // samples are blended. Nonempty normalized model text also updates a bounded
 // provider-model latency table, evicting the oldest entry when full so fast
 // lightweight models cannot permanently mask slow reasoning models.
-func (s *RuntimeStats) ReportForModel(providerID int64, model string, success bool, ttftMs *int, feedback ...FeedbackConfig) {
+func (s *RuntimeStats) ReportForModel(providerID int64, model string, success bool, ttftMs *int, feedback ...policy.FeedbackConfig) {
 	if s == nil || providerID <= 0 {
 		return
 	}
-	feedbackConfig := FeedbackConfig{
+	feedbackConfig := policy.FeedbackConfig{
 		ErrorRateAlpha: DefaultErrorRateAlpha,
 		TtftAlpha:      DefaultTTFTAlpha,
 	}
 	if len(feedback) > 0 {
-		feedbackConfig = NormalizeFeedbackConfig(feedback[0])
+		feedbackConfig = policy.NormalizeFeedback(feedback[0])
 	}
 	stat := s.loadOrCreate(providerID)
 	observedNano := s.nowTime().UnixNano()
@@ -536,7 +514,7 @@ func (s *RuntimeStats) ReportForModel(providerID int64, model string, success bo
 // sample counters. Callers invoke this after ReportForModel when group or
 // provider model mappings translate client model names into distinct upstream
 // identifiers.
-func (s *RuntimeStats) RecordModelTTFT(providerID int64, model string, ttftMs *int, feedback ...FeedbackConfig) {
+func (s *RuntimeStats) RecordModelTTFT(providerID int64, model string, ttftMs *int, feedback ...policy.FeedbackConfig) {
 	if s == nil || providerID <= 0 || ttftMs == nil || *ttftMs < 0 {
 		return
 	}
@@ -544,12 +522,12 @@ func (s *RuntimeStats) RecordModelTTFT(providerID int64, model string, ttftMs *i
 	if normalizedModel == "" {
 		return
 	}
-	feedbackConfig := FeedbackConfig{
+	feedbackConfig := policy.FeedbackConfig{
 		ErrorRateAlpha: DefaultErrorRateAlpha,
 		TtftAlpha:      DefaultTTFTAlpha,
 	}
 	if len(feedback) > 0 {
-		feedbackConfig = NormalizeFeedbackConfig(feedback[0])
+		feedbackConfig = policy.NormalizeFeedback(feedback[0])
 	}
 	observedNano := s.nowTime().UnixNano()
 	s.recordModelTTFT(providerID, normalizedModel, float64(*ttftMs), feedbackConfig.TtftAlpha, observedNano)

@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"github.com/TokenFlux/TokenRouter/ent/creativerun"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
 // CreativeRun is the model entity for the CreativeRun schema.
@@ -45,10 +46,22 @@ type CreativeRun struct {
 	Model string `json:"model,omitempty"`
 	// RequestedModel holds the value of the "requested_model" field.
 	RequestedModel string `json:"requested_model,omitempty"`
+	// PricingMode holds the value of the "pricing_mode" field.
+	PricingMode string `json:"pricing_mode,omitempty"`
+	// BillingModel holds the value of the "billing_model" field.
+	BillingModel string `json:"billing_model,omitempty"`
+	// UpstreamModel holds the value of the "upstream_model" field.
+	UpstreamModel string `json:"upstream_model,omitempty"`
+	// ServiceTier holds the value of the "service_tier" field.
+	ServiceTier string `json:"service_tier,omitempty"`
 	// Operation holds the value of the "operation" field.
 	Operation string `json:"operation,omitempty"`
+	// InputCount holds the value of the "input_count" field.
+	InputCount int `json:"input_count,omitempty"`
 	// RequestedOutputCount holds the value of the "requested_output_count" field.
 	RequestedOutputCount int `json:"requested_output_count,omitempty"`
+	// ImagePricing holds the value of the "image_pricing" field.
+	ImagePricing *pricing.ImageUsage `json:"image_pricing,omitempty"`
 	// ImageSize holds the value of the "image_size" field.
 	ImageSize string `json:"image_size,omitempty"`
 	// AspectRatio holds the value of the "aspect_ratio" field.
@@ -81,6 +94,22 @@ type CreativeRun struct {
 	BalanceRateMultiplier float64 `json:"balance_rate_multiplier,omitempty"`
 	// PlanGroupRateMultiplierEnabled holds the value of the "plan_group_rate_multiplier_enabled" field.
 	PlanGroupRateMultiplierEnabled bool `json:"plan_group_rate_multiplier_enabled,omitempty"`
+	// UsageSource holds the value of the "usage_source" field.
+	UsageSource *string `json:"usage_source,omitempty"`
+	// InputTokens holds the value of the "input_tokens" field.
+	InputTokens int `json:"input_tokens,omitempty"`
+	// OutputTokens holds the value of the "output_tokens" field.
+	OutputTokens int `json:"output_tokens,omitempty"`
+	// CacheReadTokens holds the value of the "cache_read_tokens" field.
+	CacheReadTokens int `json:"cache_read_tokens,omitempty"`
+	// ImageInputTokens holds the value of the "image_input_tokens" field.
+	ImageInputTokens int `json:"image_input_tokens,omitempty"`
+	// ImageOutputTokens holds the value of the "image_output_tokens" field.
+	ImageOutputTokens int `json:"image_output_tokens,omitempty"`
+	// ImageCacheReadTokens holds the value of the "image_cache_read_tokens" field.
+	ImageCacheReadTokens int `json:"image_cache_read_tokens,omitempty"`
+	// ActualBaseAmountUsd holds the value of the "actual_base_amount_usd" field.
+	ActualBaseAmountUsd *float64 `json:"actual_base_amount_usd,omitempty"`
 	// ErrorCode holds the value of the "error_code" field.
 	ErrorCode *string `json:"error_code,omitempty"`
 	// ErrorMessage holds the value of the "error_message" field.
@@ -110,8 +139,10 @@ type CreativeRun struct {
 	// CompletedAt holds the value of the "completed_at" field.
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	// CancelledAt holds the value of the "cancelled_at" field.
-	CancelledAt  *time.Time `json:"cancelled_at,omitempty"`
-	selectValues sql.SelectValues
+	CancelledAt *time.Time `json:"cancelled_at,omitempty"`
+	// TransientCleanedAt holds the value of the "transient_cleaned_at" field.
+	TransientCleanedAt *time.Time `json:"transient_cleaned_at,omitempty"`
+	selectValues       sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -119,17 +150,17 @@ func (*CreativeRun) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case creativerun.FieldSubscriptionHoldAllocations:
+		case creativerun.FieldImagePricing, creativerun.FieldSubscriptionHoldAllocations:
 			values[i] = new([]byte)
 		case creativerun.FieldPlanGroupRateMultiplierEnabled, creativerun.FieldAllowanceReserved:
 			values[i] = new(sql.NullBool)
-		case creativerun.FieldEstimatedCost, creativerun.FieldHoldAmount, creativerun.FieldActualCost, creativerun.FieldBalanceHoldAmount, creativerun.FieldBaseUnitPrice, creativerun.FieldSubscriptionRateMultiplier, creativerun.FieldBalanceRateMultiplier:
+		case creativerun.FieldEstimatedCost, creativerun.FieldHoldAmount, creativerun.FieldActualCost, creativerun.FieldBalanceHoldAmount, creativerun.FieldBaseUnitPrice, creativerun.FieldSubscriptionRateMultiplier, creativerun.FieldBalanceRateMultiplier, creativerun.FieldActualBaseAmountUsd:
 			values[i] = new(sql.NullFloat64)
-		case creativerun.FieldID, creativerun.FieldFrameCount, creativerun.FieldFrameDurationMs, creativerun.FieldUserID, creativerun.FieldGroupID, creativerun.FieldAPIKeyID, creativerun.FieldProviderID, creativerun.FieldRequestedOutputCount, creativerun.FieldAttemptCount, creativerun.FieldSettlementAttemptCount, creativerun.FieldReleaseAttemptCount, creativerun.FieldVersion:
+		case creativerun.FieldID, creativerun.FieldFrameCount, creativerun.FieldFrameDurationMs, creativerun.FieldUserID, creativerun.FieldGroupID, creativerun.FieldAPIKeyID, creativerun.FieldProviderID, creativerun.FieldInputCount, creativerun.FieldRequestedOutputCount, creativerun.FieldInputTokens, creativerun.FieldOutputTokens, creativerun.FieldCacheReadTokens, creativerun.FieldImageInputTokens, creativerun.FieldImageOutputTokens, creativerun.FieldImageCacheReadTokens, creativerun.FieldAttemptCount, creativerun.FieldSettlementAttemptCount, creativerun.FieldReleaseAttemptCount, creativerun.FieldVersion:
 			values[i] = new(sql.NullInt64)
-		case creativerun.FieldRunID, creativerun.FieldWorkspaceID, creativerun.FieldPlatform, creativerun.FieldModel, creativerun.FieldRequestedModel, creativerun.FieldOperation, creativerun.FieldImageSize, creativerun.FieldAspectRatio, creativerun.FieldResponseMimeType, creativerun.FieldPromptHash, creativerun.FieldRequestFingerprint, creativerun.FieldIdempotencyKey, creativerun.FieldStatus, creativerun.FieldErrorCode, creativerun.FieldErrorMessage, creativerun.FieldReleaseTargetStatus, creativerun.FieldProvisioningPhase, creativerun.FieldLastReconcileError:
+		case creativerun.FieldRunID, creativerun.FieldWorkspaceID, creativerun.FieldPlatform, creativerun.FieldModel, creativerun.FieldRequestedModel, creativerun.FieldPricingMode, creativerun.FieldBillingModel, creativerun.FieldUpstreamModel, creativerun.FieldServiceTier, creativerun.FieldOperation, creativerun.FieldImageSize, creativerun.FieldAspectRatio, creativerun.FieldResponseMimeType, creativerun.FieldPromptHash, creativerun.FieldRequestFingerprint, creativerun.FieldIdempotencyKey, creativerun.FieldStatus, creativerun.FieldUsageSource, creativerun.FieldErrorCode, creativerun.FieldErrorMessage, creativerun.FieldReleaseTargetStatus, creativerun.FieldProvisioningPhase, creativerun.FieldLastReconcileError:
 			values[i] = new(sql.NullString)
-		case creativerun.FieldCreatedAt, creativerun.FieldUpdatedAt, creativerun.FieldProviderResultRecordedAt, creativerun.FieldNextReconcileAt, creativerun.FieldStartedAt, creativerun.FieldCompletedAt, creativerun.FieldCancelledAt:
+		case creativerun.FieldCreatedAt, creativerun.FieldUpdatedAt, creativerun.FieldProviderResultRecordedAt, creativerun.FieldNextReconcileAt, creativerun.FieldStartedAt, creativerun.FieldCompletedAt, creativerun.FieldCancelledAt, creativerun.FieldTransientCleanedAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -232,17 +263,55 @@ func (_m *CreativeRun) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.RequestedModel = value.String
 			}
+		case creativerun.FieldPricingMode:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field pricing_mode", values[i])
+			} else if value.Valid {
+				_m.PricingMode = value.String
+			}
+		case creativerun.FieldBillingModel:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field billing_model", values[i])
+			} else if value.Valid {
+				_m.BillingModel = value.String
+			}
+		case creativerun.FieldUpstreamModel:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field upstream_model", values[i])
+			} else if value.Valid {
+				_m.UpstreamModel = value.String
+			}
+		case creativerun.FieldServiceTier:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field service_tier", values[i])
+			} else if value.Valid {
+				_m.ServiceTier = value.String
+			}
 		case creativerun.FieldOperation:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field operation", values[i])
 			} else if value.Valid {
 				_m.Operation = value.String
 			}
+		case creativerun.FieldInputCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field input_count", values[i])
+			} else if value.Valid {
+				_m.InputCount = int(value.Int64)
+			}
 		case creativerun.FieldRequestedOutputCount:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field requested_output_count", values[i])
 			} else if value.Valid {
 				_m.RequestedOutputCount = int(value.Int64)
+			}
+		case creativerun.FieldImagePricing:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field image_pricing", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.ImagePricing); err != nil {
+					return fmt.Errorf("unmarshal field image_pricing: %w", err)
+				}
 			}
 		case creativerun.FieldImageSize:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -345,6 +414,56 @@ func (_m *CreativeRun) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.PlanGroupRateMultiplierEnabled = value.Bool
 			}
+		case creativerun.FieldUsageSource:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field usage_source", values[i])
+			} else if value.Valid {
+				_m.UsageSource = new(string)
+				*_m.UsageSource = value.String
+			}
+		case creativerun.FieldInputTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field input_tokens", values[i])
+			} else if value.Valid {
+				_m.InputTokens = int(value.Int64)
+			}
+		case creativerun.FieldOutputTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field output_tokens", values[i])
+			} else if value.Valid {
+				_m.OutputTokens = int(value.Int64)
+			}
+		case creativerun.FieldCacheReadTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cache_read_tokens", values[i])
+			} else if value.Valid {
+				_m.CacheReadTokens = int(value.Int64)
+			}
+		case creativerun.FieldImageInputTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field image_input_tokens", values[i])
+			} else if value.Valid {
+				_m.ImageInputTokens = int(value.Int64)
+			}
+		case creativerun.FieldImageOutputTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field image_output_tokens", values[i])
+			} else if value.Valid {
+				_m.ImageOutputTokens = int(value.Int64)
+			}
+		case creativerun.FieldImageCacheReadTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field image_cache_read_tokens", values[i])
+			} else if value.Valid {
+				_m.ImageCacheReadTokens = int(value.Int64)
+			}
+		case creativerun.FieldActualBaseAmountUsd:
+			if value, ok := values[i].(*sql.NullFloat64); !ok {
+				return fmt.Errorf("unexpected type %T for field actual_base_amount_usd", values[i])
+			} else if value.Valid {
+				_m.ActualBaseAmountUsd = new(float64)
+				*_m.ActualBaseAmountUsd = value.Float64
+			}
 		case creativerun.FieldErrorCode:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field error_code", values[i])
@@ -443,6 +562,13 @@ func (_m *CreativeRun) assignValues(columns []string, values []any) error {
 				_m.CancelledAt = new(time.Time)
 				*_m.CancelledAt = value.Time
 			}
+		case creativerun.FieldTransientCleanedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field transient_cleaned_at", values[i])
+			} else if value.Valid {
+				_m.TransientCleanedAt = new(time.Time)
+				*_m.TransientCleanedAt = value.Time
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -522,11 +648,29 @@ func (_m *CreativeRun) String() string {
 	builder.WriteString("requested_model=")
 	builder.WriteString(_m.RequestedModel)
 	builder.WriteString(", ")
+	builder.WriteString("pricing_mode=")
+	builder.WriteString(_m.PricingMode)
+	builder.WriteString(", ")
+	builder.WriteString("billing_model=")
+	builder.WriteString(_m.BillingModel)
+	builder.WriteString(", ")
+	builder.WriteString("upstream_model=")
+	builder.WriteString(_m.UpstreamModel)
+	builder.WriteString(", ")
+	builder.WriteString("service_tier=")
+	builder.WriteString(_m.ServiceTier)
+	builder.WriteString(", ")
 	builder.WriteString("operation=")
 	builder.WriteString(_m.Operation)
 	builder.WriteString(", ")
+	builder.WriteString("input_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.InputCount))
+	builder.WriteString(", ")
 	builder.WriteString("requested_output_count=")
 	builder.WriteString(fmt.Sprintf("%v", _m.RequestedOutputCount))
+	builder.WriteString(", ")
+	builder.WriteString("image_pricing=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ImagePricing))
 	builder.WriteString(", ")
 	builder.WriteString("image_size=")
 	builder.WriteString(_m.ImageSize)
@@ -581,6 +725,34 @@ func (_m *CreativeRun) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("plan_group_rate_multiplier_enabled=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PlanGroupRateMultiplierEnabled))
+	builder.WriteString(", ")
+	if v := _m.UsageSource; v != nil {
+		builder.WriteString("usage_source=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	builder.WriteString("input_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.InputTokens))
+	builder.WriteString(", ")
+	builder.WriteString("output_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.OutputTokens))
+	builder.WriteString(", ")
+	builder.WriteString("cache_read_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CacheReadTokens))
+	builder.WriteString(", ")
+	builder.WriteString("image_input_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ImageInputTokens))
+	builder.WriteString(", ")
+	builder.WriteString("image_output_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ImageOutputTokens))
+	builder.WriteString(", ")
+	builder.WriteString("image_cache_read_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ImageCacheReadTokens))
+	builder.WriteString(", ")
+	if v := _m.ActualBaseAmountUsd; v != nil {
+		builder.WriteString("actual_base_amount_usd=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	if v := _m.ErrorCode; v != nil {
 		builder.WriteString("error_code=")
@@ -640,6 +812,11 @@ func (_m *CreativeRun) String() string {
 	builder.WriteString(", ")
 	if v := _m.CancelledAt; v != nil {
 		builder.WriteString("cancelled_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.TransientCleanedAt; v != nil {
+		builder.WriteString("transient_cleaned_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
 	builder.WriteByte(')')

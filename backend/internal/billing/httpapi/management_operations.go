@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	billingdto "github.com/TokenFlux/TokenRouter/internal/billing/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/server/adminapi"
 )
 
@@ -26,7 +27,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/payment/plans",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/payment",
+		BrowserPath: "/admin/orders/plans",
 		Input:       adminapi.Arguments("/api/v1/admin/payment/plans", []string{}, (*billing.CreatePlanRequest)(nil)),
 	}),
 	"payment.plans.delete": adminapi.Define(adminapi.Operation{
@@ -40,7 +41,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/payment/plans/:id",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/payment",
+		BrowserPath: "/admin/orders/plans",
 		Input:       adminapi.Arguments("/api/v1/admin/payment/plans/:id", []string{}, nil),
 	}),
 	"payment.plans.list": adminapi.Define(adminapi.Operation{
@@ -55,7 +56,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/payment/plans",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/payment",
+		BrowserPath: "/admin/orders/plans",
 		Input:       adminapi.Arguments("/api/v1/admin/payment/plans", []string{}, nil),
 	}),
 	"payment.plans.update": adminapi.Define(adminapi.Operation{
@@ -71,7 +72,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/payment/plans/:id",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/payment",
+		BrowserPath: "/admin/orders/plans",
 		Input:       adminapi.Arguments("/api/v1/admin/payment/plans/:id", []string{}, (*billing.UpdatePlanRequest)(nil)),
 	}),
 	"plans.subscriptions.list": adminapi.Define(adminapi.Operation{
@@ -86,7 +87,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/plans/:id/subscriptions",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/plans",
+		BrowserPath: "/admin/orders/plans",
 		Input:       adminapi.Arguments("/api/v1/admin/plans/:id/subscriptions", []string{"page", "page_size"}, nil),
 	}),
 	"redeem_codes.batch_delete.create": adminapi.Define(adminapi.Operation{
@@ -102,7 +103,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/batch-delete",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/batch-delete", []string{}, (*RedeemCodeBatchDeleteRequest)(nil)),
 	}),
 	"redeem_codes.batch_update.create": adminapi.Define(adminapi.Operation{
@@ -118,8 +119,8 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/batch-update",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
-		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/batch-update", []string{}, (*BatchUpdateRedeemCodesRequest)(nil)),
+		BrowserPath: "/admin/redeem",
+		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/batch-update", []string{}, (*billingdto.BatchUpdateRedeemCodesRequest)(nil)),
 	}),
 	"redeem_codes.create_and_redeem.create": adminapi.Define(adminapi.Operation{
 		ID:     "redeem_codes.create_and_redeem.create",
@@ -139,8 +140,8 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/redeem-codes/create-and-redeem",
 		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		Response:    adminapi.ResponseFile,
+		BrowserPath: "/admin/redeem",
 		Idempotent:  true,
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/create-and-redeem", []string{}, (*CreateAndRedeemCodeRequest)(nil)),
 	}),
@@ -157,7 +158,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/:id",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/:id", []string{}, nil),
 	}),
 	"redeem_codes.expire.create": adminapi.Define(adminapi.Operation{
@@ -173,7 +174,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/:id/expire",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/:id/expire", []string{}, nil),
 	}),
 	"redeem_codes.export.list": adminapi.Define(adminapi.Operation{
@@ -190,7 +191,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Sensitive:   true,
 		Response:    "file",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/export", []string{"search", "sort_by", "sort_order", "status", "type"}, nil),
 	}),
 	"redeem_codes.generate.create": adminapi.Define(adminapi.Operation{
@@ -208,7 +209,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/generate",
 		Sensitive:   true,
 		Response:    "file",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Idempotent:  true,
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/generate", []string{}, (*GenerateRedeemCodesRequest)(nil)),
 	}),
@@ -224,7 +225,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/:id",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/:id", []string{}, nil),
 	}),
 	"redeem_codes.list": adminapi.Define(adminapi.Operation{
@@ -240,7 +241,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes", []string{"page", "page_size", "search", "sort_by", "sort_order", "status", "type"}, nil),
 	}),
 	"redeem_codes.update": adminapi.Define(adminapi.Operation{
@@ -262,7 +263,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/redeem-codes/:id",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/redeem-codes",
+		BrowserPath: "/admin/redeem",
 		Input:       adminapi.Arguments("/api/v1/admin/redeem-codes/:id", []string{}, (*UpdateRedeemCodeRequest)(nil)),
 	}),
 	"subscriptions.assign.create": adminapi.Define(adminapi.Operation{

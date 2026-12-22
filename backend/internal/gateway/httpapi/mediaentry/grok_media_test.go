@@ -14,10 +14,11 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -148,14 +149,14 @@ func TestShouldRecordGrokMediaUsage(t *testing.T) {
 			// A missing result has no billable usage.
 			require.False(t, shouldRecordGrokMediaUsage(tt.endpoint, tt.model, nil))
 			// Images are billed immediately; asynchronous videos are billed on status queries.
-			result := &forwardcore.OpenAIResult{ImageCount: 1, VideoCount: 0}
+			result := &gatewayexecution.Observation{ImageResult: gatewayexecution.ImageResult{ImageCount: 1}, VideoResult: gatewayexecution.VideoResult{VideoCount: 0}}
 			if tt.endpoint.IsGenerationRequest() && !isGrokVideoCreateEndpoint(tt.endpoint) && strings.TrimSpace(tt.model) != "" {
 				require.Equal(t, tt.want, shouldRecordGrokMediaUsage(tt.endpoint, tt.model, result))
 			} else {
 				require.False(t, shouldRecordGrokMediaUsage(tt.endpoint, tt.model, result))
 			}
 			// Zero billable units skip settlement.
-			empty := &forwardcore.OpenAIResult{}
+			empty := &gatewayexecution.Observation{}
 			require.False(t, shouldRecordGrokMediaUsage(tt.endpoint, tt.model, empty))
 		})
 	}
@@ -205,10 +206,10 @@ func TestGrokMediaScheduleModelUsesNormalizedMappedUpstream(t *testing.T) {
 	}
 
 	require.Equal(t, "mapped-video-model", grokMediaScheduleModel(provider, "grok-imagine-video", nil))
-	require.Equal(t, "actual-upstream-model", grokMediaScheduleModel(provider, "grok-imagine-video", &forwardcore.OpenAIResult{
-		UpstreamModel: "actual-upstream-model",
+	require.Equal(t, "actual-upstream-model", grokMediaScheduleModel(provider, "grok-imagine-video", &gatewayexecution.Observation{
+		ModelIdentity: gatewayexecution.ModelIdentity{UpstreamModel: "actual-upstream-model"},
 	}))
-	require.Equal(t, "mapped-video-model", grokMediaScheduleModel(provider, "grok-imagine-video", &forwardcore.OpenAIResult{}))
+	require.Equal(t, "mapped-video-model", grokMediaScheduleModel(provider, "grok-imagine-video", &gatewayexecution.Observation{}))
 	require.Equal(t, "grok-imagine-video", grokMediaScheduleModel(nil, " grok-imagine-video ", nil))
 }
 
@@ -263,8 +264,8 @@ func (s *compositeGrokVideoCacheStub) GetSessionOwnerGroupID(context.Context, in
 func TestResolveCompositeGrokVideoAPIKeyUsesPersistedOwnerAfterMappingRemoval(t *testing.T) {
 	cache := &compositeGrokVideoCacheStub{groupID: 20, providerID: 88, ownerID: 20}
 	// Use the persisted task owner even when the key no longer has the group mapping.
-	tasks := gatewaymedia.NewVideoTasks(cache, nil, gatewaymedia.VideoOptions{})
-	handler := New(Bindings{Dependencies: gatewayhttp.OpenAIDependencies{Gateway: true}, VideoTasks: func() *gatewaymedia.VideoTasks { return tasks }})
+	tasks := gatewayvideo.NewVideoTasks(cache, nil, gatewayvideo.VideoOptions{})
+	handler := New(Bindings{Dependencies: gatewayhttp.OpenAIDependencies{Gateway: true}, VideoTasks: func() *gatewayvideo.VideoTasks { return tasks }})
 
 	apiKey := &apikey.APIKey{ID: 33, UserID: 44, IsComposite: true}
 
@@ -291,8 +292,8 @@ func TestResolveCompositeGrokVideoAPIKeyRestoresBoundGroup(t *testing.T) {
 	grokGroup := &routing.Group{ID: 20, Status: billing.StatusActive}
 	cache := &compositeGrokVideoCacheStub{groupID: grokGroup.ID, providerID: 88}
 	// Resolve the task against the key's composite groups.
-	tasks := gatewaymedia.NewVideoTasks(cache, nil, gatewaymedia.VideoOptions{})
-	handler := New(Bindings{Dependencies: gatewayhttp.OpenAIDependencies{Gateway: true}, VideoTasks: func() *gatewaymedia.VideoTasks { return tasks }})
+	tasks := gatewayvideo.NewVideoTasks(cache, nil, gatewayvideo.VideoOptions{})
+	handler := New(Bindings{Dependencies: gatewayhttp.OpenAIDependencies{Gateway: true}, VideoTasks: func() *gatewayvideo.VideoTasks { return tasks }})
 
 	apiKey := &apikey.APIKey{
 		ID: 33, UserID: 44, IsComposite: true,
@@ -316,5 +317,5 @@ func TestResolveCompositeGrokVideoAPIKeyRestoresBoundGroup(t *testing.T) {
 // applied flag and destination. Absent or unusable mapping keeps body and
 // Content-Type; selected mappings use the Grok codec for the representation.
 func applyGrokMediaGroupMapping(body []byte, contentType string, mapping routing.GroupMappingResult) ([]byte, string, error) {
-	return gatewaymedia.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel, gatewayprovider.GrokMediaCodec().RewriteGrokMediaRequestModel)
+	return gatewaygeneration.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel)
 }

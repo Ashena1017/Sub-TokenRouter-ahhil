@@ -58,8 +58,8 @@ const (
 
 	// Record retention caps the persisted metadata list, while object compensation
 	// gets a separate time budget that can also observe application shutdown.
-	maxBackupRecords           = 100             // metadata entries retained on save
-	backupObjectCleanupTimeout = 2 * time.Minute // stale object cleanup budget
+	maxBackupRecords     = 100             // metadata entries retained on save
+	ObjectCleanupTimeout = 2 * time.Minute // stale object cleanup budget
 )
 
 var (
@@ -87,8 +87,11 @@ var (
 
 	// backupContentTableDataGroups maps optional categories to pg_dump table-data
 	// patterns; disabling a category omits these rows while retaining table schemas.
-	// Plugin installations, indexes, KV, and ledger are business data and stay
-	// outside these optional exclusions so recovery retains intent and replay evidence.
+	// Each group is toggled independently and must remain foreign-key closed (any
+	// child referencing an excluded parent belongs to the same group).
+	// Plugin installations, indexes, KV, ledger, and payment_audit_logs (affiliate
+	// rebate dedup lock, refund recovery receipts, and delete guard) are business
+	// data and stay outside these optional exclusions.
 	backupContentTableDataGroups = map[string][]string{
 		"usage_records": {
 			"public.usage_logs",
@@ -112,24 +115,36 @@ var (
 			"public.request_records",
 			"public.ops_system_logs",
 			"public.ops_error_logs",
-			"public.ops_retry_attempts",
+			"public.ops_ingress_reject_aggregates",
 			"public.ops_system_metrics",
 			"public.ops_metrics_hourly",
 			"public.ops_metrics_daily",
 			"public.ops_alert_events",
 			"public.ops_job_heartbeats",
 			"public.ops_system_log_cleanup_audits",
+			"public.group_availability_probe_results",
+			"public.group_availability_probe_states",
 		},
 		"audit_logs": {
-			"public.payment_audit_logs",
+			"public.audit_logs",
 			"public.content_moderation_logs",
+			"public.content_moderation_cyber_warnings",
+			"public.content_moderation_media",
 			"public.announcement_reads",
+			"public.deleted_api_key_audits",
 			"public.orphan_allowed_groups_audit",
 			"public.auth_identity_migration_reports",
+			"public.groups_video_price_backup_245",
+			"public.pricing_policy_migration_archive",
+			"public.platform_independent_pricing_archive",
+			"public.platform_independent_group_archive",
+			"public.removed_platform_quota_archive",
+			"public.platform_independent_setting_archive",
 		},
 		"runtime_data": {
 			"public.idempotency_records",
 			"public.scheduler_outbox",
+			"public.auth_cache_invalidation_outbox",
 			"public.pending_auth_sessions",
 			"public.identity_adoption_decisions",
 			"public.usage_cleanup_tasks",
@@ -185,16 +200,6 @@ type BackupObjectStore interface {
 	HeadBucket(ctx context.Context) error
 }
 
-// BackupObjectStoreProgressUploader adds cumulative observations to remote file uploads.
-type BackupObjectStoreProgressUploader interface {
-	// UploadFileWithProgress uploads the reader and optionally invokes onProgress
-	// with cumulative byte observations. Remote callbacks can overlap and arrive out
-	// of order, so callers synchronize captured state and keep it alive until return.
-	// Callbacks return before the enclosing upload can finish, so they avoid
-	// waiting for completion of that same upload from inside the callback.
-	UploadFileWithProgress(ctx context.Context, key string, body io.Reader, contentType string, onProgress func(uploadedBytes int64)) (sizeBytes int64, err error)
-}
-
 // BackupObjectStoreSizedUploader accepts archive segments with previously measured lengths.
 type BackupObjectStoreSizedUploader interface {
 	// UploadSized uploads a caller-measured archive segment and reports its
@@ -228,7 +233,7 @@ type BackupContentConfig struct {
 	// settings leave all four false, and schemas remain in the PostgreSQL dump.
 	IncludeUsageRecords bool `json:"include_usage_records"` // usage and billing history rows
 	IncludeOpsLogs      bool `json:"include_ops_logs"`      // request and Ops history rows
-	IncludeAuditLogs    bool `json:"include_audit_logs"`    // mapped specialized audit history
+	IncludeAuditLogs    bool `json:"include_audit_logs"`    // audit, moderation, and migration-archive history
 	IncludeRuntimeData  bool `json:"include_runtime_data"`  // mapped transient execution rows
 	// ExcludedTableData is computed from the four flags for returned settings and
 	// dump options. Submitted exclusions are discarded when configuration is normalized for storage.
@@ -492,16 +497,9 @@ func (s *BackupService) cleanupStaleBackupObjects(record *BackupRecord) error {
 	}
 	// Use the independent compensation budget so service-work cancellation can
 	// still leave time to remove stale artifacts, subject to the adopted shutdown deadline.
-	ctx, cancel := s.cleanupContext(backupObjectCleanupTimeout)
+	ctx, cancel := s.cleanupContext(ObjectCleanupTimeout)
 	defer cancel()
 	return s.deleteBackupObjects(ctx, record)
-}
-
-// EncryptionKeyConfigured reports whether this service was constructed with a
-// persistent deployment key. A nil service reports false; callers use the result
-// to explain why newly supplied S3 secrets cannot be saved.
-func (s *BackupService) EncryptionKeyConfigured() bool {
-	return s != nil && s.encryptionKeyConfigured
 }
 
 // GetStorageConfig returns loaded destination settings with the service's local
@@ -521,14 +519,13 @@ func (s *BackupService) GetStorageConfig(ctx context.Context) (*BackupStorageCon
 	return cfg, nil
 }
 
-// UpdateStorageConfig saves a local or S3 destination and returns its public
-// settings with the secret cleared. Empty types select local; unrecognized types
-// fail validation. S3 updates prepare encrypted credentials and require the three
-// connection fields, while selecting local retains stored remote configuration.
+// UpdateStorageConfig saves a local or S3 destination to backup_storage_config
+// and returns its public settings with the secret cleared. Empty types select
+// local; unrecognized types fail validation. S3 updates prepare encrypted
+// credentials and require the three connection fields, while selecting local
+// retains stored remote configuration.
 //
-// The unified setting is saved before the legacy S3 setting. A legacy-write error
-// therefore returns after the unified change has persisted and before cache reset.
-// On full success the remote cache is invalidated for subsequent store lookup;
+// On success the remote cache is invalidated for subsequent store lookup;
 // already captured stores remain available to their ongoing operations.
 func (s *BackupService) UpdateStorageConfig(ctx context.Context, cfg BackupStorageConfig) (*BackupStorageConfig, error) {
 	normalizedType := normalizeBackupStorageType(cfg.Type)
@@ -557,26 +554,12 @@ func (s *BackupService) UpdateStorageConfig(ctx context.Context, cfg BackupStora
 	if err != nil {
 		return nil, fmt.Errorf("marshal storage config: %w", err)
 	}
-	// Persist the unified destination first because subsequent backup lookup reads
-	// it before legacy settings; a later legacy-write failure leaves this primary change in place.
 	if err := s.settingRepo.Set(ctx, settingKeyBackupStorageConfig, string(data)); err != nil {
 		return nil, fmt.Errorf("save storage config: %w", err)
 	}
 
-	if cfg.Type == BackupStorageTypeS3 {
-		// Mirror remote settings for legacy readers after the unified write. If
-		// this write fails, return the error before invalidating the currently cached store.
-		s3Data, err := json.Marshal(cfg.S3)
-		if err != nil {
-			return nil, fmt.Errorf("marshal s3 config: %w", err)
-		}
-		if err := s.settingRepo.Set(ctx, settingKeyBackupS3Config, string(s3Data)); err != nil {
-			return nil, fmt.Errorf("save s3 config: %w", err)
-		}
-	}
-
-	// Discard the cached pair only after required settings writes finish, so the
-	// next remote lookup reconstructs it while already captured worker stores remain usable.
+	// Discard the cached pair after the settings write finishes, so the next
+	// remote lookup reconstructs it while already captured worker stores remain usable.
 	s.resetCachedS3Store()
 
 	cfg.S3.SecretAccessKey = ""
@@ -584,13 +567,12 @@ func (s *BackupService) UpdateStorageConfig(ctx context.Context, cfg BackupStora
 }
 
 // TestStorageConnection probes the selected destination using its supplied
-// settings. Empty or unrecognized normalized types probe the injected local store;
-// S3 delegates to its bucket-access test and can reuse a saved omitted secret.
+// settings. Empty types normalize to local and unrecognized types fail
+// validation; S3 delegates to its bucket-access test and can reuse a saved
+// omitted secret.
 func (s *BackupService) TestStorageConnection(ctx context.Context, cfg BackupStorageConfig) error {
-	// Unknown labels normalize to empty and reach the local probe here. UpdateStorageConfig
-	// rejects that same result, so probe success does not establish update eligibility.
 	switch normalizeBackupStorageType(cfg.Type) {
-	case BackupStorageTypeLocal, "":
+	case BackupStorageTypeLocal:
 		return s.localStore.HeadBucket(ctx)
 	case BackupStorageTypeS3:
 		return s.TestS3Connection(ctx, cfg.S3)
@@ -627,45 +609,29 @@ func (s *BackupService) UpdateContentConfig(ctx context.Context, cfg BackupConte
 	return &normalized, nil
 }
 
-// GetS3Config returns remote settings for the legacy API with the secret cleared
-// and upload mode normalized. It first reads the legacy setting; a present malformed
-// value returns its configuration error, while an absent value permits unified
-// storage settings to supply a configured remote destination.
-//
-// Errors from that secondary storage lookup are suppressed. When neither lookup
-// supplies settings, the result contains the default spooled upload mode. A present
-// legacy object, even if incomplete, takes precedence over unified settings, so
-// public reads can differ from the destination used by a subsequent backup.
+// GetS3Config returns remote settings from unified storage configuration with
+// the secret cleared and upload mode normalized. When unified settings omit S3
+// values, loadStorageConfig falls back to the legacy backup_s3_config key.
 func (s *BackupService) GetS3Config(ctx context.Context) (*BackupS3Config, error) {
-	cfg, err := s.loadS3Config(ctx)
+	storageCfg, err := s.loadStorageConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// With no legacy object, try configured unified settings. Secondary read or
-	// decode failure is suppressed so this public legacy lookup can still return default settings.
-	if cfg == nil {
-		if storageCfg, err := s.loadStorageConfig(ctx); err == nil && storageCfg != nil && storageCfg.S3.IsConfigured() {
-			cfg = &storageCfg.S3
-		}
-	}
-	if cfg == nil {
-		return &BackupS3Config{UploadMode: BackupS3UploadModeSpooledPut}, nil
+	cfg := BackupS3Config{UploadMode: BackupS3UploadModeSpooledPut}
+	if storageCfg != nil && backupS3ConfigHasValue(storageCfg.S3) {
+		cfg = storageCfg.S3
 	}
 
 	cfg.UploadMode = NormalizeBackupS3UploadMode(cfg.UploadMode)
 	cfg.SecretAccessKey = ""
-	return cfg, nil
+	return &cfg, nil
 }
 
-// UpdateS3Config saves prepared remote settings through the legacy API and returns
-// them with the secret cleared. Omitted secrets reuse stored credential text;
-// new secrets require a persistent encryption key before the legacy write.
-//
-// After that required write, the method tries to mirror S3 settings into the
-// loaded unified configuration while retaining its selected storage type. Loading,
-// encoding, or saving that mirror can fail without failing the method. Remote
-// cache invalidation still follows, so a successful legacy response does not prove
-// that both persisted settings contain the same remote configuration.
+// UpdateS3Config saves prepared remote settings into the unified
+// backup_storage_config key while retaining its selected storage type, and
+// returns them with the secret cleared. Omitted secrets reuse stored credential
+// text; new secrets require a persistent encryption key. It no longer dual-writes
+// the legacy backup_s3_config key.
 func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) (*BackupS3Config, error) {
 	prepared, err := s.prepareS3ConfigForSave(ctx, cfg)
 	if err != nil {
@@ -673,27 +639,24 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	}
 	cfg = *prepared
 
-	data, err := json.Marshal(cfg)
+	storageCfg, err := s.loadStorageConfig(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("marshal s3 config: %w", err)
+		return nil, err
 	}
-	if err := s.settingRepo.Set(ctx, settingKeyBackupS3Config, string(data)); err != nil {
-		return nil, fmt.Errorf("save s3 config: %w", err)
+	if storageCfg == nil {
+		storageCfg = &BackupStorageConfig{Type: BackupStorageTypeLocal}
+	}
+	storageCfg.LocalPath = s.localPath
+	storageCfg.S3 = cfg
+
+	data, err := json.Marshal(storageCfg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal storage config: %w", err)
+	}
+	if err := s.settingRepo.Set(ctx, settingKeyBackupStorageConfig, string(data)); err != nil {
+		return nil, fmt.Errorf("save storage config: %w", err)
 	}
 
-	// The legacy save already succeeded. Try mirroring into unified settings
-	// while retaining its selected destination; secondary loading or saving can
-	// fail without failing this method.
-	storageCfg, _ := s.loadStorageConfig(ctx)
-	if storageCfg != nil {
-		storageCfg.S3 = cfg
-		if storageData, err := json.Marshal(storageCfg); err == nil {
-			_ = s.settingRepo.Set(ctx, settingKeyBackupStorageConfig, string(storageData))
-		}
-	}
-
-	// Invalidate after the required legacy save even if its unified mirror failed;
-	// the next lookup reloads whichever configuration source it uses for the destination.
 	s.resetCachedS3Store()
 
 	cfg.SecretAccessKey = ""
@@ -701,16 +664,13 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 }
 
 // TestS3Connection constructs a temporary remote store and probes bucket access.
-// An omitted secret reuses the legacy saved value when readable; incomplete
-// credentials fail before construction. Bucket-access success does not establish
-// archive upload permission.
+// An omitted secret reuses the saved value from unified storage configuration
+// (which includes legacy backup_s3_config fallback); incomplete credentials
+// fail before construction.
 func (s *BackupService) TestS3Connection(ctx context.Context, cfg BackupS3Config) error {
-	// Omitted secrets reuse legacy credentials when readable; read or decode
-	// failure leaves the omission intact and the required-field check then reports incomplete configuration.
 	if cfg.SecretAccessKey == "" {
-		old, _ := s.loadS3Config(ctx)
-		if old != nil {
-			cfg.SecretAccessKey = old.SecretAccessKey
+		if storageCfg, err := s.loadStorageConfig(ctx); err == nil && storageCfg != nil {
+			cfg.SecretAccessKey = storageCfg.S3.SecretAccessKey
 		}
 	}
 
@@ -1164,56 +1124,6 @@ func (s *BackupService) executeBackup(record *BackupRecord, objectStore BackupOb
 	}
 }
 
-// restoreBackup synchronously restores a completed record using its effective
-// storage type and object keys. Callers provide an admitted operation context;
-// the maintenance claim is released after archive restoration returns, and a local
-// restoring flag rejects a second restore until the synchronous work exits.
-//
-// Record lookup and completed-status validation happen before database input starts.
-// The selected store uses current remote connection settings when the record is
-// S3-backed. This synchronous path returns the archive executor's result directly;
-// it does not publish the separate restore progress or completion fields used by
-// StartRestore, so those fields cannot establish this call's database outcome.
-func (s *BackupService) restoreBackup(ctx context.Context, backupID string) error {
-	releaseMaintenance, acquired, err := s.maintenance(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire database maintenance lock: %w", err)
-	}
-	if !acquired {
-		return ErrDatabaseMaintenanceBusy
-	}
-	defer releaseMaintenance()
-
-	// Hold the local restoration reservation until synchronous work exits, so
-	// another restore cannot reuse this service while archive input is being applied.
-	s.opMu.Lock()
-	if s.restoring {
-		s.opMu.Unlock()
-		return ErrRestoreInProgress
-	}
-	s.restoring = true
-	s.opMu.Unlock()
-	defer func() {
-		s.opMu.Lock()
-		s.restoring = false
-		s.opMu.Unlock()
-	}()
-
-	record, err := s.GetBackupRecord(ctx, backupID)
-	if err != nil {
-		return err
-	}
-	if record.Status != "completed" {
-		return infraerrors.BadRequest("BACKUP_NOT_COMPLETED", "can only restore from a completed backup")
-	}
-
-	objectStore, err := s.getStoreForRecord(ctx, record)
-	if err != nil {
-		return fmt.Errorf("init object store: %w", err)
-	}
-	return s.archive.Restore(ctx, record, objectStore)
-}
-
 // StartRestore registers background restoration of a completed archive and
 // returns its metadata with RestoreStatus running. Request and service cancellation
 // govern setup; record lookup, store selection, and the running-status save must
@@ -1346,9 +1256,15 @@ func (s *BackupService) executeRestore(record *BackupRecord, objectStore BackupO
 }
 
 // completeRestore marks the record's restoration completed, clears its restore
-// diagnostic, and timestamps that outcome. Final persistence uses the separate
-// service finalization budget; failure is logged after restoration returns success.
+// diagnostic, timestamps that outcome, and invalidates the cached S3 store
+// because the restored database may contain updated backup settings. Final
+// persistence uses the separate service finalization budget; failure is logged
+// after restoration returns success.
 func (s *BackupService) completeRestore(record *BackupRecord) {
+	// Invalidate the cached remote store before metadata finalization so even a
+	// final-record save failure cannot leave subsequent backups pointing at a
+	// pre-restore S3 bucket or credentials.
+	s.resetCachedS3Store()
 	record.RestoreStatus = "completed"
 	record.RestoreError = ""
 	record.RestoredAt = s.now().Format(time.RFC3339)
@@ -1400,8 +1316,8 @@ func (s *BackupService) GetBackupRecord(ctx context.Context, backupID string) (*
 // Deletion attempts every deduplicated key. Any object error keeps the metadata
 // available for retry even if other objects were removed. If all object deletions
 // succeed but the final settings write fails, the old metadata can remain after
-// its artifacts are gone. RestoreStatus does not participate in the running-backup
-// check, so callers coordinate deletion against an active restoration separately.
+// its artifacts are gone. An active restoration (RestoreStatus == "running") is
+// likewise rejected with ErrRestoreInProgress before object deletion.
 func (s *BackupService) DeleteBackup(ctx context.Context, backupID string) error {
 	s.recordsMu.Lock()
 	defer s.recordsMu.Unlock()
@@ -1427,6 +1343,11 @@ func (s *BackupService) DeleteBackup(ctx context.Context, backupID string) error
 		// An active upload can still use recorded objects; rejecting deletion keeps
 		// its current or future archive segments available until backup production ends.
 		return ErrBackupInProgress
+	}
+	if found.RestoreStatus == "running" {
+		// An active restoration is reading this archive; rejecting deletion keeps
+		// its objects intact until restoration ends.
+		return ErrRestoreInProgress
 	}
 
 	// Delete objects before persisting the filtered list. If any deletion fails,

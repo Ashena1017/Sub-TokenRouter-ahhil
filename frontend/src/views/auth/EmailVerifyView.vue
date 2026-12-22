@@ -155,7 +155,7 @@
               isSendingCode ||
               (turnstileEnabled && showResendTurnstile && !resendTurnstileToken)
             "
-            class="text-sm text-primary-600 transition-colors hover:text-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-400 dark:hover:text-primary-300"
+            class="text-sm text-gray-600 transition-colors hover:text-gray-900 hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:text-white"
           >
             <span v-if="isSendingCode">{{ t('auth.sendingCode') }}</span>
             <span v-else-if="captchaEnabled && !showResendTurnstile">
@@ -183,15 +183,16 @@ import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/auth/CaptchaChallenge.vue'
-import { useAuthStore, useAppStore } from '@/stores'
+import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import {
   persistOAuthTokenContext,
   isOAuthLoginCompletion,
   type PendingOAuthSendVerifyCodeResponse,
   sendPendingOAuthVerifyCode,
   sendVerifyCode,
+  submitPendingOAuthCreateAccount,
 } from '@/api/auth'
-import { apiClient } from '@/api/client'
 import { buildAuthErrorMessage } from '@/utils/authError'
 import { extractApiErrorCode } from '@/utils/apiError'
 import {
@@ -204,6 +205,7 @@ import {
   loadAffiliateCode,
   oauthAffiliatePayload,
 } from '@/utils/oauthAffiliate'
+import type { PendingAuthTokenField } from '@/api/auth.types'
 
 // EmailVerifyView.vue restores a registration draft and verifies its email before
 // completing signup. Ordinary registration and pending OAuth creation share the
@@ -262,9 +264,6 @@ const countdown = ref<number>(0) // remaining resend wait seconds
 // interval.
 let countdownTimer: ReturnType<typeof setInterval> | null = null // owned resend interval handle
 
-// PendingAuthTokenField selects the backend field carrying a pending
-// authentication token.
-type PendingAuthTokenField = 'pending_auth_token' | 'pending_oauth_token'
 // PendingAuthSessionSummary describes saved provider continuation metadata
 // restored by email verification.
 type PendingAuthSessionSummary = {
@@ -654,11 +653,13 @@ function shouldBypassRegistrationEmailPolicy(): boolean {
   )
 }
 
-// resolvePendingOAuthCallbackRoute maps normalized LinuxDo, OIDC, and WeChat names
-// to their callbacks. All other names use the generic callback route, including
+// resolvePendingOAuthCallbackRoute maps normalized DingTalk, LinuxDo, OIDC, and WeChat
+// names to their callbacks. All other names use the generic callback route, including
 // empty provider values and unlisted provider types.
 function resolvePendingOAuthCallbackRoute(provider: string): string {
   switch (provider.trim().toLowerCase()) {
+    case 'dingtalk':
+      return '/auth/dingtalk/callback'
     case 'linuxdo':
       return '/auth/linuxdo/callback'
     case 'oidc':
@@ -925,10 +926,7 @@ async function handleVerify(): Promise<void> {
         payload.adopt_avatar = pendingAdoptionDecision.value.adoptAvatar
       }
 
-      const { data } = await apiClient.post<PendingOAuthCreateAccountResponse>(
-        '/auth/oauth/pending/create-account',
-        payload,
-      )
+      const data = await submitPendingOAuthCreateAccount<PendingOAuthCreateAccountResponse>(payload)
       // Account creation can still require binding. Retain the returned
       // continuation before navigation and leave token installation for a later
       // authenticated response.

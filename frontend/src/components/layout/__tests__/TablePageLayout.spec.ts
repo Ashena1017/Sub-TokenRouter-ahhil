@@ -42,6 +42,17 @@ describe('TablePageLayout responsive table scrolling', () => {
     expect(overrides).toEqual([])
   })
 
+  // The footer sits outside the collapsed table, so adjacent borders would add up.
+  it('draws the desktop pagination divider only on the footer', () => {
+    const footer = '.table-page-layout:not(.mobile-mode) .table-pagination-footer'
+    const pagination = cssRules(styles, `${footer} :deep(.pagination-root)`)
+    expect(cssRules(styles, footer).flatMap(applyTokens)).toContain('border-t')
+    expect(pagination.flatMap((rule) => declarations(rule, 'border-top'))).toEqual(['0'])
+    expect(
+      cssRules(styles, '.table-scroll-container :deep(td)').flatMap(applyTokens),
+    ).not.toContain('border-b')
+  })
+
   // The parent flex chain allocates table height at desktop widths. Component
   // declarations must avoid mirrored page-padding variables and viewport subtraction formulas.
   it('takes its height from the parent flex chain', () => {
@@ -59,7 +70,7 @@ describe('TablePageLayout responsive table scrolling', () => {
   // uses opaque light and dark backgrounds and does not introduce backdrop blur.
   it('keeps shared sticky table headers opaque', () => {
     expect(cssRules(styles, '.table-scroll-container :deep(thead)').flatMap(applyTokens)).toEqual(
-      expect.arrayContaining(['bg-gray-50', 'dark:bg-dark-900']),
+      expect.arrayContaining(['bg-surface']),
     )
     styles.walkAtRules('apply', (rule) => {
       expect(rule.params.split(/\s+/)).not.toContain('backdrop-blur-sm')

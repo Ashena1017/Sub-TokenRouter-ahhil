@@ -46,11 +46,11 @@ type CreateProviderRequest struct {
 	// Credentials is the required authorization object passed to creation.
 	// Administration validates platform-specific values and may normalize this
 	// borrowed map before constructing the stored provider.
-	Credentials map[string]any `json:"credentials" binding:"required" jsonschema:"API Key providers use api_key and base_url. Optional upstream_protocols contains IDs from protocol_capabilities.list, such as openai_responses or openai_chat_completions. OpenAI API Key credentials may set images_generations_mode and images_edits_mode to both, streaming, or non_streaming. Complete OAuth authorization in provider management."` // platform authorization creation values
+	Credentials map[string]any `json:"credentials" binding:"required" jsonschema:"Platform authorization and routing settings. API Key providers use api_key and base_url (or api_base_urls). Optional keys include upstream_protocols (IDs from protocol_capabilities.list), provider_mode (payg/coding or payg/go), model_mapping, effort_model_mapping, effort_model_mapping_strip_effort, compact_model_mapping, model_whitelist, header_overrides (supports dynamic {{...}} templates), images_generations_mode, images_edits_mode, opencode_model_protocols, opencode_catalog_protocols, openai_workload_capabilities, temp_unschedulable_enabled/temp_unschedulable_rules, custom_error_codes_enabled/custom_error_codes, Bedrock aws_* fields, and Vertex service_account_json/project_id. Complete OAuth authorization in provider management."` // platform authorization creation values
 	// Extra optionally supplies provider configuration. Deprecated keys are
 	// discarded in place before idempotency fingerprinting, and creation validates
 	// its platform-specific configuration before storage.
-	Extra map[string]any `json:"extra"` // provider creation configuration values
+	Extra map[string]any `json:"extra" jsonschema:"Optional provider runtime and policy settings such as upstream_usage_query, upstream_balance_alert, anthropic_apikey_auth_scheme, upstream_request_id_header, ollama_max_tokens_cap, codex_fingerprint_mode, responses_ws_connection_mode, text_route_mode, openai_compact_mode, openai_native_compaction_v2_mode, responses_continuation_supported, codex_image_generation_explicit_tool_policy, quota_*, window_cost_*, max_sessions, base_rpm, rpm_strategy, user_msg_queue_mode, enable_tls_fingerprint, tls_fingerprint_profile_id, tls_fingerprint_router_id, session_id_masking_enabled, custom_base_url*, auto_pause_*, allow_overages, images_gif_enabled, gemini_mixed_tools_enabled (Gemini only, boolean, defaults to true on creation, omit on update to retain), deepseek_user_id_enabled, and grok_media_eligible."` // provider creation configuration values
 	// ProxyID optionally selects the provider's egress proxy for administrative
 	// creation. The selected pointer is forwarded to validation and construction;
 	// nil supplies no explicit proxy binding.
@@ -95,12 +95,12 @@ type UpdateProviderRequest struct {
 	Type string `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account cosy"`
 	// Credentials follows administrative merge rules for redacted edits. Omitted
 	// sensitive keys inherit stored values, and an empty map skips ordinary
-	// credential replacement; shadows have their own allowed-field rules.
-	Credentials map[string]any `json:"credentials"` // redacted authorization configuration edit
+	// credential replacement.
+	Credentials map[string]any `json:"credentials" jsonschema:"Partial credential and protocol settings; omitted sensitive keys retain stored secrets. Supports api_key, base_url, api_base_urls, upstream_protocols, provider_mode, model_mapping, effort_model_mapping, effort_model_mapping_strip_effort, compact_model_mapping, model_whitelist, header_overrides, images_generations_mode, images_edits_mode, opencode_model_protocols, opencode_catalog_protocols, openai_workload_capabilities, temp_unschedulable_*, and custom_error_codes_*."` // redacted authorization configuration edit
 	// Extra is interpreted as selected provider configuration. Omission leaves
 	// settings unchanged; explicit empty input can clear configuration, while a
 	// deprecated-only object becomes nil before administration.
-	Extra map[string]any `json:"extra"` // selected provider configuration edit
+	Extra map[string]any `json:"extra" jsonschema:"Provider runtime settings object; omit to retain current settings. Supports upstream_usage_query, upstream_balance_alert, anthropic_apikey_auth_scheme, upstream_request_id_header, ollama_max_tokens_cap, codex_fingerprint_mode, responses_ws_connection_mode, text_route_mode, openai_compact_mode, openai_native_compaction_v2_mode, responses_continuation_supported, quota_*, window_cost_*, max_sessions, base_rpm, enable_tls_fingerprint, tls_fingerprint_profile_id, tls_fingerprint_router_id, session_id_masking_enabled, auto_pause_*, allow_overages, images_gif_enabled, gemini_mixed_tools_enabled (Gemini only, boolean, defaults to true on creation, omit on update to retain), deepseek_user_id_enabled, and grok_media_eligible."` // selected provider configuration edit
 	// ProxyID selects an egress proxy. Nil preserves update selection; a supplied
 	// zero is passed to administration for its proxy clearing rules.
 	ProxyID *int64 `json:"proxy_id"` // selected egress proxy
@@ -168,7 +168,7 @@ func (h *ManagementHandler) Create(c *gin.Context) {
 	}
 	// Normalize the managed request-rate setting before fingerprinting so the
 	// idempotency payload records the same supported value passed to administration.
-	SanitizeExtraBaseRPM(req.Extra)
+	providercore.SanitizeManagedBaseRPM(req.Extra)
 	if err := providercore.ValidateUpstreamRequestIDHeaderExtra(req.Extra); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -249,7 +249,7 @@ func (h *ManagementHandler) Duplicate(c *gin.Context) {
 		}{ProviderID: providerID},
 		h.DefaultWriteIdempotencyTTL(),
 		func(ctx context.Context) (any, error) {
-			provider, execErr := h.adminService.DuplicateProvider(ctx, providerID, actorScope, c.GetHeader("Idempotency-Key"))
+			provider, execErr := h.adminService.DuplicateProvider(ctx, providerID, actorScope, c.GetHeader(response.HeaderIdempotencyKey))
 			if execErr != nil {
 				return nil, execErr
 			}
@@ -259,7 +259,7 @@ func (h *ManagementHandler) Duplicate(c *gin.Context) {
 	if err != nil {
 		reason := infraerrors.Reason(err)
 		if reason == infraerrors.Reason(idempotency.ErrIdempotencyInProgress) || reason == infraerrors.Reason(idempotency.ErrIdempotencyStoreUnavail) {
-			recovered, recoverErr := h.adminService.RecoverDuplicateProvider(c.Request.Context(), providerID, actorScope, c.GetHeader("Idempotency-Key"))
+			recovered, recoverErr := h.adminService.RecoverDuplicateProvider(c.Request.Context(), providerID, actorScope, c.GetHeader(response.HeaderIdempotencyKey))
 			if recoverErr != nil {
 				slog.Warn("provider_duplicate_recovery_failed", "provider_id", providerID, "actor_scope", actorScope, "reason", reason, "error", recoverErr)
 			} else if recovered != nil {
@@ -310,7 +310,7 @@ func (h *ManagementHandler) Update(c *gin.Context) {
 	}
 	// Normalize the supplied managed request-rate setting before administration,
 	// whose configuration writes consume an integer value within the supported range.
-	SanitizeExtraBaseRPM(req.Extra)
+	providercore.SanitizeManagedBaseRPM(req.Extra)
 	if err := providercore.ValidateUpstreamRequestIDHeaderExtra(req.Extra); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -339,9 +339,3 @@ func (h *ManagementHandler) Update(c *gin.Context) {
 
 	response.Success(c, h.presenter.Present(c.Request.Context(), provider))
 }
-
-// SanitizeExtraBaseRPM mutates the supplied Extra map through provider
-// sanitation. Missing or nil maps are unchanged; supported numeric
-// representations are converted to an integer and clamped between zero and
-// 10000.
-func SanitizeExtraBaseRPM(extra map[string]any) { providercore.SanitizeManagedBaseRPM(extra) }

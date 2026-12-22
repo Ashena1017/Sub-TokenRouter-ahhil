@@ -39,8 +39,7 @@ import (
 // idle-timeout defaults. Expired daily, weekly, and monthly quota usage is
 // shown as zero,
 // while stored accounting remains unchanged. Proxy and group relationships are
-// left for the full mapper, and parent account display fields are filled by
-// RuntimePresenter.
+// left for the full mapper.
 func ProviderFromRecordShallow(a *provider.Record) *Provider {
 	if a == nil {
 		return nil
@@ -88,8 +87,6 @@ func ProviderFromRecordShallow(a *provider.Record) *Provider {
 		SessionWindowEnd:        a.SessionWindowEnd,
 		SessionWindowStatus:     a.SessionWindowStatus,
 		GroupIDs:                a.GroupIDs,
-		ParentProviderID:        a.ParentProviderID,
-		QuotaDimension:          a.QuotaDimension,
 	}
 
 	// Anthropic getters supply effective defaults as well as configured values.
@@ -122,13 +119,6 @@ func ProviderFromRecordShallow(a *provider.Record) *Provider {
 		if a.IsSessionIDMaskingEnabled() {
 			enabled := true
 			out.EnableSessionIDMasking = &enabled
-		}
-
-		if a.IsCacheTTLOverrideEnabled() {
-			enabled := true
-			out.CacheTTLOverrideEnabled = &enabled
-			target := a.GetCacheTTLOverrideTarget()
-			out.CacheTTLOverrideTarget = &target
 		}
 
 		if a.IsCustomBaseURLEnabled() {
@@ -330,8 +320,7 @@ func redactUpstreamUsageQuery(value any) map[string]any {
 	if adapter, ok := object["adapter"].(string); ok {
 		// Arbitrary historical adapter strings may contain secret text. Expose a
 		// recognized adapter name so old credential-shaped values cannot reach the browser.
-		if adapter == provider.UpstreamUsageAdapterSub2API || adapter == provider.UpstreamUsageAdapterNewAPI ||
-			adapter == provider.UpstreamUsageAdapterZivv || adapter == provider.UpstreamUsageAdapterDerouter {
+		if provider.IsManualUpstreamUsageAdapter(adapter) {
 			result["adapter"] = adapter
 		}
 	}
@@ -364,7 +353,7 @@ func ProviderFromRecord(a *provider.Record) *Provider {
 		}
 	}
 	if len(a.Groups) > 0 {
-		out.Groups = make([]*Group, 0, len(a.Groups))
+		out.Groups = make([]*routingdto.Group, 0, len(a.Groups))
 		for _, g := range a.Groups {
 			out.Groups = append(out.Groups, routingdto.GroupFromRouting((*routing.Group)(g)))
 		}

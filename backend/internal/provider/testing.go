@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
@@ -57,13 +58,24 @@ type TestEvent struct {
 	Status   string `json:"status,omitempty"`    // platform test status label
 	Code     string `json:"code,omitempty"`      // platform diagnostic code label
 	ImageURL string `json:"image_url,omitempty"` // image URL or data URL
-	MimeType string `json:"mime_type,omitempty"` // image MIME type
+	AudioURL string `json:"audio_url,omitempty"` // audio URL or data URL for TTS playback
+	MimeType string `json:"mime_type,omitempty"` // image or audio MIME type
 	// Data is included in JSON encoding of the whole event. Producers keep its
 	// mutable values stable during synchronous sink use; unsupported values make
 	// the background sink discard even otherwise usable content.
 	Data    any    `json:"data,omitempty"`    // structured event detail payload
 	Success bool   `json:"success,omitempty"` // successful completion event flag
 	Error   string `json:"error,omitempty"`   // emitted test failure text
+}
+
+// DeepSeekToolTestInput carries optional tool-specific fields for standalone
+// DeepSeek OCR, TTS, and ASR connection tests.
+type DeepSeekToolTestInput struct {
+	Purpose    string `json:"purpose,omitempty"`     // optional OCR purpose value
+	VoiceID    string `json:"voice_id,omitempty"`    // optional TTS voice identifier
+	FileBase64 string `json:"file_base64,omitempty"` // optional base64-encoded image, PDF, or audio bytes
+	FileName   string `json:"file_name,omitempty"`   // optional filename for multipart upload framing
+	MimeType   string `json:"mime_type,omitempty"`   // optional uploaded file MIME type
 }
 
 // TestRequest supplies provider selection and caller input for one synchronous
@@ -83,6 +95,9 @@ type TestRequest struct {
 	// SystemOneImages carries the caller's explicit TypeSafe image opt-in header.
 	// Scheduled probes leave it empty and retain their text-only request behavior.
 	SystemOneImages string
+	// DeepSeekTool supplies optional OCR purpose, TTS voice_id, or uploaded media
+	// bytes when Protocol selects a standalone DeepSeek tool endpoint.
+	DeepSeekTool *DeepSeekToolTestInput
 
 	ProviderID int64 // selected provider record identifier
 	// GroupID selects the model attribute profile for this test. Zero uses
@@ -397,29 +412,39 @@ func (s *TestService) execute(ctx context.Context, request TestRequest, sink Tes
 			return s.fail(ctx, sink, fmt.Sprintf("Provider test cannot execute route %s -> %s", request.ProtocolRoute.ClientProtocol, request.ProtocolRoute.UpstreamProtocol))
 		}
 		ctx = WithTestProtocolRoute(ctx, request.ProtocolRoute)
-		// Routed probes select their operation from the client entry. Text entries
-		// cannot switch to an Images endpoint because a model also declares images.
+		// GenerateContent probes preserve an image-only determination even on
+		// OAuth, where both text and image operations use Responses.
 		kind, explicit = ProviderTestTypeText, true
 		switch request.ProtocolRoute.ClientProtocol {
-		case capability.ProtocolImagesGenerations:
+		case protocolcore.ProtocolImagesGenerations:
 			kind = ProviderTestTypeImage
-		case capability.ProtocolSystemOne:
+		case protocolcore.ProtocolSystemOne:
 			kind = ProviderTestTypeDecision
-		case capability.ProtocolGeminiGenerateContent:
-			if info.Platform == PlatformGemini {
+		case protocolcore.ProtocolGeminiGenerateContent:
+			if request.ProtocolRoute.Operation.IsImage() || request.ProtocolRoute.UpstreamProtocol == protocolcore.ProtocolImagesGenerations {
+				kind = ProviderTestTypeImage
+			} else if info.Platform == capability.PlatformGemini {
 				kind, explicit = "", false
 			}
 		}
 	}
 	native := capability.NativeProtocolOptions(info.Platform, info.Type, info.AuthMode)
-	if (kind == ProviderTestTypeDecision || len(request.SystemOne) > 0) && !slices.Contains(native, capability.ProtocolSystemOne) {
+	if (kind == ProviderTestTypeDecision || len(request.SystemOne) > 0) && !slices.Contains(native, protocolcore.ProtocolSystemOne) {
 		return s.fail(ctx, sink, "Decision tests require a provider with SystemOne support")
 	}
-	if explicit && kind == ProviderTestTypeImage && info.Platform != PlatformOpenAI && info.Platform != PlatformGemini && info.Platform != PlatformGrok {
+	if explicit && kind == ProviderTestTypeImage && info.Platform != capability.PlatformOpenAI && info.Platform != capability.PlatformGemini && info.Platform != capability.PlatformGrok {
 		return s.fail(ctx, sink, fmt.Sprintf("Image tests are not supported for platform %s", info.Platform))
 	}
 	if request.Protocol != "" && kind != ProviderTestTypeImage && !testProtocolAllowed(info, native, request.Protocol) {
 		return s.fail(ctx, sink, fmt.Sprintf("Test protocol %s is not supported for this provider", request.Protocol))
+	}
+	request.Model = strings.TrimSpace(request.Model)
+	selected := TestProtocolID(request.Protocol)
+	if request.ProtocolRoute.UpstreamProtocol != "" {
+		selected = request.ProtocolRoute.UpstreamProtocol
+	}
+	if request.Model == "" && !allowsModelFreeProbe(info.ProviderSnapshot, selected) {
+		return s.fail(ctx, sink, "model_id is required for provider tests")
 	}
 	prepared := PreparedTestRequest{TestRequest: request, TestType: kind, ExplicitType: explicit}
 	// Kimi, Zhipu, and DeepSeek target execution consumes Route together with
@@ -441,22 +466,53 @@ func (s *TestService) execute(ctx context.Context, request TestRequest, sink Tes
 	return target.Execute(ctx, prepared, sink)
 }
 
+// allowsModelFreeProbe admits only standalone tool operations. An unspecified
+// protocol selects a tool only when there is no text endpoint to probe.
+func allowsModelFreeProbe(info ProviderSnapshot, selected protocolcore.ProtocolID) bool {
+	if info.Platform != capability.PlatformDeepseek {
+		return false
+	}
+	tool := false
+	for _, wire := range info.EnabledProtocols {
+		if selected != "" && wire != selected {
+			continue
+		}
+		switch wire {
+		case protocolcore.ProtocolOpenAIChatCompletions, protocolcore.ProtocolAnthropicMessages, protocolcore.ProtocolOpenAIResponses:
+			return false
+		case protocolcore.ProtocolDeepSeekSearch, protocolcore.ProtocolDeepSeekFetch, protocolcore.ProtocolDeepSeekOCR, protocolcore.ProtocolDeepSeekTTS, protocolcore.ProtocolDeepSeekASR:
+			tool = true
+		}
+	}
+	return tool
+}
+
 // TestProtocolID maps exact administrator protocol spellings to native
 // capability IDs. Unknown values, including differently cased or padded
 // spellings, return empty so execute can reject supplied invalid syntax before
 // provider loading.
-func TestProtocolID(protocol string) capability.ProtocolID {
+func TestProtocolID(protocol string) protocolcore.ProtocolID {
 	switch protocol {
 	case "gemini":
-		return capability.ProtocolGeminiGenerateContent
-	case APIProtocolSystemOne:
-		return capability.ProtocolSystemOne
+		return protocolcore.ProtocolGeminiGenerateContent
+	case string(protocolcore.ProtocolSystemOne):
+		return protocolcore.ProtocolSystemOne
 	case APIProtocolAnthropic:
-		return capability.ProtocolAnthropicMessages
+		return protocolcore.ProtocolAnthropicMessages
 	case APIProtocolResponses:
-		return capability.ProtocolOpenAIResponses
+		return protocolcore.ProtocolOpenAIResponses
 	case APIProtocolChatCompletions:
-		return capability.ProtocolOpenAIChatCompletions
+		return protocolcore.ProtocolOpenAIChatCompletions
+	case string(protocolcore.ProtocolDeepSeekSearch):
+		return protocolcore.ProtocolDeepSeekSearch
+	case string(protocolcore.ProtocolDeepSeekFetch):
+		return protocolcore.ProtocolDeepSeekFetch
+	case string(protocolcore.ProtocolDeepSeekOCR):
+		return protocolcore.ProtocolDeepSeekOCR
+	case string(protocolcore.ProtocolDeepSeekTTS):
+		return protocolcore.ProtocolDeepSeekTTS
+	case string(protocolcore.ProtocolDeepSeekASR):
+		return protocolcore.ProtocolDeepSeekASR
 	default:
 		return ""
 	}
@@ -473,14 +529,14 @@ func TestProtocolID(protocol string) capability.ProtocolID {
 // selection. execute calls this helper after spelling validation and image
 // eligibility; explicit images skip this check once their protocol spelling is
 // known.
-func testProtocolAllowed(info TestTargetInfo, native []capability.ProtocolID, protocol string) bool {
+func testProtocolAllowed(info TestTargetInfo, native []protocolcore.ProtocolID, protocol string) bool {
 	rules := platformRuleRegistry[info.Platform]
 	if rules.text != nil || rules.explicitTestProtocol {
 		selected := TestProtocolID(protocol)
 		return slices.Contains(info.EnabledProtocols, selected) && slices.Contains(native, selected)
 	}
-	if info.Platform == PlatformOpenAI {
-		if info.Type == ProviderTypeAPIKey {
+	if info.Platform == capability.PlatformOpenAI {
+		if info.Type == capability.ProviderTypeAPIKey {
 			return protocol == APIProtocolResponses || protocol == APIProtocolChatCompletions
 		}
 		return protocol == APIProtocolResponses

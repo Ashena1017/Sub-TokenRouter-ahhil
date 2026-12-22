@@ -8,7 +8,6 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	billingadapter "github.com/TokenFlux/TokenRouter/internal/billing/provider"
 	catalogprovider "github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
@@ -91,6 +90,7 @@ func Calculator(catalog *catalogprovider.Service, prices map[string]*pricing.Mod
 				continue
 			}
 			data[name] = &pricing.CatalogModelPricing{
+				Source:            price.CatalogSource,
 				InputCostPerToken: price.InputPricePerToken, OutputCostPerToken: price.OutputPricePerToken,
 				CacheReadInputTokenCost: price.CacheReadPricePerToken, CacheCreationInputTokenCost: price.CacheCreationPricePerToken,
 				InputCostPerTokenPriority: price.InputPricePerTokenPriority, OutputCostPerTokenPriority: price.OutputPricePerTokenPriority,
@@ -100,8 +100,15 @@ func Calculator(catalog *catalogprovider.Service, prices map[string]*pricing.Mod
 				SupportsServiceTier:                 price.SupportsServiceTier,
 				LongContextInputTokenThreshold:      price.LongContextInputThreshold,
 				LongContextInputCostMultiplier:      price.LongContextInputMultiplier, LongContextOutputCostMultiplier: price.LongContextOutputMultiplier,
-				InputCostPerImageToken: price.ImageInputPricePerToken, OutputCostPerImageToken: price.ImageOutputPricePerToken,
-				CatalogRules: pricing.CatalogRules{FastMultiplier: price.FastMultiplier, UltrafastMultiplier: price.UltrafastMultiplier, MaxReasoningEffortMultiplier: price.MaxReasoningEffortMultiplier, TimePricing: price.TimePricing},
+				InputCostPerImageToken:  price.ImageInputPricePerToken,
+				ImageInputPricePresent:  price.ImageInputPriceExplicit,
+				OutputCostPerImageToken: price.ImageOutputPricePerToken,
+				CatalogRules: pricing.CatalogRules{
+					FastMultiplier:               price.FastMultiplier,
+					UltrafastMultiplier:          price.UltrafastMultiplier,
+					MaxReasoningEffortMultiplier: price.MaxReasoningEffortMultiplier,
+					TimePricing:                  price.TimePricing,
+				},
 			}
 			// A split-cache fixture supplies its five-minute amount as the aggregate
 			// catalog write bucket, while its hourly amount and presence flag retain
@@ -132,6 +139,6 @@ func Calculator(catalog *catalogprovider.Service, prices map[string]*pricing.Mod
 	}
 	return billing.NewCalculator(source, billing.CalculatorOptions{
 		Now:          timezone.NewCalendar(time.Local).Now,
-		LoadLocation: billingadapter.LoadPricingLocation,
+		LoadLocation: pricing.LoadPricingLocation,
 	})
 }

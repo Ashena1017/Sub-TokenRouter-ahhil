@@ -133,16 +133,10 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 			result.Cancelled = ctx.Err() != nil || errors.Is(failure, context.Canceled)
 		}
 	}()
-	var exchange ExchangeResult
-	var err error
-	switch target.Mode {
-	case NativeResponse:
-		exchange, err = ExchangeNative(ctx, target.Exchange)
-	case ConvertedResponse:
-		exchange, err = ExchangeConverted(ctx, target.Exchange)
-	default:
+	if target.Mode != NativeResponse && target.Mode != ConvertedResponse {
 		return result, errors.New("unsupported gemini response mode")
 	}
+	exchange, err := exchange(ctx, target.Exchange)
 	if err != nil {
 		return result, err
 	}
@@ -202,6 +196,7 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 		}
 		modelObserver.ObserveGemini(payload)
 		observed := geminiwire.ObservePayload(payload)
+		result.UsageState = max(result.UsageState, observed.UsageState)
 		result.HasUsage = result.HasUsage || observed.HasUsage
 		result.Served = result.Served || observed.Semantic
 
@@ -218,7 +213,7 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 	// paths can report final merged usage after payload processing.
 
 	adapter := ResponseAdapter{Options: response}
-	var usage *upstream.TokenUsage
+	var usage *protocol.TokenUsage
 	switch target.Mode {
 	case NativeResponse:
 		usage, err = adapter.CompleteNative(output, resp, started, input.Stream, target.UpstreamStream, target.OAuth)

@@ -13,8 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -57,12 +58,13 @@ func TestResponseModelBatchRoundTrip(t *testing.T) {
 			log.UpstreamResponseModel = &value
 			log.UpstreamModelMismatch = &mismatch
 			if mismatch {
-				log.CacheWriteAnomaly = &billing.CacheWriteAnomaly{
+				log.ImageUsage = &pricing.ImageUsage{Operation: "edit", Resolution: "1.5K", Inputs: 2, Quality: "medium", Source: "estimated"}
+				log.CacheWriteAnomaly = &pricing.CacheWriteAnomaly{
 					Kind:          "partial_breakdown",
 					ReportedTotal: 311,
 					Reported5m:    211,
 				}
-				log.ProtocolConversion = &usage.ProtocolConversion{
+				log.ProtocolConversion = &telemetry.ProtocolConversion{
 					Mode:             "ir_converted",
 					ClientProtocol:   "anthropic_messages",
 					UpstreamProtocol: "openai_responses",
@@ -83,15 +85,16 @@ func TestResponseModelBatchRoundTrip(t *testing.T) {
 		log, err := scanUsageLog(integrationDB.QueryRowContext(ctx, "SELECT "+usageLogSelectColumns+" FROM usage_logs WHERE id=$1", state.ID))
 		require.NoError(t, err)
 		want := prepared[key].args
-		require.Equal(t, want[len(want)-7], nullString(log.UpstreamResponseModel))
-		require.Equal(t, want[len(want)-6], log.UpstreamModelMismatch)
+		require.Equal(t, want[len(want)-8], nullString(log.UpstreamResponseModel))
+		require.Equal(t, want[len(want)-7], log.UpstreamModelMismatch)
 		if log.UpstreamModelMismatch != nil && *log.UpstreamModelMismatch {
-			require.Equal(t, &billing.CacheWriteAnomaly{
+			require.Equal(t, &pricing.ImageUsage{Operation: "edit", Resolution: "1.5K", Inputs: 2, Quality: "medium", Source: "estimated"}, log.ImageUsage)
+			require.Equal(t, &pricing.CacheWriteAnomaly{
 				Kind:          "partial_breakdown",
 				ReportedTotal: 311,
 				Reported5m:    211,
 			}, log.CacheWriteAnomaly)
-			require.Equal(t, &usage.ProtocolConversion{
+			require.Equal(t, &telemetry.ProtocolConversion{
 				Mode:             "ir_converted",
 				ClientProtocol:   "anthropic_messages",
 				UpstreamProtocol: "openai_responses",
@@ -108,7 +111,7 @@ func TestResponseModelBatchRoundTrip(t *testing.T) {
 	// evidence, then compare their raw readback to the same supplied diagnostics.
 	for _, path := range []string{"best-effort", "fallback"} {
 		model, mismatch := "runtime-version", true
-		anomaly := &billing.CacheWriteAnomaly{
+		anomaly := &pricing.CacheWriteAnomaly{
 			Kind:          "exceeds_total",
 			ReportedTotal: 10,
 			Reported5m:    10,
@@ -362,7 +365,9 @@ func TestUsagePerformanceLateWriteKeepsSnapshotAndExistingRows(t *testing.T) {
 	go func() { result <- repo.CreateBestEffort(ctx, row) }()
 	queued := <-repo.bestEffortBatchCh
 	err := <-result
-	require.True(t, usage.IsUsageLogCreateDropped(err))
+	var createErr *usage.UsageLogCreateError
+	require.ErrorAs(t, err, &createErr)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, usage.IsUsageLogCreateNotPersisted(err))
 	p.Values["upstream_first_output_ms"] = 999
 	repo.flushBestEffortBatch(integrationDB, []usageLogBestEffortRequest{queued})

@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	mathrand "math/rand"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -17,27 +15,11 @@ import (
 
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
-	googlewire "github.com/TokenFlux/TokenRouter/internal/protocol/google"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
-// retry_loop.go executes Antigravity retries and selects model waits, credit
-// recovery, endpoint fallback, or provider switching.
-// Antigravity forwarding retries one provider across its resolved base URL
-// candidates, combining ordinary transport/status retries with structured model
-// delays and enabled-credit recovery. Paid accounts in auto mode supply
-// [daily, prod] so connection failures, URL-level 429s, and HTTP 404 model
-// misses on daily fall back to prod, while free accounts supply [prod] alone.
-//
-// Model limits can request provider switching unless enabled credits or
-// single-provider mode allow dispatch. Shared capacity uses a fixed retry
-// budget and writes a tracker-scoped deadline only after exhaustion; concurrent
-// sequences already started can each retry. Captured HTTP failures are closed
-// and rebuilt for callers, while smart-retry termination distinguishes 429/503
-// from other statuses. Requested waits have their own budgets, with transport
-// time additional; provider callbacks own health, affinity and credit state.
-
-// Smart retry actions tell the outer loop to use ordinary handling, return
-// selected results, or advance its supplied endpoint list.
+// retry_loop.go dispatches Antigravity requests and interprets structured
+// limits. Only a changed credit request or endpoint can replay locally.
 const (
 	SmartRetryActionContinue      SmartRetryAction = iota // continue ordinary retry handling
 	SmartRetryActionBreakWithResp                         // return selected response or failure
@@ -67,7 +49,7 @@ type RetryInput struct {
 	// Native enables structured platform retry selection; OveragesEnabled permits
 	// AI credit use; SingleProvider selects bounded in-place handling when
 	// provider switching is unavailable.
-	Native, OveragesEnabled, SingleProvider bool
+	Native, OveragesEnabled bool
 	// AccessToken supplies bearer authentication for repeated requests; Action
 	// selects the v1internal operation reused by each attempt without altering
 	// its request body.
@@ -78,8 +60,7 @@ type RetryInput struct {
 	Body []byte
 	// RequestedModel supplies local-window lookup identity; an empty value skips
 	// the precheck while upstream RPC parsing can still select a model.
-	RequestedModel  string
-	IsStickySession bool // observed sticky-session affinity flag
+	RequestedModel string
 	// CreditsExhausted reads enabled-credit eligibility for native overages
 	// paths; required when that policy can be considered for the request.
 	CreditsExhausted func() bool
@@ -88,7 +69,7 @@ type RetryInput struct {
 	// precheck.
 	ModelLimited func(context.Context, string) bool
 	// ModelRemaining reads remaining local-window time for nonempty
-	// RequestedModel; credit injection or single-provider mode can bypass the
+	// RequestedModel. An authorized credit request can bypass the
 	// observed delay.
 	ModelRemaining func(context.Context, string) time.Duration
 }
@@ -121,16 +102,6 @@ type RetryOptions struct {
 	// ApplyHeaders adjusts every normal, smart, and credit retry request after
 	// construction and before dispatch; required on each selected request path.
 	ApplyHeaders func(*http.Request)
-	// LogBody permits captured upstream detail in retry observations; formatted
-	// body logging elsewhere follows its own supplied truncation callback.
-	LogBody bool
-	// LogMaxBytes overrides the positive observation-detail byte allowance; zero
-	// or negative values use the loop two-KiB default when detail logging
-	// participates.
-	LogMaxBytes int
-	// TruncateString bounds observation detail when LogBody is true, using the
-	// selected byte allowance for captured upstream text.
-	TruncateString func(string, int) string
 	// TruncateForLog formats bounded diagnostic response prefixes on selected
 	// retry paths; callers provide the sanitizer used by their logging policy.
 	TruncateForLog func([]byte, int) string
@@ -142,7 +113,7 @@ type RetryOptions struct {
 	// provider effects are owned by the callback and do not replace response
 	// ownership.
 	Observe func(RetryObservation)
-	// SetError records exhausted normal transport failure after retries; required
+	// SetError records terminal transport failure; required
 	// on that terminal path before the wrapped request error returns.
 	SetError func(int, string, string)
 	// ReadErrorBody captures normal HTTP failure bytes; the main loop closes that
@@ -158,9 +129,8 @@ type RetryOptions struct {
 	// SetModelLimits records a normalized model deadline and force flag; a false
 	// result during long-delay handling permits broader provider error handling.
 	SetModelLimits func(string, int, time.Time, bool) bool
-	// ClearSticky removes affinity on smart-retry switch paths; local-window
-	// prechecks return a switch signal separately, retaining the original sticky
-	// observation for gateway accounting.
+	// ClearSticky releases the binding after smart retry records a model
+	// limit. A local-window precheck can request a switch without calling it.
 	ClearSticky func()
 	// CreditsModel maps upstream or blank model observations to the provider
 	// credit key used by enabled-credit callbacks for this request.
@@ -179,9 +149,6 @@ type RetryOptions struct {
 	// ResetInternal500 clears provider internal-500 penalty state after any
 	// selected response below 400, including successful smart or credit retries.
 	ResetInternal500 func()
-	// Capacity tracks instance-scoped MODEL_CAPACITY_EXHAUSTED cooldown deadlines
-	// across attempts; nil skips cross-attempt capacity deduplication.
-	Capacity *CapacityTracker
 }
 
 // RetryAdapter performs provider-local request retries using Options for
@@ -271,24 +238,13 @@ func ResolveAntigravityForwardBaseURL(mode string, paid bool) string {
 	return baseURLs[0]
 }
 
-// HandleSmartRetry selects credits, local waits, capacity recovery, or
-// provider switching for a captured 429/503. Callers supply a nonnil response
-// with retained failure bytes and applicable callbacks; selected response
-// bodies return for caller reading and closing. The caller has already
-// consumed and closed the initial response body before entering this recovery.
-//
-// Explicit quota wording permits an enabled-credit attempt before structured
-// limit handling. Long model delays normally mark limits and clear affinity,
-// while single-provider 503 uses bounded in-place waits. Capacity checks a
-// stored cooldown before its separate sequence, then writes a deadline after
-// exhaustion without reserving active work. A retry status other than 429/503
-// terminates that sequence even if another HTTP failure. Exhausted responses
-// combine initial status/headers with latest captured error bytes.
+// HandleSmartRetry resolves model limits and credential changes. Ordinary
+// status retries belong to the scheduler after releasing this attempt.
 func (s *RetryAdapter) HandleSmartRetry(p RetryInput, resp *http.Response, respBody []byte, baseURL string, urlIdx int, availableURLs []string) *SmartRetryResult {
 	// Consider endpoint advancement before model handling when a supplied list
 	// has another URL, because generic exhaustion can select a different
 	// configured destination.
-	if resp.StatusCode == http.StatusTooManyRequests && IsURLLevelRateLimit(respBody) && urlIdx < len(availableURLs)-1 {
+	if resp.StatusCode == http.StatusTooManyRequests && IsURLLevelRateLimit(respBody) && urlIdx < len(availableURLs)-1 && upstream.TakeRepair(p.Ctx, upstream.RepairEndpoint) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (429): %s -> %s", p.Prefix, baseURL, availableURLs[urlIdx+1])
 		return &SmartRetryResult{Action: SmartRetryActionContinueURL}
 	}
@@ -307,7 +263,7 @@ func (s *RetryAdapter) HandleSmartRetry(p RetryInput, resp *http.Response, respB
 	if resp.StatusCode == http.StatusTooManyRequests &&
 		category == Antigravity429QuotaExhausted &&
 		p.OveragesEnabled &&
-		!p.CreditsExhausted() {
+		!p.CreditsExhausted() && upstream.TakeRepair(p.Ctx, upstream.RepairCredits) {
 		result := s.AttemptCreditsOveragesRetry(p, baseURL, decision.ModelName, waitDuration, resp.StatusCode, respBody)
 		if result.Handled && result.Resp != nil {
 			return &SmartRetryResult{
@@ -317,15 +273,8 @@ func (s *RetryAdapter) HandleSmartRetry(p RetryInput, resp *http.Response, respB
 		}
 	}
 
-	// Handle long model delays before short-retry dispatch; the single-provider
-	// 503 exception bounds local waiting while other paths mark a deadline and
-	// clear affinity.
+	// Long model delays immediately restrict the model and invalidate affinity.
 	if decision.Kind == SmartRetryModelLimit {
-		// A single-provider 503 waits in place so local throttling does not add another delay.
-		if resp.StatusCode == http.StatusServiceUnavailable && p.SingleProvider {
-			return s.HandleSingleProviderRetryInPlace(p, resp, respBody, baseURL, waitDuration, decision.ModelName)
-		}
-
 		rateLimitDuration := waitDuration
 		if rateLimitDuration <= 0 {
 			// Retain a positive defensive deadline default; current structured selection
@@ -344,338 +293,19 @@ func (s *RetryAdapter) HandleSmartRetry(p RetryInput, resp *http.Response, respB
 
 		return &SmartRetryResult{
 			Action: SmartRetryActionBreakWithResp,
-			SwitchError: &AntigravityProviderSwitchError{
+			SwitchError: (&AntigravityProviderSwitchError{
 				OriginalProviderID: p.ProviderID,
 				RateLimitedModel:   decision.ModelName,
-				IsStickySession:    p.IsStickySession,
-			},
+			}).WithResponse(resp.StatusCode, resp.Header, respBody),
 		}
 	}
 
-	// Select same-provider retry for short structured waits or capacity, keeping
-	// capacity on its independent attempt budget instead of consuming the
-	// ordinary retry count.
-	if decision.Kind == SmartRetryShort || decision.Kind == SmartRetryCapacity {
-		var lastRetryResp *http.Response
-		var lastRetryBody []byte
-
-		// Override both attempts and wait for accumulated capacity, since its fixed
-		// local retry policy disregards the upstream long-delay observation.
-		maxAttempts := AntigravitySmartRetryMaxAttempts
-		if decision.Kind == SmartRetryCapacity {
-			maxAttempts = AntigravityModelCapacityRetryMaxAttempts
-			waitDuration = AntigravityModelCapacityRetryWait
-
-			// Read the cooldown before this sequence starts; the lookup reserves no
-			// active retry work, so concurrently admitted sequences may each continue.
-			if decision.ModelName != "" {
-				if cooldownUntil, active := s.Options.Capacity.CooldownUntil(decision.ModelName, time.Now()); active {
-					logger.LegacyPrintf("upstream.antigravity", "%s status=%d model_capacity_exhausted_dedup model=%s provider=%d cooldown_until=%v (skip retry)",
-						p.Prefix, resp.StatusCode, decision.ModelName, p.ProviderID, cooldownUntil.Format("15:04:05"))
-					return &SmartRetryResult{
-						Action: SmartRetryActionBreakWithResp,
-						Resp: &http.Response{
-							StatusCode: resp.StatusCode,
-							Header:     resp.Header.Clone(),
-							Body:       io.NopCloser(bytes.NewReader(respBody)),
-						},
-					}
-				}
-			}
-		}
-
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
-			logger.LegacyPrintf("upstream.antigravity", "%s status=%d oauth_smart_retry attempt=%d/%d delay=%v model=%s provider=%d",
-				p.Prefix, resp.StatusCode, attempt, maxAttempts, waitDuration, decision.ModelName, p.ProviderID)
-
-			// Wait before dispatching again and let caller cancellation stop this
-			// sequence; the initial failure bytes remain available for terminal handling.
-			timer := time.NewTimer(waitDuration)
-			select {
-			case <-p.Ctx.Done():
-				timer.Stop()
-				logger.LegacyPrintf("upstream.antigravity", "%s status=context_canceled_during_smart_retry", p.Prefix)
-				return &SmartRetryResult{Action: SmartRetryActionBreakWithResp, Err: p.Ctx.Err()}
-			case <-timer.C:
-			}
-
-			retryReq, err := NewAPIRequestWithURL(p.Ctx, baseURL, p.Action, p.AccessToken, p.Body)
-			if err != nil {
-				logger.LegacyPrintf("service.antigravity_gateway", "%s status=smart_retry_request_build_failed error=%v", p.Prefix, err)
-				s.Options.HandleError(resp.StatusCode, resp.Header, respBody)
-				return &SmartRetryResult{
-					Action: SmartRetryActionBreakWithResp,
-					Resp: &http.Response{
-						StatusCode: resp.StatusCode,
-						Header:     resp.Header.Clone(),
-						Body:       io.NopCloser(bytes.NewReader(respBody)),
-					},
-				}
-			}
-			s.Options.ApplyHeaders(retryReq)
-
-			retryResp, retryErr := s.Options.Do(retryReq)
-			if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
-				logger.LegacyPrintf("upstream.antigravity", "%s status=%d smart_retry_success attempt=%d/%d", p.Prefix, retryResp.StatusCode, attempt, maxAttempts)
-				// Clear capacity state when a retry leaves 429/503, including a different
-				// HTTP failure, because this sequence terminates on that broader response
-				// classification.
-				if decision.Kind == SmartRetryCapacity && decision.ModelName != "" {
-					s.Options.Capacity.Clear(decision.ModelName)
-				}
-				return &SmartRetryResult{Action: SmartRetryActionBreakWithResp, Resp: retryResp}
-			}
-
-			// Consume a transport-failed attempt without replacing captured HTTP bytes,
-			// allowing a later dispatch within the remaining smart-retry budget.
-			if retryErr != nil || retryResp == nil {
-				logger.LegacyPrintf("upstream.antigravity", "%s status=smart_retry_network_error attempt=%d/%d error=%v", p.Prefix, attempt, maxAttempts, retryErr)
-				continue
-			}
-
-			// Release the previously retained retry before replacing it; failure
-			// capture already closed that body, so this cleanup can call Close again.
-			if lastRetryResp != nil {
-				_ = lastRetryResp.Body.Close()
-			}
-			lastRetryResp = retryResp
-			if retryResp != nil {
-				// Capture eight KiB at most and close the failed retry body; ignored read
-				// errors retain partial bytes used when rebuilding the final failure.
-				lastRetryBody, _ = io.ReadAll(io.LimitReader(retryResp.Body, 8<<10))
-				_ = retryResp.Body.Close()
-			}
-
-			// Refresh noncapacity waits from later short or capacity decisions only.
-			// Later model limits leave this sequence unchanged, while an initial
-			// capacity decision retains its fixed interval and separate retry budget.
-			if decision.Kind != SmartRetryCapacity && attempt < maxAttempts && lastRetryBody != nil {
-				newDecision := ClassifyAntigravitySmartRetry(p.Native, lastRetryBody)
-				if (newDecision.Kind == SmartRetryShort || newDecision.Kind == SmartRetryCapacity) && newDecision.WaitDuration > 0 {
-					waitDuration = newDecision.WaitDuration
-				}
-			}
-		}
-
-		rateLimitDuration := waitDuration
-		if rateLimitDuration <= 0 {
-			// Retain a positive defensive deadline default; current structured selection
-			// already supplies a positive wait before this model-limit branch runs.
-			rateLimitDuration = AntigravityDefaultRateLimitDuration
-		}
-		retryBody := lastRetryBody
-		if retryBody == nil {
-			retryBody = respBody
-		}
-
-		// Return captured capacity failure from this provider after its dedicated
-		// sequence, recording a later admission deadline while already running
-		// sequences remain independent.
-		if decision.Kind == SmartRetryCapacity {
-			// Write the deadline after exhaustion so later sequences can skip capacity
-			// retries; this update does not interrupt or reserve already admitted work.
-			if decision.ModelName != "" {
-				now := time.Now()
-				s.Options.Capacity.MarkExhausted(decision.ModelName, now.Add(AntigravityModelCapacityCooldown), now)
-			}
-			logger.LegacyPrintf("upstream.antigravity", "%s status=%d smart_retry_exhausted_model_capacity attempts=%d model=%s provider=%d body=%s (model capacity exhausted, not switching provider)",
-				p.Prefix, resp.StatusCode, maxAttempts, decision.ModelName, p.ProviderID, s.Options.TruncateForLog(retryBody, 200))
-			return &SmartRetryResult{
-				Action: SmartRetryActionBreakWithResp,
-				Resp: &http.Response{
-					StatusCode: resp.StatusCode,
-					Header:     resp.Header.Clone(),
-					Body:       io.NopCloser(bytes.NewReader(retryBody)),
-				},
-			}
-		}
-
-		// In single-provider mode, return the 503 to the caller for final handling.
-		// Leave model cooldown decisions to the outer orchestration.
-		if resp.StatusCode == http.StatusServiceUnavailable && p.SingleProvider {
-			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d smart_retry_exhausted_single_provider attempts=%d model=%s provider=%d body=%s (return 503 directly)",
-				p.Prefix, resp.StatusCode, AntigravitySmartRetryMaxAttempts, decision.ModelName, p.ProviderID, s.Options.TruncateForLog(retryBody, 200))
-			return &SmartRetryResult{
-				Action: SmartRetryActionBreakWithResp,
-				Resp: &http.Response{
-					StatusCode: resp.StatusCode,
-					Header:     resp.Header.Clone(),
-					Body:       io.NopCloser(bytes.NewReader(retryBody)),
-				},
-			}
-		}
-
-		logger.LegacyPrintf("upstream.antigravity", "%s status=%d smart_retry_exhausted attempts=%d model=%s provider=%d upstream_retry_delay=%v body=%s (switch provider)",
-			p.Prefix, resp.StatusCode, maxAttempts, decision.ModelName, p.ProviderID, rateLimitDuration, s.Options.TruncateForLog(retryBody, 200))
-
-		resetAt := time.Now().Add(rateLimitDuration)
-		s.Options.SetModelLimits(decision.ModelName, resp.StatusCode, resetAt, true)
-
-		// Clear affinity after recording model limiting so the outer switch signal
-		// can select another provider while retaining the original sticky-session
-		// observation.
-		s.Options.ClearSticky()
-
-		return &SmartRetryResult{
-			Action: SmartRetryActionBreakWithResp,
-			SwitchError: &AntigravityProviderSwitchError{
-				OriginalProviderID: p.ProviderID,
-				RateLimitedModel:   decision.ModelName,
-				IsStickySession:    p.IsStickySession,
-			},
-		}
-	}
-
+	// The outer policy handles short waits and capacity errors.
 	return &SmartRetryResult{Action: SmartRetryActionContinue}
 }
 
-// HandleSingleProviderRetryInPlace retries a captured long-delay failure on
-// the same provider and base URL. It requires a nonnil response, request
-// context, and dispatch/logging callbacks; returned selected bodies belong to
-// the caller. The caller has already consumed and closed the initial body.
-//
-// Requested waits are clamped between one and fifteen seconds, shortened to
-// fit thirty seconds total, and limited to three attempts. Transport duration
-// is additional, and a transport failure consumes an attempt. A status other
-// than 429/503 terminates with its open response; otherwise captured prefixes
-// replace the retained body while exhaustion returns initial status/headers
-// and the latest available bytes. Cancellation during waiting returns its
-// context error.
-func (s *RetryAdapter) HandleSingleProviderRetryInPlace(
-	p RetryInput,
-	resp *http.Response,
-	respBody []byte,
-	baseURL string,
-	waitDuration time.Duration,
-	modelName string,
-) *SmartRetryResult {
-	// Clamp the initial wait to local per-attempt limits before accounting for
-	// the total budget, so a long supplier delay remains a bounded retry wait.
-	if waitDuration > AntigravitySingleProviderSmartRetryMaxWait {
-		waitDuration = AntigravitySingleProviderSmartRetryMaxWait
-	}
-	if waitDuration < AntigravitySmartRetryMinWait {
-		waitDuration = AntigravitySmartRetryMinWait
-	}
-
-	logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d single_provider_503_retry_in_place model=%s provider=%d upstream_retry_delay=%v (retrying in-place instead of rate-limiting)",
-		p.Prefix, resp.StatusCode, modelName, p.ProviderID, waitDuration)
-
-	var lastRetryResp *http.Response
-	var lastRetryBody []byte
-	totalWaited := time.Duration(0)
-
-	for attempt := 1; attempt <= AntigravitySingleProviderSmartRetryMaxAttempts; attempt++ {
-		// Shorten a requested wait to the remaining total delay budget before timer
-		// creation, keeping accumulated waits bounded independently from dispatch
-		// duration.
-		if totalWaited+waitDuration > AntigravitySingleProviderSmartRetryTotalMaxWait {
-			remaining := AntigravitySingleProviderSmartRetryTotalMaxWait - totalWaited
-			if remaining <= 0 {
-				logger.LegacyPrintf("service.antigravity_gateway", "%s single_provider_503_retry: total_wait_exceeded total=%v max=%v, giving up",
-					p.Prefix, totalWaited, AntigravitySingleProviderSmartRetryTotalMaxWait)
-				break
-			}
-			waitDuration = remaining
-		}
-
-		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d single_provider_503_retry attempt=%d/%d delay=%v total_waited=%v model=%s provider=%d",
-			p.Prefix, resp.StatusCode, attempt, AntigravitySingleProviderSmartRetryMaxAttempts, waitDuration, totalWaited, modelName, p.ProviderID)
-
-		// Observe cancellation while waiting before the next dispatch, stopping the
-		// timer so cancelled callers do not begin another in-place request.
-		timer := time.NewTimer(waitDuration)
-		select {
-		case <-p.Ctx.Done():
-			timer.Stop()
-			logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled_during_single_provider_retry", p.Prefix)
-			return &SmartRetryResult{Action: SmartRetryActionBreakWithResp, Err: p.Ctx.Err()}
-		case <-timer.C:
-		}
-		totalWaited += waitDuration
-
-		retryReq, err := NewAPIRequestWithURL(p.Ctx, baseURL, p.Action, p.AccessToken, p.Body)
-		if err != nil {
-			logger.LegacyPrintf("service.antigravity_gateway", "%s single_provider_503_retry: request_build_failed error=%v", p.Prefix, err)
-			break
-		}
-		s.Options.ApplyHeaders(retryReq)
-
-		retryResp, retryErr := s.Options.Do(retryReq)
-		if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
-			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d single_provider_503_retry_success attempt=%d/%d total_waited=%v",
-				p.Prefix, retryResp.StatusCode, attempt, AntigravitySingleProviderSmartRetryMaxAttempts, totalWaited)
-			// Release a retained failed response before transferring the accepted body
-			// to the caller; earlier failure capture can make this a repeated close.
-			if lastRetryResp != nil {
-				_ = lastRetryResp.Body.Close()
-			}
-			return &SmartRetryResult{Action: SmartRetryActionBreakWithResp, Resp: retryResp}
-		}
-
-		// Keep the latest captured HTTP bytes across transport failures, consuming
-		// an attempt while allowing a later dispatch within the bounded in-place
-		// budget.
-		if retryErr != nil || retryResp == nil {
-			logger.LegacyPrintf("service.antigravity_gateway", "%s single_provider_503_retry: network_error attempt=%d/%d error=%v",
-				p.Prefix, attempt, AntigravitySingleProviderSmartRetryMaxAttempts, retryErr)
-			continue
-		}
-
-		// Release the previously retained retry before replacing it; failure
-		// capture has already closed that body, so repeated closing can occur here.
-		if lastRetryResp != nil {
-			_ = lastRetryResp.Body.Close()
-		}
-		lastRetryResp = retryResp
-		// Capture at most eight KiB before closing the failed response, retaining
-		// any prefix even when reading fails for final failure reconstruction.
-		lastRetryBody, _ = io.ReadAll(io.LimitReader(retryResp.Body, 8<<10))
-		_ = retryResp.Body.Close()
-
-		// Accept every recognized later delay without changing the initial retry
-		// path or model. Clamp before the next timer so even a model-limit decision
-		// stays within the single-provider per-wait budget.
-		if attempt < AntigravitySingleProviderSmartRetryMaxAttempts && lastRetryBody != nil {
-			newDecision := ClassifyAntigravitySmartRetry(p.Native, lastRetryBody)
-			if newDecision.WaitDuration > 0 {
-				waitDuration = max(min(newDecision.WaitDuration, AntigravitySingleProviderSmartRetryMaxWait), AntigravitySmartRetryMinWait)
-			}
-		}
-	}
-
-	// Return the original status and the latest available error body when retries stop.
-	// The caller handles any remaining retry or failure policy.
-	retryBody := lastRetryBody
-	if retryBody == nil {
-		retryBody = respBody
-	}
-	logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d single_provider_503_retry_exhausted attempts=%d total_waited=%v model=%s provider=%d body=%s (return 503 directly)",
-		p.Prefix, resp.StatusCode, AntigravitySingleProviderSmartRetryMaxAttempts, totalWaited, modelName, p.ProviderID, s.Options.TruncateForLog(retryBody, 200))
-
-	return &SmartRetryResult{
-		Action: SmartRetryActionBreakWithResp,
-		Resp: &http.Response{
-			StatusCode: resp.StatusCode,
-			Header:     resp.Header.Clone(),
-			Body:       io.NopCloser(bytes.NewReader(retryBody)),
-		},
-	}
-}
-
-// AntigravityRetryLoop performs local forwarding attempts using one configured
-// base URL and required RetryOptions callbacks. Callers supply stable wrapped
-// bytes and a nonnil context; successful selected bodies return open, while
-// captured HTTP failure bodies are closed and reconstructed.
-//
-// Native enabled-credit eligibility can bypass an existing local model window,
-// and single-provider mode also dispatches despite that window. Custom error
-// policy runs before smart retry, followed by ordinary bounded
-// status/transport retries. Provider-switch signals retain sticky identity.
-// The internal-500 flag is cleared only by a nonmatching retried ordinary HTTP
-// error, so intervening transport or smart-limit paths do not necessarily
-// clear it. Any selected status below 400 records URL success and resets the
-// provider internal-500 counter.
+// AntigravityRetryLoop dispatches once per selected provider. An alternate
+// configured host may repair a transport or routing failure once.
 func (s *RetryAdapter) AntigravityRetryLoop(p RetryInput) (*AntigravityRetryLoopResult, error) {
 	// Try enabled-credit injection before local-window rejection when the model
 	// is limited and credits remain eligible, so a successfully rewritten body
@@ -692,9 +322,7 @@ func (s *RetryAdapter) AntigravityRetryLoop(p RetryInput) (*AntigravityRetryLoop
 		}
 	}
 
-	// Combine local remaining time with the rewritten-credit observation and
-	// single-provider flag before dispatch, because each can change whether the
-	// model window blocks execution.
+	// Respect an existing model window unless the request now uses credits.
 	if p.RequestedModel != "" {
 		if remaining := p.ModelRemaining(p.Ctx, p.RequestedModel); remaining > 0 {
 			// A successfully injected credit body can proceed through a local model
@@ -703,18 +331,12 @@ func (s *RetryAdapter) AntigravityRetryLoop(p RetryInput) (*AntigravityRetryLoop
 			if overagesInjected {
 				logger.LegacyPrintf("service.antigravity_gateway", "%s pre_check: credits_injected_ignore_rate_limit remaining=%v model=%s provider=%d",
 					p.Prefix, remaining.Truncate(time.Millisecond), p.RequestedModel, p.ProviderID)
-			} else if p.SingleProvider {
-				// Single-provider mode sends the request and handles a 503 with in-place retries.
-				// Waiting for the local limit here would add another delay before that retry loop.
-				logger.LegacyPrintf("service.antigravity_gateway", "%s pre_check: single_provider_retry skipping rate_limit remaining=%v model=%s provider=%d (will retry in-place if 503)",
-					p.Prefix, remaining.Truncate(time.Millisecond), p.RequestedModel, p.ProviderID)
 			} else {
 				logger.LegacyPrintf("service.antigravity_gateway", "%s pre_check: rate_limit_switch remaining=%v model=%s provider=%d",
 					p.Prefix, remaining.Truncate(time.Millisecond), p.RequestedModel, p.ProviderID)
 				return nil, &AntigravityProviderSwitchError{
 					OriginalProviderID: p.ProviderID,
 					RateLimitedModel:   p.RequestedModel,
-					IsStickySession:    p.IsStickySession,
 				}
 			}
 		}
@@ -734,238 +356,136 @@ func (s *RetryAdapter) AntigravityRetryLoop(p RetryInput) (*AntigravityRetryLoop
 		}
 	}
 	if len(availableURLs) == 0 {
-		return nil, errors.New("no antigravity forward base url configured")
+		return nil, &upstream.DispatchError{Preparation: true, Cause: errors.New("no antigravity forward base url configured")}
 	}
 
 	var resp *http.Response
 	var usedBaseURL string
-	logBody := s.Options.LogBody
-	// Two KiB bounds default observation detail when body logging is enabled.
-	maxBytes := 2048
-	if s.Options.LogMaxBytes > 0 {
-		maxBytes = s.Options.LogMaxBytes
-	}
-	getUpstreamDetail := func(body []byte) string {
-		if !logBody {
-			return ""
-		}
-		return s.Options.TruncateString(string(body), maxBytes)
-	}
-
 urlFallbackLoop:
 	for urlIdx, baseURL := range availableURLs {
 		usedBaseURL = baseURL
-		allAttemptsInternal500 := true // cleared by a nonmatching retried HTTP error
-		for attempt := 1; attempt <= AntigravityMaxRetries; attempt++ {
-			select {
-			case <-p.Ctx.Done():
-				logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled error=%v", p.Prefix, p.Ctx.Err())
-				return nil, p.Ctx.Err()
-			default:
-			}
+		select {
+		case <-p.Ctx.Done():
+			logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled error=%v", p.Prefix, p.Ctx.Err())
+			return nil, p.Ctx.Err()
+		default:
+		}
 
-			upstreamReq, err := NewAPIRequestWithURL(p.Ctx, baseURL, p.Action, p.AccessToken, p.Body)
-			if err != nil {
+		upstreamReq, err := NewAPIRequestWithURL(p.Ctx, baseURL, p.Action, p.AccessToken, p.Body)
+		if err != nil {
+			return nil, &upstream.DispatchError{Preparation: true, Cause: err}
+		}
+		s.Options.ApplyHeaders(upstreamReq)
+
+		resp, err = s.Options.Do(upstreamReq)
+		if err == nil && resp == nil {
+			err = errors.New("upstream returned nil response")
+		}
+		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			// Return client cancellation before recording Ops request_error notices
+			// or entering local retry backoff so disconnected callers never log
+			// synthetic upstream faults.
+			if p.Ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled error=%v", p.Prefix, err)
+				if p.Ctx.Err() != nil {
+					return nil, p.Ctx.Err()
+				}
 				return nil, err
 			}
-			s.Options.ApplyHeaders(upstreamReq)
-
-			resp, err = s.Options.Do(upstreamReq)
-			if err == nil && resp == nil {
-				err = errors.New("upstream returned nil response")
+			safeErr := logredact.SanitizeUpstreamQueries(err.Error())
+			s.Options.Observe(RetryObservation{
+				ProviderID:         p.ProviderID,
+				ProviderName:       p.ProviderName,
+				UpstreamStatusCode: 0,
+				UpstreamURL:        s.Options.SafeURL(upstreamReq.URL.String()),
+				Kind:               "request_error",
+				Message:            safeErr,
+			})
+			// Connection-shaped errors can advance a supplied endpoint list before
+			// normal retry delay; the current one-entry list leaves this branch
+			// inactive.
+			failure := &upstream.DispatchError{Cause: err}
+			if failure.BeforeSend() && urlIdx < len(availableURLs)-1 && upstream.TakeRepair(p.Ctx, upstream.RepairEndpoint) {
+				logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (connection error): %s -> %s", p.Prefix, baseURL, availableURLs[urlIdx+1])
+				continue urlFallbackLoop
 			}
-			if err != nil {
-				// Return client cancellation before recording Ops request_error notices
-				// or entering local retry backoff so disconnected callers never log
-				// synthetic upstream faults.
-				if p.Ctx.Err() != nil || errors.Is(err, context.Canceled) {
-					logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled error=%v", p.Prefix, err)
-					if p.Ctx.Err() != nil {
-						return nil, p.Ctx.Err()
-					}
-					return nil, err
-				}
-				safeErr := logredact.SanitizeUpstreamQueries(err.Error())
-				s.Options.Observe(RetryObservation{
-					ProviderID:         p.ProviderID,
-					ProviderName:       p.ProviderName,
-					UpstreamStatusCode: 0,
-					UpstreamURL:        s.Options.SafeURL(upstreamReq.URL.String()),
-					Kind:               "request_error",
-					Message:            safeErr,
-				})
-				// Connection-shaped errors can advance a supplied endpoint list before
-				// normal retry delay; the current one-entry list leaves this branch
-				// inactive.
-				if ShouldAntigravityFallbackToNextURL(err, 0) && urlIdx < len(availableURLs)-1 {
-					logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (connection error): %s -> %s", p.Prefix, baseURL, availableURLs[urlIdx+1])
-					continue urlFallbackLoop
-				}
-				// Transport failures consume normal attempts while backoff observes
-				// cancellation, preventing an immediate loop against the same configured
-				// endpoint.
-				if attempt < AntigravityMaxRetries {
-					logger.LegacyPrintf("service.antigravity_gateway", "%s status=request_failed retry=%d/%d error=%v", p.Prefix, attempt, AntigravityMaxRetries, err)
-					if !SleepAntigravityBackoffWithContext(p.Ctx, attempt) {
-						logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled_during_backoff", p.Prefix)
-						return nil, p.Ctx.Err()
-					}
-					continue
-				}
-				logger.LegacyPrintf("service.antigravity_gateway", "%s status=request_failed retries_exhausted error=%v", p.Prefix, err)
-				s.Options.SetError(0, safeErr, "")
-				return nil, fmt.Errorf("upstream request failed after retries: %w", err)
-			}
+			// Transport failures consume normal attempts while backoff observes
+			// cancellation, preventing an immediate loop against the same configured
+			// endpoint.
+			s.Options.SetError(0, safeErr, "")
+			return nil, failure
+		}
+		if resp.StatusCode >= 400 {
+			respBody := s.Options.ReadErrorBody(resp)
+			_ = resp.Body.Close()
 
-			if resp.StatusCode >= 400 {
-				respBody := s.Options.ReadErrorBody(resp)
-				_ = resp.Body.Close()
-
-				// A precheck-injected credit request can fail with exhaustion wording.
-				// Give its callback a fresh readable failure body because the network
-				// stream is already closed.
-				if overagesInjected && ShouldMarkCreditsExhausted(resp, respBody, nil) {
-					modelKey := s.Options.CreditsModel("")
-					s.Options.CreditsFailure(modelKey, &http.Response{
-						StatusCode: resp.StatusCode,
-						Header:     resp.Header.Clone(),
-						Body:       io.NopCloser(bytes.NewReader(respBody)),
-					}, nil)
-				}
-
-				// Apply caller error policy to captured/closed HTTP failures before
-				// platform retries so a handled status or terminal policy error wins over
-				// smart retry.
-				if handled, outStatus, policyErr := s.Options.ApplyErrorPolicy(resp.StatusCode, resp.Header, respBody); handled {
-					if policyErr != nil {
-						return nil, policyErr
-					}
-					resp = &http.Response{
-						StatusCode: outStatus,
-						Header:     resp.Header.Clone(),
-						Body:       io.NopCloser(bytes.NewReader(respBody)),
-					}
-					break urlFallbackLoop
-				}
-
-				// Advance to the next forwarding endpoint when daily returns HTTP 404
-				// for a model hosted only on prod, provided caller error policy did not
-				// already claim the status.
-				if resp.StatusCode == http.StatusNotFound && urlIdx < len(availableURLs)-1 {
-					logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (404): %s -> %s", p.Prefix, baseURL, availableURLs[urlIdx+1])
-					continue urlFallbackLoop
-				}
-
-				// Route 429/503 through platform classification after caller policy,
-				// allowing quota credits and structured limits to select responses,
-				// switching, or further ordinary attempts.
-				if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-					smartResult := s.HandleSmartRetry(p, resp, respBody, baseURL, urlIdx, availableURLs)
-					switch smartResult.Action {
-					case SmartRetryActionContinueURL:
-						continue urlFallbackLoop
-					case SmartRetryActionBreakWithResp:
-						if smartResult.Err != nil {
-							return nil, smartResult.Err
-						}
-						if smartResult.SwitchError != nil {
-							return nil, smartResult.SwitchError
-						}
-						resp = smartResult.Resp
-						break urlFallbackLoop
-					}
-
-					// Use ordinary backoff for unrecognized 429/503 bodies when attempts
-					// remain, because no structured model wait or capacity policy selected a
-					// terminal result.
-					if attempt < AntigravityMaxRetries {
-						upstreamMsg := strings.TrimSpace(googlewire.ExtractPlatformMessage(respBody))
-						upstreamMsg = logredact.SanitizeUpstreamQueries(upstreamMsg)
-						s.Options.Observe(RetryObservation{
-							ProviderID:         p.ProviderID,
-							ProviderName:       p.ProviderName,
-							UpstreamStatusCode: resp.StatusCode,
-							UpstreamRequestID:  resp.Header.Get("x-request-id"),
-							UpstreamURL:        s.Options.SafeURL(upstreamReq.URL.String()),
-							Kind:               "retry",
-							Message:            upstreamMsg,
-							Detail:             getUpstreamDetail(respBody),
-						})
-						logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d retry=%d/%d body=%s", p.Prefix, resp.StatusCode, attempt, AntigravityMaxRetries, s.Options.TruncateForLog(respBody, 200))
-						if !SleepAntigravityBackoffWithContext(p.Ctx, attempt) {
-							logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled_during_backoff", p.Prefix)
-							return nil, p.Ctx.Err()
-						}
-						continue
-					}
-
-					// Apply provider error handling after unrecognized limit attempts
-					// exhaust, then rebuild the captured body because the network failure
-					// stream has already been closed.
-					s.Options.HandleError(resp.StatusCode, resp.Header, respBody)
-					logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d rate_limited base_url=%s body=%s", p.Prefix, resp.StatusCode, baseURL, s.Options.TruncateForLog(respBody, 200))
-					resp = &http.Response{
-						StatusCode: resp.StatusCode,
-						Header:     resp.Header.Clone(),
-						Body:       io.NopCloser(bytes.NewReader(respBody)),
-					}
-					break urlFallbackLoop
-				}
-
-				// Ordinary transient statuses use the remaining normal attempt budget after
-				// smart-limit selection has finished, retaining captured failure bytes for
-				// terminal handling.
-				if ShouldRetryAntigravityError(resp.StatusCode) {
-					if attempt < AntigravityMaxRetries {
-						upstreamMsg := strings.TrimSpace(googlewire.ExtractPlatformMessage(respBody))
-						upstreamMsg = logredact.SanitizeUpstreamQueries(upstreamMsg)
-						s.Options.Observe(RetryObservation{
-							ProviderID:         p.ProviderID,
-							ProviderName:       p.ProviderName,
-							UpstreamStatusCode: resp.StatusCode,
-							UpstreamRequestID:  resp.Header.Get("x-request-id"),
-							UpstreamURL:        s.Options.SafeURL(upstreamReq.URL.String()),
-							Kind:               "retry",
-							Message:            upstreamMsg,
-							Detail:             getUpstreamDetail(respBody),
-						})
-						logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d retry=%d/%d body=%s", p.Prefix, resp.StatusCode, attempt, AntigravityMaxRetries, s.Options.TruncateForLog(respBody, 500))
-						if !SleepAntigravityBackoffWithContext(p.Ctx, attempt) {
-							logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled_during_backoff", p.Prefix)
-							return nil, p.Ctx.Err()
-						}
-						// Clear the tracked internal-500 flag only after a different ordinary
-						// retried HTTP error; transport and earlier smart-limit paths do not
-						// reach this update.
-						if !IsAntigravityInternalServerError(resp.StatusCode, respBody) {
-							allAttemptsInternal500 = false
-						}
-						continue
-					}
-				}
-
-				// Escalate the provider counter when the final response matches
-				// internal-500 and the tracked flag remains set, including paths that did
-				// not clear it earlier.
-				if allAttemptsInternal500 && IsAntigravityInternalServerError(resp.StatusCode, respBody) {
-					s.Options.Internal500Exhausted()
-				}
-
-				// Rebuild the selected failure after retry handling stops, letting later
-				// gateway error readers consume captured bytes instead of the closed
-				// network body.
-				resp = &http.Response{
+			// A precheck-injected credit request can fail with exhaustion wording.
+			// Give its callback a fresh readable failure body because the network
+			// stream is already closed.
+			if overagesInjected && ShouldMarkCreditsExhausted(resp, respBody, nil) {
+				modelKey := s.Options.CreditsModel("")
+				s.Options.CreditsFailure(modelKey, &http.Response{
 					StatusCode: resp.StatusCode,
+					Header:     resp.Header.Clone(),
+					Body:       io.NopCloser(bytes.NewReader(respBody)),
+				}, nil)
+			}
+
+			// Apply caller error policy to captured/closed HTTP failures before
+			// platform retries so a handled status or terminal policy error wins over
+			// smart retry.
+			if handled, outStatus, policyErr := s.Options.ApplyErrorPolicy(resp.StatusCode, resp.Header, respBody); handled {
+				if policyErr != nil {
+					if restricted, ok := IsAntigravityProviderSwitchError(policyErr); ok {
+						return nil, restricted.WithResponse(resp.StatusCode, resp.Header, respBody)
+					}
+					return nil, policyErr
+				}
+				resp = &http.Response{
+					StatusCode: outStatus,
 					Header:     resp.Header.Clone(),
 					Body:       io.NopCloser(bytes.NewReader(respBody)),
 				}
 				break urlFallbackLoop
 			}
 
-			break urlFallbackLoop
-		}
-	}
+			// Advance to the next forwarding endpoint when daily returns HTTP 404
+			// for a model hosted only on prod, provided caller error policy did not
+			// already claim the status.
+			if resp.StatusCode == http.StatusNotFound && urlIdx < len(availableURLs)-1 && upstream.TakeRepair(p.Ctx, upstream.RepairEndpoint) {
+				logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (404): %s -> %s", p.Prefix, baseURL, availableURLs[urlIdx+1])
+				continue urlFallbackLoop
+			}
 
+			// Route 429/503 through platform classification after caller policy,
+			// allowing quota credits and structured limits to select responses,
+			// switching, or further ordinary attempts.
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+				smartResult := s.HandleSmartRetry(p, resp, respBody, baseURL, urlIdx, availableURLs)
+				switch smartResult.Action {
+				case SmartRetryActionContinueURL:
+					continue urlFallbackLoop
+				case SmartRetryActionBreakWithResp:
+					if smartResult.Err != nil {
+						return nil, smartResult.Err
+					}
+					if smartResult.SwitchError != nil {
+						return nil, smartResult.SwitchError
+					}
+					resp = smartResult.Resp
+					break urlFallbackLoop
+				}
+			}
+			if IsAntigravityInternalServerError(resp.StatusCode, respBody) && s.Options.Internal500Exhausted != nil {
+				s.Options.Internal500Exhausted()
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+		}
+		break
+	}
 	// Record the configured endpoint after an accepted final status so account
 	// callers sharing the availability tracker can prioritize its latest success.
 	if resp != nil && resp.StatusCode < 400 && usedBaseURL != "" {
@@ -981,17 +501,6 @@ urlFallbackLoop:
 	return &AntigravityRetryLoopResult{Resp: resp}, nil
 }
 
-// ShouldRetryAntigravityError reports whether the status belongs to the
-// configured transient-failure retry set.
-func ShouldRetryAntigravityError(statusCode int) bool {
-	switch statusCode {
-	case 429, 500, 502, 503, 504, 529:
-		return true
-	default:
-		return false
-	}
-}
-
 // IsURLLevelRateLimit recognizes exact case-sensitive generic exhaustion
 // wording while excluding model-capacity wording. It supplies endpoint
 // classification only; the caller determines status and whether a further
@@ -1000,59 +509,6 @@ func IsURLLevelRateLimit(body []byte) bool {
 	bodyStr := string(body)
 	return strings.Contains(bodyStr, "Resource has been exhausted") &&
 		!strings.Contains(bodyStr, "capacity on this model")
-}
-
-// IsAntigravityConnectionError reports a wrapped net timeout or net operation
-// error. Nil and other error shapes return false; the caller can use this
-// result to choose retry or endpoint handling.
-func IsAntigravityConnectionError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-
-	var opErr *net.OpError
-	return errors.As(err, &opErr)
-}
-
-// ShouldAntigravityFallbackToNextURL permits endpoint advancement for
-// recognized connection errors or status 429. A true result still requires
-// another caller-supplied endpoint; current forwarding constructs a one-entry
-// list.
-func ShouldAntigravityFallbackToNextURL(err error, statusCode int) bool {
-	if IsAntigravityConnectionError(err) {
-		return true
-	}
-	return statusCode == http.StatusTooManyRequests
-}
-
-// SleepAntigravityBackoffWithContext waits for a one-based attempt delay with
-// time-seeded twenty-percent jitter. The exponential base is capped before
-// jitter, and cancellation selected during waiting stops the timer and returns
-// false. Callers provide a nonnil context and a positive bounded attempt;
-// simultaneous timer readiness and cancellation follow the select outcome.
-func SleepAntigravityBackoffWithContext(ctx context.Context, attempt int) bool {
-	delay := min(AntigravityRetryBaseDelay*time.Duration(1<<uint(attempt-1)), AntigravityRetryMaxDelay)
-
-	// Add twenty-percent jitter after capping the exponential base delay; the
-	// final sleep can exceed that base cap, and cancellation still selects the
-	// timer stop path.
-	r := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
-	jitter := time.Duration(float64(delay) * 0.2 * (r.Float64()*2 - 1))
-	sleepFor := max(delay+jitter, 0)
-
-	timer := time.NewTimer(sleepFor)
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 // ParseAntigravitySmartRetryInfo combines matching Google RPC status/reason

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -13,13 +14,16 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/counting"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
-	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
+	gatewaytelemetry "github.com/TokenFlux/TokenRouter/internal/gateway/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
@@ -83,7 +87,7 @@ func (h *OpenAITokensHandler) ResponsesInputTokens(c *gin.Context) {
 		zap.Int64("user_id", subject.UserID),
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID))
-	if apiKey.Group != nil && !(&routing.Group{AllowedProtocols: apiKey.Group.AllowedProtocols}).AllowsClientProtocol(capability.ProtocolOpenAIResponses) {
+	if apiKey.Group != nil && !(&routing.Group{AllowedProtocols: apiKey.Group.AllowedProtocols}).AllowsClientProtocol(protocol.ProtocolOpenAIResponses) {
 		h.backend.PolicyDenied(c)
 		h.errorResponse(c, http.StatusForbidden, "permission_error", "This group does not allow OpenAI Responses requests")
 		return
@@ -139,6 +143,14 @@ func (h *OpenAITokensHandler) ResponsesInputTokens(c *gin.Context) {
 		return
 	}
 	reqModel := strings.TrimSpace(modelResult.String())
+	codex := clientmeta.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
+	if outcome := bindResponsesFeatures(c, apiKey, body, codex); outcome.status != 0 {
+		if outcome.policyDenied {
+			h.backend.PolicyDenied(c)
+		}
+		h.errorResponse(c, outcome.status, outcome.kind, outcome.message)
+		return
+	}
 	prevField := wirejson.ParseView(body).Get("previous_response_id")
 	if prevField.Exists() && prevField.Type != gjson.Null && prevField.Type != gjson.String {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id must be a string")
@@ -182,9 +194,14 @@ func (h *OpenAITokensHandler) ResponsesInputTokens(c *gin.Context) {
 	// Plan after funding eligibility and retain the client model
 	// separately, so mapped request bytes and selection use the group route
 	// without losing request attribution.
-	groupMappingRoutePlan := h.backend.Plan(c.Request.Context(), apiKey, reqModel).WithClientProtocol(capability.ProtocolOpenAIResponses)
+	groupMappingRoutePlan := h.backend.Plan(c.Request.Context(), apiKey, reqModel).WithClientProtocol(protocol.ProtocolOpenAIResponses)
+	groupMappingRoutePlan, body, err = bindTextRoute(c, apiKey.Group, groupMappingRoutePlan, protocol.ProtocolOpenAIResponses, body)
+	if err != nil {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", err.Error())
+		return
+	}
 	groupMapping := groupMappingRoutePlan.Mapping()
-	h.backend.BindPlan(c, groupMappingRoutePlan)
+
 	routingModel := reqModel
 	if strings.TrimSpace(groupMapping.MappedModel) != "" {
 		routingModel = strings.TrimSpace(groupMapping.MappedModel)
@@ -192,5 +209,15 @@ func (h *OpenAITokensHandler) ResponsesInputTokens(c *gin.Context) {
 	}
 	requestPlatform := h.backend.Platform(apiKey)
 	sessionHash := h.backend.SessionHash(c, OpenAISelectionSession, body)
-	textflow.RunInputTokens(h.backend.InputTokensExecution(c, InputTokensCall{Key: apiKey, Body: body, Model: reqModel, RoutingModel: routingModel, PreviousResponseID: previousResponseID, Platform: requestPlatform, SessionHash: sessionHash, Log: reqLog}), h.options.MaxSwitches)
+	observe := failover.Observe(gatewaytelemetry.Failover)
+	if observer, ok := h.backend.(interface {
+		FailoverObservation(context.Context, string, map[string]any)
+	}); ok {
+		observe = observer.FailoverObservation
+	}
+	counting.RunInputTokens(
+		h.backend.InputTokensExecution(c, InputTokensCall{Key: apiKey, Body: body, Model: reqModel, RoutingModel: routingModel, PreviousResponseID: previousResponseID, Platform: requestPlatform, SessionHash: sessionHash, Log: reqLog}),
+		h.options.MaxSwitches,
+		observe,
+	)
 }

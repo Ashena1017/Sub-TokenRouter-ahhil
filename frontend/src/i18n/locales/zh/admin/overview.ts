@@ -1,5 +1,5 @@
 // overview.ts supplies Simplified Chinese labels for administrator dashboards,
-// users, and groups. These namespaces cover activity summaries, account changes,
+// users, and groups. These namespaces cover activity summaries, backup settings,
 // group permissions, and form validation so related administration pages resolve
 // their labels through the assembled administrator catalog.
 
@@ -121,7 +121,8 @@ export default {
       },
       auditLogs: {
         title: '审计与风控历史',
-        description: '包含支付审计、内容风控记录、公告已读记录和迁移报告等历史追踪数据。',
+        description:
+          '包含系统审计日志、内容风控记录与媒体、公告已读记录和迁移归档等历史追踪数据。支付审计日志属于核心业务数据，始终会备份。',
       },
       runtimeData: {
         title: '运行时任务与临时数据',
@@ -135,13 +136,20 @@ export default {
       descriptionSuffix: '）',
       enabled: '启用 S3 存储',
       endpoint: '端点地址',
+      endpointHint: '填写 S3 兼容服务的 API 地址，存储桶名称在下方单独填写。',
       region: '区域',
+      regionHint: '填写存储桶所在的区域。留空时使用 auto。',
       bucket: '存储桶',
+      bucketHint: '填写用于存放备份的现有存储桶名称。',
       prefix: 'Key 前缀',
+      prefixHint: '在桶内为备份文件名添加统一前缀，例如 backups/。',
       accessKeyId: 'Access Key ID',
+      accessKeyIdHint: '填写有权访问该存储桶的密钥 ID。',
       secretAccessKey: 'Secret Access Key',
+      secretAccessKeyHint: '填写与 Access Key ID 配对的密钥。已配置时留空可保留原值。',
       secretConfigured: '已配置，留空保持不变',
       forcePathStyle: '强制路径风格',
+      forcePathStyleHint: '将桶名放在 URL 路径中。存储服务不支持以桶名作为子域名时启用。',
       uploadMode: '备份上传模式',
       uploadModeMultipart: '低内存分片上传',
       uploadModeSpooled: '兼容性暂存上传',
@@ -156,6 +164,7 @@ export default {
       title: '定时备份',
       description: '配置自动定时备份',
       enabled: '启用定时备份',
+      enabledHint: '按下方计划自动备份所选数据。关闭后仍可手动创建备份。',
       cronExpr: 'Cron 表达式',
       cronHint: '例如 "0 2 * * *" 表示每天凌晨 2 点',
       retainDays: '备份过期天数',
@@ -165,7 +174,7 @@ export default {
     },
     operations: {
       title: '备份记录',
-      description: '创建手动备份和管理已有备份记录',
+      description: '过期天数仅用于本次手动备份。填 0 表示不设置过期时间。',
       createBackup: '创建备份',
       backing: '备份中...',
       backupCreated: '备份创建成功',
@@ -646,16 +655,20 @@ export default {
         '开启后，九折和九五折身份用户按本分组默认倍率计费。个人专属倍率和 AHHilAI 单独定价仍然适用。',
       marketplace: '模型广场展示',
       showMaxDiscount: '显示「最高优惠」标签',
+      codexModelCatalog: 'Codex 模型清单',
+      codexModelCatalogHint:
+        '让 Codex 自动发现本组可用的编码模型、推理档位和上下文窗口。关闭后仍可手动指定模型。',
       showMaxDiscountHint: '在模型广场的分组标题处显示最高优惠，有有效折扣时展示。',
-      showRateMultiplier: '显示「倍率」标签',
-      showRateMultiplierHint: '在模型广场的分组标题处显示分组倍率。',
+      showRateMultiplier: '向用户显示倍率',
+      showRateMultiplierHint:
+        '关闭后，模型广场、分组标签、使用记录和用户导出的 CSV 都会隐藏该分组的倍率和用户专属倍率。实际计费不变。',
       showRuntimeMetrics: '展示模型运行数据',
       showRuntimeMetricsHint:
         '允许用户在模型广场按需查看该分组下各模型的性能曲线（默认关闭，仅统计已完成的用户请求，不暴露请求量）。',
       runtimeMetricTtft: '首字延迟（TTFT）',
       runtimeMetricTtftHint: '展示流式请求的首字响应时间变化曲线与加权均值。',
       runtimeMetricTps: '输出速度（TPS）',
-      runtimeMetricTpsHint: '展示流式请求的有效输出速率变化曲线与均值。',
+      runtimeMetricTpsHint: '展示已完成的流式和非流式文本请求的输出速度趋势与均值。',
       runtimeMetricCacheHitRate: '缓存命中率',
       runtimeMetricCacheHitRateHint: '展示输入侧缓存读取占比变化曲线与加权均值。',
       runtimeMetricAvgDuration: '平均总耗时',
@@ -688,7 +701,6 @@ export default {
       identity: '基本信息',
       scheduling: '调度与容错',
       imageCapabilities: '图片能力',
-      batchPricing: '批量图片计费',
     },
     title: '分组管理',
     description: '管理 API 密钥分组和费率配置',
@@ -762,16 +774,19 @@ export default {
         '每用户在本分组每分钟最大请求数，0 = 不限制；一旦设置即接管该用户的限流（覆盖用户级 rpm_limit）',
       maxReasoningEffort: '推理强度上限',
       maxReasoningEffortUnlimited: '不限制（跟随请求）',
+      openaiPersistent: '允许 Persistent 模式',
+      openaiPersistentHint:
+        '仅对 OpenAI 平台的原生 Responses 路线生效。Persistent 可跨多次工具调用持续推理，可能消耗更多 token。它独立于固定档位的映射和上限，关闭后会拒绝持续推理请求。',
       maxReasoningEffortHint:
-        '仅限制客户端主动请求的 OpenAI 或 Anthropic reasoning effort；不会为缺省请求主动开启推理。上限优先级高于推理强度映射。',
+        '适用于分组内所有提供商。只限制客户端明确指定的推理档位，先映射，再检查上限。未指定档位时保留模型默认行为。',
       maxReasoningEffortOverLimit: '超限访问控制',
       maxReasoningEffortOverLimitDowngrade: '超过上限时自动降档',
       maxReasoningEffortOverLimitDeny: '拒绝访问',
       maxReasoningEffortOverLimitHint:
-        '设置上限后生效。自动降档会将超过上限的请求改写为上限值后转发；拒绝访问则直接返回错误。',
+        '映射后的档位超过上限时，可自动降到上限，或在选择提供商前拒绝请求。',
       reasoningEffortMappings: '推理强度映射',
       reasoningEffortMappingsHint:
-        '类型和模型均可留空，表示匹配全部模型。同一类型和模型下可添加多条请求值映射，例如前缀 gpt 同时将 high、xhigh 转到 medium。精确优先于前后缀，更长前后缀优先。',
+        '按分组模型映射后的名称匹配，对所有提供商生效。类型和模型留空可匹配全部模型。精确匹配优先，其次选最长前缀或后缀。每个档位只映射一次。',
       addReasoningEffortMapping: '添加映射',
       reasoningEffortMappingIndex: '映射 #{index}',
       reasoningEffortMappingsEmpty: '未配置推理强度映射',
@@ -1009,10 +1024,6 @@ export default {
     },
     imagePricing: {
       allowImageGeneration: '允许当前分组生图',
-      batchDiscountMultiplier: '批量生图折扣倍率',
-      batchHoldMultiplier: '批量冻结价格比例',
-      batchSectionHint:
-        '批量生图仅影响批量任务：结算价格会叠加批量折扣倍率，提交时冻结金额按普通生图原价 × 批量冻结价格比例计算。参考图也会产生上游输入 token 消耗，建议批量生图折扣倍率设置大于 0.5。',
     },
     explicitPricing: {
       title: 'Grok 搜索与 Voice 定价',
@@ -1081,12 +1092,39 @@ export default {
     claudeCode: {
       title: 'Claude Code 客户端限制',
       tooltip:
-        '启用后，此分组仅允许 Claude Code 官方客户端访问。非 Claude Code 请求将被拒绝或降级到指定分组。',
-      enabled: '仅限 Claude Code',
+        '启用后，此分组仅允许已勾选的官方 Claude Code 客户端访问。未命中的请求会拒绝或回退到指定降级分组。',
+      enabled: '仅允许已选的 Claude Code 客户端',
       disabled: '允许所有客户端',
+      allowedClientsLabel: '允许的官方客户端类型',
+      allowedClientsHint:
+        '至少勾选一类官方客户端。网关会同时核验请求头、系统提示词与计费入口特征。',
+      clientsRequired: '启用 Claude Code 客户端限制时请至少选择一种客户端类型',
       fallbackGroup: '降级分组',
-      fallbackHint: '非 Claude Code 请求将使用此分组，留空则直接拒绝',
+      fallbackHint:
+        '未命中当前允许列表的请求会回退到此分组，支持按不同客户端类型逐级回退；留空则直接拒绝。',
       noFallback: '不降级（直接拒绝）',
+      clientTypes: {
+        cli: {
+          label: 'Claude Code CLI',
+          desc: '终端交互命令行与远程 SSH 会话（cli、ssh-remote）',
+        },
+        desktop: {
+          label: 'Claude Code Desktop',
+          desc: '桌面端应用与本地协作会话（claude-desktop、local-agent、coworker）',
+        },
+        vscode: {
+          label: 'IDE 扩展（VS Code / JetBrains）',
+          desc: '官方编辑器扩展内嵌会话（claude-vscode、jetbrains）',
+        },
+        sdk: {
+          label: 'Claude Agent SDK',
+          desc: '非交互管道模式与 SDK 调用（claude -p / sdk-cli、sdk-ts、sdk-py）',
+        },
+        other: {
+          label: '其他官方集成',
+          desc: 'GitHub Actions、MCP、Slack、Teams 及远程托管入口',
+        },
+      },
     },
     clientProtocols: {
       title: '客户端协议',
@@ -1097,15 +1135,6 @@ export default {
         openai_chat_completions: 'OpenAI Chat Completions',
         gemini_generate_content: 'Gemini GenerateContent',
       },
-    },
-    openaiLive: {
-      title: 'OpenAI Live',
-      allow: '允许访问 Live',
-      hint: '启用后，此 OpenAI 分组的 API Key 可以创建并控制 Live 语音会话。默认关闭。运行 TokenRouter 的服务端必须是 Apple Silicon Mac，并安装官方 ChatGPT App；客户端平台不受限制。',
-      unsupportedTitle: '当前服务端不支持 Live',
-      unsupportedMessage:
-        '当前 TokenRouter 服务端无法生成 Live 所需的设备证明，即使开启也不能使用。是否仍然开启？',
-      enableAnyway: '仍然开启',
     },
     openaiFast: {
       title: 'OpenAI Fast',
@@ -1143,11 +1172,24 @@ export default {
       context1mPass: '透传（默认）',
       context1mFilter: '过滤（移除）',
       context1mBlock: '拦截（返回 400）',
-    },
-    invalidRequestFallback: {
-      title: '无效请求兜底分组',
-      hint: '仅当上游明确返回 prompt too long 时才会触发，留空表示不兜底',
-      noFallback: '不兜底',
+      cacheBreakpointPolicy: '提示词缓存断点策略',
+      cacheBreakpointPolicyHint:
+        '控制网关是否为 Claude 请求补充或改写 cache_control 缓存断点。仅转换请求生效会为 OpenAI 转 Anthropic（含 Responses 与 Chat Completions）自动补全缓存断点。',
+      cacheBreakpointPassthrough: '透传（默认）',
+      cacheBreakpointConvertedOnly: '仅转换请求生效',
+      cacheBreakpointInjectIfMissing: '缺失时补充',
+      cacheBreakpointRewrite: '改写全部断点',
+      cacheBreakpointMode: '断点写入方式',
+      cacheBreakpointModeHint:
+        '显式块级断点会在 tools、system 和 messages 上写入断点（兼容性最好，支持 Bedrock 及兼容中继）。顶层自动缓存使用 Anthropic 顶层 cache_control，并占用 4 个断点配额中的 1 个。',
+      cacheBreakpointModeExplicit: '显式块级断点（默认）',
+      cacheBreakpointModeTopLevel: '顶层自动缓存',
+      cacheTTLPolicy: '缓存 TTL 覆写',
+      cacheTTLPolicyHint:
+        '覆写 Claude 临时缓存块的生命周期（优先于 API 密钥的强制 1h 缓存开关）。计费按上游实际返回的 5m/1h 用量执行；如需将 1h 写入按 5m 计费，请为模型配置价格配置。',
+      cacheTTLFollowRequest: '跟随请求（默认）',
+      cacheTTL5m: '强制 5m',
+      cacheTTL1h: '强制 1h',
     },
     copyProviders: {
       title: '从分组复制提供商',

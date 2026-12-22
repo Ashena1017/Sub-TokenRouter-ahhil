@@ -20,7 +20,8 @@ const state = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/i18n', () => ({ getLocale: () => 'en-US' }))
 vi.mock('@/directives/segmented', () => ({ vSegmented: {} }))
-vi.mock('@/stores', () => ({ useAuthStore: () => ({ isAdmin: true }), useAppStore: () => state }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: true }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => state }))
 vi.mock('@/composables/useClipboard', () => ({
   useClipboard: () => ({ copied: false, copyToClipboard: vi.fn() }),
 }))

@@ -7,8 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // test_targets_test.go checks capability admission for automatic and explicit
@@ -82,4 +84,16 @@ func TestResolveProbeTypeStopsOnProfileFailure(t *testing.T) {
 	require.ErrorIs(t, err, failed)
 	require.Empty(t, kind)
 	require.Equal(t, 1, calls)
+}
+
+func TestImageProbeRequiresGeneration(t *testing.T) {
+	target := &provider.Record{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey}
+	lookup := func(context.Context, *provider.Record, int64, string, string) (modelrules.Resolution, error) {
+		var res modelrules.Resolution
+		res.Attributes.OutputModalities = new([]string{"image"})
+		res.Attributes.Media = &modelcatalog.MediaCapabilities{ImageOperations: []string{"edit"}}
+		return res, nil
+	}
+	_, err := resolveProbeType(t.Context(), lookup, target, 0, "edit-only", "openai_images_generations", "image")
+	require.ErrorContains(t, err, "MODEL_CAPABILITY_UNSUPPORTED")
 }

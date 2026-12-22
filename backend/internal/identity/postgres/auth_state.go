@@ -13,8 +13,10 @@ import (
 
 	dbent "github.com/TokenFlux/TokenRouter/ent"
 	"github.com/TokenFlux/TokenRouter/ent/authidentity"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billingpostgres "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
 	identitycore "github.com/TokenFlux/TokenRouter/internal/identity"
+	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
@@ -77,7 +79,7 @@ func (s *AuthState) ApplyProviderDefaultSettingsOnFirstBind(
 	}
 
 	if dbent.TxFromContext(ctx) != nil {
-		return s.AuthApplyProviderDefaultSettingsOnFirstBind(ctx, userID, providerType)
+		return s.authApplyProviderDefaultSettingsOnFirstBind(ctx, userID, providerType)
 	}
 
 	tx, err := s.entClient.Tx(ctx)
@@ -90,7 +92,7 @@ func (s *AuthState) ApplyProviderDefaultSettingsOnFirstBind(
 	defer func() { _ = tx.Rollback() }()
 
 	txCtx := dbent.NewTxContext(ctx, tx)
-	if err := s.AuthApplyProviderDefaultSettingsOnFirstBind(txCtx, userID, providerType); err != nil {
+	if err := s.authApplyProviderDefaultSettingsOnFirstBind(txCtx, userID, providerType); err != nil {
 		return err
 	}
 	// Commit the first-bind marker with all configured successful entitlement
@@ -99,7 +101,7 @@ func (s *AuthState) ApplyProviderDefaultSettingsOnFirstBind(
 	return tx.Commit()
 }
 
-// AuthApplyProviderDefaultSettingsOnFirstBind records the enabled first-bind
+// authApplyProviderDefaultSettingsOnFirstBind records the enabled first-bind
 // claim before applying provider entitlements. Supply the caller transaction
 // covering the marker and later grant participants.
 //
@@ -109,7 +111,7 @@ func (s *AuthState) ApplyProviderDefaultSettingsOnFirstBind(
 // sequence. This method selects the injected transaction client but creates no
 // rollback scope itself, so callers keep claim and entitlement errors inside
 // their shared transaction.
-func (s *AuthState) AuthApplyProviderDefaultSettingsOnFirstBind(
+func (s *AuthState) authApplyProviderDefaultSettingsOnFirstBind(
 	ctx context.Context,
 	userID int64,
 	providerType string,
@@ -162,7 +164,7 @@ ON CONFLICT (user_id, provider_type, grant_reason) DO NOTHING`,
 	}
 	if s.DefaultSubscriptions != nil {
 		for _, item := range providerDefaults.Subscriptions {
-			if _, _, err := s.DefaultSubscriptions.AssignOrExtendSubscription(ctx, &identitycore.AssignSubscriptionInput{
+			if _, _, err := s.DefaultSubscriptions.AssignOrExtendSubscription(ctx, &billing.AssignSubscriptionInput{
 				UserID: userID,
 				PlanID: item.PlanID,
 				Notes:  "auto assigned by first bind defaults",
@@ -302,7 +304,7 @@ func (s *AuthState) AuthCreateRegisteredUser(ctx context.Context, user *identity
 // yield true; it is not an inserted-row ownership count. SQL no-row conflict
 // results are suppressed, and the caller treats skipped backfill separately
 // from required account authentication.
-func (s *AuthState) AuthEnsureEmailAuthIdentity(ctx context.Context, user *identitycore.User, source string) (*dbent.AuthIdentity, bool) {
+func (s *AuthState) AuthEnsureEmailAuthIdentity(ctx context.Context, user *identitycore.User, source string) (*identitycore.AuthIdentity, bool) {
 	if s == nil || s.entClient == nil || user == nil || user.ID <= 0 {
 		return nil, false
 	}
@@ -357,7 +359,7 @@ func (s *AuthState) AuthEnsureEmailAuthIdentity(ctx context.Context, user *ident
 			// A conflict-tolerant insert can report no SQL row. Treat that outcome as
 			// skipped backfill rather than returning a creation hint without a reloaded
 			// owned identity.
-			if isSQLNoRowsError(err) {
+			if postgresinfra.IsNoRows(err) {
 				return nil, false
 			}
 		}
@@ -380,7 +382,28 @@ func (s *AuthState) AuthEnsureEmailAuthIdentity(ctx context.Context, user *ident
 		return nil, false
 	}
 
-	return identity, !existed
+	return authIdentityFromEntity(identity), !existed
+}
+
+// authIdentityFromEntity maps an Ent identity into the domain value, returning
+// nil for nil input. Metadata and optional verification and issuer pointers
+// remain shared with the supplied entity.
+func authIdentityFromEntity(v *dbent.AuthIdentity) *identitycore.AuthIdentity {
+	if v == nil {
+		return nil
+	}
+	return &identitycore.AuthIdentity{
+		ID:              v.ID,
+		CreatedAt:       v.CreatedAt,
+		UpdatedAt:       v.UpdatedAt,
+		UserID:          v.UserID,
+		ProviderType:    v.ProviderType,
+		ProviderKey:     v.ProviderKey,
+		ProviderSubject: v.ProviderSubject,
+		VerifiedAt:      v.VerifiedAt,
+		Issuer:          v.Issuer,
+		Metadata:        v.Metadata,
+	}
 }
 
 // AuthEnsureEmailOAuthIdentity creates or refreshes one provider tuple for the
@@ -468,7 +491,7 @@ func (s *AuthState) AuthFindEmailOAuthIdentityOwner(ctx context.Context, provide
 		// An identity whose account cannot be loaded yields no usable owner. Leave
 		// that account-resolution result to the flow while unrelated account-read
 		// failures remain service errors.
-		if errors.Is(err, identitycore.ErrUserNotFound) {
+		if errors.Is(err, billing.ErrUserNotFound) {
 			return nil, nil
 		}
 		return nil, identitycore.ErrServiceUnavailable
@@ -476,10 +499,10 @@ func (s *AuthState) AuthFindEmailOAuthIdentityOwner(ctx context.Context, provide
 	return user, nil
 }
 
-// AuthHasProviderGrantRecord reads one account/provider/reason marker through
+// authHasProviderGrantRecord reads one account/provider/reason marker through
 // the configured client. Missing state or client and nonpositive IDs return
 // false with no error; query or iteration failures remain errors.
-func (s *AuthState) AuthHasProviderGrantRecord(
+func (s *AuthState) authHasProviderGrantRecord(
 	ctx context.Context,
 	userID int64,
 	providerType string,
@@ -510,7 +533,7 @@ func (s *AuthState) AuthHasProviderGrantRecord(
 // invitation reader when available. Otherwise the retained redeem repository
 // performs the lookup; callers provide that fixture capability when the
 // configured client is absent.
-func (s *AuthState) AuthLoadOAuthRegistrationInvitation(ctx context.Context, invitationCode string) (*identitycore.RedeemCode, error) {
+func (s *AuthState) AuthLoadOAuthRegistrationInvitation(ctx context.Context, invitationCode string) (*billing.RedeemCode, error) {
 	if client := s.AuthOauthEmailFlowClient(ctx); client != nil {
 		return registrationInvitationsForContext(ctx, client).Load(ctx, invitationCode)
 	}
@@ -556,23 +579,23 @@ func (s *AuthState) AuthRestoreOAuthRegistrationInvitation(ctx context.Context, 
 
 	redeemCode, err := s.AuthLoadOAuthRegistrationInvitation(ctx, invitationCode)
 	if err != nil {
-		if errors.Is(err, identitycore.ErrRedeemCodeNotFound) {
+		if errors.Is(err, billing.ErrRedeemCodeNotFound) {
 			return nil
 		}
 		return fmt.Errorf("load invitation code: %w", err)
 	}
-	if redeemCode.Type != identitycore.RedeemTypeInvitation || redeemCode.Status != identitycore.StatusUsed || redeemCode.UsedBy == nil || *redeemCode.UsedBy != userID {
+	if redeemCode.Type != billing.RedeemTypeInvitation || redeemCode.Status != billing.StatusUsed || redeemCode.UsedBy == nil || *redeemCode.UsedBy != userID {
 		return nil
 	}
 
 	// Restore invitation status with its used count, user, and time fields
 	// together. Leaving those ownership fields populated would attach reusable
 	// invitation state to the preceding failed registration account.
-	redeemCode.Status = identitycore.StatusUnused
+	redeemCode.Status = billing.StatusUnused
 	redeemCode.UsedCount = 0
 	redeemCode.UsedBy = nil
 	redeemCode.UsedAt = nil
-	if err := s.AuthUpdateOAuthRegistrationInvitation(ctx, redeemCode); err != nil {
+	if err := s.authUpdateOAuthRegistrationInvitation(ctx, redeemCode); err != nil {
 		return fmt.Errorf("restore invitation code: %w", err)
 	}
 	return nil
@@ -621,22 +644,25 @@ func (s *AuthState) AuthRunFailOpenDBStep(ctx context.Context, savepointName str
 	return nil
 }
 
-// AuthShouldApplyEmailFirstBindDefaults selects first-bind eligibility from a
-// nonnil email identity, creation hint, and prior grant state. Callers keep
-// the identity associated with the supplied account before invoking it.
+// AuthShouldApplyEmailFirstBindDefaults selects first-bind eligibility from an
+// optional email identity, creation hint, and prior grant state. Nil identities
+// return false; callers keep a nonnil identity associated with the supplied
+// account before invoking it.
 //
 // Login-backfill metadata suppresses eligibility before the creation hint is
 // considered. Other created hints allow grants immediately, while existing
 // identities require a usable state/client, matching owner, dual-write source,
 // and no recorded first-bind claim. Grant lookup failures are diagnosed and
-// return false. Metadata is read before the later nil-identity guard, so nil
-// input is not a supported calling case.
+// return false.
 func (s *AuthState) AuthShouldApplyEmailFirstBindDefaults(
 	ctx context.Context,
 	userID int64,
-	identity *dbent.AuthIdentity,
+	identity *identitycore.AuthIdentity,
 	created bool,
 ) bool {
+	if identity == nil {
+		return false
+	}
 	source := identitycore.AuthEmailAuthIdentitySource(identity.Metadata)
 	if source == "auth_service_login_backfill" {
 		return false
@@ -644,14 +670,14 @@ func (s *AuthState) AuthShouldApplyEmailFirstBindDefaults(
 	if created {
 		return true
 	}
-	if s == nil || s.entClient == nil || userID <= 0 || identity == nil || identity.UserID != userID {
+	if s == nil || s.entClient == nil || userID <= 0 || identity.UserID != userID {
 		return false
 	}
 	if source != "auth_service_dual_write" {
 		return false
 	}
 
-	hasGrant, err := s.AuthHasProviderGrantRecord(ctx, userID, "email", "first_bind")
+	hasGrant, err := s.authHasProviderGrantRecord(ctx, userID, "email", "first_bind")
 	// An unavailable grant observation cannot establish that a first-bind claim
 	// is absent. Diagnose it and decline this optional grant selection until its
 	// stored state can be read.
@@ -813,11 +839,11 @@ func (s *AuthState) AuthUpdateBoundEmailIdentityWithClient(
 	return nil
 }
 
-// AuthUpdateOAuthRegistrationInvitation restores a supplied invitation
+// authUpdateOAuthRegistrationInvitation restores a supplied invitation
 // snapshot through the selected database participant or fixture repository.
 // Nil snapshots succeed; callers retain transaction completion and recovery
 // handling for persistence errors.
-func (s *AuthState) AuthUpdateOAuthRegistrationInvitation(ctx context.Context, code *identitycore.RedeemCode) error {
+func (s *AuthState) authUpdateOAuthRegistrationInvitation(ctx context.Context, code *billing.RedeemCode) error {
 	if code == nil {
 		return nil
 	}
@@ -967,7 +993,7 @@ func AuthEnsureBoundEmailAuthIdentityWithClient(
 		// Do-nothing insertion can report no returned SQL row. Continue to ownership
 		// readback for that result, allowing a preexisting row to determine whether
 		// this email binding conflicts.
-		if !isSQLNoRowsError(err) {
+		if !postgresinfra.IsNoRows(err) {
 			return err
 		}
 	}

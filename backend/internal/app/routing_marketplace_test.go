@@ -19,6 +19,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	catalogtestkit "github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -62,7 +63,7 @@ type availableGroupsRepoStub struct {
 // countedBillingSettingsPrices is an unversioned PricingSource that counts
 // GetEffectiveBillingSettings calls while serving mutable model cards and settings.
 type countedBillingSettingsPrices struct {
-	card          *billing.ModelPricingEntry // optional active model price card
+	card          *pricing.ModelPricingEntry // optional active model price card
 	settings      pricing.BillingSettings    // custom settings returned when hasSettings is true
 	hasSettings   bool                       // selects settings instead of DefaultBillingSettings
 	settingsCalls int                        // observed GetEffectiveBillingSettings call count
@@ -72,7 +73,7 @@ type countedBillingSettingsPrices struct {
 // so tests verify single-snapshot BillingSettings reuse within a group.
 type countedSnapshotPrices struct {
 	snapshotID            uint64                     // monotonic non-zero pricing snapshot identifier
-	card                  *billing.ModelPricingEntry // optional active model price card
+	card                  *pricing.ModelPricingEntry // optional active model price card
 	settings              pricing.BillingSettings    // custom settings returned when hasSettings is true
 	hasSettings           bool                       // selects settings instead of DefaultBillingSettings
 	snapshotSettingsCalls int                        // observed GroupBillingSettingsSnapshot call count
@@ -97,6 +98,10 @@ type mutablePricingConfigRepo struct {
 type marketplaceLongContextCatalog struct {
 	entries map[string]*pricing.CatalogModelPricing // catalog entries by normalized ID
 }
+
+// marketplaceDeepSeekToolCatalog supplies token pricing for deepseek-chat and
+// official list operation defaults for standalone DeepSeek tools.
+type marketplaceDeepSeekToolCatalog struct{}
 
 // GetByID returns the current fixture account or its configured read failure.
 func (r *marketplaceUserRepository) GetByID(context.Context, int64) (*identity.User, error) {
@@ -175,8 +180,8 @@ func (r *availableGroupsAttrRepo) ForGroup(_ context.Context, id int64) (*routin
 }
 
 // GetByID returns one active ordinary user snapshot.
-func (availableGroupsUserStub) GetByID(context.Context, int64) (*apikey.User, error) {
-	return &apikey.User{ID: 1, Status: "active"}, nil
+func (availableGroupsUserStub) GetByID(context.Context, int64) (*identity.User, error) {
+	return &identity.User{ID: 1, Status: "active"}, nil
 }
 
 // ListActive returns a copy of the fixture's ordered active groups.
@@ -202,8 +207,8 @@ func (r availableGroupsRepoStub) GetByID(_ context.Context, id int64) (*routing.
 func TestProvideKeyHTTPAvailableGroupsBatchesAttributesAndFallsBackPerGroup(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groups := []routing.Group{
-		{ID: 20, Name: "second-in-order", Status: "active", AllowedProtocols: []capability.ProtocolID{capability.ProtocolOpenAIResponses}},
-		{ID: 10, Name: "first-id-second-pos", Status: "active", AllowedProtocols: []capability.ProtocolID{capability.ProtocolOpenAIResponses}},
+		{ID: 20, Name: "second-in-order", Status: "active", AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}},
+		{ID: 10, Name: "first-id-second-pos", Status: "active", AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}},
 	}
 	groupRepo := availableGroupsRepoStub{groups: groups}
 	keySvc := apikey.NewAPIKeyService(nil, availableGroupsUserStub{}, groupRepo, nil, nil, nil, nil)
@@ -263,11 +268,10 @@ func TestProvideKeyHTTPAvailableGroupsBatchesAttributesAndFallsBackPerGroup(t *t
 	require.Equal(t, 222, *body.Data[0].ModelAttributes["gpt-5.6-sol"].OutputLimit)
 	require.Equal(t, 111, *body.Data[1].ModelAttributes["gpt-5.4"].OutputLimit)
 	require.Zero(t, attrRepo.singleCalls)
-	require.Equal(t, 2, attrRepo.batchCalls)
+	require.Equal(t, 1, attrRepo.batchCalls)
 
-	// Simulate a transient or corrupt failure during display-attribute batch
-	// loading after ResolveRequestableModels succeeded; group 20 degrades to nil
-	// ModelAttributes while group 10 retains its resolved attributes.
+	// After a failed prefetch, eligibility and display share one fallback
+	// read. The configured failure on a second read must never be reached.
 	attrRepo.batchErr = errors.New("corrupt json in batch")
 	attrRepo.failAfterPerID = map[int64]int{20: 1}
 	attrRepo.forGroupErr = map[int64]error{20: errors.New("corrupt profile 20")}
@@ -281,13 +285,26 @@ func TestProvideKeyHTTPAvailableGroupsBatchesAttributesAndFallsBackPerGroup(t *t
 	require.NoError(t, json.Unmarshal(recFallback.Body.Bytes(), &fallbackBody))
 	require.Len(t, fallbackBody.Data, 2)
 	require.Equal(t, []string{"gpt-5.4", "gpt-5.6-sol"}, fallbackBody.Data[0].Models)
-	require.Nil(t, fallbackBody.Data[0].ModelAttributes)
+	require.Equal(t, 222, *fallbackBody.Data[0].ModelAttributes["gpt-5.6-sol"].OutputLimit)
+	require.Equal(t, map[int64]int{20: 1, 10: 1}, attrRepo.perGroupCalls)
 	require.Equal(t, 111, *fallbackBody.Data[1].ModelAttributes["gpt-5.4"].OutputLimit)
+	// A fresh request observes the failed profile, without suppressing group 10.
+	failed := httptest.NewRecorder()
+	router.ServeHTTP(failed, httptest.NewRequest(http.MethodGet, "/api/v1/groups/available?include_models=true", nil))
+	require.Equal(t, http.StatusOK, failed.Code)
+	var partial struct {
+		Data []dto.Group `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(failed.Body.Bytes(), &partial))
+	require.Len(t, partial.Data, 2)
+	require.Empty(t, partial.Data[0].Models)
+	require.Nil(t, partial.Data[0].ModelAttributes)
+	require.Equal(t, 111, *partial.Data[1].ModelAttributes["gpt-5.4"].OutputLimit)
 }
 
 // GetEffectiveConfigModelPricing returns the configured price card or nil so
 // catalog base prices apply.
-func (c *countedBillingSettingsPrices) GetEffectiveConfigModelPricing(context.Context, int64, string) *billing.ModelPricingEntry {
+func (c *countedBillingSettingsPrices) GetEffectiveConfigModelPricing(context.Context, int64, string) *pricing.ModelPricingEntry {
 	return c.card
 }
 
@@ -310,7 +327,7 @@ func (c *countedSnapshotPrices) effectiveSettings() pricing.BillingSettings {
 }
 
 // GetEffectiveConfigModelPricing returns the configured card for non-snapshot callers.
-func (c *countedSnapshotPrices) GetEffectiveConfigModelPricing(context.Context, int64, string) *billing.ModelPricingEntry {
+func (c *countedSnapshotPrices) GetEffectiveConfigModelPricing(context.Context, int64, string) *pricing.ModelPricingEntry {
 	return c.card
 }
 
@@ -334,7 +351,7 @@ func (c *countedSnapshotPrices) ResolveGroupModelPricingSnapshot(
 	_ int64,
 	model string,
 	knownID uint64,
-) (string, *billing.ModelPricingEntry, pricing.BillingSettings, uint64, bool) {
+) (string, *pricing.ModelPricingEntry, pricing.BillingSettings, uint64, bool) {
 	c.snapshotResolveCalls++
 	if knownID != 0 && knownID == c.snapshotID {
 		return model, c.card, pricing.BillingSettings{}, c.snapshotID, false
@@ -383,7 +400,7 @@ func TestMarketplaceGroupQuoterReusesBillingSettingsPerGroup(t *testing.T) {
 	unversionedSource := &countedBillingSettingsPrices{
 		hasSettings: true,
 		settings:    pricing.BillingSettings{LongContextPricingEnabled: true},
-		card: &billing.ModelPricingEntry{
+		card: &pricing.ModelPricingEntry{
 			BillingMode: pricing.BillingModeToken,
 			Models:      []string{"claude-sonnet-4-6"},
 			InputPrice:  &v1In,
@@ -415,7 +432,7 @@ func TestMarketplaceGroupQuoterReusesBillingSettingsPerGroup(t *testing.T) {
 	// Mutate both unit price and billing settings on the unversioned source and
 	// verify the existing GroupQuoter closure reflects both updates immediately.
 	v2In, v2Out := 4e-6, 8e-6
-	unversionedSource.card = &billing.ModelPricingEntry{
+	unversionedSource.card = &pricing.ModelPricingEntry{
 		BillingMode: pricing.BillingModeToken,
 		Models:      []string{"claude-sonnet-4-6"},
 		InputPrice:  &v2In,
@@ -448,8 +465,8 @@ func (marketplacePrefetchStub) ResolveRequestableModels(context.Context, *int64,
 // settings snapshot per group, and unversioned sources read settings per model.
 func TestMarketplaceListVisibleReusesLoadedGroupPolicies(t *testing.T) {
 	groups := []routing.Group{
-		{ID: 1, Name: "g1", Status: "active", ActiveProviderCount: 1, RateMultiplier: 1, AllowedProtocols: []capability.ProtocolID{capability.ProtocolOpenAIResponses}},
-		{ID: 2, Name: "g2", Status: "active", ActiveProviderCount: 1, RateMultiplier: 2, AllowedProtocols: []capability.ProtocolID{capability.ProtocolOpenAIResponses}},
+		{ID: 1, Name: "g1", Status: "active", ActiveProviderCount: 1, RateMultiplier: 1, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}},
+		{ID: 2, Name: "g2", Status: "active", ActiveProviderCount: 1, RateMultiplier: 2, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolOpenAIResponses}},
 	}
 	readGroupCalls := 0
 	policies := routing.NewPricingConfigService(modelCatalogueEmptyPrices{}, nil, routing.PricingConfigOptions{
@@ -585,7 +602,7 @@ func TestMarketplaceGroupQuoterRefreshesAtomicallyWhenPricingVersionChanges(t *t
 			Status:          routing.StatusActive,
 			GroupIDs:        []int64{7},
 			BillingSettings: pricing.BillingSettings{LongContextPricingEnabled: true},
-			ModelPricing: []routing.ModelPricingEntry{{
+			ModelPricing: []pricing.ModelPricingEntry{{
 				BillingMode: pricing.BillingModeToken,
 				Models:      []string{"claude-sonnet-4-6"},
 				InputPrice:  &v1In,
@@ -616,7 +633,7 @@ func TestMarketplaceGroupQuoterRefreshesAtomicallyWhenPricingVersionChanges(t *t
 		Status:          routing.StatusActive,
 		GroupIDs:        []int64{7},
 		BillingSettings: pricing.BillingSettings{LongContextPricingEnabled: false},
-		ModelPricing: []routing.ModelPricingEntry{{
+		ModelPricing: []pricing.ModelPricingEntry{{
 			BillingMode: pricing.BillingModeToken,
 			Models:      []string{"claude-sonnet-4-6"},
 			InputPrice:  &v2In,
@@ -632,4 +649,180 @@ func TestMarketplaceGroupQuoterRefreshesAtomicallyWhenPricingVersionChanges(t *t
 	})
 	require.InDelta(t, 5e-6, quoteV2.InputPricePerToken, 1e-12)
 	require.Empty(t, quoteV2.ContextIntervals, "V2 quote must not mix V2 unit prices with V1 LongContextPricingEnabled")
+}
+
+// GetModelPricing returns token rates for deepseek-chat.
+func (marketplaceDeepSeekToolCatalog) GetModelPricing(model string) *pricing.CatalogModelPricing {
+	if model != "deepseek-chat" {
+		return nil
+	}
+	return &pricing.CatalogModelPricing{
+		InputPricePresent:  true,
+		OutputPricePresent: true,
+		InputCostPerToken:  1e-6,
+		OutputCostPerToken: 2e-6,
+	}
+}
+
+// ForceUpdate satisfies billing.PriceCatalog as a no-op.
+func (marketplaceDeepSeekToolCatalog) ForceUpdate() error { return nil }
+
+// BillingDefaults supplies DeepSeek Search, Fetch, OCR, TTS, and ASR list rates.
+func (marketplaceDeepSeekToolCatalog) BillingDefaults() pricing.OperationPrices {
+	searchFetch := 0.75
+	ocr := 0.225
+	tts := 0.45
+	asr := 0.116
+	return pricing.OperationPrices{
+		DeepSeekSearchPricePer1k:    &searchFetch,
+		DeepSeekFetchPricePer1k:     &searchFetch,
+		DeepSeekOCRPricePer1kPages:  &ocr,
+		DeepSeekTTSPricePer10kChars: &tts,
+		DeepSeekASRPricePerHour:     &asr,
+	}
+}
+
+// TestMarketplaceSynthesizesDeepSeekToolsAndQuotesPerRequest exercises mixed
+// DeepSeek chat-and-tool groups alongside tool-only and per-request groups.
+// Standalone tool protocols must be stripped from chat models and rendered as
+// dedicated Marketplace cards with group-scaled operation prices.
+func TestMarketplaceSynthesizesDeepSeekToolsAndQuotesPerRequest(t *testing.T) {
+	customOCR := 0.50
+	perReqDefault := 0.04
+	groups := []routing.Group{
+		{
+			ID:                  1,
+			Name:                "deepseek-mixed",
+			Status:              routing.StatusActive,
+			ActiveProviderCount: 1,
+			RateMultiplier:      2.0,
+			AllowedProtocols: []protocol.ProtocolID{
+				protocol.ProtocolOpenAIChatCompletions,
+				protocol.ProtocolDeepSeekSearch,
+				protocol.ProtocolDeepSeekOCR,
+				protocol.ProtocolDeepSeekTTS,
+				protocol.ProtocolDeepSeekASR,
+			},
+		},
+		{
+			ID:                  2,
+			Name:                "deepseek-tools-only",
+			Status:              routing.StatusActive,
+			ActiveProviderCount: 1,
+			RateMultiplier:      1.0,
+			AllowedProtocols: []protocol.ProtocolID{
+				protocol.ProtocolDeepSeekOCR,
+			},
+		},
+	}
+	providers := gatewayprovider.CatalogueProviders([]provider.Record{
+		{
+			ID:          101,
+			Name:        "ds-mixed",
+			Platform:    capability.PlatformDeepseek,
+			Type:        capability.ProviderTypeAPIKey,
+			Status:      provider.StatusActive,
+			Schedulable: true,
+			GroupIDs:    []int64{1},
+			Credentials: map[string]any{
+				"model_whitelist": []string{"deepseek-chat", "custom-per-req"},
+				"upstream_protocols": []string{
+					"openai_chat_completions",
+					"deepseek_search",
+					"deepseek_ocr",
+					"deepseek_tts",
+					"deepseek_asr",
+				},
+			},
+		},
+		{
+			ID:          102,
+			Name:        "ds-ocr-only",
+			Platform:    capability.PlatformDeepseek,
+			Type:        capability.ProviderTypeAPIKey,
+			Status:      provider.StatusActive,
+			Schedulable: true,
+			GroupIDs:    []int64{2},
+			Credentials: map[string]any{
+				"upstream_protocols": []string{"deepseek_ocr"},
+			},
+		},
+	})
+	repo := &mutablePricingConfigRepo{
+		configs: []routing.PricingConfig{{
+			ID:       1,
+			Name:     "ds-pricing",
+			Status:   routing.StatusActive,
+			GroupIDs: []int64{1},
+			BillingSettings: pricing.BillingSettings{
+				DeepSeekOCRPricePer1kPages: &customOCR,
+			},
+			ModelPricing: []pricing.ModelPricingEntry{{
+				BillingMode:     pricing.BillingModePerRequest,
+				Models:          []string{"custom-per-req"},
+				PerRequestPrice: &perReqDefault,
+			}},
+		}},
+	}
+	pricingSvc := routing.NewPricingConfigService(repo, nil, routing.PricingConfigOptions{
+		ReadGroup: func(_ context.Context, id int64) (*routing.Group, error) {
+			for i := range groups {
+				if groups[i].ID == id {
+					return &groups[i], nil
+				}
+			}
+			return nil, nil
+		},
+	})
+	calc := billing.NewCalculator(marketplaceDeepSeekToolCatalog{}, billing.CalculatorOptions{})
+	prices := marketplacePrices{
+		resolver:   billing.NewPriceResolver(pricingSvc, calc, nil, nil),
+		calculator: calc,
+	}
+	attrSvc := &routing.ModelAttributeService{
+		Repo:    &availableGroupsAttrRepo{configs: map[int64]*routing.ModelAttributeConfig{}},
+		Catalog: routing.ModelAttributeCatalog{View: catalogtestkit.OfflineView},
+	}
+	svc := routing.NewMarketplace(
+		availableGroupsRepoStub{groups: groups},
+		nil,
+		marketplacePrefetchStub{providers: providers},
+		routing.RequestableResolver{GroupPolicies: pricingSvc, Attributes: attrSvc},
+		prices,
+		nil,
+		nil,
+		routing.MarketplaceOptions{Attributes: attrSvc.ResolveMarketplaceGroups},
+	)
+
+	visible, err := svc.ListPublic(context.Background(), routing.MarketplaceListOptions{})
+	require.NoError(t, err)
+	require.Len(t, visible, 2)
+
+	dtos := dto.ModelMarketplaceGroupsFromRouting(visible)
+	byModel := make(map[string]dto.ModelMarketplaceModel, len(dtos[0].Models))
+	for _, m := range dtos[0].Models {
+		byModel[m.ID] = m
+	}
+
+	// Chat model must not carry standalone tool protocols.
+	chatModel := byModel["deepseek-chat"]
+	require.Equal(t, []protocol.ProtocolID{protocol.ProtocolOpenAIChatCompletions}, chatModel.Protocols)
+
+	// Non-image per_request custom card must quote request_units scaled by 2.0.
+	customPerReq := byModel["custom-per-req"]
+	require.Equal(t, "per_request", customPerReq.Pricing.PricingMode)
+	require.Equal(t, []dto.ModelMarketplaceRequestUnit{{Unit: "request", USDPerUnit: 0.08}}, customPerReq.Pricing.RequestUnits)
+
+	// Group 1 overrides OCR ($0.50 * 2 = $1.00/1K pages) and inherits defaults for Search/TTS/ASR (* 2).
+	require.Equal(t, []dto.ModelMarketplaceRequestUnit{{Unit: "1k_pages", USDPerUnit: 1.0}}, byModel["deepseek-ocr"].Pricing.RequestUnits)
+	require.Equal(t, []dto.ModelMarketplaceRequestUnit{{Unit: "1k_calls", USDPerUnit: 1.5}}, byModel["deepseek-search"].Pricing.RequestUnits)
+	require.Equal(t, []dto.ModelMarketplaceRequestUnit{{Unit: "10k_chars", USDPerUnit: 0.9}}, byModel["deepseek-tts"].Pricing.RequestUnits)
+	require.InDelta(t, 0.232, byModel["deepseek-asr"].Pricing.RequestUnits[0].USDPerUnit, 1e-12)
+	_, hasFetch := byModel["deepseek-fetch"]
+	require.False(t, hasFetch, "deepseek_fetch was not enabled on group 1")
+
+	// Group 2 has no chat models at all, yet remains visible with its OCR tool card.
+	require.Len(t, dtos[1].Models, 1)
+	require.Equal(t, "deepseek-ocr", dtos[1].Models[0].ID)
+	require.Equal(t, []dto.ModelMarketplaceRequestUnit{{Unit: "1k_pages", USDPerUnit: 0.225}}, dtos[1].Models[0].Pricing.RequestUnits)
 }

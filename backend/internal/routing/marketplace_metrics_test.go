@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // marketplace_metrics_test.go verifies opt-in per-group runtime metric policy
@@ -28,6 +30,9 @@ type stubMarketplaceRuntimeMetricsReader struct {
 	lastQuery MarketplaceRuntimeMetricsQuery
 	snapshot  *MarketplaceRuntimeMetricsSnapshot
 }
+
+// stubMetricThresholds simulates settings reads between requests for a cached snapshot.
+type stubMetricThresholds map[string]string
 
 // ListActive returns the configured static groups.
 func (s stubMarketplaceMetricsGroups) ListActive(_ context.Context) ([]Group, error) {
@@ -98,7 +103,7 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 	reader := &stubMarketplaceRuntimeMetricsReader{
 		snapshot: &MarketplaceRuntimeMetricsSnapshot{
 			Summary: MarketplaceRuntimeMetricsSummary{
-				SampleCount:     6,
+				SampleCount: 6, TTFTSampleCount: 5, TPSSampleCount: 3, DurationSampleCount: 6, TotalInputTokens: 10000,
 				AvgTTFTMs:       &ttft,
 				AvgTPS:          &tps,
 				AvgCacheHitRate: &hit,
@@ -106,11 +111,14 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 			},
 			Points: []MarketplaceRuntimeMetricsPoint{
 				{
-					Bucket:          "2026-12-07 10:00",
-					AvgTTFTMs:       &ttft,
-					AvgTPS:          &tps,
-					AvgCacheHitRate: &hit,
-					AvgDurationMs:   &dur,
+					Bucket: "2026-12-07 10:00",
+					MarketplaceRuntimeMetricsSummary: MarketplaceRuntimeMetricsSummary{
+						SampleCount: 4, TTFTSampleCount: 4, TPSSampleCount: 2, DurationSampleCount: 4, TotalInputTokens: 8489,
+						AvgTTFTMs:       &ttft,
+						AvgTPS:          &tps,
+						AvgCacheHitRate: &hit,
+						AvgDurationMs:   &dur,
+					},
 				},
 			},
 		},
@@ -123,7 +131,7 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 				Name:                "PublicMapped",
 				Status:              StatusActive,
 				ActiveProviderCount: 1,
-				RoutingPolicy: GroupRoutingPolicy{
+				RoutingPolicy: accessview.GroupRoutingPolicy{
 					Enabled:      true,
 					ModelMapping: map[string]string{"public-alias": "internal-target"},
 					FeaturesConfig: map[string]any{
@@ -146,7 +154,7 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 				Status:              StatusActive,
 				IsExclusive:         true,
 				ActiveProviderCount: 1,
-				RoutingPolicy: GroupRoutingPolicy{
+				RoutingPolicy: accessview.GroupRoutingPolicy{
 					FeaturesConfig: map[string]any{
 						FeatureKeyMarketplaceRuntimeMetrics: map[string]bool{
 							"tps": true,
@@ -196,7 +204,8 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 	require.NoError(t, err)
 	require.Equal(t, []string{"public-alias", "internal-target"}, reader.lastQuery.Models)
 	require.Equal(t, []MarketplaceRuntimeMetric{MarketplaceMetricTTFT, MarketplaceMetricCacheHitRate}, res.EnabledMetrics)
-	require.True(t, res.LowSample)
+	require.False(t, res.LowSample)
+	require.Empty(t, res.Summary.LowSampleMetrics)
 	require.Zero(t, res.Summary.SampleCount)
 	require.NotNil(t, res.Summary.AvgTTFTMs)
 	require.NotNil(t, res.Summary.AvgCacheHitRate)
@@ -205,6 +214,10 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 	require.Len(t, res.Points, 1)
 	require.Nil(t, res.Points[0].AvgTPS)
 	require.NotNil(t, res.Points[0].AvgTTFTMs)
+	require.Equal(t, res.EnabledMetrics, res.Points[0].LowSampleMetrics)
+	require.Zero(t, res.Points[0].SampleCount)
+	require.Zero(t, res.Points[0].TotalInputTokens)
+	require.Zero(t, res.Points[0].TPSSampleCount)
 
 	// Authorized exclusive group succeeds with personal access.
 	exRes, err := mkt.GetVisibleModelRuntimeMetrics(context.Background(), MarketplaceAccess{
@@ -216,4 +229,58 @@ func TestMarketplaceGetVisibleModelRuntimeMetricsEnforcesAccessAndMasking(t *tes
 	require.Equal(t, []MarketplaceRuntimeMetric{MarketplaceMetricTPS}, exRes.EnabledMetrics)
 	require.NotNil(t, exRes.Summary.AvgTPS)
 	require.Nil(t, exRes.Summary.AvgTTFTMs)
+	require.Equal(t, []MarketplaceRuntimeMetric{MarketplaceMetricTPS}, exRes.Summary.LowSampleMetrics)
+
+	// Reuse the exact same snapshot while changing the site settings.
+	values := stubMetricThresholds{SettingKeyMarketplaceMetricsMinSamples: "7", SettingKeyMarketplaceMetricsMinInputTokens: "0"}
+	mkt.settings = values
+	request := MarketplaceRuntimeMetricsRequest{GroupID: 10, Model: "public-alias", StartTime: start, EndTime: end}
+	raised, err := mkt.GetPublicModelRuntimeMetrics(t.Context(), request)
+	require.NoError(t, err)
+	require.True(t, raised.LowSample)
+	require.Equal(t, raised.EnabledMetrics, raised.Summary.LowSampleMetrics)
+	values[SettingKeyMarketplaceMetricsMinSamples] = "0"
+	off, err := mkt.GetPublicModelRuntimeMetrics(t.Context(), request)
+	require.NoError(t, err)
+	require.False(t, off.LowSample)
+	require.Empty(t, off.Summary.LowSampleMetrics)
+	require.Empty(t, off.Points[0].LowSampleMetrics)
+	require.Equal(t, res.Summary.AvgCacheHitRate, off.Summary.AvgCacheHitRate)
+}
+
+// GetMultiple supplies only the requested keys.
+func (s stubMetricThresholds) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	result := map[string]string{}
+	for _, k := range keys {
+		result[k] = s[k]
+	}
+	return result, nil
+}
+
+// TestMarketplaceMetricSampleThresholds covers exact limits, measured zeros,
+// unavailable data, independently disabled limits and the two observed dips.
+func TestMarketplaceMetricSampleThresholds(t *testing.T) {
+	zero := 0.0
+	raw := MarketplaceRuntimeMetricsSummary{
+		SampleCount: 12, TotalInputTokens: 8489, TTFTSampleCount: 5, TPSSampleCount: 4, DurationSampleCount: 3,
+		AvgTTFTMs: &zero, AvgTPS: &zero, AvgCacheHitRate: &zero, AvgDurationMs: &zero,
+	}
+	limits := ReadAdminSettings(nil)
+	masked := limits.maskRuntimeMetrics(raw, marketplaceRuntimeMetricOrder)
+	require.Equal(t, []MarketplaceRuntimeMetric{MarketplaceMetricTPS, MarketplaceMetricCacheHitRate, MarketplaceMetricAvgDuration}, masked.LowSampleMetrics)
+	require.NotNil(t, masked.AvgCacheHitRate)
+	raw.SampleCount = 5
+	raw.TotalInputTokens = 10000
+	raw.AvgTPS = nil
+	raw.DurationSampleCount = 5
+	require.Empty(t, limits.maskRuntimeMetrics(raw, marketplaceRuntimeMetricOrder).LowSampleMetrics)
+	raw.SampleCount = 1
+	raw.TotalInputTokens = 324098
+	limits.MarketplaceMetricsMinInputTokens = 0
+	require.Equal(t, []MarketplaceRuntimeMetric{MarketplaceMetricCacheHitRate}, limits.maskRuntimeMetrics(raw, marketplaceRuntimeMetricOrder).LowSampleMetrics)
+	limits.MarketplaceMetricsMinSamples = 0
+	limits.MarketplaceMetricsMinInputTokens = 400000
+	require.Equal(t, []MarketplaceRuntimeMetric{MarketplaceMetricCacheHitRate}, limits.maskRuntimeMetrics(raw, marketplaceRuntimeMetricOrder).LowSampleMetrics)
+	raw.AvgCacheHitRate = nil
+	require.Empty(t, limits.maskRuntimeMetrics(raw, marketplaceRuntimeMetricOrder).LowSampleMetrics)
 }

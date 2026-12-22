@@ -54,17 +54,6 @@ func (p openAITokenExecution) TokenSessionHash(c *gin.Context, body []byte) stri
 	return gatewayhttp.GenerateOpenAISessionHash(c, body)
 }
 
-// SelectCount delegates platform-aware auxiliary selection and wraps its
-// returned provider. An absent provider returns nil with the selection error;
-// an available provider is retained together with any returned error.
-func (p openAITokenExecution) SelectCount(ctx context.Context, group *int64, hash, model, platform string) (gatewayhttp.OpenAICountTarget, error) {
-	value, err := p.choices.SelectProviderForTokenCount(ctx, group, hash, model, provider.OpenAIEndpointCapabilityTextGeneration, platform)
-	if value == nil {
-		return nil, err
-	}
-	return openAITokenTarget{source: p.OpenAIAuxiliary, value: value}, err
-}
-
 // SelectInputTokens selects a counting provider with select-only scheduler
 // context, enforcing Responses continuation affinity when previousResponseID is
 // supplied. Absent or failed selection returns an empty result; when selection
@@ -98,12 +87,6 @@ func (t openAITokenTarget) Snapshot() provider.ProviderSnapshot {
 // counting.
 func (t openAITokenTarget) RetryLimit() int { return t.value.View().GetPoolModeRetryCount() }
 
-// ForwardCount delegates Anthropic-shaped token counting to the selected
-// auxiliary executor.
-func (t openAITokenTarget) ForwardCount(ctx context.Context, c *gin.Context, body []byte, model string) error {
-	return t.source.ForwardCountTokensAsAnthropic(ctx, c, t.value, body, model)
-}
-
 // ForwardInputTokens delegates Responses input-token forwarding using the
 // selected provider.
 func (t openAITokenTarget) ForwardInputTokens(ctx context.Context, c *gin.Context, body []byte) error {
@@ -112,8 +95,9 @@ func (t openAITokenTarget) ForwardInputTokens(ctx context.Context, c *gin.Contex
 
 // provideOpenAITokensHTTP constructs auxiliary counting with three provider
 // switches by default. It records missing source, funding, Key, and concurrency
-// dependencies for HTTP rejection, binds optional diagnostics, response
-// ownership, and error rules, and attaches request activity when supplied.
+// dependencies for HTTP rejection, binds optional diagnostics, error rules, and
+// response ownership (returning untyped nil when source.Output.Responses is
+// absent), and attaches request activity when supplied.
 func provideOpenAITokensHTTP(source *gatewayhttp.OpenAIAuxiliary, funding *admission.FundingAdmission, keys *apikey.APIKeyService, concurrency *scheduler.ConcurrencyService, rules *errorpolicy.ErrorPassthroughService, cfg *config.Config, activity *gatewayRequestActivity, prompts *promptpolicy.Service, availability *gatewayModelAvailability, choices *selection.Compatible, planner *gatewayprovider.RoutePlanner) *gatewayhttp.OpenAITokensHandler {
 	options := gatewayhttp.OpenAITokenOptions{MaxSwitches: 3}
 	if cfg != nil {
@@ -127,6 +111,9 @@ func provideOpenAITokensHTTP(source *gatewayhttp.OpenAIAuxiliary, funding *admis
 	ports := gatewayhttp.OpenAITokenPorts{Execution: openAITokenExecution{OpenAIAuxiliary: source, choices: choices, planner: planner}, Funding: funding}
 	if source != nil && source.Output != nil {
 		ports.ResponseOwner = func() session.HTTPResponseOwnerReader {
+			if source.Output.Responses == nil {
+				return nil
+			}
 			return source.Output.Responses
 		}
 	}

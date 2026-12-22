@@ -13,7 +13,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/searchtools"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
@@ -23,6 +24,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 	"github.com/TokenFlux/TokenRouter/internal/server/clientip"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
 
 // search_ports.go connects standalone search admission, selected-provider
@@ -85,7 +87,7 @@ type SearchPorts struct {
 	// Keys enables Key quota updates in CaptureMessages when present. Nil leaves
 	// that captured update flag disabled while other recording fields remain
 	// available.
-	Keys     gatewaycapture.QuotaUpdater
+	Keys     completion.AuthInvalidator
 	Recorder *completion.Recorder // captured search completion recorder
 	// Workers optionally accepts captured recording tasks. Mandatory rejected
 	// work runs inline through completion submission; a nil pool also selects
@@ -122,7 +124,7 @@ func (p SearchPorts) DefaultModel() string { return gatewaycapture.GrokStandalon
 // twenty, and WebSearch keeps the optional original request field for native
 // builders.
 func (p SearchPorts) NormalizeMaxResults(n int) int {
-	return gatewaycapture.GrokStandaloneSearchMaxResults(n)
+	return grok.NormalizeGrokWebSearchMaxResults(n)
 }
 
 // Access reads the authenticated Key and supplies standalone group
@@ -204,7 +206,7 @@ func (r *gatewayStandaloneSearchRun) Select(ctx context.Context, model string, e
 // search recovery. Wrapped failover errors are recognized through the error
 // chain; other errors remain terminal for the standalone loop.
 func (r *gatewayStandaloneSearchRun) CanSwitch(err error) bool {
-	var failure *forwardcore.UpstreamFailoverError
+	var failure *failover.UpstreamFailoverError
 	return errors.As(err, &failure) && failure.ShouldRetryNextProvider()
 }
 
@@ -301,7 +303,7 @@ func (r *gatewayStandaloneSearchRun) Complete(c *gin.Context, req searchtools.St
 	// remain available. The worker closure reads completionInput, so later
 	// request cleanup cannot replace its recording identities.
 	completionInput := gatewaycapture.CaptureMessages(CompletionContext(c), &gatewaycapture.MessagesCapture{
-		Result: &forwardcore.MessagesResult{
+		Result: &gatewayexecution.NativeResult{
 			Model:       "grok-" + strings.ReplaceAll(searchLabel, "_", "-"),
 			SearchCount: 1,
 			Duration:    0,
@@ -325,7 +327,7 @@ func (r *gatewayStandaloneSearchRun) Complete(c *gin.Context, req searchtools.St
 		// Recording failure is observed after search execution succeeds. Log
 		// captured identities in this task, leaving the already selected HTTP
 		// result independent of persistence failure.
-		if err := completionRuntime.Record(ctx, completionInput, false); err != nil {
+		if err := completionRuntime.Record(ctx, completionInput); err != nil {
 			logging.L().With(
 				zap.String("component", "handler.gateway.web_search"),
 				zap.Int64("user_id", completionInput.User.ID),

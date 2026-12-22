@@ -59,19 +59,6 @@ type OIDCHandler struct {
 	loadConfig      func(context.Context) (identity.OIDCOAuthOptions, error) // current issuer configuration callback
 }
 
-// CompleteOIDCOAuthRequest carries invitation and profile choices for legacy
-// OIDC pending signup.
-type CompleteOIDCOAuthRequest struct {
-	InvitationCode string `json:"invitation_code" binding:"required"` // required registration invitation code
-	AffCode        string `json:"aff_code,omitempty"`                 // optional signup affiliate code
-	// AdoptDisplayName and AdoptAvatar keep omitted choices as nil and supplied
-	// false values as refusals. The helper retains saved values for omitted
-	// flags and otherwise defaults those flags to false before applying supplied
-	// choices.
-	AdoptDisplayName *bool `json:"adopt_display_name,omitempty"` // optional provider-name adoption choice
-	AdoptAvatar      *bool `json:"adopt_avatar,omitempty"`       // optional provider-avatar adoption choice
-}
-
 // NewOIDCHandler retains shared pending and binding handlers, OIDC client, and
 // configuration reader. Initialize dependencies for the exposed issuer login
 // and current-user binding paths before serving requests.
@@ -110,13 +97,13 @@ func (h *OIDCHandler) OIDCOAuthStart(c *gin.Context) {
 		redirectTo = OidcOAuthDefaultRedirectTo
 	}
 
-	browserSessionKey, err := GenerateOAuthPendingBrowserSession()
+	browserSessionKey, err := oauthpkce.Verifier()
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Publish issuer start context beside replacement browser proof before target,
 	// verifier, nonce, and URL preparation. A failure in those later stages leaves
 	// the earlier cookie headers while the prior pending token is expired.
@@ -127,7 +114,7 @@ func (h *OIDCHandler) OIDCOAuthStart(c *gin.Context) {
 	CaptureOAuthPromoCode(c, secureCookie)
 	SetOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	ClearOAuthPendingSessionCookie(c, secureCookie)
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		bindCookieValue, err := h.binding.BuildOAuthBindUserCookieFromContext(c)
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -210,7 +197,7 @@ func (h *OIDCHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Expire issuer state, verifier, nonce, intent, target, redirect, and
 	// promotion cookies on exits after code/state validation. Pending browser
 	// proof remains for any successful continuation draft.
@@ -408,14 +395,14 @@ func (h *OIDCHandler) OIDCOAuthCallback(c *gin.Context) {
 	if compatEmail != "" && !strings.EqualFold(strings.TrimSpace(compatEmail), strings.TrimSpace(email)) {
 		upstreamClaims["compat_email"] = compatEmail
 	}
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		targetUserID, err := h.binding.ReadOAuthBindUserIDFromCookie(c, OidcOAuthBindUserCookieName)
 		if err != nil {
 			RedirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth bind target", "")
 			return
 		}
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent:                 OauthIntentBindCurrentUser,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent:                 identity.OAuthIntentBindCurrentUser,
 			Identity:               identityRef,
 			TargetUserID:           &targetUserID,
 			ResolvedEmail:          email,
@@ -439,8 +426,8 @@ func (h *OIDCHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 	if existingIdentityUser != nil {
-		if err := h.CreateOAuthPendingSession(c, OauthPendingSessionPayload{
-			Intent:                 OauthIntentLogin,
+		if err := h.CreateOAuthPendingSession(c, identity.OAuthPendingDraft{
+			Intent:                 identity.OAuthIntentLogin,
 			Identity:               identityRef,
 			TargetUserID:           &existingIdentityUser.ID,
 			ResolvedEmail:          existingIdentityUser.Email,
@@ -527,112 +514,10 @@ func (h *OIDCHandler) OIDCOAuthCallback(c *gin.Context) {
 	RedirectToFrontendCallback(c, frontendCallback)
 }
 
-// CompleteOIDCOAuthRegistration completes legacy browser OIDC signup after
-// reevaluating email and backend policy. It returns account-choice progression
-// when the pending flow still requires additional local proof.
-//
-// Usable stored email and username plus available issuer identity are required
-// before invitation-based authentication. Saved profile choices enter the
-// combined adoption-and-consumption database operation afterward, so
-// credentials can be issued before its failure. Success records login, clears
-// pending cookies, and returns the legacy top-level token shape.
+// CompleteOIDCOAuthRegistration completes legacy browser OIDC signup by
+// delegating to the shared transactional PendingHandler use case.
 func (h *OIDCHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
-	var req CompleteOIDCOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := IsRequestHTTPS(c)
-	sessionToken, err := ReadOAuthPendingSessionCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := ReadOAuthPendingBrowserCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := EnsurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	updatedSession, handled, err := h.flow.LegacyRegistrationStatus(c.Request.Context(), session, h.authService != nil && h.authService.IsEmailVerifyEnabled(c.Request.Context()), h.isForceEmailOnThirdPartySignup(c.Request.Context()))
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, BuildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	}
-	session = updatedSession
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := PendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	if !h.flow.Available() {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := h.flow.Database.EnsureRegistrationIdentityAvailable(c.Request.Context(), session); err != nil {
-		RespondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, OauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(c.Request.Context(), email, username, req.InvitationCode, req.AffCode, PendingOAuthPromoCode(session), "oidc")
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// The returned pair precedes this adoption and browser claim transaction.
-	// Commit those pending writes before response delivery; their rollback cannot
-	// compensate the earlier authentication operation.
-	if err := h.flow.Database.ApplyAdoptionAndConsume(c.Request.Context(), session, decision, user.ID); err != nil {
-		RespondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	ClearOAuthPendingSessionCookie(c, secureCookie)
-	ClearOAuthPendingBrowserCookie(c, secureCookie)
-
-	c.JSON(http.StatusOK, gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
-	})
+	h.CompleteLegacyOAuthRegistration(c, LegacyOAuthRegistrationOptions{Provider: "oidc"})
 }
 
 // BuildOIDCAuthorizeURL encodes client, redirect, state, and optional scopes
@@ -726,8 +611,8 @@ func (h *OIDCHandler) TryOIDCVerifiedEmailFastPath(
 	}
 	if err := h.ensureBackendModeAllowsNewUserLogin(ctx); err != nil {
 		logging.LegacyPrintf("handler.oidc_oauth", "[OIDC OAuth] verified-email fast path blocked by backend mode: reason=%s", infraerrors.Reason(err))
-		ClearOAuthPendingSessionCookie(c, IsRequestHTTPS(c))
-		ClearOAuthPendingBrowserCookie(c, IsRequestHTTPS(c))
+		ClearOAuthPendingSessionCookie(c, response.IsRequestHTTPS(c))
+		ClearOAuthPendingBrowserCookie(c, response.IsRequestHTTPS(c))
 		RedirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 		return true
 	}
@@ -749,8 +634,8 @@ func (h *OIDCHandler) TryOIDCVerifiedEmailFastPath(
 	fragment.Set("expires_in", fmt.Sprintf("%d", tokenPair.ExpiresIn))
 	fragment.Set("token_type", "Bearer")
 	fragment.Set("redirect", redirectTo)
-	ClearOAuthPendingSessionCookie(c, IsRequestHTTPS(c))
-	ClearOAuthPendingBrowserCookie(c, IsRequestHTTPS(c))
+	ClearOAuthPendingSessionCookie(c, response.IsRequestHTTPS(c))
+	ClearOAuthPendingBrowserCookie(c, response.IsRequestHTTPS(c))
 	RedirectOAuthFragment(c, frontendCallback, fragment)
 	return true
 }

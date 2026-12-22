@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/search/contract"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
@@ -47,7 +48,7 @@ const (
 
 // validProviderTypes enumerates the literal supplier identifiers accepted by
 // ValidateConfig before configuration persistence and Manager publication.
-var validProviderTypes = map[string]bool{ProviderTypeBrave: true, ProviderTypeTavily: true}
+var validProviderTypes = map[string]bool{contract.ProviderTypeBrave: true, contract.ProviderTypeTavily: true}
 
 // ConfigRepository reads and replaces serialized search settings in persistent
 // storage.
@@ -75,7 +76,7 @@ type (
 	// ManagerFactory builds a Manager from copied supplier settings using the
 	// shared WorkGroup. Construction runs outside publishMu but during Save's
 	// saveMu hold, so callbacks must not synchronously reenter Save.
-	ManagerFactory func([]ProviderConfig, *WorkGroup) *Manager
+	ManagerFactory func([]contract.ProviderConfig, *WorkGroup) *Manager
 	// cachedConfig pairs an immutable configuration snapshot with its cache
 	// expiration time.
 	cachedConfig struct {
@@ -158,7 +159,7 @@ type WebSearchProviderConfig struct {
 	// persisted settings by Type; enabled entries need a key after merging.
 	APIKey string `json:"api_key,omitempty"`
 	// APIKeyConfigured reports whether the supplied APIKey is nonempty in
-	// decorated views. PopulateWebSearchUsage and SanitizeWebSearchConfig
+	// decorated views. PopulateWebSearchUsage clones cfg and populates QuotaUsed
 	// recompute it before returning their copies.
 	APIKeyConfigured bool `json:"api_key_configured"`
 	// QuotaLimit sets the Manager's call limit. Nil or zero becomes unlimited, and
@@ -185,9 +186,9 @@ type WebSearchProviderConfig struct {
 // WebSearchTestResult returns the successful administrator-test supplier,
 // results, and submitted query.
 type WebSearchTestResult struct {
-	Provider string         `json:"provider"` // successful configured supplier type
-	Results  []SearchResult `json:"results"`  // normalized administrator test results
-	Query    string         `json:"query"`    // query submitted by test
+	Provider string                  `json:"provider"` // successful configured supplier type
+	Results  []contract.SearchResult `json:"results"`  // normalized administrator test results
+	Query    string                  `json:"query"`    // query submitted by test
 }
 
 // NewConfigService binds persistent settings, optional proxy resolution, and
@@ -303,6 +304,7 @@ func (s *ConfigService) SaveWebSearchEmulationConfig(ctx context.Context, input 
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	cfg := CloneConfig(input)
+	normalizeConfig(cfg)
 	if err := ValidateConfig(cfg); err != nil {
 		return apperror.BadRequest("INVALID_WEB_SEARCH_CONFIG", err.Error())
 	}
@@ -336,25 +338,18 @@ func (s *ConfigService) SaveWebSearchEmulationConfig(ctx context.Context, input 
 	return nil
 }
 
-// Initialize builds a Manager from the service's cached configuration and
-// participates in shutdown admission. It suppresses the configuration-read
-// result, then copies any cached value with its generation under publishMu; a
-// read failure can therefore initialize with the cached empty value.
-//
-// Resolver and factory work runs after that snapshot lock is released.
-// publishManager compares the captured generation before installation, so a
-// slow initialization build yields to a later successful save. Admission
-// failure is returned, while read or resolver failures are handled by the
-// selected cache and publication paths.
+// Initialize loads configuration and publishes the initial Manager while
+// participating in shutdown admission. Configuration-read errors are returned
+// rather than swallowed so startup does not silently leave Manager nil.
 func (s *ConfigService) Initialize(ctx context.Context) error {
 	done, err := s.work.Begin()
 	if err != nil {
 		return err
 	}
 	defer done()
-	// Continue initialization using the cached value after a read failure; search
-	// startup can proceed with empty or previously saved configuration.
-	_, _ = s.GetWebSearchEmulationConfig(ctx)
+	if _, err := s.GetWebSearchEmulationConfig(ctx); err != nil {
+		return err
+	}
 	s.publishMu.Lock()
 	revision := s.revision
 	var cfg *WebSearchEmulationConfig
@@ -397,16 +392,16 @@ func (s *ConfigService) publishManager(ctx context.Context, cfg *WebSearchEmulat
 				slog.Warn("websearch: failed to resolve proxy URLs", "error", err)
 			}
 		}
-		configs := make([]ProviderConfig, 0, len(cfg.Providers))
+		configs := make([]contract.ProviderConfig, 0, len(cfg.Providers))
 		for _, p := range cfg.Providers {
 			if p.APIKey == "" {
 				continue
 			}
-			pc := ProviderConfig{Type: p.Type, APIKey: p.APIKey, SubscribedAt: CloneInt64(p.SubscribedAt), ExpiresAt: CloneInt64(p.ExpiresAt)}
+			pc := contract.ProviderConfig{Type: p.Type, APIKey: p.APIKey, SubscribedAt: CloneInt64(p.SubscribedAt), ExpiresAt: CloneInt64(p.ExpiresAt)}
 			if p.QuotaLimit != nil {
 				pc.QuotaLimit = *p.QuotaLimit
 			}
-			if p.ProxyID != nil {
+			if p.ProxyID != nil && *p.ProxyID > 0 {
 				pc.ProxyID = *p.ProxyID
 				url, ok := urls[*p.ProxyID]
 				if !ok {
@@ -419,7 +414,9 @@ func (s *ConfigService) publishManager(ctx context.Context, cfg *WebSearchEmulat
 			}
 			configs = append(configs, pc)
 		}
-		manager = s.factory(configs, s.work)
+		if len(configs) > 0 {
+			manager = s.factory(configs, s.work)
+		}
 	}
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
@@ -554,7 +551,22 @@ func ParseConfig(raw string) *WebSearchEmulationConfig {
 		slog.Warn("websearch: failed to parse config JSON", "error", err)
 		return &WebSearchEmulationConfig{}
 	}
+	normalizeConfig(cfg)
 	return cfg
+}
+
+// normalizeConfig canonicalizes nonpositive ProxyID pointers to nil so &0 and
+// negative sentinel values represent "no proxy" consistently across parsing,
+// saving, and Manager publication.
+func normalizeConfig(cfg *WebSearchEmulationConfig) {
+	if cfg == nil {
+		return
+	}
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ProxyID != nil && *cfg.Providers[i].ProxyID <= 0 {
+			cfg.Providers[i].ProxyID = nil
+		}
+	}
 }
 
 // mergeExistingAPIKeys fills exactly empty incoming keys from persistent
@@ -616,59 +628,20 @@ func PopulateWebSearchUsage(ctx context.Context, cfg *WebSearchEmulationConfig, 
 	if cfg == nil {
 		return nil
 	}
-	out := *CloneConfig(cfg)
-	out.Providers = make([]WebSearchProviderConfig, len(cfg.Providers))
-
+	out := CloneConfig(cfg)
+	if out.Providers == nil {
+		out.Providers = make([]WebSearchProviderConfig, 0)
+	}
 	mgr := registry.Get()
-
-	for i, p := range cfg.Providers {
-		out.Providers[i] = CloneConfig(&WebSearchEmulationConfig{Providers: []WebSearchProviderConfig{p}}).Providers[0]
-		out.Providers[i].APIKeyConfigured = p.APIKey != ""
-
-		// Retain supplied usage when no Manager is published; otherwise accept its
-		// returned count and suppress display-only storage errors.
+	for i := range out.Providers {
+		p := &out.Providers[i]
+		p.APIKeyConfigured = p.APIKey != ""
 		if mgr != nil {
 			used, _ := mgr.GetUsage(ctx, p.Type)
-			out.Providers[i].QuotaUsed = used
+			p.QuotaUsed = used
 		}
 	}
-	return &out
-}
-
-// SanitizeWebSearchConfig returns a copied configuration with API keys cleared
-// and presence flags derived from the input secrets. Nil input returns nil;
-// other calls require a nonnil registry. Provider slices and optional integer
-// pointers are copied before decoration.
-//
-// The current Manager is sampled once and queried per supplier, so usage can
-// change between supplier reads or belong to a different publication
-// generation. A missing Manager retains input usage. With a Manager, the
-// returned count replaces usage even on a suppressed read error; clearing a key
-// keeps its independently derived presence flag.
-func SanitizeWebSearchConfig(ctx context.Context, cfg *WebSearchEmulationConfig, registry *Registry) *WebSearchEmulationConfig {
-	if cfg == nil {
-		return nil
-	}
-	out := *CloneConfig(cfg)
-	out.Providers = make([]WebSearchProviderConfig, len(cfg.Providers))
-
-	mgr := registry.Get()
-
-	for i, p := range cfg.Providers {
-		out.Providers[i] = CloneConfig(&WebSearchEmulationConfig{Providers: []WebSearchProviderConfig{p}}).Providers[0]
-		out.Providers[i].APIKeyConfigured = p.APIKey != ""
-		// Clear each copied secret after computing presence so sanitized callers can
-		// show configured credentials while receiving no key value.
-		out.Providers[i].APIKey = ""
-
-		// Retain supplied usage when no Manager is published; otherwise accept its
-		// returned count and suppress display-only storage errors.
-		if mgr != nil {
-			used, _ := mgr.GetUsage(ctx, p.Type)
-			out.Providers[i].QuotaUsed = used
-		}
-	}
-	return &out
+	return out
 }
 
 // ResetWebSearchUsage delegates the literal supplier counter reset through a
@@ -694,9 +667,9 @@ func TestWebSearch(ctx context.Context, query string, registry *Registry) (*WebS
 	}
 	testCtx, cancel := context.WithTimeout(ctx, testSearchTimeout)
 	defer cancel()
-	resp, providerName, err := mgr.TestSearch(testCtx, SearchRequest{
+	resp, providerName, err := mgr.TestSearch(testCtx, contract.SearchRequest{
 		Query:      query,
-		MaxResults: defaultMaxResults,
+		MaxResults: contract.DefaultMaxResults,
 	})
 	if err != nil {
 		return nil, err

@@ -28,11 +28,13 @@ import (
 //
 // Release metadata and checksum bodies use a thirty-second client, while
 // archives use a ten-minute client. Shallow copies retain selected transport
-// references while separating API redirect fields. Proxy construction errors
-// either return an error client or bypass the supplied proxy using standard
-// HTTP clients; those default transports can honor environment proxy settings.
+// references while separating redirect policies. Proxy construction errors
+// return an error client instead of bypassing the supplied proxy.
 // Downloads check declared and observed bytes, with failed-file cleanup
 // attempted after closing the output.
+
+// maxChecksumFileBytes bounds downloaded checksum manifest reads to 1 MiB.
+const maxChecksumFileBytes int64 = 1 << 20
 
 // githubReleaseClient queries GitHub metadata and downloads assets with
 // separately configured clients.
@@ -62,12 +64,9 @@ type githubReleaseClientError struct {
 // ReleaseOptions supplies proxy recovery policy and authentication text for
 // release requests.
 type ReleaseOptions struct {
-	// ProxyURL and AllowDirectOnProxyError govern construction recovery. A
-	// nonempty configured proxy that fails initialization blocks every operation
-	// when recovery is false. Recovery bypasses the supplied proxy with standard
-	// clients that can honor environment proxy settings.
-	ProxyURL                string // release request proxy URL
-	AllowDirectOnProxyError bool   // permit proxy construction recovery
+	// ProxyURL configures the outbound proxy passed to the shared httpclient pool.
+	// Release client initialization always fails closed on proxy setup errors.
+	ProxyURL string // release request proxy URL
 	// GitHubToken supplies the update API token copied into the client. Requests
 	// attach it only for an HTTPS api.github.com authority without user
 	// information or an explicit port.
@@ -85,44 +84,22 @@ type ReleaseClient interface {
 	// serialize writes to that path.
 	DownloadFile(context.Context, string, string, int64) error
 	// FetchChecksumFile reads a successful checksum response under context and
-	// returns its complete bytes or error. This read uses the API client timeout
-	// and has no separate body-size limit; the installer parses and validates
-	// entries.
+	// returns at most maxChecksumFileBytes using the API timeout and asset redirect policy.
 	FetchChecksumFile(context.Context, string) ([]byte, error)
 }
 
 // NewReleaseClient constructs a thirty-second API/checksum client and a
-// ten-minute archive client using the supplied proxy policy. Blank proxy text
-// selects direct routing in the shared-client factory; HTTP, HTTPS, SOCKS5, and
-// SOCKS5H proxies are accepted. A nonempty proxy initialization failure returns
-// a deferred error client when recovery is disabled.
-//
-// Allowed recovery bypasses the supplied ProxyURL with standard HTTP clients,
-// whose default transport can use environment proxy settings. Selected clients
-// are shallow copied, retaining referenced transports while owning redirect
-// fields. Both copies install the token-stripping redirect callback so signed
-// storage redirects receive credentials appropriate to their destination.
-// Token text is copied for metadata and asset API requests. Network errors do
-// not trigger construction recovery, and either construction phase can determine
-// the returned error client.
+// ten-minute archive client. Invalid proxy configurations return an error
+// client. Asset redirects must remain on allowed GitHub download hosts.
 func NewReleaseClient(options ReleaseOptions) ReleaseClient {
-	proxyURL, allowDirectOnProxyError := options.ProxyURL, options.AllowDirectOnProxyError
-	// A configured proxy error can make the entire release client unusable.
-	// Constructor recovery is decided here, before any release request or archive
-	// download begins.
+	proxyURL := options.ProxyURL
 	sharedClient, err := httpclient.GetClient(httpclient.Options{
 		Timeout:  30 * time.Second,
 		ProxyURL: proxyURL,
 	})
 	if err != nil {
-		if strings.TrimSpace(proxyURL) != "" && !allowDirectOnProxyError {
-			slog.Warn("proxy client init failed, all requests will fail", "service", "github_release", "error", err)
-			return &githubReleaseClientError{err: fmt.Errorf("proxy client init failed and direct fallback is disabled; set outbound_proxy.allow_direct_on_error=true to allow fallback: %w", err)}
-		}
-		// Construction recovery bypasses the supplied proxy using a standard client.
-		// Its nil transport can honor environment proxy settings, and later request
-		// errors do not retry here.
-		sharedClient = &http.Client{Timeout: 30 * time.Second}
+		slog.Warn("release API client init failed, all requests will fail", "service", "github_release", "error", err)
+		return &githubReleaseClientError{err: fmt.Errorf("release API client init failed: %w", err)}
 	}
 	apiClient := cloneHTTPClient(sharedClient)
 	apiClient.CheckRedirect = githubAPICheckRedirect(apiClient.CheckRedirect)
@@ -135,17 +112,11 @@ func NewReleaseClient(options ReleaseOptions) ReleaseClient {
 		ProxyURL: proxyURL,
 	})
 	if err != nil {
-		if strings.TrimSpace(proxyURL) != "" && !allowDirectOnProxyError {
-			slog.Warn("proxy download client init failed, all requests will fail", "service", "github_release", "error", err)
-			return &githubReleaseClientError{err: fmt.Errorf("proxy client init failed and direct fallback is disabled; set outbound_proxy.allow_direct_on_error=true to allow fallback: %w", err)}
-		}
-		// Download-client recovery bypasses the supplied proxy with a standard client
-		// and its environment-aware default transport. Disabled recovery instead
-		// returns the recorded construction failure before asset work.
-		downloadClient = &http.Client{Timeout: 10 * time.Minute}
+		slog.Warn("release download client init failed, all requests will fail", "service", "github_release", "error", err)
+		return &githubReleaseClientError{err: fmt.Errorf("release download client init failed: %w", err)}
 	}
 	downloadClient = cloneHTTPClient(downloadClient)
-	downloadClient.CheckRedirect = githubAPICheckRedirect(downloadClient.CheckRedirect)
+	downloadClient.CheckRedirect = githubDownloadCheckRedirect(downloadClient.CheckRedirect)
 
 	return &githubReleaseClient{
 		httpClient:         apiClient,
@@ -198,6 +169,27 @@ func githubAPICheckRedirect(previous func(*http.Request, []*http.Request) error)
 		// With no previous policy, this callback owns redirect admission. Retain a
 		// ten-hop cap after replacing the default net/http callback so the chain
 		// remains bounded.
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+// githubDownloadCheckRedirect strips Authorization and enforces the trusted
+// GitHub release download URL allowlist on every redirect hop.
+func githubDownloadCheckRedirect(previous func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Authorization")
+		if req.URL == nil || req.URL.User != nil {
+			return errors.New("download redirect URL is invalid")
+		}
+		if err := validateDownloadURL(req.URL.String()); err != nil {
+			return fmt.Errorf("download redirect rejected: %w", err)
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
@@ -388,19 +380,17 @@ func (c *githubReleaseClient) DownloadFile(ctx context.Context, url, dest string
 	return nil
 }
 
-// FetchChecksumFile requests the supplied URL with context through the API
-// client and reads a 200 response completely. NewReleaseClient gives that
-// client thirty seconds, while fixtures can supply other settings. The request
-// authenticates trusted asset API URLs and requests binary content. There is
-// no separate body-byte cap; request/status/read errors are returned and
-// response-close errors are suppressed.
+// FetchChecksumFile reads a bounded checksum manifest with the metadata timeout
+// and the same download redirect restrictions as an archive.
 func (c *githubReleaseClient) FetchChecksumFile(ctx context.Context, url string) ([]byte, error) {
 	req, err := c.newAssetRequest(ctx, url)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	client := cloneHTTPClient(c.httpClient)
+	client.CheckRedirect = githubDownloadCheckRedirect(client.CheckRedirect)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +402,7 @@ func (c *githubReleaseClient) FetchChecksumFile(ctx context.Context, url string)
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	return io.ReadAll(resp.Body)
+	return httpclient.ReadResponseBodyLimited(resp.Body, maxChecksumFileBytes)
 }
 
 // newAssetRequest requests release file bytes through the shared authority rules.

@@ -488,9 +488,18 @@ func decodeResponsesTools(rawTools []jsontext.Value) ([]ir.Tool, []ir.Namespace,
 			return nil, nil, fmt.Errorf("decode tools[%d]: missing tool type", i)
 
 		default:
+			// Keep the original declaration for native replay. Cross-protocol
+			// encoders need the client's network permission before promoting it.
+			var externalWebAccess *bool
+			if access := probe.Unknown["external_web_access"]; len(access) != 0 && isResponsesWebSearchType(probe.Type) {
+				if err := unmarshalJSONValue(access, &externalWebAccess); err != nil {
+					return nil, nil, fmt.Errorf("decode tools[%d].external_web_access: %w", i, err)
+				}
+			}
 			tools = append(tools, ir.Tool{
-				Kind: ir.ToolHosted,
-				Name: probe.Type,
+				ExternalWebAccess: externalWebAccess,
+				Kind:              ir.ToolHosted,
+				Name:              probe.Type,
 				Hosted: &ir.OpaqueItem{
 					Origin: protocol.ProtocolOpenAIResponses,
 					Type:   probe.Type,
@@ -1113,6 +1122,19 @@ func decodeContentPart(raw []byte, role ir.Role, insideToolResult bool, path str
 		if role == ir.RoleAssistant {
 			return ir.Part{}, fmt.Errorf("decode %s: input_audio is not valid on assistant messages", path)
 		}
+		// The native data URL carries the media type directly. Preserve PCM
+		// format metadata and cache controls in same-origin extra members.
+		if wp.AudioURL != "" || wp.FileID != "" {
+			clip, err := openai.DecodeAudioPart(raw)
+			if err != nil {
+				return ir.Part{}, fmt.Errorf("decode %s: %w", path, err)
+			}
+			return ir.Part{
+				Kind:  ir.PartMedia,
+				Media: &ir.Media{Type: ir.MediaAudio, MIME: clip.MIME, Source: ir.MediaSourceBase64, Data: clip.Data},
+				Extra: toExtra(wp.Unknown),
+			}, nil
+		}
 		if wp.InputAudio == nil || wp.InputAudio.Data == "" {
 			return ir.Part{}, fmt.Errorf("decode %s: input_audio requires non-empty data", path)
 		}
@@ -1606,6 +1628,8 @@ func mimeFromAudioFormat(format string) string {
 		return "audio/wav"
 	case "ogg":
 		return "audio/ogg"
+	case "m4a":
+		return "audio/mp4"
 	case "flac":
 		return "audio/flac"
 	case "pcm16", "pcm":
@@ -1619,22 +1643,6 @@ func mimeFromAudioFormat(format string) string {
 			return clean
 		}
 		return "audio/" + clean
-	}
-}
-
-// audioFormatFromMIME extracts a short OpenAI input_audio format label from mime.
-func audioFormatFromMIME(mime string) string {
-	switch strings.ToLower(strings.TrimSpace(mime)) {
-	case "audio/mpeg", "audio/mp3":
-		return "mp3"
-	case "audio/wav", "audio/x-wav", "":
-		return "wav"
-	default:
-		clean := strings.ToLower(strings.TrimSpace(mime))
-		if _, sub, ok := strings.Cut(clean, "/"); ok && sub != "" {
-			return sub
-		}
-		return clean
 	}
 }
 

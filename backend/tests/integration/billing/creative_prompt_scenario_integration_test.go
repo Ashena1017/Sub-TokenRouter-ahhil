@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billingpg "github.com/TokenFlux/TokenRouter/internal/billing/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	creativehttp "github.com/TokenFlux/TokenRouter/internal/creative/httpapi"
@@ -30,6 +29,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpg "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	providerexec "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -122,8 +122,8 @@ func TestCreativePromptHTTPSettlement(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	value := mustCreateProvider(t, client, &provider.Record{
-		Name: "prompt-" + uuid.NewString(), Platform: provider.PlatformOpenAI, Type: provider.ProviderTypeAPIKey,
-		Credentials: map[string]any{"api_key": "fixture-key", "base_url": upstream.URL, provider.UpstreamProtocolsKey: []string{string(capability.ProtocolOpenAIChatCompletions)}},
+		Name: "prompt-" + uuid.NewString(), Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey,
+		Credentials: map[string]any{"api_key": "fixture-key", "base_url": upstream.URL, provider.UpstreamProtocolsKey: []string{string(protocol.ProtocolOpenAIChatCompletions)}},
 	})
 	transportClient := upstream.Client()
 	transportClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -144,7 +144,7 @@ func TestCreativePromptHTTPSettlement(t *testing.T) {
 	}, provider.TestOptions{})
 	settingRepo := settingspg.NewSettingRepository(client)
 	settingStore := settings.New(settingRepo)
-	settingKeys := []string{creative.SettingKeyCreativePromptGroupID, creative.SettingKeyCreativePromptModel, creative.SettingKeyCreativeEnabled, billing.SettingKeyUSDExchangeRate}
+	settingKeys := []string{creative.SettingKeyCreativePromptGroupID, creative.SettingKeyCreativePromptModel, settings.SettingKeyCreativeEnabled, settings.SettingKeyUSDExchangeRate}
 	originalSettings, err := settingStore.GetMultiple(ctx, settingKeys)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -158,12 +158,12 @@ func TestCreativePromptHTTPSettlement(t *testing.T) {
 	})
 	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{
 		creative.SettingKeyCreativePromptGroupID: strconv.FormatInt(group.ID, 10), creative.SettingKeyCreativePromptModel: "fixture-text",
-		creative.SettingKeyCreativeEnabled: "true", billing.SettingKeyUSDExchangeRate: "7.5",
+		settings.SettingKeyCreativeEnabled: "true", settings.SettingKeyUSDExchangeRate: "7.5",
 	}))
 	runtimeSettings := creative.NewRuntimeSettings(settingStore, settings.ErrSettingNotFound)
 	settlement := billingpg.NewSettlementStore(integrationDB, timezone.NewCalendar(time.UTC), nil)
 	expander := &creative.PromptExpander{
-		Store: rediscache.NewPromptStore(rdb), Funds: billing.NewFunds(settlement),
+		Store: rediscache.NewPromptStore(rdb), Funds: settlement,
 		Config: runtimeSettings.GetCreativePromptConfig, Enabled: runtimeSettings.IsCreativeEnabled,
 		MaxPromptChars: func() int { return 8000 }, HasSettlement: settlement.HasSettlement,
 		Admit: func(context.Context, int64, creative.PromptConfig, float64) (int64, func(), error) {
@@ -172,7 +172,7 @@ func TestCreativePromptHTTPSettlement(t *testing.T) {
 		Generate: func(ctx context.Context, cfg creative.PromptConfig, prompt string) (creative.PromptGeneration, error) {
 			result, err := textService.GenerateTextRequest(ctx, provider.TestRequest{
 				ProviderID: value.ID, GroupID: cfg.GroupID, Model: cfg.Model, Prompt: prompt,
-				ProtocolRoute: provider.TestProtocolRoute{ClientProtocol: capability.ProtocolOpenAIChatCompletions, UpstreamProtocol: capability.ProtocolOpenAIChatCompletions},
+				ProtocolRoute: provider.TestProtocolRoute{ClientProtocol: protocol.ProtocolOpenAIChatCompletions, UpstreamProtocol: protocol.ProtocolOpenAIChatCompletions},
 			}, 4096, 32000)
 			return creative.PromptGeneration{Text: result.Text, Model: result.Model, ProviderID: value.ID, Platform: value.Platform}, err
 		},
@@ -223,7 +223,7 @@ func TestCreativePromptHTTPSettlement(t *testing.T) {
 
 	// Administrator currency changes affect new requests only. The original Key
 	// recovers its first stored command and returns the same output without a debit.
-	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{billing.SettingKeyUSDExchangeRate: "15"}))
+	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{settings.SettingKeyUSDExchangeRate: "15"}))
 	replayed := request("a garden at dusk", "image", "paid-once", workspace)
 	require.Equal(t, http.StatusOK, replayed.Code, replayed.Body.String())
 	require.JSONEq(t, response.Body.String(), replayed.Body.String())
@@ -240,9 +240,9 @@ func TestCreativePromptHTTPSettlement(t *testing.T) {
 	require.EqualValues(t, 5, calls.Load())
 	require.Equal(t, http.StatusBadRequest, request("a garden", "image", "", workspace).Code)
 	require.Equal(t, http.StatusBadRequest, request("a garden", "image", "invalid-workspace", "invalid").Code)
-	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{creative.SettingKeyCreativeEnabled: "false"}))
+	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{settings.SettingKeyCreativeEnabled: "false"}))
 	require.Equal(t, http.StatusServiceUnavailable, request("a garden", "image", "disabled", workspace).Code)
-	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{creative.SettingKeyCreativeEnabled: "true"}))
+	require.NoError(t, settingStore.SetMultiple(ctx, map[string]string{settings.SettingKeyCreativeEnabled: "true"}))
 	require.EqualValues(t, 5, calls.Load())
 	assertWallet(0.998, 1)
 

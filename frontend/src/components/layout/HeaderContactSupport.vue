@@ -15,7 +15,7 @@
 
     <!-- Each contact occupies one row; links open a new tab and text values can be copied. -->
     <MotionTransition name="dropdown-fade">
-      <div v-if="isOpen" class="dropdown z-50 mt-2 origin-top-right py-0" :style="panelStyle">
+      <div v-if="isOpen" class="dropdown z-50 mt-2 origin-top-right p-0" :style="panelStyle">
         <div class="menu-section">
           <div class="menu-heading">{{ t('common.contactSupport') }}</div>
           <template v-for="(entry, idx) in contactEntries" :key="idx">
@@ -28,11 +28,9 @@
               :title="entry.value"
               @click="closeDropdown"
             >
-              <span
-                v-if="entry.label"
-                class="shrink-0 font-normal text-primary-900/60 dark:text-dark-400"
-                >{{ entry.label }}</span
-              >
+              <span v-if="entry.label" class="shrink-0 font-normal text-ink-secondary">{{
+                entry.label
+              }}</span>
               <span class="ml-auto min-w-0 truncate">{{ formatContactUrl(entry.url) }}</span>
               <Icon name="externalLink" size="sm" class="shrink-0" />
             </a>
@@ -43,11 +41,9 @@
               :title="t('common.copy')"
               @click="copyContact(entry.value)"
             >
-              <span
-                v-if="entry.label"
-                class="shrink-0 font-normal text-primary-900/60 dark:text-dark-400"
-                >{{ entry.label }}</span
-              >
+              <span v-if="entry.label" class="shrink-0 font-normal text-ink-secondary">{{
+                entry.label
+              }}</span>
               <span class="ml-auto min-w-0 truncate tabular-nums">{{ entry.value }}</span>
               <Icon name="copy" size="sm" class="shrink-0" />
             </button>
@@ -65,7 +61,7 @@ import MotionTransition from '@/components/common/MotionTransition.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { useClipboard } from '@/composables/useClipboard'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { formatContactUrl, parseContactInfo } from '@/utils/contactInfo'
 
 // HeaderContactSupport.vue shows configured contact entries in a header menu of links and

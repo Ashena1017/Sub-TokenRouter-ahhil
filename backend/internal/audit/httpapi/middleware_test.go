@@ -18,6 +18,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/audit"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
 // partialErrorBody injects one read error after returning a captured prefix.
@@ -118,9 +119,6 @@ func (r *auditCaptureRepository) GetByID(context.Context, int64) (*audit.AuditLo
 
 // Count returns zero because event assertions inspect the captured slice directly.
 func (r *auditCaptureRepository) Count(context.Context) (int64, error) { return 0, nil }
-
-// TruncateAll succeeds without clearing the collection in these capture-only scenarios.
-func (r *auditCaptureRepository) TruncateAll(context.Context) error { return nil }
 
 // DeleteBefore returns zero so retention cannot modify middleware test event history.
 func (r *auditCaptureRepository) DeleteBefore(context.Context, time.Time, int) (int64, error) {
@@ -357,16 +355,15 @@ func (v *clearTOTPVerifier) VerifyCode(_ context.Context, user int64, code strin
 // occur only after that call succeeds.
 func TestAuditClearHTTPAuthorizationAndTrace(t *testing.T) {
 	cases := []struct {
-		// name identifies the scenario; auth selects the request authentication method;
+		// name identifies the scenario.
 		// body supplies the JSON request; reason identifies the expected structured error.
-		name, auth, body, reason string
-		user                     int64    // authenticated test actor identifier
-		verifyErr, storeErr      error    // verifyErr: injected authorization failure; storeErr: injected trace persistence failure
-		status                   int      // expected HTTP response status
-		wantOrder                []string // expected authorization and clearing order
+		name, body, reason  string
+		user                int64    // authenticated test actor identifier
+		verifyErr, storeErr error    // verifyErr: injected authorization failure; storeErr: injected trace persistence failure
+		status              int      // expected HTTP response status
+		wantOrder           []string // expected authorization and clearing order
 	}{
-		{name: "admin-key-rejected-before-body", auth: audit.AuditAuthMethodAdminAPIKey, status: http.StatusForbidden, reason: "STEP_UP_ADMIN_API_KEY_FORBIDDEN"},
-		{name: "missing-subject", auth: audit.AuditAuthMethodJWT, status: http.StatusUnauthorized},
+		{name: "missing-subject", status: http.StatusUnauthorized},
 		{name: "malformed-body", user: 77, body: "{", status: http.StatusBadRequest, reason: "TOTP_CODE_REQUIRED"},
 		{name: "missing-code", user: 77, body: `{}`, status: http.StatusBadRequest, reason: "TOTP_CODE_REQUIRED"},
 		{name: "totp-not-enabled", user: 77, body: `{"totp_code":"123456"}`, verifyErr: apperror.Forbidden("TOTP_NOT_SETUP", "not enabled"), status: http.StatusForbidden, reason: "TOTP_NOT_SETUP", wantOrder: []string{"totp"}},
@@ -385,11 +382,11 @@ func TestAuditClearHTTPAuthorizationAndTrace(t *testing.T) {
 			router := gin.New()
 			var skipped bool
 			router.POST("/api/v1/admin/audit-logs/clear", func(c *gin.Context) {
-				c.Set("auth_method", tc.auth)
+				c.Set("auth_method", audit.AuditAuthMethodJWT)
 				if tc.user > 0 {
 					c.Set(string(authctx.ContextKeyUser), authctx.AuthSubject{UserID: tc.user})
 					c.Set("user_role", "admin")
-					c.Set(ContextKeyAuthEmail, "admin@example.test")
+					c.Set(authctx.ContextKeyAuthEmail, "admin@example.test")
 				}
 				c.Header("X-Request-ID", "test-clear")
 				h.Clear(c)
@@ -399,6 +396,7 @@ func TestAuditClearHTTPAuthorizationAndTrace(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/audit-logs/clear", bytes.NewBufferString(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer test-contract-credential")
+			req.Header.Set("x-api-key", "unrelated-key")
 			router.ServeHTTP(w, req)
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			require.Equal(t, tc.wantOrder, order)
@@ -414,7 +412,8 @@ func TestAuditClearHTTPAuthorizationAndTrace(t *testing.T) {
 				require.Equal(t, "admin", repo.trace.ActorRole)
 				require.Equal(t, "test-clear", repo.trace.RequestID)
 				require.Equal(t, audit.AuditActionAuditLogClear, repo.trace.Action)
-				require.NotEqual(t, "test-contract-credential", repo.trace.CredentialMasked)
+				require.Equal(t, audit.AuditAuthMethodJWT, repo.trace.AuthMethod)
+				require.Equal(t, "Bearer "+logredact.MaskCredential("test-contract-credential"), repo.trace.CredentialMasked)
 			}
 			require.Equal(t, tc.status == http.StatusOK, skipped)
 			if skipped {

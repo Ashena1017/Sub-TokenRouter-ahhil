@@ -3,8 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { PaymentOrder } from '@/api/payment.types'
 import AdminOrdersView from '../AdminOrdersView.vue'
 
-// AdminOrdersView.spec.ts exercises refund force consent and manual expiration through
-// rendered order actions. Controlled API responses reproduce a force requirement and a
+// AdminOrdersView.spec.ts exercises payment filters, refund force consent and manual
+// expiration. Controlled API responses reproduce a force requirement and a
 // concurrent status change, while dialog controls and request assertions verify
 // confirmation and refresh behavior.
 
@@ -117,6 +117,7 @@ function mountView() {
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
         BaseDialog: BaseDialogStub,
+        FilterDropdown: { template: '<div><slot /></div>' },
         Icon: true,
         OrderStatusBadge: true,
         OrderTable: OrderTableStub,
@@ -144,6 +145,25 @@ describe('AdminOrdersView', () => {
     mockGetOrders.mockResolvedValue({
       data: { items: [order], total: 1, page: 1, page_size: 20 },
     })
+  })
+
+  // The payment filter lists visible methods, not every underlying provider adapter.
+  it('offers only supported order payment methods', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const methods = wrapper
+      .findAllComponents({ name: 'Select' })
+      .map((select) => select.props('options') as { value: string; label: string }[])
+      .find((options) => options[0]?.label === 'payment.admin.allPaymentTypes')
+    expect(methods?.map((option) => option.value)).toEqual([
+      '',
+      'alipay',
+      'wxpay',
+      'stripe',
+      'airwallex',
+      'epusdt',
+    ])
+    wrapper.unmount()
   })
 
   // An unconfirmed channel reply leaves the server order claimed for recovery. The

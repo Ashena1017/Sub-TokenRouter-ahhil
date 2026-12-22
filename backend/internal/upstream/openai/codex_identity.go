@@ -34,11 +34,6 @@ const (
 	CodexUpstreamMinVersion = "0.144.0"
 
 	CodexClientVersionMaxLen = 64
-
-	CodexCLIVersion   = "0.144.1"
-	CodexCLIUserAgent = CodexDefaultOriginator + "/" + CodexCLIVersion + " (Ubuntu 22.4.0; x86_64) xterm-256color"
-
-	CodexDefaultOriginator = clientmeta.CodexDefaultOriginator
 )
 
 // The version pattern validates header syntax; codexCanonicalUAMu protects
@@ -113,7 +108,7 @@ func ConfiguredCodexUserAgent() string {
 			return value
 		}
 	}
-	return CodexCLIUserAgent
+	return clientmeta.CodexCLIUserAgent
 }
 
 // NormalizeCodexClientVersion returns a trimmed ASCII version accepted for
@@ -153,7 +148,7 @@ func ResolveCodexOutboundIdentity(candidateUA string) CodexOutboundIdentity {
 	// Invalid canonical settings still need a complete recognized pair; select
 	// compiled values together so originator cannot describe a different outgoing identity.
 	if !ok {
-		originator, pairedUA = clientmeta.CodexDefaultOriginator, CodexCLIUserAgent
+		originator, pairedUA = clientmeta.CodexDefaultOriginator, clientmeta.CodexCLIUserAgent
 	}
 	version := CodexClientVersionFromUA(canonical)
 	// Pairing already fixed the leading name. Rewrite only its version segment
@@ -173,13 +168,13 @@ func CodexClientVersionFromUA(userAgent string) string {
 	// A User-Agent with no parseable release still needs an accepted version
 	// header; the compiled release supplies the value used by canonical callers.
 	if !ok {
-		return CodexCLIVersion
+		return clientmeta.CodexCLIVersion
 	}
 	version = NormalizeCodexClientVersion(version)
 	// Reject a malformed or below-floor release for header selection, since the
 	// separate version header controls whether the Codex endpoint accepts this identity.
 	if version == "" || clientmeta.CompareVersions(version, CodexUpstreamMinVersion) < 0 {
-		return CodexCLIVersion
+		return clientmeta.CodexCLIVersion
 	}
 	return version
 }
@@ -294,53 +289,4 @@ func ResolveUpstreamOriginator(read func() string, official, matched bool, route
 		return ResolveCodexOutboundIdentity("").Originator
 	}
 	return "opencode"
-}
-
-// IsBrowserUserAgent reports whether clientmeta recognizes browser markers in
-// userAgent.
-func IsBrowserUserAgent(userAgent string) bool { return clientmeta.IsBrowserUserAgent(userAgent) }
-
-// IsCodexOfficialClientRequest recognizes official Codex format through the
-// compatibility User-Agent matcher. Embedded known prefixes, a leading Codex
-// family name, or a recognized final trailer can qualify after trimming and
-// case normalization.
-func IsCodexOfficialClientRequest(userAgent string) bool {
-	return clientmeta.IsCodexOfficialClientRequest(userAgent)
-}
-
-// IsCodexOfficialClientRequestStrict recognizes leading Codex prefixes, family
-// names, or final trailer names. Embedded compatibility markers alone do not
-// qualify; the check identifies a client format rather than authenticating the
-// caller.
-func IsCodexOfficialClientRequestStrict(userAgent string) bool {
-	return clientmeta.IsCodexOfficialClientRequestStrict(userAgent)
-}
-
-// IsCodexOfficialClientOriginator recognizes exact known originators or the
-// Codex space-prefixed family. Whitespace is trimmed and case is ignored, while
-// unrelated names containing a known identifier remain unmatched.
-func IsCodexOfficialClientOriginator(originator string) bool {
-	return clientmeta.IsCodexOfficialClientOriginator(originator)
-}
-
-// IsCodexOfficialClientByHeaders reports whether either header identifies an
-// official Codex format. User-Agent uses compatibility matching, and a
-// recognized originator can qualify independently even when the User-Agent is
-// missing.
-func IsCodexOfficialClientByHeaders(userAgent, originator string) bool {
-	return clientmeta.IsCodexOfficialClientByHeaders(userAgent, originator)
-}
-
-// PairCodexClientIdentity delegates originator/User-Agent pairing to
-// clientmeta. Recognized leading names precede trailer recovery; unusable
-// inputs return empty values and false so callers can select their canonical
-// default identity.
-func PairCodexClientIdentity(userAgent string) (originator string, pairedUA string, ok bool) {
-	return clientmeta.PairCodexClientIdentity(userAgent)
-}
-
-// normalizeCodexClientHeader trims whitespace and lowercases one client header
-// value.
-func normalizeCodexClientHeader(value string) string {
-	return clientmeta.NormalizeCodexClientHeader(value)
 }

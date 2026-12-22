@@ -10,6 +10,7 @@ import (
 	dbprovider "github.com/TokenFlux/TokenRouter/ent/provider"
 	dbprovidergroup "github.com/TokenFlux/TokenRouter/ent/providergroup"
 	dbproxy "github.com/TokenFlux/TokenRouter/ent/proxy"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
@@ -31,20 +32,17 @@ import (
 // receive generated identity and timestamps before commit, so callers must
 // account for those mutations if a later step rolls back.
 
-// Create saves the supplied provider row and then attempts a provider-change
-// event through r.sql. Creation mutates the input's ID and timestamps; group
-// IDs describe event payload only, and an event error is observed after the
-// row save.
+// Create saves the supplied provider row and its provider-change event inside
+// one transaction. Creation mutates the input's ID, version, and timestamps;
+// group IDs describe event payload only.
 func (r *ProviderStore) Create(ctx context.Context, record *provider.Record) error {
-	if err := CreateRecord(ctx, r.client, record); err != nil {
-		return err
-	}
-	// A bare row save has completed through the supplied client; event failure is
-	// reported separately because group-aware creation owns its own transactional path.
-	if err := r.publish(ctx, r.sql, record.ID, record.GroupIDs); err != nil {
-		r.observe("[SchedulerOutbox] enqueue provider create failed: provider=%d err=%v", record.ID, err)
-	}
-	return nil
+	_, err := r.runInProviderTx(ctx, func(txCtx context.Context, client *dbent.Client, exec postgresinfra.Executor) error {
+		if err := CreateRecord(txCtx, client, record); err != nil {
+			return err
+		}
+		return r.publish(txCtx, exec, record.ID, record.GroupIDs)
+	})
+	return err
 }
 
 // CreateRecord saves one provider through the supplied Ent client and fills
@@ -53,7 +51,7 @@ func (r *ProviderStore) Create(ctx context.Context, record *provider.Record) err
 // map before saving, including when a later database step fails.
 //
 // Optional scalar pointers select fields to set, while the schema supplies
-// defaults for omitted values and quota dimension is normalized. This helper
+// defaults for omitted values. This helper
 // uses the supplied client's transaction ownership and performs no group or
 // event write. The caller therefore coordinates associations and publication
 // around this mutable record result.
@@ -114,17 +112,13 @@ func CreateRecord(ctx context.Context, client *dbent.Client, record *provider.Re
 		builder.SetSessionWindowStatus(record.SessionWindowStatus)
 	}
 
-	builder.SetQuotaDimension(dbprovider.QuotaDimension(record.QuotaDimensionOrDefault()))
-	if record.ParentProviderID != nil {
-		builder.SetParentProviderID(*record.ParentProviderID)
-	}
-
 	created, err := builder.Save(ctx)
 	if err != nil {
-		return translatePersistenceError(err, provider.ErrProviderNotFound, nil)
+		return translatePersistenceError(err, billing.ErrProviderNotFound, nil)
 	}
 
 	record.ID = created.ID
+	record.Version = created.Version
 	record.CreatedAt = created.CreatedAt
 	record.UpdatedAt = created.UpdatedAt
 	return nil
@@ -144,55 +138,37 @@ func (r *ProviderStore) CreateWithProviderGroups(ctx context.Context, record *pr
 	if record == nil {
 		return provider.ErrProviderNilInput
 	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-
-	var txClient *dbent.Client
-	if err == nil {
-		// Finish only the transaction opened here; rollback also covers later link
-		// or outbox failure after generated IDs have already changed the input record.
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		// ErrTxStarted identifies a client already held by the outer owner. Use
-		// that connection for the row, links, and event, leaving completion
-		// to its caller.
-		txClient = r.client
-	}
-
-	if err := CreateRecord(ctx, txClient, record); err != nil {
-		return err
-	}
-	groupIDs := make([]int64, 0, len(groups))
-	if len(groups) > 0 {
-		builders := make([]*dbent.ProviderGroupCreate, 0, len(groups))
-		for i := range groups {
-			groups[i].ProviderID = record.ID
-			groupIDs = append(groupIDs, groups[i].GroupID)
-			builders = append(builders, txClient.ProviderGroup.Create().
-				SetProviderID(record.ID).
-				SetGroupID(groups[i].GroupID),
-			)
-		}
-		if _, err := txClient.ProviderGroup.CreateBulk(builders...).Save(ctx); err != nil {
+	inContextTx, err := r.runInProviderTx(ctx, func(txCtx context.Context, txClient *dbent.Client, exec postgresinfra.Executor) error {
+		if err := CreateRecord(txCtx, txClient, record); err != nil {
 			return err
 		}
-	}
-	record.GroupIDs = groupIDs
-	record.ProviderGroups = append([]provider.GroupMembership(nil), groups...)
-	// Enlist the event after the membership writes on the same connection so a
-	// failed event cannot commit a locally owned creation that lacks
-	// its group notification.
-	if err := r.publish(ctx, txClient, record.ID, groupIDs); err != nil {
+		groupIDs := make([]int64, 0, len(groups))
+		if len(groups) > 0 {
+			builders := make([]*dbent.ProviderGroupCreate, 0, len(groups))
+			for i := range groups {
+				groups[i].ProviderID = record.ID
+				groupIDs = append(groupIDs, groups[i].GroupID)
+				builders = append(builders, txClient.ProviderGroup.Create().
+					SetProviderID(record.ID).
+					SetGroupID(groups[i].GroupID),
+				)
+			}
+			if _, err := txClient.ProviderGroup.CreateBulk(builders...).Save(txCtx); err != nil {
+				return err
+			}
+		}
+		record.GroupIDs = groupIDs
+		record.ProviderGroups = append([]provider.GroupMembership(nil), groups...)
+		// Enlist the event after the membership writes on the same connection so a
+		// failed event cannot commit a locally owned creation that lacks
+		// its group notification.
+		return r.publish(txCtx, exec, record.ID, groupIDs)
+	})
+	if err != nil {
 		return err
 	}
-
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
+	if !inContextTx && len(groups) > 0 {
+		r.afterChange(ctx, record.ID)
 	}
 	return nil
 }
@@ -204,7 +180,7 @@ func (r *ProviderStore) CreateWithProviderGroups(ctx context.Context, record *pr
 func (r *ProviderStore) GetByID(ctx context.Context, id int64) (*provider.Record, error) {
 	m, err := r.client.Provider.Query().Where(dbprovider.IDEQ(id)).Only(ctx)
 	if err != nil {
-		return nil, translatePersistenceError(err, provider.ErrProviderNotFound, nil)
+		return nil, translatePersistenceError(err, billing.ErrProviderNotFound, nil)
 	}
 
 	providers, err := r.RecordsFromEntities(ctx, []*dbent.Provider{m})
@@ -212,7 +188,7 @@ func (r *ProviderStore) GetByID(ctx context.Context, id int64) (*provider.Record
 		return nil, err
 	}
 	if len(providers) == 0 {
-		return nil, provider.ErrProviderNotFound
+		return nil, billing.ErrProviderNotFound
 	}
 	return &providers[0], nil
 }
@@ -529,6 +505,7 @@ func RecordFromEntity(m *dbent.Provider) *provider.Record {
 
 	record := &provider.Record{
 		ID:                      m.ID,
+		Version:                 m.Version,
 		Name:                    m.Name,
 		Notes:                   m.Notes,
 		Platform:                m.Platform,
@@ -557,8 +534,6 @@ func RecordFromEntity(m *dbent.Provider) *provider.Record {
 		SessionWindowStart:      m.SessionWindowStart,
 		SessionWindowEnd:        m.SessionWindowEnd,
 		SessionWindowStatus:     derefString(m.SessionWindowStatus),
-		ParentProviderID:        m.ParentProviderID,
-		QuotaDimension:          string(m.QuotaDimension),
 	}
 	record.PrepareQoderCatalog()
 	return record

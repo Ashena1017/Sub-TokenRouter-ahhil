@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/net/http2"
 
+	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
+	proxyinfra "github.com/TokenFlux/TokenRouter/internal/infra/httpclient/proxy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
@@ -301,7 +303,7 @@ func TestHTTPUpstreamDoFallsBackToOfficialGrokAPIOnCLIAccessDenied(t *testing.T)
 		body, err := io.ReadAll(req.Body)
 		require.NoError(t, err)
 		if calls == 1 {
-			require.Equal(t, grokCLIProxyHost, req.URL.Hostname())
+			require.Equal(t, xai.CLIProxyHost, req.URL.Hostname())
 			require.Equal(t, "xai-grok-cli", req.Header.Get("X-XAI-Token-Auth"))
 			return &http.Response{
 				StatusCode: http.StatusForbidden,
@@ -313,7 +315,7 @@ func TestHTTPUpstreamDoFallsBackToOfficialGrokAPIOnCLIAccessDenied(t *testing.T)
 
 		fallbackBody = body
 		fallbackHeaders = req.Header.Clone()
-		require.Equal(t, grokOfficialAPIHost, req.URL.Hostname())
+		require.Equal(t, "api.x.ai", req.URL.Hostname())
 		require.Equal(t, "/v1/responses", req.URL.Path)
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -350,7 +352,7 @@ func TestGrokAccessDeniedFallbackRecognizesChatEndpointPermissionDenied(t *testi
 	transport := &xai.AccessDeniedFallbackTransport{
 		Base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			hosts = append(hosts, req.URL.Hostname())
-			if req.URL.Hostname() == grokCLIProxyHost {
+			if req.URL.Hostname() == xai.CLIProxyHost {
 				return &http.Response{
 					StatusCode: http.StatusForbidden,
 					Header:     make(http.Header),
@@ -378,7 +380,7 @@ func TestGrokAccessDeniedFallbackRecognizesChatEndpointPermissionDenied(t *testi
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
-	require.Equal(t, []string{grokCLIProxyHost, grokOfficialAPIHost}, hosts)
+	require.Equal(t, []string{xai.CLIProxyHost, "api.x.ai"}, hosts)
 }
 
 // TestIsGrokCLICompatibilityAccessDenied compares recognized denial wording
@@ -508,7 +510,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 		require.NoError(t, err)
 		req.Header.Set("User-Agent", "tokenrouter-grok/1.0")
 
-		applyGrokCLIProxyHeaders(req)
+		xai.ApplyTransportCLIHeaders(req)
 
 		require.Equal(t, xai.CLIClientVersion, req.Header.Get("x-grok-client-version"))
 		require.Equal(t, "xai-grok-cli", req.Header.Get("X-XAI-Token-Auth"))
@@ -521,7 +523,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/chat/completions", nil)
 		require.NoError(t, err)
 
-		applyGrokCLIProxyHeaders(req)
+		xai.ApplyTransportCLIHeaders(req)
 
 		require.Equal(t, "1.0.68-alpha.1", req.Header.Get("x-grok-client-version"))
 		require.Equal(t, xai.CLIUserAgent("1.0.68-alpha.1"), req.Header.Get("User-Agent"))
@@ -533,7 +535,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/responses", nil)
 		require.NoError(t, err)
 
-		applyGrokCLIProxyHeaders(req)
+		xai.ApplyTransportCLIHeaders(req)
 
 		require.Equal(t, xai.CLIClientVersion, req.Header.Get("x-grok-client-version"))
 		require.Empty(t, req.Header.Get("X-Injected"))
@@ -545,7 +547,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/responses", nil)
 		require.NoError(t, err)
 
-		applyGrokCLIProxyHeaders(req)
+		xai.ApplyTransportCLIHeaders(req)
 
 		require.Equal(t, xai.CLIClientVersion, req.Header.Get("x-grok-client-version"))
 		require.Equal(t, xai.CLIUserAgent(xai.CLIClientVersion), req.Header.Get("User-Agent"))
@@ -557,7 +559,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/responses", nil)
 		require.NoError(t, err)
 
-		applyGrokCLIProxyHeaders(req)
+		xai.ApplyTransportCLIHeaders(req)
 
 		require.Equal(t, xai.CLIClientVersion, req.Header.Get("x-grok-client-version"))
 		require.Equal(t, xai.CLIUserAgent(xai.CLIClientVersion), req.Header.Get("User-Agent"))
@@ -579,7 +581,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 			req, err := http.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/responses", nil)
 			require.NoError(t, err)
 
-			applyGrokCLIProxyHeaders(req)
+			xai.ApplyTransportCLIHeaders(req)
 
 			require.Equal(t, xai.CLIClientVersion, req.Header.Get("x-grok-client-version"))
 			require.Equal(t, xai.CLIUserAgent(xai.CLIClientVersion), req.Header.Get("User-Agent"))
@@ -593,7 +595,7 @@ func TestApplyGrokCLIProxyHeaders(t *testing.T) {
 		require.NoError(t, err)
 		req.Header.Set("User-Agent", "tokenrouter-grok/1.0")
 
-		applyGrokCLIProxyHeaders(req)
+		xai.ApplyTransportCLIHeaders(req)
 
 		require.Empty(t, req.Header.Get("x-grok-client-version"))
 		require.Empty(t, req.Header.Get("X-XAI-Token-Auth"))
@@ -676,7 +678,7 @@ func (s *HTTPUpstreamSuite) TestOpenAIProfileDefaultsToHTTP2AndNoHeaderTimeout()
 	require.True(s.T(), ok, "expected *http.Transport")
 	require.Equal(s.T(), time.Duration(0), transport.ResponseHeaderTimeout, "OpenAI profile should not inherit generic header timeout")
 	require.True(s.T(), transport.ForceAttemptHTTP2, "OpenAI profile should prefer HTTP/2")
-	require.Equal(s.T(), upstreamProtocolModeOpenAIH2, entry.protocolMode)
+	require.Equal(s.T(), egress.TransportOpenAIH2, entry.protocolMode)
 }
 
 // TestOpenAIProfileCustomHeaderTimeout supplies generic and OpenAI-specific
@@ -714,7 +716,7 @@ func (s *HTTPUpstreamSuite) TestOpenAIProfileTLSFingerprintDoesNotInheritGeneric
 	transport, ok := entry.client.Transport.(*http.Transport)
 	require.True(s.T(), ok, "expected *http.Transport")
 	require.Equal(s.T(), time.Duration(0), transport.ResponseHeaderTimeout, "OpenAI TLS path should not inherit generic header timeout")
-	require.Equal(s.T(), upstreamProtocolModeOpenAIH1, entry.protocolMode, "未声明 h2 的 TLS 模板应保持 HTTP/1.1")
+	require.Equal(s.T(), egress.TransportOpenAIH1, entry.protocolMode, "未声明 h2 的 TLS 模板应保持 HTTP/1.1")
 }
 
 // TestOpenAIProfileTLSFingerprintUsesHTTP2WhenALPNAllowsH2 supplies h2 ALPN in
@@ -739,7 +741,7 @@ func (s *HTTPUpstreamSuite) TestOpenAIProfileTLSFingerprintUsesHTTP2WhenALPNAllo
 	require.NotNil(s.T(), transport.DialTLSContext)
 	require.Equal(s.T(), 15*time.Second, transport.ReadIdleTimeout, "TLS 指纹 H2 也必须启用空闲 PING")
 	require.Equal(s.T(), 15*time.Second, transport.PingTimeout, "TLS 指纹 H2 的 PING 必须有超时")
-	require.Equal(s.T(), upstreamProtocolModeOpenAIH2, entry.protocolMode)
+	require.Equal(s.T(), egress.TransportOpenAIH2, entry.protocolMode)
 }
 
 // TestOpenAIProfileTLSFingerprintHTTP2HeaderTimeout resolves options for an
@@ -794,12 +796,12 @@ func (s *HTTPUpstreamSuite) TestTLSFingerprintHTTP2FallbackSplitsClientCache() {
 
 	entryH2, err := svc.getClientEntryWithTLS(proxyURL, 1, 1, profile, upstreamcore.HTTPUpstreamProfileOpenAI, false, false)
 	require.NoError(s.T(), err)
-	svc.recordOpenAIHTTP2Failure(upstreamcore.HTTPUpstreamProfileOpenAI, upstreamProtocolModeOpenAIH2, entryH2.proxyKey, errors.New("http2: protocol error"))
+	svc.recordOpenAIHTTP2Failure(upstreamcore.HTTPUpstreamProfileOpenAI, egress.TransportOpenAIH2, entryH2.proxyKey, errors.New("http2: protocol error"))
 	entryH1, err := svc.getClientEntryWithTLS(proxyURL, 1, 1, profile, upstreamcore.HTTPUpstreamProfileOpenAI, false, false)
 	require.NoError(s.T(), err)
 
 	require.NotSame(s.T(), entryH2.client.Transport, entryH1.client.Transport, "H2 回退后应重建 TLS 指纹 transport")
-	require.Equal(s.T(), upstreamProtocolModeOpenAIH1Fallback, entryH1.protocolMode)
+	require.Equal(s.T(), egress.TransportOpenAIH1Fallback, entryH1.protocolMode)
 	transport, ok := entryH1.client.Transport.(*http.Transport)
 	require.True(s.T(), ok, "回退到 HTTP/1.1 时应使用普通 http.Transport")
 	require.False(s.T(), transport.ForceAttemptHTTP2)
@@ -816,7 +818,7 @@ func (s *HTTPUpstreamSuite) TestTLSFingerprintDefaultProfileStripsH2ALPNOutsideO
 	entry, err := svc.getClientEntryWithTLS("", 1, 1, profile, upstreamcore.HTTPUpstreamProfileDefault, false, false)
 	require.NoError(s.T(), err)
 
-	require.Equal(s.T(), upstreamProtocolModeDefault, entry.protocolMode)
+	require.Equal(s.T(), egress.TransportDefault, entry.protocolMode)
 	transport, ok := entry.client.Transport.(*http.Transport)
 	require.True(s.T(), ok, "非 OpenAI H2 模式应保持 HTTP/1.1 transport")
 	require.False(s.T(), transport.ForceAttemptHTTP2)
@@ -837,7 +839,7 @@ func (s *HTTPUpstreamSuite) TestOpenAIProfileHTTP2DisabledUsesHTTP1Transport() {
 	require.True(s.T(), ok, "expected *http.Transport")
 	require.False(s.T(), transport.ForceAttemptHTTP2, "OpenAI HTTP/2 disabled should not force H2")
 	require.NotNil(s.T(), transport.TLSNextProto, "HTTP/1 mode should disable automatic H2 negotiation")
-	require.Equal(s.T(), upstreamProtocolModeOpenAIH1, entry.protocolMode)
+	require.Equal(s.T(), egress.TransportOpenAIH1, entry.protocolMode)
 }
 
 // TestOpenAIHeaderTimeoutChangeRebuildsClient changes the OpenAI wait after the
@@ -875,7 +877,7 @@ func (s *HTTPUpstreamSuite) TestOpenAIHTTP2TimeoutDoesNotActivateProxyFallback()
 	}
 	svc := s.newService()
 	proxyURL := "http://proxy.local:8080"
-	svc.recordOpenAIHTTP2Failure(upstreamcore.HTTPUpstreamProfileOpenAI, upstreamProtocolModeOpenAIH2, proxyURL, errors.New("http2: timeout awaiting response headers"))
+	svc.recordOpenAIHTTP2Failure(upstreamcore.HTTPUpstreamProfileOpenAI, egress.TransportOpenAIH2, proxyURL, errors.New("http2: timeout awaiting response headers"))
 	require.False(s.T(), svc.transportPolicy.Active(proxyURL, time.Now()), "header timeout should not be treated as H2 compatibility failure")
 }
 
@@ -894,7 +896,7 @@ func (s *HTTPUpstreamSuite) TestOpenAIHTTP2ProxyCompatibilityErrorActivatesFallb
 	}
 	svc := s.newService()
 	proxyURL := "http://proxy.local:8080"
-	svc.recordOpenAIHTTP2Failure(upstreamcore.HTTPUpstreamProfileOpenAI, upstreamProtocolModeOpenAIH2, proxyURL, errors.New("http2: protocol error"))
+	svc.recordOpenAIHTTP2Failure(upstreamcore.HTTPUpstreamProfileOpenAI, egress.TransportOpenAIH2, proxyURL, errors.New("http2: protocol error"))
 	require.True(s.T(), svc.transportPolicy.Active(proxyURL, time.Now()))
 
 	entry, err := svc.getClientEntry(proxyURL, 1, 1, upstreamcore.HTTPUpstreamProfileOpenAI, false, false)
@@ -903,16 +905,16 @@ func (s *HTTPUpstreamSuite) TestOpenAIHTTP2ProxyCompatibilityErrorActivatesFallb
 	require.True(s.T(), ok, "expected *http.Transport")
 	require.False(s.T(), transport.ForceAttemptHTTP2)
 	require.NotNil(s.T(), transport.TLSNextProto)
-	require.Equal(s.T(), upstreamProtocolModeOpenAIH1Fallback, entry.protocolMode)
+	require.Equal(s.T(), egress.TransportOpenAIH1Fallback, entry.protocolMode)
 }
 
 // TestNormalizeProxyURL_Canonicalizes normalizes proxy URLs that differ by a
 // trailing slash. Both accepted values must return the same key for later
 // client-pool selection.
 func (s *HTTPUpstreamSuite) TestNormalizeProxyURL_Canonicalizes() {
-	key1, _, err1 := normalizeProxyURL("http://proxy.local:8080")
+	key1, _, err1 := proxyinfra.NormalizePoolKey("http://proxy.local:8080")
 	require.NoError(s.T(), err1)
-	key2, _, err2 := normalizeProxyURL("http://proxy.local:8080/")
+	key2, _, err2 := proxyinfra.NormalizePoolKey("http://proxy.local:8080/")
 	require.NoError(s.T(), err2)
 	require.Equal(s.T(), key1, key2, "expected normalized proxy keys to match")
 }
@@ -1254,7 +1256,7 @@ func (s *Client) inspectClient(
 	if err != nil {
 		return nil, err
 	}
-	key, _, err := normalizeProxyURL(proxyURL)
+	key, _, err := proxyinfra.NormalizePoolKey(proxyURL)
 	if err != nil {
 		return nil, err
 	}

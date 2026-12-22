@@ -35,6 +35,7 @@
             <div class="relative shrink-0" ref="filterDropdownRef">
               <button
                 type="button"
+                :aria-expanded="showFilterDropdown"
                 @click="showFilterDropdown = !showFilterDropdown"
                 class="btn btn-secondary shrink-0 btn-icon"
                 :title="t('admin.users.filterSettings')"
@@ -60,7 +61,7 @@
                       v-if="visibleFilters.has(filter.key)"
                       name="check"
                       size="sm"
-                      class="text-primary-500"
+                      class="text-primary-700 dark:text-primary-500"
                       :stroke-width="2"
                       :animate-on-hover="false"
                     />
@@ -80,7 +81,7 @@
                       v-if="visibleFilters.has(`attr_${attr.id}`)"
                       name="check"
                       size="sm"
-                      class="text-primary-500"
+                      class="text-primary-700 dark:text-primary-500"
                       :stroke-width="2"
                       :animate-on-hover="false"
                     />
@@ -218,6 +219,7 @@
 
               <div class="relative" ref="columnDropdownRef">
                 <button
+                  :aria-expanded="showColumnDropdown"
                   @click="showColumnDropdown = !showColumnDropdown"
                   class="btn btn-secondary shrink-0 btn-icon"
                   :title="t('admin.users.columnSettings')"
@@ -242,7 +244,7 @@
                         'dropdown-item justify-between',
                         isForcedVisibleColumn(col.key)
                           ? 'cursor-not-allowed text-gray-400 hover:bg-transparent dark:text-gray-500 dark:hover:bg-transparent'
-                          : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700',
+                          : 'text-gray-700 hover:bg-surface-hover dark:text-gray-300',
                       ]"
                       :title="
                         isForcedVisibleColumn(col.key) ? t('admin.users.columnAlwaysVisible') : ''
@@ -256,7 +258,7 @@
                         :class="
                           isForcedVisibleColumn(col.key)
                             ? 'text-gray-400 dark:text-gray-500'
-                            : 'text-primary-500'
+                            : 'text-primary-700 dark:text-primary-500'
                         "
                         :stroke-width="2"
                         :animate-on-hover="false"
@@ -429,7 +431,7 @@
                   class="dropdown left-0 top-full z-50 mt-1.5 min-w-[160px] overflow-hidden text-xs"
                 >
                   <div
-                    class="border-b border-gray-100 px-3 py-1.5 text-xs font-medium uppercase tracking-wider text-gray-400 dark:border-dark-600 dark:text-dark-400"
+                    class="mb-1 border-b border-gray-100 px-2.5 py-1.5 text-xs font-medium uppercase tracking-wider text-gray-400 dark:border-dark-600 dark:text-dark-400"
                   >
                     {{ t('admin.users.clickToReplace') }}
                   </div>
@@ -437,7 +439,7 @@
                     data-icon-trigger
                     v-for="g in getUserGroups(row).exclusive"
                     :key="g.id"
-                    class="dropdown-item-sm hover:bg-primary-50 hover:text-primary-600 dark:text-dark-200 dark:hover:bg-primary-900/30 dark:hover:text-primary-400"
+                    class="dropdown-item-sm hover:bg-surface-hover hover:text-gray-900 dark:text-dark-200 dark:hover:text-white"
                     @click.stop="openGroupReplace(row, g)"
                   >
                     <Icon name="swap" size="xs" class="h-3.5 w-3.5 flex-shrink-0 opacity-50" />
@@ -497,7 +499,7 @@
             </div>
             <span
               v-else
-              class="inline-flex items-center gap-1.5 rounded-compact bg-gray-50 px-2 py-1 text-xs text-gray-400 dark:bg-dark-700/50 dark:text-dark-500"
+              class="inline-flex items-center gap-1.5 rounded-compact bg-surface-subtle px-2 py-1 text-xs text-gray-400 dark:text-dark-500"
             >
               <Icon name="ban" size="xs" class="h-3.5 w-3.5" />
               <span>{{ t('admin.users.noSubscription') }}</span>
@@ -507,10 +509,7 @@
           <template #cell-balance="{ value, row }">
             <div class="flex items-center gap-2">
               <div class="group relative">
-                <button
-                  class="font-medium text-gray-900 underline decoration-dashed decoration-gray-300 underline-offset-4 transition-colors hover:text-primary-600 dark:text-white dark:decoration-dark-500 dark:hover:text-primary-400"
-                  @click="handleBalanceHistory(row)"
-                >
+                <button class="font-medium text-link" @click="handleBalanceHistory(row)">
                   {{ formatBalanceAmount(value) }}
                 </button>
 
@@ -548,7 +547,7 @@
               <div class="usage-sort-trigger relative">
                 <button
                   type="button"
-                  class="flex items-center gap-1 rounded-compact px-1 py-0.5 transition-colors hover:bg-gray-200 dark:hover:bg-dark-700"
+                  class="flex items-center gap-1 rounded-compact px-1 py-0.5 transition-colors hover:bg-surface-hover"
                   :class="
                     usageSort && usageSort.key === usageKey
                       ? 'text-primary-600 dark:text-primary-400'
@@ -586,10 +585,10 @@
                       v-for="metric in ['today', 'total'] as const"
                       :key="metric"
                       type="button"
-                      class="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs normal-case tracking-normal hover:bg-gray-100 dark:hover:bg-dark-700"
+                      class="flex w-full items-center justify-between gap-3 rounded-compact px-2.5 py-1.5 text-left text-xs normal-case tracking-normal hover:bg-surface-hover"
                       :class="
                         isUsageSortActive(usageKey, metric)
-                          ? 'font-medium text-primary-600 dark:text-primary-400'
+                          ? 'font-medium text-primary-700 dark:text-primary-500'
                           : 'text-gray-700 dark:text-gray-300'
                       "
                       :data-test="`usage-sort-${usageKey}-${metric}`"
@@ -608,7 +607,7 @@
                       />
                     </button>
                     <div
-                      class="mt-1 border-t border-gray-100 px-3 py-1 text-xs normal-case tracking-normal text-gray-400 dark:border-dark-700 dark:text-dark-500"
+                      class="mt-1 border-t border-gray-100 px-2.5 py-1 text-xs normal-case tracking-normal text-gray-400 dark:border-dark-700 dark:text-dark-500"
                     >
                       {{ t('admin.users.sortCurrentPageOnly') }}
                     </div>
@@ -700,7 +699,7 @@
             <div class="flex items-center gap-1">
               <button
                 @click="handleEdit(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
               >
                 <Icon name="edit" size="sm" />
                 <span class="text-xs">{{ t('common.edit') }}</span>
@@ -725,10 +724,9 @@
 
               <button
                 @click="openActionMenu(row, $event)"
-                class="action-menu-trigger flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white"
+                class="action-menu-trigger flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 :class="{
-                  'bg-gray-100 text-gray-900 dark:bg-dark-700 dark:text-white':
-                    activeMenuId === row.id,
+                  'bg-surface-hover text-gray-900 dark:text-white': activeMenuId === row.id,
                 }"
               >
                 <Icon name="more" size="sm" />
@@ -933,7 +931,7 @@ import UserIdentityModal from '@/components/admin/user/UserIdentityModal.vue'
 import { identityName } from '@/api/identityGroups'
 import { useAppStore } from '@/stores/app'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -959,7 +957,7 @@ import type { AdminGroupSummary } from '@/api/groups.types'
 import type { UserAttributeDefinition } from '@/api/admin/userAttributes.types'
 import type { BatchUserUsageStats } from '@/api/admin/dashboard'
 import type { Column } from '@/components/common/table/types'
-import type { SelectOption } from '@/components/common/Select.vue'
+import type { SelectOption } from '@/types/ui'
 import LoadErrorState from '@/components/common/LoadErrorState.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -1615,7 +1613,7 @@ const attributeDefinitions = ref<UserAttributeDefinition[]>([])
 const userAttributeValues = ref<Record<number, Record<number, string>>>({})
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: getPersistedPageSize(), // requested row count
+  page_size: normalizeTablePageSize(), // requested row count
   total: 0, // matching row count
   pages: 0, // matching page count
 })

@@ -38,7 +38,7 @@
                       (filterUserResults.length > 0 || filterUserKeyword)
                     ) || undefined
                   "
-                  class="dropdown z-50 mt-1 max-h-menu-sm w-full overflow-auto py-0"
+                  class="dropdown z-50 mt-1 max-h-menu-sm w-full overflow-auto"
                 >
                   <div
                     v-if="filterUserLoading"
@@ -96,6 +96,7 @@
 
             <div class="relative" ref="columnDropdownRef">
               <button
+                :aria-expanded="showColumnDropdown"
                 @click="showColumnDropdown = !showColumnDropdown"
                 class="btn btn-secondary shrink-0 btn-icon"
                 :title="t('admin.users.columnSettings')"
@@ -108,58 +109,56 @@
                 <div
                   v-if="showColumnDropdown"
                   :inert="!showColumnDropdown || undefined"
-                  class="dropdown z-50 mt-2 origin-top-right py-0"
+                  class="dropdown z-50 mt-2 origin-top-right"
                   :style="columnPanelStyle"
                 >
-                  <div class="p-2">
-                    <div class="mb-2 border-b border-gray-200 pb-2 dark:border-dark-600">
-                      <div class="px-3 py-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-                        {{ t('admin.subscriptions.columns.user') }}
-                      </div>
-                      <button
-                        @click="setUserColumnMode('email')"
-                        class="dropdown-item-sm justify-between rounded-control"
-                      >
-                        <span>{{ t('admin.users.columns.email') }}</span>
-                        <Icon
-                          v-if="userColumnMode === 'email'"
-                          name="check"
-                          size="sm"
-                          class="text-primary-500"
-                          :animate-on-hover="false"
-                        />
-                      </button>
-                      <button
-                        @click="setUserColumnMode('username')"
-                        class="dropdown-item-sm justify-between rounded-control"
-                      >
-                        <span>{{ t('admin.users.columns.username') }}</span>
-                        <Icon
-                          v-if="userColumnMode === 'username'"
-                          name="check"
-                          size="sm"
-                          class="text-primary-500"
-                          :animate-on-hover="false"
-                        />
-                      </button>
+                  <div class="mb-1.5 border-b border-gray-200 pb-1.5 dark:border-dark-600">
+                    <div class="px-2.5 py-1 text-xs font-medium text-gray-500 dark:text-gray-400">
+                      {{ t('admin.subscriptions.columns.user') }}
                     </div>
-
                     <button
-                      v-for="col in toggleableColumns"
-                      :key="col.key"
-                      @click="toggleColumn(col.key)"
-                      class="dropdown-item-sm justify-between rounded-control"
+                      @click="setUserColumnMode('email')"
+                      class="dropdown-item-sm justify-between"
                     >
-                      <span>{{ col.label }}</span>
+                      <span>{{ t('admin.users.columns.email') }}</span>
                       <Icon
-                        v-if="isColumnVisible(col.key)"
+                        v-if="userColumnMode === 'email'"
                         name="check"
                         size="sm"
-                        class="text-primary-500"
+                        class="text-primary-700 dark:text-primary-500"
+                        :animate-on-hover="false"
+                      />
+                    </button>
+                    <button
+                      @click="setUserColumnMode('username')"
+                      class="dropdown-item-sm justify-between"
+                    >
+                      <span>{{ t('admin.users.columns.username') }}</span>
+                      <Icon
+                        v-if="userColumnMode === 'username'"
+                        name="check"
+                        size="sm"
+                        class="text-primary-700 dark:text-primary-500"
                         :animate-on-hover="false"
                       />
                     </button>
                   </div>
+
+                  <button
+                    v-for="col in toggleableColumns"
+                    :key="col.key"
+                    @click="toggleColumn(col.key)"
+                    class="dropdown-item-sm justify-between"
+                  >
+                    <span>{{ col.label }}</span>
+                    <Icon
+                      v-if="isColumnVisible(col.key)"
+                      name="check"
+                      size="sm"
+                      class="text-primary-700 dark:text-primary-500"
+                      :animate-on-hover="false"
+                    />
+                  </button>
                 </div>
               </MotionTransition>
             </div>
@@ -224,7 +223,7 @@
               <div v-if="row.daily_limit_usd" class="usage-row">
                 <div class="flex items-center gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.daily') }}</span>
-                  <div class="h-1.5 flex-1 rounded-full bg-gray-200 dark:bg-dark-600">
+                  <div class="h-1.5 flex-1 rounded-full bg-surface-strong">
                     <div
                       class="h-1.5 rounded-full transition-[width,background-color]"
                       :class="getProgressClass(row.daily_usage_usd, row.daily_limit_usd)"
@@ -248,7 +247,7 @@
               <div v-if="row.weekly_limit_usd" class="usage-row">
                 <div class="flex items-center gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.weekly') }}</span>
-                  <div class="h-1.5 flex-1 rounded-full bg-gray-200 dark:bg-dark-600">
+                  <div class="h-1.5 flex-1 rounded-full bg-surface-strong">
                     <div
                       class="h-1.5 rounded-full transition-[width,background-color]"
                       :class="getProgressClass(row.weekly_usage_usd, row.weekly_limit_usd)"
@@ -272,7 +271,7 @@
               <div v-if="row.monthly_limit_usd" class="usage-row">
                 <div class="flex items-center gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.monthly') }}</span>
-                  <div class="h-1.5 flex-1 rounded-full bg-gray-200 dark:bg-dark-600">
+                  <div class="h-1.5 flex-1 rounded-full bg-surface-strong">
                     <div
                       class="h-1.5 rounded-full transition-[width,background-color]"
                       :class="getProgressClass(row.monthly_usage_usd, row.monthly_limit_usd)"
@@ -355,7 +354,7 @@
               <button
                 v-if="row.status === 'active' || row.status === 'expired'"
                 @click="handleExtend(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:hover:bg-primary-500/8 dark:hover:text-primary-500"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
               >
                 <Icon name="calendar" size="sm" />
                 <span class="text-xs">{{ t('admin.subscriptions.adjust') }}</span>
@@ -449,7 +448,7 @@
                   !(showUserDropdown && (userSearchResults.length > 0 || userSearchKeyword)) ||
                   undefined
                 "
-                class="dropdown z-50 mt-1 max-h-menu-sm w-full overflow-auto py-0"
+                class="dropdown z-50 mt-1 max-h-menu-sm w-full overflow-auto"
               >
                 <div
                   v-if="userSearchLoading"
@@ -528,7 +527,7 @@
         @submit.prevent="handleExtendSubscription"
         class="space-y-5"
       >
-        <div class="rounded-control bg-gray-50 p-4 dark:bg-dark-700">
+        <div class="rounded-control bg-surface-subtle p-4">
           <p class="text-sm text-gray-600 dark:text-gray-400">
             {{ t('admin.subscriptions.adjustingFor') }}
             <span class="font-medium text-gray-900 dark:text-white">{{
@@ -631,7 +630,7 @@
         >
           <div class="fixed inset-0 bg-[var(--overlay-bg)]" @click="showGuideModal = false"></div>
           <div
-            class="relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-surface bg-white p-6 shadow-2xl dark:bg-dark-900 sm:rounded-dialog"
+            class="relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-surface bg-surface p-6 shadow-2xl sm:rounded-dialog"
           >
             <button
               type="button"
@@ -653,7 +652,7 @@
                 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
               >
                 <span
-                  class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                  class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-600 dark:text-dark-300"
                   >1</span
                 >
                 {{ t('admin.subscriptions.guide.step1.title') }}
@@ -680,7 +679,7 @@
                 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
               >
                 <span
-                  class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                  class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-600 dark:text-dark-300"
                   >2</span
                 >
                 {{ t('admin.subscriptions.guide.step2.title') }}
@@ -697,7 +696,7 @@
                 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white"
               >
                 <span
-                  class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                  class="flex h-6 w-6 items-center justify-center rounded-full bg-surface-subtle text-xs font-bold text-gray-600 dark:text-dark-300"
                   >3</span
                 >
                 {{ t('admin.subscriptions.guide.step3.title') }}
@@ -710,10 +709,10 @@
                     <tr
                       v-for="(row, i) in guideActionRows"
                       :key="i"
-                      class="border-b border-gray-100 dark:border-dark-700 last:border-0"
+                      class="border-b border-black/6 dark:border-dark-700 last:border-0"
                     >
                       <td
-                        class="whitespace-nowrap bg-gray-50 px-3 py-2 font-medium text-gray-700 dark:bg-dark-700 dark:text-gray-300"
+                        class="whitespace-nowrap bg-surface-subtle px-3 py-2 font-medium text-gray-700 dark:text-gray-300"
                       >
                         {{ row.action }}
                       </td>
@@ -755,7 +754,7 @@ import type { SubscriptionPlan } from '@/api/payment.types'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { Column } from '@/components/common/table/types'
 import { formatDateTimeToMinute } from '@/utils/format'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/table/DataTable.vue'
@@ -1062,7 +1061,7 @@ const sortState = reactive({
 
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: getPersistedPageSize(), // requested row count
+  page_size: normalizeTablePageSize(), // requested row count
   total: 0, // matching row count
   pages: 0, // matching page count
 })

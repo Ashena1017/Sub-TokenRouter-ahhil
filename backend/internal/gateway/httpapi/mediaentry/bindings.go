@@ -13,16 +13,14 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/openaiattempt"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
-	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -53,20 +51,22 @@ type Options struct {
 type PlatformPorts struct {
 	// selected-provider SystemOne request execution
 	SystemOne func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte) (upstream.AttemptResult, error)
-	// selected-provider DeepSeek standalone Search and Fetch execution
-	DeepSeekTools func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, deepseek.ToolKind, []byte) (deepseek.ToolResult, error)
+	// selected-provider DeepSeek standalone tool execution
+	DeepSeekTools func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, deepseek.ToolKind, deepseek.PreparedToolRequest) (deepseek.ToolResult, error)
 	// Images capability provider selection
-	SelectImages func(context.Context, *int64, string, string, map[int64]struct{}, provider.OpenAIImagesCapability) (*gatewayadapter.SelectionResult, scheduler.PlatformDecision, error)
+	SelectImages func(context.Context, *int64, string, string, map[int64]struct{}) (*gatewayadapter.SelectionResult, scheduler.PlatformDecision, error)
 	// selected-provider image request execution
-	Images func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, *media.ImageRequest, string, ...egress.TLSFingerprintRouterMatchResult) (*forward.OpenAIResult, error)
+	Images func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, *upstream.ImageRequest, ...egress.TLSFingerprintRouterMatchResult) (*gatewayexecution.Observation, error)
 	// selected-provider Grok media execution
-	GrokMedia func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, grok.GrokMediaEndpoint, string, []byte, string) (*forward.OpenAIResult, error)
+	GrokMedia func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, grok.GrokMediaEndpoint, string, *upstream.ImageRequest, []byte, string) (*gatewayexecution.Observation, error)
+	// VideoContent reports the validated status before attempting delivery.
+	VideoContent func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, string, func(*gatewayexecution.Observation)) (*gatewayexecution.Observation, error)
 	// selected-provider Embeddings request execution
-	Embeddings func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, string) (*forward.OpenAIResult, error)
+	Embeddings func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, string) (*gatewayexecution.Observation, error)
 	// selected-provider AlphaSearch request execution
-	AlphaSearch func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, ...egress.TLSFingerprintRouterMatchResult) (*forward.OpenAIResult, error)
+	AlphaSearch func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, ...egress.TLSFingerprintRouterMatchResult) (*gatewayexecution.Observation, error)
 	// selected-provider Grok Voice execution
-	Voice func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, string, []byte, string) (*forward.OpenAIResult, error)
+	Voice func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, string, []byte, string) (*gatewayexecution.Observation, error)
 	// upstream Realtime connection opening OpenRealtime returns an upstream
 	// frame connection after successful dialing. Its caller transfers that
 	// connection into a Realtime lease and closes it before releasing
@@ -82,7 +82,6 @@ type PlatformPorts struct {
 	// selected-provider credential resolution callback
 	Credential func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider) (string, string, error)
 	// OAuth status-specific retry stopping
-	Stop429      func(*gatewayadapter.ExecutionProvider, int, int, *failover.OAuth429State) bool
 	ReportSwitch func() // AlphaSearch provider transition observation
 }
 
@@ -94,7 +93,7 @@ type Bindings struct {
 	// into request adapters while the referenced service owners remain
 	// responsible for usable lifetime through requests and completion
 	// recording.
-	Common   openaiattempt.Bindings
+	Common   attemptsupport.Bindings
 	Platform PlatformPorts // bound media platform attempt operations
 	// application-owned HTTP concurrency resources
 	Resources *gatewayhttp.OpenAIHTTPResources
@@ -104,7 +103,7 @@ type Bindings struct {
 	// optional API Key quota updater Quota optionally updates Key usage
 	// after recorded completion. Nil leaves the recorder without this
 	// Key-specific updater while other accounting proceeds.
-	Quota gatewayadapter.QuotaUpdater
+	Quota completion.AuthInvalidator
 	// authenticated funding and RPM checker CheckFunding expects the
 	// authenticated Key and resolved subscription. Its final flag selects
 	// funding-only recheck when true and funding plus RPM policy when
@@ -120,7 +119,7 @@ type Bindings struct {
 	// VideoTasks supplies the shared saved-owner and deferred-video-billing
 	// service. Video lookup and accepted creation completion require this
 	// callback and a usable returned service.
-	VideoTasks func() *media.VideoTasks
+	VideoTasks func() *gatewayvideo.VideoTasks
 	// optional Grok billing eligibility probe EligibilityProber is optional
 	// when cached policy observations determine eligibility. Missing
 	// billing observations require the probe; absent binding then returns
@@ -140,16 +139,15 @@ type Runtime struct {
 // usable.
 func New(b Bindings) *Runtime { return &Runtime{bindings: b} }
 
-// submitOpenAIUsageRecordTask submits completion using the result's observed
-// image count. Nil results contribute zero; positive image counts require
-// mandatory submission, while other outcomes use the configured ordinary
-// worker submission policy.
-func (h *Runtime) submitOpenAIUsageRecordTask(c *gin.Context, result *forward.OpenAIResult, task completion.UsageRecordTask) {
-	images := 0
-	if result != nil {
-		images = result.ImageCount
+// submitOpenAIUsageRecordTask protects irreversible image output and an
+// already claimed video from the ordinary queue's drop and sample policies.
+func (h *Runtime) submitOpenAIUsageRecordTask(c *gin.Context, result *gatewayexecution.Observation, task completion.UsageRecordTask) {
+	submission := h.bindings.Common.Support.Submission
+	if result != nil && (result.ImageCount > 0 || result.VideoCount > 0) {
+		submission.SubmitMandatory(c, task)
+		return
 	}
-	h.bindings.Common.Support.Submission.SubmitImages(c.Request.Context(), images, task)
+	submission.Submit(c, task)
 }
 
 // checkContentModeration runs the shared media content check with a copied

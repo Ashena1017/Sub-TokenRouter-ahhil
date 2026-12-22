@@ -530,37 +530,24 @@ func (_u *ProviderUpdate) ClearSessionWindowStatus() *ProviderUpdate {
 	return _u
 }
 
-// SetParentProviderID sets the "parent_provider_id" field.
-func (_u *ProviderUpdate) SetParentProviderID(v int64) *ProviderUpdate {
-	_u.mutation.SetParentProviderID(v)
+// SetVersion sets the "version" field.
+func (_u *ProviderUpdate) SetVersion(v int64) *ProviderUpdate {
+	_u.mutation.ResetVersion()
+	_u.mutation.SetVersion(v)
 	return _u
 }
 
-// SetNillableParentProviderID sets the "parent_provider_id" field if the given value is not nil.
-func (_u *ProviderUpdate) SetNillableParentProviderID(v *int64) *ProviderUpdate {
+// SetNillableVersion sets the "version" field if the given value is not nil.
+func (_u *ProviderUpdate) SetNillableVersion(v *int64) *ProviderUpdate {
 	if v != nil {
-		_u.SetParentProviderID(*v)
+		_u.SetVersion(*v)
 	}
 	return _u
 }
 
-// ClearParentProviderID clears the value of the "parent_provider_id" field.
-func (_u *ProviderUpdate) ClearParentProviderID() *ProviderUpdate {
-	_u.mutation.ClearParentProviderID()
-	return _u
-}
-
-// SetQuotaDimension sets the "quota_dimension" field.
-func (_u *ProviderUpdate) SetQuotaDimension(v provider.QuotaDimension) *ProviderUpdate {
-	_u.mutation.SetQuotaDimension(v)
-	return _u
-}
-
-// SetNillableQuotaDimension sets the "quota_dimension" field if the given value is not nil.
-func (_u *ProviderUpdate) SetNillableQuotaDimension(v *provider.QuotaDimension) *ProviderUpdate {
-	if v != nil {
-		_u.SetQuotaDimension(*v)
-	}
+// AddVersion adds value to the "version" field.
+func (_u *ProviderUpdate) AddVersion(v int64) *ProviderUpdate {
+	_u.mutation.AddVersion(v)
 	return _u
 }
 
@@ -582,40 +569,6 @@ func (_u *ProviderUpdate) AddGroups(v ...*Group) *ProviderUpdate {
 // SetProxy sets the "proxy" edge to the Proxy entity.
 func (_u *ProviderUpdate) SetProxy(v *Proxy) *ProviderUpdate {
 	return _u.SetProxyID(v.ID)
-}
-
-// SetParentID sets the "parent" edge to the Provider entity by ID.
-func (_u *ProviderUpdate) SetParentID(id int64) *ProviderUpdate {
-	_u.mutation.SetParentID(id)
-	return _u
-}
-
-// SetNillableParentID sets the "parent" edge to the Provider entity by ID if the given value is not nil.
-func (_u *ProviderUpdate) SetNillableParentID(id *int64) *ProviderUpdate {
-	if id != nil {
-		_u = _u.SetParentID(*id)
-	}
-	return _u
-}
-
-// SetParent sets the "parent" edge to the Provider entity.
-func (_u *ProviderUpdate) SetParent(v *Provider) *ProviderUpdate {
-	return _u.SetParentID(v.ID)
-}
-
-// AddChildIDs adds the "children" edge to the Provider entity by IDs.
-func (_u *ProviderUpdate) AddChildIDs(ids ...int64) *ProviderUpdate {
-	_u.mutation.AddChildIDs(ids...)
-	return _u
-}
-
-// AddChildren adds the "children" edges to the Provider entity.
-func (_u *ProviderUpdate) AddChildren(v ...*Provider) *ProviderUpdate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddChildIDs(ids...)
 }
 
 // AddUsageLogIDs adds the "usage_logs" edge to the UsageLog entity by IDs.
@@ -663,33 +616,6 @@ func (_u *ProviderUpdate) RemoveGroups(v ...*Group) *ProviderUpdate {
 func (_u *ProviderUpdate) ClearProxy() *ProviderUpdate {
 	_u.mutation.ClearProxy()
 	return _u
-}
-
-// ClearParent clears the "parent" edge to the Provider entity.
-func (_u *ProviderUpdate) ClearParent() *ProviderUpdate {
-	_u.mutation.ClearParent()
-	return _u
-}
-
-// ClearChildren clears all "children" edges to the Provider entity.
-func (_u *ProviderUpdate) ClearChildren() *ProviderUpdate {
-	_u.mutation.ClearChildren()
-	return _u
-}
-
-// RemoveChildIDs removes the "children" edge to Provider entities by IDs.
-func (_u *ProviderUpdate) RemoveChildIDs(ids ...int64) *ProviderUpdate {
-	_u.mutation.RemoveChildIDs(ids...)
-	return _u
-}
-
-// RemoveChildren removes "children" edges to Provider entities.
-func (_u *ProviderUpdate) RemoveChildren(v ...*Provider) *ProviderUpdate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveChildIDs(ids...)
 }
 
 // ClearUsageLogs clears all "usage_logs" edges to the UsageLog entity.
@@ -780,11 +706,6 @@ func (_u *ProviderUpdate) check() error {
 	if v, ok := _u.mutation.SessionWindowStatus(); ok {
 		if err := provider.SessionWindowStatusValidator(v); err != nil {
 			return &ValidationError{Name: "session_window_status", err: fmt.Errorf(`ent: validator failed for field "Provider.session_window_status": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.QuotaDimension(); ok {
-		if err := provider.QuotaDimensionValidator(v); err != nil {
-			return &ValidationError{Name: "quota_dimension", err: fmt.Errorf(`ent: validator failed for field "Provider.quota_dimension": %w`, err)}
 		}
 	}
 	return nil
@@ -943,8 +864,11 @@ func (_u *ProviderUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.SessionWindowStatusCleared() {
 		_spec.ClearField(provider.FieldSessionWindowStatus, field.TypeString)
 	}
-	if value, ok := _u.mutation.QuotaDimension(); ok {
-		_spec.SetField(provider.FieldQuotaDimension, field.TypeEnum, value)
+	if value, ok := _u.mutation.Version(); ok {
+		_spec.SetField(provider.FieldVersion, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedVersion(); ok {
+		_spec.AddField(provider.FieldVersion, field.TypeInt64, value)
 	}
 	if _u.mutation.GroupsCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1025,80 +949,6 @@ func (_u *ProviderUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(proxy.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.ParentCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   provider.ParentTable,
-			Columns: []string{provider.ParentColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.ParentIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   provider.ParentTable,
-			Columns: []string{provider.ParentColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.ChildrenCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedChildrenIDs(); len(nodes) > 0 && !_u.mutation.ChildrenCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.ChildrenIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {
@@ -1670,37 +1520,24 @@ func (_u *ProviderUpdateOne) ClearSessionWindowStatus() *ProviderUpdateOne {
 	return _u
 }
 
-// SetParentProviderID sets the "parent_provider_id" field.
-func (_u *ProviderUpdateOne) SetParentProviderID(v int64) *ProviderUpdateOne {
-	_u.mutation.SetParentProviderID(v)
+// SetVersion sets the "version" field.
+func (_u *ProviderUpdateOne) SetVersion(v int64) *ProviderUpdateOne {
+	_u.mutation.ResetVersion()
+	_u.mutation.SetVersion(v)
 	return _u
 }
 
-// SetNillableParentProviderID sets the "parent_provider_id" field if the given value is not nil.
-func (_u *ProviderUpdateOne) SetNillableParentProviderID(v *int64) *ProviderUpdateOne {
+// SetNillableVersion sets the "version" field if the given value is not nil.
+func (_u *ProviderUpdateOne) SetNillableVersion(v *int64) *ProviderUpdateOne {
 	if v != nil {
-		_u.SetParentProviderID(*v)
+		_u.SetVersion(*v)
 	}
 	return _u
 }
 
-// ClearParentProviderID clears the value of the "parent_provider_id" field.
-func (_u *ProviderUpdateOne) ClearParentProviderID() *ProviderUpdateOne {
-	_u.mutation.ClearParentProviderID()
-	return _u
-}
-
-// SetQuotaDimension sets the "quota_dimension" field.
-func (_u *ProviderUpdateOne) SetQuotaDimension(v provider.QuotaDimension) *ProviderUpdateOne {
-	_u.mutation.SetQuotaDimension(v)
-	return _u
-}
-
-// SetNillableQuotaDimension sets the "quota_dimension" field if the given value is not nil.
-func (_u *ProviderUpdateOne) SetNillableQuotaDimension(v *provider.QuotaDimension) *ProviderUpdateOne {
-	if v != nil {
-		_u.SetQuotaDimension(*v)
-	}
+// AddVersion adds value to the "version" field.
+func (_u *ProviderUpdateOne) AddVersion(v int64) *ProviderUpdateOne {
+	_u.mutation.AddVersion(v)
 	return _u
 }
 
@@ -1722,40 +1559,6 @@ func (_u *ProviderUpdateOne) AddGroups(v ...*Group) *ProviderUpdateOne {
 // SetProxy sets the "proxy" edge to the Proxy entity.
 func (_u *ProviderUpdateOne) SetProxy(v *Proxy) *ProviderUpdateOne {
 	return _u.SetProxyID(v.ID)
-}
-
-// SetParentID sets the "parent" edge to the Provider entity by ID.
-func (_u *ProviderUpdateOne) SetParentID(id int64) *ProviderUpdateOne {
-	_u.mutation.SetParentID(id)
-	return _u
-}
-
-// SetNillableParentID sets the "parent" edge to the Provider entity by ID if the given value is not nil.
-func (_u *ProviderUpdateOne) SetNillableParentID(id *int64) *ProviderUpdateOne {
-	if id != nil {
-		_u = _u.SetParentID(*id)
-	}
-	return _u
-}
-
-// SetParent sets the "parent" edge to the Provider entity.
-func (_u *ProviderUpdateOne) SetParent(v *Provider) *ProviderUpdateOne {
-	return _u.SetParentID(v.ID)
-}
-
-// AddChildIDs adds the "children" edge to the Provider entity by IDs.
-func (_u *ProviderUpdateOne) AddChildIDs(ids ...int64) *ProviderUpdateOne {
-	_u.mutation.AddChildIDs(ids...)
-	return _u
-}
-
-// AddChildren adds the "children" edges to the Provider entity.
-func (_u *ProviderUpdateOne) AddChildren(v ...*Provider) *ProviderUpdateOne {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddChildIDs(ids...)
 }
 
 // AddUsageLogIDs adds the "usage_logs" edge to the UsageLog entity by IDs.
@@ -1803,33 +1606,6 @@ func (_u *ProviderUpdateOne) RemoveGroups(v ...*Group) *ProviderUpdateOne {
 func (_u *ProviderUpdateOne) ClearProxy() *ProviderUpdateOne {
 	_u.mutation.ClearProxy()
 	return _u
-}
-
-// ClearParent clears the "parent" edge to the Provider entity.
-func (_u *ProviderUpdateOne) ClearParent() *ProviderUpdateOne {
-	_u.mutation.ClearParent()
-	return _u
-}
-
-// ClearChildren clears all "children" edges to the Provider entity.
-func (_u *ProviderUpdateOne) ClearChildren() *ProviderUpdateOne {
-	_u.mutation.ClearChildren()
-	return _u
-}
-
-// RemoveChildIDs removes the "children" edge to Provider entities by IDs.
-func (_u *ProviderUpdateOne) RemoveChildIDs(ids ...int64) *ProviderUpdateOne {
-	_u.mutation.RemoveChildIDs(ids...)
-	return _u
-}
-
-// RemoveChildren removes "children" edges to Provider entities.
-func (_u *ProviderUpdateOne) RemoveChildren(v ...*Provider) *ProviderUpdateOne {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveChildIDs(ids...)
 }
 
 // ClearUsageLogs clears all "usage_logs" edges to the UsageLog entity.
@@ -1933,11 +1709,6 @@ func (_u *ProviderUpdateOne) check() error {
 	if v, ok := _u.mutation.SessionWindowStatus(); ok {
 		if err := provider.SessionWindowStatusValidator(v); err != nil {
 			return &ValidationError{Name: "session_window_status", err: fmt.Errorf(`ent: validator failed for field "Provider.session_window_status": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.QuotaDimension(); ok {
-		if err := provider.QuotaDimensionValidator(v); err != nil {
-			return &ValidationError{Name: "quota_dimension", err: fmt.Errorf(`ent: validator failed for field "Provider.quota_dimension": %w`, err)}
 		}
 	}
 	return nil
@@ -2113,8 +1884,11 @@ func (_u *ProviderUpdateOne) sqlSave(ctx context.Context) (_node *Provider, err 
 	if _u.mutation.SessionWindowStatusCleared() {
 		_spec.ClearField(provider.FieldSessionWindowStatus, field.TypeString)
 	}
-	if value, ok := _u.mutation.QuotaDimension(); ok {
-		_spec.SetField(provider.FieldQuotaDimension, field.TypeEnum, value)
+	if value, ok := _u.mutation.Version(); ok {
+		_spec.SetField(provider.FieldVersion, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedVersion(); ok {
+		_spec.AddField(provider.FieldVersion, field.TypeInt64, value)
 	}
 	if _u.mutation.GroupsCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -2195,80 +1969,6 @@ func (_u *ProviderUpdateOne) sqlSave(ctx context.Context) (_node *Provider, err 
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(proxy.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.ParentCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   provider.ParentTable,
-			Columns: []string{provider.ParentColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.ParentIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   provider.ParentTable,
-			Columns: []string{provider.ParentColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.ChildrenCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedChildrenIDs(); len(nodes) > 0 && !_u.mutation.ChildrenCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.ChildrenIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   provider.ChildrenTable,
-			Columns: []string{provider.ChildrenColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(provider.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {

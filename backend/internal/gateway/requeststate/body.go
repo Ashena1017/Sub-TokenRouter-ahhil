@@ -1,14 +1,18 @@
 package requeststate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"unsafe"
+	"weak"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -34,8 +38,12 @@ import (
 // identity.
 
 // claudeCodeLongContextModelSuffix identifies the trailing client context
-// selector removed during Anthropic model parsing before routing.
-const claudeCodeLongContextModelSuffix = "[1m]"
+// selector removed during Anthropic model parsing before routing, and
+// bodyValidationMemoCap bounds retained validation results per request.
+const (
+	claudeCodeLongContextModelSuffix = "[1m]"
+	bodyValidationMemoCap            = 8
+)
 
 // These patterns extract User-Agent product names and remove standalone version
 // strings so session affinity can survive client version updates.
@@ -68,13 +76,41 @@ type jsonRange struct {
 	kind  gjson.Type // captured gjson value type
 }
 
+// bodyValidationMemoContextKey identifies the per-request BodyValidationMemo
+// stored in a request context.
+type bodyValidationMemoContextKey struct{}
+
+// bodyValidationEntry pairs one immutable request-body byte subslice with its
+// cached wirejson.ValidateRequestObject result without keeping superseded body
+// allocations reachable across long-lived streaming responses.
+type bodyValidationEntry struct {
+	data weak.Pointer[byte] // weak reference to immutable backing slice start
+	len  int                // immutable slice byte length
+	err  error              // cached wirejson.ValidateRequestObject result
+}
+
+// BodyValidationMemo caches wirejson.ValidateRequestObject outcomes for exact
+// immutable byte subslices observed within a single gateway request.
+type BodyValidationMemo struct {
+	// mu serializes reads, ring insertions, clearing, and diagnostic run counts
+	// across entries, count, next, and runs so request-scoped validation state
+	// stays race-free across sub-operations.
+	mu      sync.Mutex                                 // guards entries, count, next, and runs
+	entries [bodyValidationMemoCap]bodyValidationEntry // bounded ring of validated subslices
+	count   int                                        // populated entry count up to bodyValidationMemoCap
+	next    int                                        // next ring slot index to overwrite
+	runs    int                                        // uncached wirejson.ValidateRequestObject executions
+}
+
 // RequestBodyRef retains forwarding bytes shared with its request owner.
 // Callers keep the supplied backing storage stable and use
 // ParsedRequest.ReplaceBody when parsed fields or ranges also need refreshing.
 type RequestBodyRef struct {
-	// data retains the caller's backing storage. Replace changes this reference;
-	// parsed range and scalar refresh belongs to ParsedRequest.ReplaceBody.
-	data []byte // retained forwarding body bytes
+	// data retains the caller's backing storage, while memo optionally carries
+	// the owning request's validation cache into ParseGatewayRequest. Replace
+	// changes data; parsed range and scalar refresh belongs to ParsedRequest.ReplaceBody.
+	data []byte              // retained forwarding body bytes
+	memo *BodyValidationMemo // optional per-request strict validation cache
 }
 
 // ParsedRequest holds scalar request fields and raw views used by forwarding
@@ -100,6 +136,8 @@ type ParsedRequest struct {
 	// and inputRange. Each range refers to Body's current bytes and is cleared
 	// when a failed replacement makes those offsets unusable.
 	protocol      string    // protocol selected for range refresh
+	parsedData    []byte    // last successfully parsed body slice
+	parsedValid   bool      // scalars and ranges match parsedData
 	systemRange   jsonRange // system or Gemini parts range
 	messagesRange jsonRange // messages or Gemini contents range
 	inputRange    jsonRange // Responses input value range
@@ -114,11 +152,170 @@ type ParsedRequest struct {
 	OnUpstreamAccepted func() // optional serial-queue release callback
 }
 
+// scannedGatewayRequestFields holds first-occurrence top-level members and byte
+// ranges collected in one traversal of a validated JSON object.
+type scannedGatewayRequestFields struct {
+	hasModel       bool         // model member encountered
+	model          gjson.Result // first model value
+	hasStream      bool         // stream member encountered
+	stream         gjson.Result // first stream value
+	metadataUserID string       // first metadata.user_id string
+	thinkingType   string       // first thinking.type string
+	outputEffort   string       // trimmed first output_config.effort
+	hasMaxTokens   bool         // max_tokens member encountered
+	maxTokens      gjson.Result // first max_tokens value
+	hasSystem      bool         // system member presence for non-Gemini
+	systemRange    jsonRange    // system or systemInstruction.parts range
+	messagesRange  jsonRange    // messages or contents array range
+	inputRange     jsonRange    // Responses input range
+}
+
 // NewRequestBodyRef retains data as a forwarding body reference. It copies no
 // bytes, so callers keep the backing storage unchanged while consumers use it
 // and supply replacement storage when content changes.
 func NewRequestBodyRef(data []byte) *RequestBodyRef {
 	return &RequestBodyRef{data: data}
+}
+
+// NewRequestBodyRefWithContext retains data as a forwarding body reference and
+// attaches any BodyValidationMemo carried on ctx so ParseGatewayRequest reuses
+// an already completed strict validation for the exact immutable slice.
+func NewRequestBodyRefWithContext(ctx context.Context, data []byte) *RequestBodyRef {
+	return &RequestBodyRef{
+		data: data,
+		memo: bodyValidationMemoFromContext(ctx),
+	}
+}
+
+// WithBodyValidationMemo returns ctx unchanged when it already carries a
+// BodyValidationMemo, or derives a child context with a fresh request-local
+// memo. A nil parent becomes context.Background.
+func WithBodyValidationMemo(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if bodyValidationMemoFromContext(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, bodyValidationMemoContextKey{}, &BodyValidationMemo{})
+}
+
+// ValidateRequestObject runs wirejson.ValidateRequestObject on body, reusing
+// and recording the exact validation outcome in ctx's BodyValidationMemo when
+// present. Callers must pass only immutable request-body slices whose backing
+// bytes will never be modified in place.
+func ValidateRequestObject(ctx context.Context, body []byte) error {
+	return validateRequestObjectWithMemo(bodyValidationMemoFromContext(ctx), body)
+}
+
+// ClearBodyValidationMemo releases all cached subslice entries from ctx's
+// BodyValidationMemo once ingress admission and parsing finish, while retaining
+// the cumulative validation run counter. Nil or unmarked contexts are ignored.
+func ClearBodyValidationMemo(ctx context.Context) {
+	memo := bodyValidationMemoFromContext(ctx)
+	if memo == nil {
+		return
+	}
+	memo.mu.Lock()
+	clear(memo.entries[:])
+	memo.count = 0
+	memo.next = 0
+	memo.mu.Unlock()
+}
+
+// BodyValidationRuns returns the number of uncached strict object validations
+// executed through ctx's BodyValidationMemo. Nil or unmarked contexts return
+// zero because no request-local memo recorded validations on them.
+func BodyValidationRuns(ctx context.Context) int {
+	memo := bodyValidationMemoFromContext(ctx)
+	if memo == nil {
+		return 0
+	}
+	memo.mu.Lock()
+	runs := memo.runs
+	memo.mu.Unlock()
+	return runs
+}
+
+// bodyValidationMemoFromContext extracts the per-request BodyValidationMemo
+// from ctx, or returns nil when ctx is nil or unmarked.
+func bodyValidationMemoFromContext(ctx context.Context) *BodyValidationMemo {
+	if ctx == nil {
+		return nil
+	}
+	memo, _ := ctx.Value(bodyValidationMemoContextKey{}).(*BodyValidationMemo)
+	return memo
+}
+
+// validateRequestObjectWithMemo returns the cached wirejson.ValidateRequestObject
+// outcome for the exact non-empty immutable subslice (SliceData, len), or
+// validates body and records a weak reference when memo is non-nil. Nil memos
+// and zero-length slices bypass caching and run strict validation directly.
+//
+// Weak slice pointers allow replaced multi-megabyte admission buffers to be
+// reclaimed by GC before streaming completes while Go's runtime clears dead
+// handles to nil so recycled virtual addresses cannot cause a false cache hit.
+func validateRequestObjectWithMemo(memo *BodyValidationMemo, body []byte) error {
+	if memo == nil || len(body) == 0 {
+		return wirejson.ValidateRequestObject(body)
+	}
+	ptr := unsafe.SliceData(body)
+	n := len(body)
+
+	memo.mu.Lock()
+	for i := range memo.count {
+		entry := memo.entries[i]
+		if entry.len == n && entry.data.Value() == ptr {
+			err := entry.err
+			memo.mu.Unlock()
+			runtime.KeepAlive(body)
+			return err
+		}
+	}
+	memo.mu.Unlock()
+
+	err := wirejson.ValidateRequestObject(body)
+	weakPtr := weak.Make(ptr)
+
+	memo.mu.Lock()
+	memo.runs++
+	start := 0
+	if memo.count == bodyValidationMemoCap {
+		start = memo.next
+	}
+	reclaimedSlot := -1
+	for offset := range memo.count {
+		i := (start + offset) % memo.count
+		livePtr := memo.entries[i].data.Value()
+		if livePtr == ptr && memo.entries[i].len == n {
+			memo.entries[i].err = err
+			memo.mu.Unlock()
+			runtime.KeepAlive(body)
+			return err
+		}
+		// Reuse the oldest slot whose prior body buffer was already collected before
+		// advancing the ring cursor past live subslices.
+		if livePtr == nil && reclaimedSlot < 0 {
+			reclaimedSlot = i
+		}
+	}
+	if reclaimedSlot >= 0 {
+		memo.entries[reclaimedSlot] = bodyValidationEntry{data: weakPtr, len: n, err: err}
+		// Advance next when the reclaimed slot sat at the eviction cursor so the
+		// next ring wrap evicts an older surviving entry instead of this insertion.
+		if memo.count == bodyValidationMemoCap && reclaimedSlot == memo.next {
+			memo.next = (memo.next + 1) % bodyValidationMemoCap
+		}
+	} else {
+		memo.entries[memo.next] = bodyValidationEntry{data: weakPtr, len: n, err: err}
+		memo.next = (memo.next + 1) % bodyValidationMemoCap
+		if memo.count < bodyValidationMemoCap {
+			memo.count++
+		}
+	}
+	memo.mu.Unlock()
+	runtime.KeepAlive(body)
+	return err
 }
 
 // Bytes returns the currently retained body slice, or nil for a nil reference.
@@ -129,16 +326,6 @@ func (b *RequestBodyRef) Bytes() []byte {
 		return nil
 	}
 	return b.data
-}
-
-// Len returns the byte length of the retained forwarding body. A nil reference
-// reports zero, allowing callers to handle missing and empty bodies through the
-// same length check.
-func (b *RequestBodyRef) Len() int {
-	if b == nil {
-		return 0
-	}
-	return len(b.data)
 }
 
 // Replace installs data as the retained body slice and ignores a nil reference.
@@ -155,6 +342,25 @@ func (b *RequestBodyRef) Replace(data []byte) {
 // value.
 func missingJSONRange() jsonRange {
 	return jsonRange{start: -1, end: -1}
+}
+
+// rangeFromBorrowedResult records the byte interval of r.Raw inside jsonStr.
+// When r.Raw does not point within jsonStr's backing bytes, it falls back to
+// r.Index; out-of-bounds or empty results produce a missing range.
+func rangeFromBorrowedResult(jsonStr string, r gjson.Result) jsonRange {
+	if r.Raw == "" || jsonStr == "" {
+		return missingJSONRange()
+	}
+	basePtr := uintptr(unsafe.Pointer(unsafe.StringData(jsonStr)))
+	rawPtr := uintptr(unsafe.Pointer(unsafe.StringData(r.Raw)))
+	if rawPtr >= basePtr {
+		offset := rawPtr - basePtr
+		if offset <= uintptr(len(jsonStr)) && len(r.Raw) <= len(jsonStr)-int(offset) {
+			start := int(offset)
+			return jsonRange{start: start, end: start + len(r.Raw), kind: r.Type}
+		}
+	}
+	return rangeFromResult(r)
 }
 
 // rangeFromResult records the raw value's positive start offset, length, and
@@ -178,6 +384,13 @@ func (r jsonRange) exists() bool {
 	return r.start >= 0 && r.end >= r.start
 }
 
+// sameNonEmptyByteSlice reports whether a and b share non-empty backing bytes
+// with identical length. Callers keep parsed body storage immutable in place,
+// so matching slice headers establish identical JSON bytes.
+func sameNonEmptyByteSlice(a, b []byte) bool {
+	return len(a) > 0 && len(a) == len(b) && unsafe.SliceData(a) == unsafe.SliceData(b)
+}
+
 // clearGatewayRequestDerivedState resets body-derived scalars and raw ranges
 // before valid-body parsing proceeds. Nil requests are ignored; the body
 // reference, protocol and caller-supplied identity or acceptance state are
@@ -186,6 +399,8 @@ func clearGatewayRequestDerivedState(parsed *ParsedRequest) {
 	if parsed == nil {
 		return
 	}
+	parsed.parsedData = nil
+	parsed.parsedValid = false
 	parsed.Model = ""
 	parsed.Stream = false
 	parsed.MetadataUserID = ""
@@ -205,45 +420,12 @@ func clearGatewayRequestRanges(parsed *ParsedRequest) {
 	if parsed == nil {
 		return
 	}
+	parsed.parsedData = nil
+	parsed.parsedValid = false
 	parsed.HasSystem = false
 	parsed.systemRange = missingJSONRange()
 	parsed.messagesRange = missingJSONRange()
 	parsed.inputRange = missingJSONRange()
-}
-
-// setGatewayRequestRanges records protocol-specific ranges in the current JSON
-// string. Callers clear preceding ranges first; Gemini reads
-// systemInstruction.parts and contents arrays, while Responses additionally
-// retains input and other protocols record system presence including null.
-func setGatewayRequestRanges(parsed *ParsedRequest, protocol string, jsonStr string) {
-	if parsed == nil {
-		return
-	}
-	// Gemini stores system parts and contents under different protocol paths.
-	// Capture those raw values together so Messages readers receive the selected
-	// conversation representation rather than unrelated Anthropic-shaped fields.
-	switch protocol {
-	case capability.PlatformGemini:
-		if sysParts := gjson.Get(jsonStr, "systemInstruction.parts"); sysParts.Exists() && sysParts.IsArray() {
-			parsed.systemRange = rangeFromResult(sysParts)
-		}
-		if contents := gjson.Get(jsonStr, "contents"); contents.Exists() && contents.IsArray() {
-			parsed.messagesRange = rangeFromResult(contents)
-		}
-	default:
-		if sys := gjson.Get(jsonStr, "system"); sys.Exists() {
-			parsed.HasSystem = true
-			parsed.systemRange = rangeFromResult(sys)
-		}
-		if msgs := gjson.Get(jsonStr, "messages"); msgs.Exists() && msgs.IsArray() {
-			parsed.messagesRange = rangeFromResult(msgs)
-		}
-		if protocol == "responses" {
-			if input := gjson.Get(jsonStr, "input"); input.Exists() {
-				parsed.inputRange = rangeFromResult(input)
-			}
-		}
-	}
 }
 
 // normalizeClaudeCodeLongContextModel removes repeated trailing Claude Code
@@ -264,38 +446,51 @@ func normalizeClaudeCodeLongContextModel(model string) string {
 // scalars, and records raw ranges for the selected protocol. Callers provide a
 // body reference and serialize access to its retained storage during parsing
 // and subsequent raw reads.
+func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) error {
+	return parseGatewayRequestBody(parsed, protocol, false)
+}
+
+// parseGatewayRequestBody extracts scalars and raw byte ranges for protocol,
+// skipping syntax revalidation when alreadyValidated confirms that parsed.Body
+// already passed strict RFC 8259 object validation.
 //
 // Invalid JSON fails before scalar reset. Once JSON is valid, earlier derived
 // values are cleared, then model and stream type checks can return with
-// partially refreshed scalars. Anthropic model normalization replaces bytes
-// before range capture; max_tokens uses finite integral float64 values compared
-// against converted int bounds. Strict validation rejects non-object roots and ambiguous member names before
-// policy fields are read. Caller-owned identity fields remain attached.
-func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) error {
+// partially refreshed scalars. One top-level object traversal collects first-
+// occurrence fields and ranges so large message arrays are skipped once rather
+// than on every field lookup. Anthropic model normalization replaces bytes and
+// refreshes ranges for the rewritten storage; max_tokens uses finite integral
+// float64 values compared against converted int bounds. A successful parse does
+// not require a top-level object, and caller-owned identity fields remain
+// attached to this request.
+func parseGatewayRequestBody(parsed *ParsedRequest, protocol string, alreadyValidated bool) error {
 	if parsed == nil || parsed.Body == nil {
 		return fmt.Errorf("empty request body")
 	}
 
 	bodyBytes := parsed.Body.Bytes()
-	if err := wirejson.ValidateRequestObject(bodyBytes); err != nil {
-		if !gjson.ValidBytes(bodyBytes) {
-			return DescribeInvalidJSON(bodyBytes)
-		}
-		return err
+	if !alreadyValidated && !gjson.ValidBytes(bodyBytes) {
+		return DescribeInvalidJSON(bodyBytes)
 	}
 
-	// gjson offsets refer to this retained byte storage. Keep it unchanged during
-	// parsing and rebind this string after a model rewrite changes the body.
-	jsonStr := *(*string)(unsafe.Pointer(&bodyBytes))
 	clearGatewayRequestDerivedState(parsed)
 	parsed.protocol = protocol
 
-	modelResult := gjson.Get(jsonStr, "model")
-	if modelResult.Exists() {
-		if modelResult.Type != gjson.String {
+	// gjson offsets refer to this retained byte storage. Keep it unchanged during
+	// parsing and rebind after an Anthropic model selector rewrite replaces bytes.
+	jsonStr := unsafe.String(unsafe.SliceData(bodyBytes), len(bodyBytes))
+	fields, isObject := scanGatewayRequestTopLevelFields(jsonStr, protocol)
+	if !isObject {
+		parsed.parsedData = bodyBytes
+		parsed.parsedValid = true
+		return nil
+	}
+
+	if fields.hasModel {
+		if fields.model.Type != gjson.String {
 			return fmt.Errorf("invalid model field type")
 		}
-		parsed.Model = modelResult.String()
+		parsed.Model = fields.model.String()
 		if protocol == capability.PlatformAnthropic {
 			normalizedModel := normalizeClaudeCodeLongContextModel(parsed.Model)
 			if normalizedModel != parsed.Model {
@@ -307,40 +502,145 @@ func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) erro
 				// to the rewritten bytes rather than positions in the client's selector spelling.
 				parsed.Body.Replace(normalizedBody)
 				bodyBytes = normalizedBody
-				jsonStr = *(*string)(unsafe.Pointer(&bodyBytes))
+				jsonStr = unsafe.String(unsafe.SliceData(bodyBytes), len(bodyBytes))
+				fields, _ = scanGatewayRequestTopLevelFields(jsonStr, protocol)
 				parsed.Model = normalizedModel
 			}
 		}
 	}
 
-	streamResult := gjson.Get(jsonStr, "stream")
-	if streamResult.Exists() {
-		if streamResult.Type != gjson.True && streamResult.Type != gjson.False {
+	if fields.hasStream {
+		if fields.stream.Type != gjson.True && fields.stream.Type != gjson.False {
 			return fmt.Errorf("invalid stream field type")
 		}
-		parsed.Stream = streamResult.Bool()
+		parsed.Stream = fields.stream.Bool()
 	}
 
-	parsed.MetadataUserID = gjson.Get(jsonStr, "metadata.user_id").String()
+	parsed.MetadataUserID = fields.metadataUserID
+	parsed.ThinkingEnabled = fields.thinkingType == "enabled" || fields.thinkingType == "adaptive"
+	parsed.OutputEffort = fields.outputEffort
 
-	thinkingType := gjson.Get(jsonStr, "thinking.type").String()
-	parsed.ThinkingEnabled = thinkingType == "enabled" || thinkingType == "adaptive"
-
-	parsed.OutputEffort = strings.TrimSpace(gjson.Get(jsonStr, "output_config.effort").String())
-
-	maxTokensResult := gjson.Get(jsonStr, "max_tokens")
-	if maxTokensResult.Exists() && maxTokensResult.Type == gjson.Number {
+	if fields.hasMaxTokens && fields.maxTokens.Type == gjson.Number {
 		// Probe identification uses an integer extracted through gjson's float64
 		// path, so large source integers can already be rounded before conversion.
-		f := maxTokensResult.Float()
+		f := fields.maxTokens.Float()
 		if !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) &&
 			f <= float64(math.MaxInt) && f >= float64(math.MinInt) {
 			parsed.MaxTokens = int(f)
 		}
 	}
 
-	setGatewayRequestRanges(parsed, protocol, jsonStr)
+	parsed.HasSystem = fields.hasSystem
+	parsed.systemRange = fields.systemRange
+	parsed.messagesRange = fields.messagesRange
+	parsed.inputRange = fields.inputRange
+	parsed.parsedData = bodyBytes
+	parsed.parsedValid = true
 	return nil
+}
+
+// scanGatewayRequestTopLevelFields visits top-level members once, keeping the
+// first occurrence of each recognized scalar and protocol range. Non-object
+// roots return false so callers retain zero-valued fields without error.
+func scanGatewayRequestTopLevelFields(jsonStr, protocol string) (scannedGatewayRequestFields, bool) {
+	out := scannedGatewayRequestFields{
+		systemRange:   missingJSONRange(),
+		messagesRange: missingJSONRange(),
+		inputRange:    missingJSONRange(),
+	}
+	root := gjson.Parse(jsonStr)
+	if !root.IsObject() {
+		return out, false
+	}
+
+	const (
+		seenModel uint16 = 1 << iota
+		seenStream
+		seenMetadata
+		seenThinking
+		seenOutputConfig
+		seenMaxTokens
+		seenSystem
+		seenMessages
+		seenInput
+	)
+	wantMask := seenModel | seenStream | seenMetadata | seenThinking | seenOutputConfig | seenMaxTokens | seenSystem | seenMessages
+	if protocol == "responses" {
+		wantMask |= seenInput
+	}
+	var seen uint16
+
+	root.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "model":
+			if seen&seenModel == 0 {
+				out.hasModel = true
+				out.model = value
+				seen |= seenModel
+			}
+		case "stream":
+			if seen&seenStream == 0 {
+				out.hasStream = true
+				out.stream = value
+				seen |= seenStream
+			}
+		case "metadata":
+			if seen&seenMetadata == 0 {
+				out.metadataUserID = value.Get("user_id").String()
+				seen |= seenMetadata
+			}
+		case "thinking":
+			if seen&seenThinking == 0 {
+				out.thinkingType = value.Get("type").String()
+				seen |= seenThinking
+			}
+		case "output_config":
+			if seen&seenOutputConfig == 0 {
+				out.outputEffort = strings.TrimSpace(value.Get("effort").String())
+				seen |= seenOutputConfig
+			}
+		case "max_tokens":
+			if seen&seenMaxTokens == 0 {
+				out.hasMaxTokens = true
+				out.maxTokens = value
+				seen |= seenMaxTokens
+			}
+		case "systemInstruction":
+			if protocol == capability.PlatformGemini && seen&seenSystem == 0 {
+				if sysParts := value.Get("parts"); sysParts.Exists() && sysParts.IsArray() {
+					out.systemRange = rangeFromBorrowedResult(jsonStr, sysParts)
+				}
+				seen |= seenSystem
+			}
+		case "contents":
+			if protocol == capability.PlatformGemini && seen&seenMessages == 0 {
+				if value.IsArray() {
+					out.messagesRange = rangeFromBorrowedResult(jsonStr, value)
+				}
+				seen |= seenMessages
+			}
+		case "system":
+			if protocol != capability.PlatformGemini && seen&seenSystem == 0 {
+				out.hasSystem = true
+				out.systemRange = rangeFromBorrowedResult(jsonStr, value)
+				seen |= seenSystem
+			}
+		case "messages":
+			if protocol != capability.PlatformGemini && seen&seenMessages == 0 {
+				if value.IsArray() {
+					out.messagesRange = rangeFromBorrowedResult(jsonStr, value)
+				}
+				seen |= seenMessages
+			}
+		case "input":
+			if protocol == "responses" && seen&seenInput == 0 {
+				out.inputRange = rangeFromBorrowedResult(jsonStr, value)
+				seen |= seenInput
+			}
+		}
+		return seen != wantMask
+	})
+	return out, true
 }
 
 // refreshGatewayRequestRanges reparses scalars and ranges from the current body
@@ -426,14 +726,25 @@ func normalizeSessionUserAgentFallback(raw string) string {
 }
 
 // ParseGatewayRequest returns parsed scalar fields and raw ranges around the
-// supplied shared body reference. The selected protocol controls Gemini,
-// Messages, or Responses field paths; Anthropic also normalizes trailing
-// context selectors in that reference. Errors return no parsed object, while a
+// supplied shared body reference after rejecting non-object, duplicate-key, or
+// case-ambiguous JSON inputs. The selected protocol controls Gemini, Messages,
+// or Responses field paths; Anthropic also normalizes trailing context
+// selectors in that reference. Errors return no parsed object, while a
 // successful caller retains responsibility for stable body storage and later
 // replacement through ParsedRequest.
 func ParseGatewayRequest(body *RequestBodyRef, protocol string) (*ParsedRequest, error) {
+	if body == nil {
+		return nil, fmt.Errorf("empty request body")
+	}
+	raw := body.Bytes()
+	if err := validateRequestObjectWithMemo(body.memo, raw); err != nil {
+		if !gjson.ValidBytes(raw) {
+			return nil, DescribeInvalidJSON(raw)
+		}
+		return nil, err
+	}
 	parsed := &ParsedRequest{Body: body}
-	if err := parseGatewayRequestCurrentBody(parsed, protocol); err != nil {
+	if err := parseGatewayRequestBody(parsed, protocol, true); err != nil {
 		return nil, err
 	}
 	return parsed, nil
@@ -492,16 +803,17 @@ func (p *ParsedRequest) SystemValue() (any, bool) {
 	return system, true
 }
 
-// CloneForBody copies parsed state and reparses it around the supplied body
-// bytes for another attempt. A nil receiver or parsing failure returns an
-// error, and the new body reference retains caller storage.
+// CloneForBody copies parsed state around the supplied body bytes for another
+// attempt, reparsing only when body differs from the already validated slice.
+// A nil receiver or parsing failure returns an error, and the new body
+// reference retains caller storage.
 //
 // The copy retains SessionContext and GroupID pointers, while scalar and range
-// fields are refreshed for the new bytes. OnUpstreamAccepted is cleared so the
-// earlier attempt's queue release callback cannot be carried into this one.
-// Callers keep retained identity objects and byte storage unchanged or supply
-// separate copies before mutation; the clone creates independent parsed fields,
-// not an independent copy of every referenced value.
+// fields match the supplied bytes. OnUpstreamAccepted is cleared so the earlier
+// attempt's queue release callback cannot be carried into this one. Callers
+// keep retained identity objects and byte storage unchanged or supply separate
+// copies before mutation; the clone creates independent parsed fields, not an
+// independent copy of every referenced value.
 func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 	if p == nil {
 		return nil, fmt.Errorf("parse request: empty request")
@@ -511,6 +823,9 @@ func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 	// Queue acceptance belongs to the preceding attempt. Clear that callback
 	// before reparsing so another attempt installs its own resource-release decision.
 	clone.OnUpstreamAccepted = nil
+	if p.parsedValid && p.Body != nil && sameNonEmptyByteSlice(p.parsedData, body) && sameNonEmptyByteSlice(p.Body.Bytes(), body) {
+		return &clone, nil
+	}
 	if err := refreshGatewayRequestRanges(&clone, clone.protocol); err != nil {
 		return nil, err
 	}
@@ -518,8 +833,9 @@ func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 }
 
 // ReplaceBody installs supplied bytes and reparses this request's scalars and
-// ranges in place. A nil receiver fails, and the installed body retains caller
-// storage after either success or error.
+// ranges in place when the slice differs from the already parsed body. A nil
+// receiver fails, and the installed body retains caller storage after either
+// success or error.
 //
 // This operation does not roll back a failed replacement. Invalid JSON can
 // retain earlier scalar values, while later type errors can leave partially
@@ -530,6 +846,9 @@ func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 func (p *ParsedRequest) ReplaceBody(data []byte) error {
 	if p == nil {
 		return fmt.Errorf("parse request: empty request")
+	}
+	if p.parsedValid && p.Body != nil && sameNonEmptyByteSlice(p.parsedData, data) && sameNonEmptyByteSlice(p.Body.Bytes(), data) {
+		return nil
 	}
 	if p.Body == nil {
 		p.Body = NewRequestBodyRef(data)

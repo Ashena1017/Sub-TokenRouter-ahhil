@@ -20,6 +20,8 @@
           v-bind="panelData"
           tabindex="-1"
           :class="['modal-content min-h-0 min-w-0 max-h-[95dvh] sm:max-h-[90dvh]', widthClasses]"
+          :data-overflow-top="hiddenAbove || undefined"
+          :data-overflow-bottom="hiddenBelow || undefined"
           @click.stop
         >
           <!-- Header -->
@@ -43,7 +45,7 @@
             <slot name="header-actions"></slot>
             <button
               @click="emit('close')"
-              class="-mr-2 rounded-control p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-black/10 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-primary-500/30 dark:focus-visible:ring-offset-dark-900"
+              class="-mr-2 rounded-control p-2 text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-black/10 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:text-dark-300 dark:focus-visible:ring-primary-500/30 dark:focus-visible:ring-offset-dark-900"
               aria-label="Close modal"
             >
               <Icon name="x" size="sm" />
@@ -79,6 +81,7 @@ let dialogIdCounter = 0
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { computed, watch, onMounted, onUnmounted, ref, nextTick } from 'vue'
 import { useDialogLifecycle } from '@/composables/useDialogLifecycle'
+import { provideDialogScrollRegion, useScrollEdges } from '@/composables/useScrollEdges'
 import Icon from '@/components/icons/Icon.vue'
 import { Z_INDEX } from '@/constants/overlay'
 
@@ -86,7 +89,8 @@ import { Z_INDEX } from '@/constants/overlay'
 // slots. The lifecycle composable owns scroll locking and focus restoration, while
 // this shell checks topmost status for Escape and optional Tab containment, leaves
 // composition keystrokes with the input method, forwards dismissal requests, and
-// resets the body scroll position when opened.
+// resets the body scroll position when opened. Header and footer dividers appear only
+// while the tracked scroll region hides content beyond them.
 
 // dialogId connects this dialog to its own title element, keeping simultaneous
 // accessible labels distinct.
@@ -151,6 +155,16 @@ const props = withDefaults(defineProps<Props>(), {
 // emit publishes the declared component notifications so the parent can update its
 // owned state.
 const emit = defineEmits<Emits>()
+
+// innerScrollRegion receives the scroller registered by contained content. Body-owned
+// scrolling tracks the body itself; a contained region sits below its own chrome, such
+// as a tab list, so only its bottom edge reveals a divider.
+const innerScrollRegion = provideDialogScrollRegion()
+const scrollEdges = useScrollEdges(() =>
+  props.bodyScroll ? modalBodyRef.value : innerScrollRegion.value,
+)
+const hiddenAbove = computed(() => props.bodyScroll && scrollEdges.hiddenAbove.value)
+const { hiddenBelow } = scrollEdges
 
 // zIndexStyle and widthClasses translate caller presentation options into the modal
 // layer and responsive width classes used by the shell.

@@ -18,6 +18,7 @@ import (
 	protocolqoder "github.com/TokenFlux/TokenRouter/internal/protocol/qoder"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
 // conformance_scenario_test.go verifies T3 cross-protocol conversion laws and
@@ -317,12 +318,12 @@ func TestLawsS3S4S5S6S7S8_CrossProtocolResponsesAndStreams(t *testing.T) {
 						// Law S4: Normal stream output reconciles ResponseEssence against reported losses.
 						_, srcResp := decodeRawStreamToResponse(t, spec.route.Upstream, sFix.Data)
 						tagUpstreamResponseTokens(srcResp, ex.route.Dialect)
-						raiseResponseTools(srcResp, ex.ToolMap())
+						raiseResponseTools(srcResp, exchangeToolMap(ex))
 
 						_, dstResp := decodeRawStreamToResponse(t, spec.route.Client, formatSSEFrames(outFrames))
-						essDiffs, vErr := testkit.VerifyEssence(ir.ResponseEssence(srcResp), ir.ResponseEssence(dstResp), stream.Losses())
-						require.NoError(t, vErr, "Law S4 VerifyEssence error on %s (%s), losses=%v", sFix.Path, spec.slug, stream.Losses())
-						require.Empty(t, essDiffs, "Law S4 Essence diff on %s (%s):\n%s\nlosses=%v", sFix.Path, spec.slug, testkit.FormatJSONDiff(essDiffs), stream.Losses())
+						essDiffs, vErr := testkit.VerifyEssence(ir.ResponseEssence(srcResp), ir.ResponseEssence(dstResp), streamLosses(stream))
+						require.NoError(t, vErr, "Law S4 VerifyEssence error on %s (%s), losses=%v", sFix.Path, spec.slug, streamLosses(stream))
+						require.Empty(t, essDiffs, "Law S4 Essence diff on %s (%s):\n%s\nlosses=%v", sFix.Path, spec.slug, testkit.FormatJSONDiff(essDiffs), streamLosses(stream))
 
 						// Law S5: Re-chunking SSE bytes at 1-byte and 7-byte boundaries and merging/splitting text deltas preserves Essence.
 						verifyLawS5ChunkAndDeltaInvariance(t, spec, clientReqBytes, sFix.Data, dstResp)
@@ -360,7 +361,7 @@ func verifyDialectVariantsQ3Q4(t *testing.T, spec routeSpec, fix testkit.Fixture
 	case protocol.ProtocolOpenAIResponses:
 		fnRoute := spec.route
 		fnRoute.Dialect.Name = "openai-apikey"
-		fnRoute.Dialect.Tools = ToolSupportFunction
+		fnRoute.Dialect.Tools = ir.ToolSupportFunction
 		exFn, err := NewExchange(fix.Data, Options{
 			Route:       fnRoute,
 			ClientModel: spec.clientMdl,
@@ -386,7 +387,7 @@ func verifyDialectVariantsQ3Q4(t *testing.T, spec routeSpec, fix testkit.Fixture
 		pbRoute := spec.route
 		pbRoute.Dialect.Name = "passback-messages"
 		pbRoute.Dialect.ReplayScheme = ""
-		pbRoute.Dialect.ReasoningHistory = HistoryToolTurns
+		pbRoute.Dialect.ReasoningHistory = ir.HistoryToolTurns
 		exPB, err := NewExchange(fix.Data, Options{
 			Route:       pbRoute,
 			ClientModel: spec.clientMdl,
@@ -413,7 +414,8 @@ func verifyDialectVariantsQ3Q4(t *testing.T, spec routeSpec, fix testkit.Fixture
 		yes := true
 		gemBudgetRoute := spec.route
 		gemBudgetRoute.Dialect.Name = "gemini-2.5-pro-budget"
-		gemBudgetRoute.Dialect.Reasoning = ReasoningCapabilities{
+		gemBudgetRoute.Dialect.GoogleSearchStandaloneOnly = true
+		gemBudgetRoute.Dialect.Reasoning = ir.ReasoningCapabilities{
 			ControlsKnown: true,
 			Supported:     &yes,
 			Toggle:        true,
@@ -430,7 +432,7 @@ func verifyDialectVariantsQ3Q4(t *testing.T, spec routeSpec, fix testkit.Fixture
 		upGem, err := exGem.UpstreamRequest()
 		require.NoError(t, err)
 		vGem := testkit.ValidateGeminiRequest(upGem, testkit.RequestValidationOptions{
-			DialectRules: []string{"gemini-signature"},
+			DialectRules: []string{"gemini-signature", "gemini-search-only"},
 		})
 		require.Empty(t, vGem, "gemini-2.5-pro-budget Q3 violations on %s: %v", fix.Path, vGem)
 
@@ -451,22 +453,22 @@ func verifyDialectVariantsQ3Q4(t *testing.T, spec routeSpec, fix testkit.Fixture
 		}
 		// agDialectCase pairs an Antigravity model-family dialect with its strict request validator rules.
 		type agDialectCase struct {
-			name         string   // diagnostic variant label
-			dialect      Dialect  // target Antigravity model-family dialect
-			dialectRules []string // strict Gemini validator dialect rules
+			name         string     // diagnostic variant label
+			dialect      ir.Dialect // target Antigravity model-family dialect
+			dialectRules []string   // strict Gemini validator dialect rules
 		}
 		agCases := []agDialectCase{
 			{
 				name: "antigravity-claude",
-				dialect: Dialect{
+				dialect: ir.Dialect{
 					Name:             "antigravity",
-					Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+					Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 					ToolNameMaxBytes: 64,
 					ReplayScheme:     ir.SchemeAntigravityClaude,
-					ReasoningHistory: HistoryNone,
-					SchemaDialect:    SchemaAntigravity,
+					ReasoningHistory: ir.HistoryNone,
+					SchemaDialect:    ir.SchemaAntigravity,
 					PlaceholderToken: "",
-					Reasoning: ReasoningCapabilities{
+					Reasoning: ir.ReasoningCapabilities{
 						ControlsKnown:  true,
 						Supported:      &yes,
 						Toggle:         true,
@@ -484,15 +486,15 @@ func verifyDialectVariantsQ3Q4(t *testing.T, spec routeSpec, fix testkit.Fixture
 			},
 			{
 				name: "antigravity-gemini",
-				dialect: Dialect{
+				dialect: ir.Dialect{
 					Name:             "antigravity",
-					Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+					Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 					ToolNameMaxBytes: 64,
 					ReplayScheme:     ir.SchemeGemini,
-					ReasoningHistory: HistoryNone,
-					SchemaDialect:    SchemaAntigravity,
+					ReasoningHistory: ir.HistoryNone,
+					SchemaDialect:    ir.SchemaAntigravity,
 					PlaceholderToken: geminiPlaceholderSignature,
-					Reasoning: ReasoningCapabilities{
+					Reasoning: ir.ReasoningCapabilities{
 						ControlsKnown: true,
 						Supported:     &yes,
 						Toggle:        true,
@@ -639,7 +641,7 @@ func collectRouteStreamLosses(t *testing.T, spec routeSpec) []lossReportEntry {
 		entries = append(entries, lossReportEntry{
 			Fixture: sFix.Path,
 			Kind:    "stream",
-			Losses:  st.Losses(),
+			Losses:  streamLosses(st),
 		})
 	}
 	return entries
@@ -666,10 +668,10 @@ func selectClientRequestForStream(
 		if clientProto == protocol.ProtocolOpenAIChatCompletions {
 			// Ensure include_usage is true when testing response stream laws so Chat
 			// emits its usage tail chunk consistently across S4, S6, and S8.
-			if members, err := parseOrderedObject(raw); err == nil {
-				if _, hasSO := findRawMember(members, "stream_options"); !hasSO {
-					members = setRawMember(members, "stream_options", jsontext.Value(`{"include_usage":true}`))
-					if enc, encErr := encodeOrderedObject(members); encErr == nil {
+			if members, err := wirejson.ParseOrderedObject(raw); err == nil {
+				if _, hasSO := members.Find("stream_options"); !hasSO {
+					members = members.Set("stream_options", jsontext.Value(`{"include_usage":true}`))
+					if enc, encErr := members.Encode(); encErr == nil {
 						return enc
 					}
 				}
@@ -970,9 +972,17 @@ func verifyLawS8UsageBuckets(
 		return
 	}
 	require.NotNil(t, dstUsage)
-	require.Equal(t, srcUsage.Input, dstUsage.Input)
-	require.Equal(t, srcUsage.CacheRead, dstUsage.CacheRead)
-	require.Equal(t, srcUsage.CacheWrite, dstUsage.CacheWrite)
+	if spec.route.Client == protocol.ProtocolGeminiGenerateContent {
+		// Gemini usageMetadata lacks a dedicated cache-write wire counter and folds
+		// CacheWrite into uncached prompt tokens (promptTokenCount - cachedContentTokenCount).
+		require.Equal(t, srcUsage.Input+srcUsage.EffectiveCacheWrite(), dstUsage.Input)
+		require.Equal(t, srcUsage.CacheRead, dstUsage.CacheRead)
+		require.Zero(t, dstUsage.CacheWrite)
+	} else {
+		require.Equal(t, srcUsage.Input, dstUsage.Input)
+		require.Equal(t, srcUsage.CacheRead, dstUsage.CacheRead)
+		require.Equal(t, srcUsage.CacheWrite, dstUsage.CacheWrite)
+	}
 	require.Equal(t, srcUsage.Output, dstUsage.Output)
 
 	// Verify wire-level JSON fields on buffered output to confirm section 3.3 totals directly.
@@ -1007,9 +1017,20 @@ func verifyLawS8UsageBuckets(
 				CacheWriteTokens int64 `json:"cache_write_tokens"`
 			} `json:"prompt_tokens_details"`
 		} `json:"usage"`
+		UsageMetadata *struct {
+			PromptTokenCount        int64 `json:"promptTokenCount"`
+			CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
+			CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+			ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
+			TotalTokenCount         int64 `json:"totalTokenCount"`
+		} `json:"usageMetadata"`
 	}
 	require.NoError(t, json.Unmarshal(rawJSON, &wireEnv))
-	require.NotNil(t, wireEnv.Usage)
+	if spec.route.Client == protocol.ProtocolGeminiGenerateContent {
+		require.NotNil(t, wireEnv.UsageMetadata)
+	} else {
+		require.NotNil(t, wireEnv.Usage)
+	}
 
 	wantCombinedInput := srcUsage.Input + srcUsage.CacheRead + srcUsage.CacheWrite
 	switch spec.route.Client {
@@ -1034,6 +1055,15 @@ func verifyLawS8UsageBuckets(
 			require.NotNil(t, wireEnv.Usage.PromptTokensDetails)
 			require.Equal(t, srcUsage.CacheRead, wireEnv.Usage.PromptTokensDetails.CachedTokens)
 		}
+
+	case protocol.ProtocolGeminiGenerateContent:
+		wantThoughts := max(srcUsage.Reasoning, 0)
+		wantCandidates := max(srcUsage.Output-wantThoughts, 0)
+		require.Equal(t, wantCombinedInput, wireEnv.UsageMetadata.PromptTokenCount)
+		require.Equal(t, srcUsage.CacheRead, wireEnv.UsageMetadata.CachedContentTokenCount)
+		require.Equal(t, wantCandidates, wireEnv.UsageMetadata.CandidatesTokenCount)
+		require.Equal(t, wantThoughts, wireEnv.UsageMetadata.ThoughtsTokenCount)
+		require.Equal(t, wantCombinedInput+wantCandidates+wantThoughts, wireEnv.UsageMetadata.TotalTokenCount)
 	}
 }
 
@@ -1100,9 +1130,9 @@ func appendExtraKeys(paths *[]string, basePath string, extra ir.Extra) {
 	for key, rawVal := range extra.Members {
 		full := basePath + "." + key
 		if basePath == "$" && len(rawVal) > 0 && rawVal.Kind() == '{' {
-			if subMembers, err := parseOrderedObject(rawVal); err == nil && len(subMembers) > 0 {
+			if subMembers, err := wirejson.ParseOrderedObject(rawVal); err == nil && len(subMembers) > 0 {
 				for _, sm := range subMembers {
-					*paths = append(*paths, fmt.Sprintf("extra\t%s.%s", full, sm.name))
+					*paths = append(*paths, fmt.Sprintf("extra\t%s.%s", full, sm.Name))
 				}
 				continue
 			}
@@ -1236,17 +1266,18 @@ func TestQoderStatelessAndCursorRequestInvariants(t *testing.T) {
 // and remain byte-deterministic across repeated conversions.
 func TestStage7OffTableAndDialectLaws(t *testing.T) {
 	t.Run("grok_xai_omit_store_and_include_responses_dialect", func(t *testing.T) {
-		grokDialect := Dialect{
+		grokDialect := ir.Dialect{
 			Name:                "grok-xai",
-			Tools:               ToolSupportFunction,
+			Tools:               ir.ToolSupportFunction,
 			ToolNameMaxBytes:    64,
 			ReplayScheme:        ir.SchemeXAI,
-			ReasoningHistory:    HistoryNone,
+			ReasoningHistory:    ir.HistoryNone,
 			OmitStoreAndInclude: true,
 		}
 		for _, srcProto := range []protocol.ProtocolID{
 			protocol.ProtocolAnthropicMessages,
 			protocol.ProtocolOpenAIChatCompletions,
+			protocol.ProtocolGeminiGenerateContent,
 		} {
 			t.Run(string(srcProto), func(t *testing.T) {
 				reqs := allProtocolRequestFixtures(t, srcProto)
@@ -1301,17 +1332,18 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 	})
 
 	t.Run("deepseek_history_tool_turns_chat_dialect", func(t *testing.T) {
-		deepseekDialect := Dialect{
+		deepseekDialect := ir.Dialect{
 			Name:             "deepseek-reasoner",
-			Tools:            ToolSupportFunction,
+			Tools:            ir.ToolSupportFunction,
 			ToolNameMaxBytes: 64,
 			ReplayScheme:     ir.SchemePlain,
-			ReasoningHistory: HistoryToolTurns,
+			ReasoningHistory: ir.HistoryToolTurns,
 		}
 		sawCodexSplitCommentary := false
 		for _, srcProto := range []protocol.ProtocolID{
 			protocol.ProtocolAnthropicMessages,
 			protocol.ProtocolOpenAIResponses,
+			protocol.ProtocolGeminiGenerateContent,
 		} {
 			t.Run(string(srcProto), func(t *testing.T) {
 				reqs := allProtocolRequestFixtures(t, srcProto)
@@ -1362,11 +1394,11 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 							liveCanaryRoute := Route{
 								Client:   protocol.ProtocolOpenAIResponses,
 								Upstream: protocol.ProtocolOpenAIChatCompletions,
-								Dialect: Dialect{
+								Dialect: ir.Dialect{
 									Name:             "deepseek",
-									Tools:            ToolSupportFunction,
+									Tools:            ir.ToolSupportFunction,
 									ToolNameMaxBytes: 64,
-									ReasoningHistory: HistoryToolTurns,
+									ReasoningHistory: ir.HistoryToolTurns,
 								},
 							}
 							exCanary, cErr := NewExchange(fix.Data, Options{
@@ -1405,7 +1437,7 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 		type targetCase struct {
 			name       string                           // subtest case display name
 			upstream   protocol.ProtocolID              // target upstream protocol
-			dialect    Dialect                          // target dialect capabilities
+			dialect    ir.Dialect                       // target dialect capabilities
 			validation testkit.RequestValidationOptions // strict validator options
 			streamSSE  string                           // sample upstream SSE stream for S3 check
 		}
@@ -1413,9 +1445,9 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 			{
 				name:     "to_openai_responses",
 				upstream: protocol.ProtocolOpenAIResponses,
-				dialect: Dialect{
+				dialect: ir.Dialect{
 					Name:             "openai-responses",
-					Tools:            ToolSupportAllResponses,
+					Tools:            ir.ToolSupportAllResponses,
 					ToolNameMaxBytes: 64,
 					ReplayScheme:     ir.SchemeOpenAI,
 				},
@@ -1451,9 +1483,9 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 			{
 				name:     "to_openai_chat_completions",
 				upstream: protocol.ProtocolOpenAIChatCompletions,
-				dialect: Dialect{
+				dialect: ir.Dialect{
 					Name:             "openai-chat",
-					Tools:            ToolSupportFunction,
+					Tools:            ir.ToolSupportFunction,
 					ToolNameMaxBytes: 64,
 					ReplayScheme:     ir.SchemePlain,
 				},
@@ -1471,9 +1503,9 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 			{
 				name:     "to_anthropic_messages",
 				upstream: protocol.ProtocolAnthropicMessages,
-				dialect: Dialect{
+				dialect: ir.Dialect{
 					Name:             "anthropic-messages",
-					Tools:            ToolSupportFunction,
+					Tools:            ir.ToolSupportFunction,
 					ToolNameMaxBytes: 64,
 					ReplayScheme:     ir.SchemeAnthropic,
 				},
@@ -1503,12 +1535,12 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 			{
 				name:     "to_gemini_generate_content",
 				upstream: protocol.ProtocolGeminiGenerateContent,
-				dialect: Dialect{
+				dialect: ir.Dialect{
 					Name:             "gemini",
-					Tools:            ToolSupportFunction,
+					Tools:            ir.ToolSupportFunction,
 					ToolNameMaxBytes: 64,
 					ReplayScheme:     ir.SchemeGemini,
-					SchemaDialect:    SchemaGemini,
+					SchemaDialect:    ir.SchemaGemini,
 					PlaceholderToken: geminiPlaceholderSignature,
 				},
 				validation: testkit.RequestValidationOptions{
@@ -1574,13 +1606,13 @@ func TestStage7OffTableAndDialectLaws(t *testing.T) {
 	})
 
 	t.Run("gemini_count_tokens_preflight_dialect_suppresses_signatures", func(t *testing.T) {
-		countDialect := Dialect{
+		countDialect := ir.Dialect{
 			Name:             "gemini-count-tokens",
-			Tools:            ToolSupportFunction | ToolSupportHostedWebSearch,
+			Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 			ToolNameMaxBytes: 64,
 			ReplayScheme:     "",
 			PlaceholderToken: "",
-			SchemaDialect:    SchemaGemini,
+			SchemaDialect:    ir.SchemaGemini,
 		}
 		reqs := allProtocolRequestFixtures(t, protocol.ProtocolAnthropicMessages)
 		for _, fix := range reqs {
@@ -1684,8 +1716,8 @@ func verifyNewStreamFlagInvariants(t *testing.T, ctx streamEvalContext) {
 		return
 	}
 	if ctx.newResp != nil {
-		require.Equal(t, ResponseHasSemanticContent(ctx.newResp), hasAnySemanticFrame(ctx.newFrames),
-			"Semantic=true frame presence must match ResponseHasSemanticContent on %s (%s)", ctx.fixturePath, ctx.spec.slug)
+		require.Equal(t, responseHasSemanticContent(ctx.newResp), hasAnySemanticFrame(ctx.newFrames),
+			"Semantic=true frame presence must match responseHasSemanticContent on %s (%s)", ctx.fixturePath, ctx.spec.slug)
 	}
 }
 
@@ -1903,6 +1935,70 @@ func expectedWireFrameOutputMeaning(clientProto protocol.ProtocolID, f sse.Frame
 			return "chat_role", false, false, true
 		}
 
+	case protocol.ProtocolGeminiGenerateContent:
+		if strings.TrimSpace(f.Event) != "" || bytes.Equal(trimmed, []byte("[DONE]")) {
+			return f.Event, false, false, false
+		}
+		var probe struct {
+			Error      jsontext.Value `json:"error"`
+			Candidates []struct {
+				FinishReason string `json:"finishReason"`
+				Content      *struct {
+					Parts []struct {
+						Text             *string        `json:"text"`
+						Thought          bool           `json:"thought"`
+						ThoughtSignature string         `json:"thoughtSignature"`
+						FunctionCall     jsontext.Value `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if json.Unmarshal(trimmed, &probe, jsontext.AllowInvalidUTF8(true)) != nil {
+			return "invalid_json", false, false, false
+		}
+		if len(probe.Error) > 0 && !bytes.Equal(bytes.TrimSpace(probe.Error), []byte("null")) {
+			return "gemini_error", false, true, true
+		}
+		hasTool := false
+		hasThought := false
+		hasText := false
+		hasFinish := false
+		for _, cand := range probe.Candidates {
+			if strings.TrimSpace(cand.FinishReason) != "" {
+				hasFinish = true
+			}
+			if cand.Content == nil {
+				continue
+			}
+			for _, part := range cand.Content.Parts {
+				if len(part.FunctionCall) > 0 && !bytes.Equal(bytes.TrimSpace(part.FunctionCall), []byte("null")) {
+					hasTool = true
+					continue
+				}
+				if part.Thought {
+					if (part.Text != nil && *part.Text != "") || part.ThoughtSignature != "" {
+						hasThought = true
+					}
+					continue
+				}
+				if part.Text != nil && *part.Text != "" {
+					hasText = true
+				}
+			}
+		}
+		switch {
+		case hasFinish && !hasTool && !hasThought && !hasText:
+			return "gemini_finish", false, true, true
+		case hasTool:
+			return "gemini_function_call", true, hasFinish, true
+		case hasThought:
+			return "gemini_thought", true, hasFinish, true
+		case hasText:
+			return "gemini_text", true, hasFinish, true
+		default:
+			return "gemini_part", false, hasFinish, true
+		}
+
 	default:
 		return f.Event, false, false, false
 	}
@@ -1935,7 +2031,120 @@ func hasWireErrorFrame(clientProto protocol.ProtocolID, frames []sse.Frame) bool
 			if lbl == "chat_error" {
 				return true
 			}
+		case protocol.ProtocolGeminiGenerateContent:
+			if lbl == "gemini_error" {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// TestGeminiSearchPolicy exercises the Responses, Messages and Chat decoders,
+// tools_lower.go, request_search.go and request_encode.go with actual selectors.
+// Verify Q4 loss coordinates and Q5 deterministic bytes even when a declaration
+// is removed before the rest of the tools are encoded.
+func TestGeminiSearchPolicy(t *testing.T) {
+	const (
+		fn       = `{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}`
+		search   = `{"type":"web_search"}`
+		preview  = `{"type":"web_search_preview","external_web_access":true}`
+		cached   = `{"type":"web_search","external_web_access":false}`
+		sameName = `{"type":"function","name":"web_search","parameters":{"type":"object","properties":{}}}`
+	)
+	for _, tc := range []struct {
+		name, tools, choice    string
+		standalone, wantSearch bool
+		mode                   string
+		drops                  int
+	}{
+		{"preview", fn + "," + preview, `"auto"`, false, true, "VALIDATED", 0},
+		{"uncached", search + "," + fn, `"auto"`, true, false, "AUTO", 1},
+		{"cached", fn + "," + cached, `"auto"`, false, false, "AUTO", 1},
+		{"cached_only", cached, `"auto"`, false, false, "", 1},
+		{"search_only", search, `"auto"`, true, true, "", 0},
+		{"duplicates", cached + "," + preview + "," + search, `"auto"`, true, true, "", 2},
+		{"implicit", preview + "," + fn, "null", false, true, "", 0},
+		{"none", search + "," + fn, `"none"`, false, false, "NONE", 1},
+		{"same_name", search + "," + sameName, `{"type":"function","name":"web_search"}`, false, false, "ANY", 1},
+		{"allowed_functions", fn + "," + search, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"read"}]}`, false, false, "VALIDATED", 1},
+		{"restricted", fn + "," + search, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"web_search"},{"type":"function","name":"read"}]}`, true, false, "VALIDATED", 1},
+		{"empty_subset", fn + "," + cached, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"web_search"}]}`, true, false, "NONE", 1},
+		{"required_subset", fn + "," + search, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"read"}]}`, false, false, "ANY", 1},
+		{"required", fn + "," + search, `"required"`, true, false, "ANY", 1},
+		{"missing_search", fn, `{"type":"web_search"}`, false, false, "error", 0},
+		{"force_cached", cached, `"required"`, true, false, "error", 0},
+		{"force_preview", preview, `{"type":"web_search_preview"}`, false, false, "error", 0},
+		{"force_subset", fn + "," + search, `{"type":"allowed_tools","mode":"required","tools":[{"type":"web_search"}]}`, true, false, "error", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gpt-5","input":"hi","tools":[%s],"tool_choice":%s}`, tc.tools, tc.choice))
+			opts := Options{Route: Route{Client: protocol.ProtocolOpenAIResponses, Upstream: protocol.ProtocolGeminiGenerateContent, Dialect: ir.Dialect{GoogleSearchStandaloneOnly: tc.standalone}}}
+			ex, err := NewExchange(body, opts)
+			require.NoError(t, err)
+			wire, err := ex.UpstreamRequest()
+			if tc.mode == "error" {
+				require.ErrorContains(t, err, "tool_choice")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSearch, bytes.Contains(wire, []byte(`"googleSearch"`)), string(wire))
+			require.Equal(t, tc.drops, ex.LossCounts()["hosted_tool_dropped"])
+			require.Equal(t, tc.wantSearch && bytes.Contains(wire, []byte("functionDeclarations")), bytes.Contains(wire, []byte("includeServerSideToolInvocations")))
+			if tc.mode == "" {
+				require.NotContains(t, string(wire), "functionCallingConfig")
+			} else {
+				require.Contains(t, string(wire), `"mode":"`+tc.mode+`"`)
+			}
+			if tc.name == "restricted" || tc.name == "allowed_functions" {
+				require.Contains(t, string(wire), `"allowedFunctionNames":["read"]`)
+			}
+			src, err := DecodeRequest(opts.Route.Client, body)
+			require.NoError(t, err)
+			dst, err := DecodeRequest(opts.Route.Upstream, wire)
+			require.NoError(t, err)
+			diffs, err := testkit.VerifyEssence(ir.Essence(src), ir.Essence(dst), ex.Losses())
+			require.NoError(t, err)
+			require.Empty(t, diffs, testkit.FormatJSONDiff(diffs))
+			again, err := NewExchange(body, opts)
+			require.NoError(t, err)
+			wire2, err := again.UpstreamRequest()
+			require.NoError(t, err)
+			require.Equal(t, wire, wire2)
+			require.Equal(t, ex.Losses(), again.Losses())
+		})
+	}
+}
+
+// TestGeminiStandaloneSearchClients verifies client-side tools survive
+// conversion, including Codex custom and tool_search proxy functions.
+func TestGeminiStandaloneSearchClients(t *testing.T) {
+	codex, err := testkit.DefaultCorpus().ReadFile("corpus/clients/codex/0.171.0/lab_text/1.request.json")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		client    protocol.ProtocolID
+		body      []byte
+		functions int
+	}{
+		{protocol.ProtocolOpenAIResponses, codex, 9},
+		{protocol.ProtocolOpenAIChatCompletions, []byte(`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search","external_web_access":false}]}`), 0},
+		{protocol.ProtocolAnthropicMessages, []byte(`{"model":"claude","max_tokens":128,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search_20250305","name":"web_search"},{"name":"read","input_schema":{"type":"object"}}]}`), 1},
+		{protocol.ProtocolOpenAIChatCompletions, []byte(`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}},{"type":"web_search"}]}`), 1},
+	} {
+		ex, err := NewExchange(tc.body, Options{Route: Route{Client: tc.client, Upstream: protocol.ProtocolGeminiGenerateContent, Dialect: ir.Dialect{GoogleSearchStandaloneOnly: true}}})
+		require.NoError(t, err)
+		wire, err := ex.UpstreamRequest()
+		require.NoError(t, err)
+		req, err := DecodeRequest(protocol.ProtocolGeminiGenerateContent, wire)
+		require.NoError(t, err)
+		require.Len(t, req.Tools, tc.functions)
+		for _, tool := range req.Tools {
+			require.Equal(t, ir.ToolFunction, tool.Kind)
+		}
+		require.Equal(t, 1, ex.LossCounts()["hosted_tool_dropped"])
+		if tc.client == protocol.ProtocolOpenAIResponses {
+			require.Contains(t, string(wire), `"name":"apply_patch"`)
+			require.Contains(t, string(wire), `"name":"tool_search"`)
+		}
+	}
 }

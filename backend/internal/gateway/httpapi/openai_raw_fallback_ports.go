@@ -8,19 +8,21 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewaymessages "github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
-// openai_raw_fallback_ports.go binds converted Messages and Responses requests
-// to Chat-only upstream execution.
-// Messages and Responses inputs can target a Chat-only upstream with their own
-// client error envelopes, fast-tier rejections, and terminal SSE framing while
-// keeping credentials, TLS profiles, and model attribution local to one attempt.
+// openai_raw_fallback_ports.go binds converted Messages, Responses, and Gemini
+// GenerateContent requests to Chat-only upstream execution.
+// Messages, Responses, and Gemini inputs can target a Chat-only upstream with
+// their own client error envelopes, fast-tier rejections, and terminal SSE
+// framing while keeping credentials, TLS profiles, and model attribution local
+// to one attempt.
 //
 // openAIRawFallbackAdapter supplies shared Chat-only transport and model
 // preparation services (also embedded by openAIRawChatAdapter), while
@@ -36,7 +38,7 @@ type openAIRawFallbackAdapter struct {
 	*openAIMessagesExecutionAdapter
 	// kind selects Messages rejection for NativeMessages; other fallback kinds
 	// use Responses or Chat error formatting.
-	kind openaiexecution.NativeAnthropicKind
+	kind gatewaymessages.NativeAnthropicKind
 }
 
 // openAIConvertedRawChatAdapter implements ConvertedRawChatPorts for one Chat
@@ -92,18 +94,18 @@ func (p *openAIRawFallbackAdapter) SendCC(ctx context.Context, url string, b []b
 // Messages-compatible writer. It converts any returned result for the fallback
 // runner; the caller retains body cleanup and honors a returned failover
 // signal before another provider attempt.
-func (p *openAIRawFallbackAdapter) AnthropicError(r *http.Response, m string) (*openaiexecution.Result, error) {
+func (p *openAIRawFallbackAdapter) AnthropicError(r *http.Response, m string) (*gatewayexecution.Observation, error) {
 	v, e := p.s.messagesError(r, p.c, p.provider, m)
-	return openaiexecution.FromForwardResult(v), e
+	return v.DetachUsage(), e
 }
 
 // ResponsesError delegates HTTP failure handling to Responses output using the
 // captured request bytes. It converts the returned observation for the runner;
 // response cleanup and actual provider-loop retry decisions remain with the
 // execution caller.
-func (p *openAIRawFallbackAdapter) ResponsesError(ctx context.Context, r *http.Response, b []byte, m string) (*openaiexecution.Result, error) {
+func (p *openAIRawFallbackAdapter) ResponsesError(ctx context.Context, r *http.Response, b []byte, m string) (*gatewayexecution.Observation, error) {
 	v, e := p.s.Output.ResponseError(ctx, r, p.c, p.provider, b, m)
-	return openaiexecution.FromForwardResult(v), e
+	return v.DetachUsage(), e
 }
 
 // newConvertedRawChatAdapter constructs an attempt-scoped adapter for converted
@@ -111,7 +113,7 @@ func (p *openAIRawFallbackAdapter) ResponsesError(ctx context.Context, r *http.R
 func (s *OpenAITextExecutor) newConvertedRawChatAdapter(
 	c *gin.Context,
 	provider *gatewayprovider.ExecutionProvider,
-	kind openaiexecution.NativeAnthropicKind,
+	kind gatewaymessages.NativeAnthropicKind,
 	tls []egress.TLSFingerprintRouterMatchResult,
 ) *openAIConvertedRawChatAdapter {
 	return &openAIConvertedRawChatAdapter{
@@ -127,14 +129,13 @@ func (s *OpenAITextExecutor) newConvertedRawChatAdapter(
 	}
 }
 
-// Profile describes the selected provider, Grok OAuth mode, and shadow flag for
+// Profile describes the selected provider and Grok OAuth mode for
 // the merged Chat conversion runner.
-func (p *openAIConvertedRawChatAdapter) Profile() openaiexecution.MessagesProfile {
-	return openaiexecution.MessagesProfile{
+func (p *openAIConvertedRawChatAdapter) Profile() gatewayprovider.MessagesProfile {
+	return gatewayprovider.MessagesProfile{
 		Profile:   openAIForwardProfile(p.provider),
 		ID:        p.provider.Record.ID,
 		GrokOAuth: p.provider.View().IsGrokOAuth(),
-		Shadow:    p.provider.View().IsShadow(),
 	}
 }
 
@@ -143,6 +144,10 @@ func (p *openAIConvertedRawChatAdapter) Profile() openaiexecution.MessagesProfil
 // untimed terminal SSE error frame (synthetic response.failed for Responses
 // clients, event: error for Messages clients) instead of raw JSON.
 func (p *openAIConvertedRawChatAdapter) SourceError(source protocol.ProtocolID, status int, kind, message string) {
+	if source == protocol.ProtocolGeminiGenerateContent {
+		WriteGoogleError(p.c, status, message)
+		return
+	}
 	MarkResponseCommitted(p.c)
 	switch source {
 	case protocol.ProtocolAnthropicMessages:
@@ -163,22 +168,22 @@ func (p *openAIConvertedRawChatAdapter) SourceError(source protocol.ProtocolID, 
 // request bytes and constructs the target convert.Dialect for the selected
 // provider attempt. Successful lookup publishes base capabilities onto
 // p.provider.Capabilities, and missing HTTP requests fall back to Background.
-func (p *openAIConvertedRawChatAdapter) ResolveChatDialect(model string, body []byte) (convert.Dialect, error) {
+func (p *openAIConvertedRawChatAdapter) ResolveChatDialect(model string, body []byte) (ir.Dialect, error) {
 	ctx := context.Background()
 	if p.c != nil && p.c.Request != nil {
 		ctx = p.c.Request.Context()
 	}
 	res, err := p.modelResolutionFromBytes(ctx, model, body, "openai_chat_completions")
 	if err != nil {
-		return convert.Dialect{}, err
+		return ir.Dialect{}, err
 	}
 	return gatewayprovider.ConversionDialect(ctx, p.provider, res, protocol.ProtocolOpenAIChatCompletions), nil
 }
 
 // ConversionRuntime returns the default wall-clock and crypto/rand ID runtime
 // used by convert.Exchange.
-func (p *openAIConvertedRawChatAdapter) ConversionRuntime() convert.Runtime {
-	return convert.DefaultRuntime()
+func (p *openAIConvertedRawChatAdapter) ConversionRuntime() ir.Runtime {
+	return ir.DefaultRuntime()
 }
 
 // MessagesEffortValue reconciles explicit Anthropic max client effort against
@@ -200,25 +205,37 @@ func (p *openAIConvertedRawChatAdapter) MessagesEffortValue(clientEffort, model,
 // Callers abort request forwarding whenever a non-nil policy error is returned
 // so rejected service tiers never reach the upstream endpoint.
 func (p *openAIConvertedRawChatAdapter) ApplySourceFast(ctx context.Context, source protocol.ProtocolID, model string, body []byte) ([]byte, error) {
-	if source == protocol.ProtocolAnthropicMessages {
+	switch source {
+	case protocol.ProtocolAnthropicMessages:
 		return p.ApplyFast(ctx, model, body)
+	case protocol.ProtocolGeminiGenerateContent:
+		updated, err := tierpolicy.ApplyBody(body, p.s.FastPolicy.Input(ctx, p.provider, model))
+		if blocked, ok := errors.AsType[*tierpolicy.BlockedError](err); ok {
+			MarkOpsClientBusinessLimited(p.c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			WriteGoogleError(p.c, http.StatusForbidden, blocked.Message)
+		}
+		return updated, err
+	default:
+		return p.FastFallback(ctx, model, body)
 	}
-	return p.FastFallback(ctx, model, body)
 }
 
 // SourceErrorResponse formats terminal HTTP >= 400 upstream rejections in
 // source's client error envelope using the replayable body installed on resp.
 // Callers retain ownership of closing resp.Body after error presentation and
 // observation capture complete.
-func (p *openAIConvertedRawChatAdapter) SourceErrorResponse(ctx context.Context, source protocol.ProtocolID, resp *http.Response, requestBody []byte, model string) (*openaiexecution.Result, error) {
+func (p *openAIConvertedRawChatAdapter) SourceErrorResponse(ctx context.Context, source protocol.ProtocolID, resp *http.Response, requestBody []byte, model string) (*gatewayexecution.Observation, error) {
 	switch source {
 	case protocol.ProtocolAnthropicMessages:
 		return p.AnthropicError(resp, model)
 	case protocol.ProtocolOpenAIResponses:
 		return p.ResponsesError(ctx, resp, requestBody, model)
+	case protocol.ProtocolGeminiGenerateContent:
+		v, e := p.s.googleError(resp, p.c, p.provider, model)
+		return v.DetachUsage(), e
 	default:
 		v, e := p.s.chatError(resp, p.c, p.provider, model)
-		return openaiexecution.FromForwardResult(v), e
+		return v.DetachUsage(), e
 	}
 }
 

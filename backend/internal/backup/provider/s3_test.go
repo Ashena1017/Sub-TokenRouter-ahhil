@@ -101,7 +101,7 @@ func TestS3BackupStoreUploadFileWithProgressUsesConcurrentMultipart(t *testing.T
 		UploadPartSizeMB:  5,
 	})
 	require.NoError(t, err)
-	uploader, ok := store.(backup.BackupObjectStoreProgressUploader)
+	uploader, ok := store.(*S3BackupStore)
 	require.True(t, ok)
 
 	payload := bytes.Repeat([]byte("a"), 11*1024*1024)
@@ -116,6 +116,23 @@ func TestS3BackupStoreUploadFileWithProgressUsesConcurrentMultipart(t *testing.T
 	require.GreaterOrEqual(t, maxActiveParts.Load(), int64(2))
 	require.Greater(t, progressCount.Load(), int64(0))
 	require.Equal(t, int64(len(payload)), lastProgress.Load())
+}
+
+// TestNewS3BackupStoreFactoryValidatesEndpoint verifies invalid schemes, nil
+// config, and disallowed private/HTTP endpoints under strict options are rejected.
+func TestNewS3BackupStoreFactoryValidatesEndpoint(t *testing.T) {
+	factory := NewS3BackupStoreFactory()
+	_, err := factory(context.Background(), nil)
+	require.Error(t, err)
+
+	_, err = factory(context.Background(), &backup.BackupS3Config{Endpoint: "file:///etc/passwd"})
+	require.ErrorContains(t, err, "invalid S3 endpoint URL")
+
+	strict := NewS3BackupStoreFactoryWithOptions(S3FactoryOptions{ValidateResolvedIP: true})
+	_, err = strict(context.Background(), &backup.BackupS3Config{Endpoint: "http://s3.example.com"})
+	require.ErrorContains(t, err, "invalid S3 endpoint URL")
+	_, err = strict(context.Background(), &backup.BackupS3Config{Endpoint: "https://127.0.0.1:9000"})
+	require.ErrorContains(t, err, "invalid S3 endpoint URL")
 }
 
 // TestS3BackupStoreUploadSizedUsesSinglePut supplies a measured archive segment to
@@ -244,7 +261,7 @@ func TestS3BackupStoreUploadFileWithProgressReturnsPartialProgressOnCancel(t *te
 		UploadPartSizeMB:  5,
 	})
 	require.NoError(t, err)
-	uploader, ok := store.(backup.BackupObjectStoreProgressUploader)
+	uploader, ok := store.(*S3BackupStore)
 	require.True(t, ok)
 
 	ctx, cancel := context.WithCancel(context.Background())

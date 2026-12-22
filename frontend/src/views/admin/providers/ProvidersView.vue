@@ -33,6 +33,7 @@
               <div class="relative" ref="autoRefreshDropdownRef">
                 <button
                   ref="autoRefreshButtonRef"
+                  :aria-expanded="showAutoRefreshDropdown"
                   @click="toggleAutoRefreshDropdown"
                   class="btn btn-secondary shrink-0 justify-center btn-icon"
                   :title="autoRefreshButtonTitle"
@@ -47,40 +48,38 @@
                   <div
                     v-if="showAutoRefreshDropdown"
                     :inert="!showAutoRefreshDropdown || undefined"
-                    class="dropdown fixed z-50 w-56 origin-top-left overflow-hidden py-0"
+                    class="dropdown fixed z-50 w-56 origin-top-left overflow-hidden"
                     :style="autoRefreshDropdownStyle"
                   >
-                    <div class="p-2">
-                      <button
-                        @click="setAutoRefreshEnabled(!autoRefreshEnabled)"
-                        class="dropdown-item-sm justify-between rounded-control"
-                      >
-                        <span>{{ t('admin.providers.enableAutoRefresh') }}</span>
-                        <Icon
-                          v-if="autoRefreshEnabled"
-                          name="check"
-                          size="sm"
-                          class="text-primary-500"
-                          :animate-on-hover="false"
-                        />
-                      </button>
-                      <div class="my-1 border-t border-gray-100 dark:border-dark-600"></div>
-                      <button
-                        v-for="sec in autoRefreshIntervals"
-                        :key="sec"
-                        @click="setAutoRefreshInterval(sec)"
-                        class="dropdown-item-sm justify-between rounded-control"
-                      >
-                        <span>{{ autoRefreshIntervalLabel(sec) }}</span>
-                        <Icon
-                          v-if="autoRefreshIntervalSeconds === sec"
-                          name="check"
-                          size="sm"
-                          class="text-primary-500"
-                          :animate-on-hover="false"
-                        />
-                      </button>
-                    </div>
+                    <button
+                      @click="setAutoRefreshEnabled(!autoRefreshEnabled)"
+                      class="dropdown-item-sm justify-between"
+                    >
+                      <span>{{ t('admin.providers.enableAutoRefresh') }}</span>
+                      <Icon
+                        v-if="autoRefreshEnabled"
+                        name="check"
+                        size="sm"
+                        class="text-primary-700 dark:text-primary-500"
+                        :animate-on-hover="false"
+                      />
+                    </button>
+                    <div class="my-1 border-t border-gray-100 dark:border-dark-600"></div>
+                    <button
+                      v-for="sec in autoRefreshIntervals"
+                      :key="sec"
+                      @click="setAutoRefreshInterval(sec)"
+                      class="dropdown-item-sm justify-between"
+                    >
+                      <span>{{ autoRefreshIntervalLabel(sec) }}</span>
+                      <Icon
+                        v-if="autoRefreshIntervalSeconds === sec"
+                        name="check"
+                        size="sm"
+                        class="text-primary-700 dark:text-primary-500"
+                        :animate-on-hover="false"
+                      />
+                    </button>
                   </div>
                 </MotionTransition>
               </div>
@@ -108,12 +107,12 @@
                     <div
                       v-if="showProviderToolsDropdown"
                       :inert="!showProviderToolsDropdown || undefined"
-                      class="dropdown fixed z-teleport-tooltip origin-top-right overflow-hidden py-0"
+                      class="dropdown fixed z-teleport-tooltip origin-top-right overflow-hidden p-0"
                       :style="providerToolsDropdownStyle"
                       @click.stop
                     >
                       <div
-                        class="overflow-y-auto p-2"
+                        class="overflow-y-auto p-1.5"
                         :style="{ maxHeight: `${providerToolsDropdownPosition.maxHeight}px` }"
                       >
                         <div class="px-2 py-2">
@@ -124,12 +123,12 @@
                           </div>
                         </div>
                         <button
-                          class="dropdown-item-sm gap-3 rounded-control"
+                          class="dropdown-item-sm gap-3"
                           data-test="bulk-edit-filtered"
                           @click="openBulkEditFilteredFromMenu"
                         >
                           <span
-                            class="provider-tools-menu-icon bg-primary-50 text-primary-600 dark:bg-primary-900/30 dark:text-primary-300"
+                            class="provider-tools-menu-icon bg-surface-badge text-gray-600 dark:text-dark-200"
                           >
                             <Icon name="edit" size="sm" />
                           </span>
@@ -137,10 +136,7 @@
                             t('admin.providers.bulkEditFiltered')
                           }}</span>
                         </button>
-                        <button
-                          class="dropdown-item-sm gap-3 rounded-control"
-                          @click="openSyncFromCrs"
-                        >
+                        <button class="dropdown-item-sm gap-3" @click="openSyncFromCrs">
                           <span
                             class="provider-tools-menu-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300"
                           >
@@ -150,10 +146,7 @@
                             t('admin.providers.syncFromCrs')
                           }}</span>
                         </button>
-                        <button
-                          class="dropdown-item-sm gap-3 rounded-control"
-                          @click="openImportData"
-                        >
+                        <button class="dropdown-item-sm gap-3" @click="openImportData">
                           <span
                             class="provider-tools-menu-icon bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300"
                           >
@@ -164,7 +157,7 @@
                           }}</span>
                         </button>
                         <button
-                          class="dropdown-item-sm gap-3 rounded-control"
+                          class="dropdown-item-sm gap-3"
                           @click="openExportDataDialogFromMenu"
                         >
                           <span
@@ -181,7 +174,7 @@
                           </span>
                           <span
                             v-if="selIds.length"
-                            class="rounded-full bg-primary-100 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                            class="rounded-full border border-black/10 bg-surface-hover px-2 py-0.5 text-xs font-medium text-ink dark:border-dark-500 dark:bg-surface-strong dark:text-white"
                           >
                             {{ t('admin.providers.selectedCount', { count: selIds.length }) }}
                           </span>
@@ -195,10 +188,7 @@
                             {{ t('admin.providers.toolActions') }}
                           </div>
                         </div>
-                        <button
-                          class="dropdown-item-sm gap-3 rounded-control"
-                          @click="openErrorPassthrough"
-                        >
+                        <button class="dropdown-item-sm gap-3" @click="openErrorPassthrough">
                           <span
                             class="provider-tools-menu-icon bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-300"
                           >
@@ -208,12 +198,9 @@
                             t('admin.errorPassthrough.title')
                           }}</span>
                         </button>
-                        <button
-                          class="dropdown-item-sm gap-3 rounded-control"
-                          @click="openTLSFingerprintProfiles"
-                        >
+                        <button class="dropdown-item-sm gap-3" @click="openTLSFingerprintProfiles">
                           <span
-                            class="provider-tools-menu-icon bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                            class="provider-tools-menu-icon bg-surface-badge text-gray-600 dark:text-dark-200"
                           >
                             <Icon name="lock" size="sm" />
                           </span>
@@ -221,10 +208,7 @@
                             t('admin.tlsFingerprintProfiles.title')
                           }}</span>
                         </button>
-                        <button
-                          class="dropdown-item-sm gap-3 rounded-control"
-                          @click="openTLSFingerprintRouters"
-                        >
+                        <button class="dropdown-item-sm gap-3" @click="openTLSFingerprintRouters">
                           <span
                             class="provider-tools-menu-icon bg-cyan-50 text-cyan-600 dark:bg-cyan-900/30 dark:text-cyan-300"
                           >
@@ -251,14 +235,14 @@
                             v-for="col in toggleableColumns"
                             :key="col.key"
                             @click="toggleColumn(col.key)"
-                            class="dropdown-item-sm justify-between rounded-control"
+                            class="dropdown-item-sm justify-between"
                           >
                             <span class="truncate">{{ col.label }}</span>
                             <Icon
                               v-if="isColumnVisible(col.key)"
                               name="check"
                               size="sm"
-                              class="text-primary-500"
+                              class="text-primary-700 dark:text-primary-500"
                               :animate-on-hover="false"
                             />
                           </button>
@@ -322,7 +306,7 @@
             <template #header-select>
               <input
                 type="checkbox"
-                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300"
                 :checked="allVisibleSelected"
                 @click.stop
                 @change="toggleSelectAllVisible($event)"
@@ -333,7 +317,7 @@
                 type="checkbox"
                 :checked="isSelected(row.id)"
                 @change="toggleSel(row.id)"
-                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+                class="h-4 w-4 cursor-pointer rounded-compact border-gray-300"
               />
             </template>
             <template #cell-id="{ value }">
@@ -362,10 +346,7 @@
                 <span
                   v-if="providerDisplayEmail(row)"
                   class="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]"
-                  :title="
-                    providerDisplayEmail(row) +
-                    (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')
-                  "
+                  :title="providerDisplayEmail(row)"
                 >
                   {{ providerDisplayEmail(row) }}
                 </span>
@@ -388,10 +369,8 @@
                     :type="row.type"
                     :auth-mode="getOpenAIAuthMode(row)"
                     :plan-type="getProviderPlanType(row)"
-                    :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
-                    :subscription-expires-at="
-                      row.credentials?.subscription_expires_at || row.parent_subscription_expires_at
-                    "
+                    :privacy-mode="row.extra?.privacy_mode"
+                    :subscription-expires-at="row.credentials?.subscription_expires_at"
                   />
                 </div>
               </div>
@@ -489,7 +468,7 @@
                     {{ t('admin.providers.fallbackActive') }}
                   </span>
                   <button
-                    class="text-xs px-1.5 py-0.5 rounded-compact border border-gray-300 dark:border-dark-500 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                    class="text-xs px-1.5 py-0.5 rounded-compact border control-surface text-gray-600 dark:text-gray-300"
                     @click="onRevertFallback(row)"
                   >
                     {{ t('admin.providers.revertProxy') }}
@@ -535,7 +514,7 @@
                   <span class="text-gray-300 dark:text-gray-600">/</span>
                   <span>{{ formatSchedulerScore(score.base_score) }}</span>
                   <span class="text-gray-300 dark:text-gray-600">/</span>
-                  <span class="text-primary-700 dark:text-primary-300">{{
+                  <span class="text-gray-900 dark:text-white">{{
                     formatStickySchedulerScore(score)
                   }}</span>
                 </div>
@@ -580,14 +559,14 @@
               <div class="flex items-center gap-1">
                 <button
                   @click="handleEdit(row)"
-                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 >
                   <Icon name="edit" size="sm" class="h-4 w-4" />
                   <span class="text-xs">{{ t('common.edit') }}</span>
                 </button>
                 <button
                   @click="openMenu(row, $event)"
-                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white"
+                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 >
                   <Icon name="more" size="sm" class="h-4 w-4" />
                   <span class="text-xs">{{ t('common.more') }}</span>
@@ -669,6 +648,7 @@
       :show="activeModal?.kind === 'schedule'"
       :provider-id="activeModal?.kind === 'schedule' ? activeModal.provider.id : null"
       :model-options="scheduleModelOptions"
+      :tools-only="scheduledToolsOnly"
       @close="closeSchedulePanel"
     />
     <ProviderActionMenu
@@ -687,7 +667,6 @@
       @reset-quota="handleResetQuota"
       @set-privacy="handleSetPrivacy"
       @invite-reset="handleInviteReset"
-      @create-spark-shadow="handleCreateSparkShadow"
       @delete="handleDelete"
     />
     <SyncFromCrsModal
@@ -737,17 +716,6 @@
       @cancel="closeActiveModal"
     />
     <ConfirmDialog
-      :show="activeModal?.kind === 'createShadow'"
-      :title="t('admin.providers.createSparkShadow')"
-      :message="
-        t('admin.providers.createSparkShadowConfirm', {
-          name: activeModal?.kind === 'createShadow' ? activeModal.provider.name : undefined,
-        })
-      "
-      @confirm="confirmCreateSparkShadow"
-      @cancel="closeActiveModal"
-    />
-    <ConfirmDialog
       :show="activeModal?.kind === 'exportData'"
       :title="t('admin.providers.dataExport')"
       :message="t('admin.providers.dataExportConfirmMessage')"
@@ -759,7 +727,7 @@
       <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
         <input
           type="checkbox"
-          class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+          class="h-4 w-4 rounded-compact border-gray-300"
           v-model="includeProxyOnExport"
         />
         <span>{{ t('admin.providers.dataExportIncludeProxies') }}</span>
@@ -808,12 +776,7 @@ import { supportsUpstreamUsageQuery } from '@/utils/upstreamUsage'
 import { downloadJsonBlob, formatExportTimestamp } from '@/utils/download'
 import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
-import {
-  useStepUp,
-  isStepUpBlocked,
-  isStepUpCancelled,
-  stepUpBlockReason,
-} from '@/composables/useStepUp'
+import { useStepUp, isStepUpBlocked, isStepUpCancelled } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -826,7 +789,8 @@ import ProviderTableActions from '@/views/admin/providers/table/ProviderTableAct
 import ProviderTableFilters from '@/views/admin/providers/table/ProviderTableFilters.vue'
 import ProviderBulkActionsBar from '@/views/admin/providers/operations/ProviderBulkActionsBar.vue'
 import ProviderActionMenu from '@/views/admin/providers/table/ProviderActionMenu.vue'
-import type { SelectOption } from '@/components/common/Select.vue'
+import { hasNonToolTestProtocol, providerTestProtocolPlan } from './testing/providerTestProtocols'
+import type { SelectOption } from '@/types/ui'
 import ProviderStatusIndicator from '@/views/admin/providers/table/ProviderStatusIndicator.vue'
 import ProviderUsageCell from '@/views/admin/providers/table/ProviderUsageCell.vue'
 import { resolveAntigravityPlanType } from '@/views/admin/providers/table/providerUsagePresentation'
@@ -936,7 +900,6 @@ type ProviderActiveModal =
   | { kind: 'schedule'; provider: Provider }
   | { kind: 'tempUnsched'; provider: Provider }
   | { kind: 'delete'; provider: Provider }
-  | { kind: 'createShadow'; provider: Provider }
   | { kind: 'bulkEdit'; target?: ProviderBulkEditTarget }
   | { kind: 'sync' }
   | { kind: 'importData' }
@@ -952,6 +915,13 @@ const activeModal = ref<ProviderActiveModal | null>(null)
 // draft state. activeModal continues to determine whether the dialog is visible.
 const createInitialized = ref(false)
 const includeProxyOnExport = ref(true)
+// scheduledToolsOnly follows the same native endpoint selection as manual tests.
+const scheduledToolsOnly = computed(() => {
+  if (activeModal.value?.kind !== 'schedule' || activeModal.value.provider.platform !== 'deepseek')
+    return false
+  const plan = providerTestProtocolPlan(activeModal.value.provider)
+  return plan.options.length > 0 && !hasNonToolTestProtocol(plan)
+})
 const scheduleModelOptions = ref<SelectOption[]>([])
 
 // closeActiveModal dismisses the active page dialog and clears its bound target.
@@ -1334,8 +1304,7 @@ const visibleSelectedProviders = computed(() =>
 )
 
 // isAnyModalOpen reports whether any page dialog is open, pausing automatic
-// interval refreshes across every modal kind including shadow confirmation and
-// scheduler diagnostics.
+// interval refreshes across every modal kind.
 const isAnyModalOpen = computed(() => activeModal.value !== null)
 
 // syncProviderRefs replaces matching provider references held by the active
@@ -1523,13 +1492,13 @@ function grok45ResponsesPlanIsHeavy(snapshot: Record<string, any> | undefined): 
 }
 
 // getProviderPlanType selects the subscription label displayed for a provider
-// row. Non-Grok rows prefer their own plan credential and then the parent plan.
+// row. Non-Grok rows use their own plan credential.
 // Grok rows prioritize a specific credential tier, while the broad SuperGrokPro
 // credential requires billing or fresh Grok 4.5 quota evidence to choose its
 // display label.
 //
 // When that evidence supports Heavy, the row displays SuperGrok Heavy.
-// Otherwise billing, usage snapshots, extra metadata, and parent values supply
+// Otherwise billing, usage snapshots and extra metadata supply
 // the remaining ordered choices, retaining unknown nonblank plan strings.
 function getProviderPlanType(row: any): string | undefined {
   if (!row) return undefined
@@ -1561,13 +1530,12 @@ function getProviderPlanType(row: any): string | undefined {
       legacyQuota?.subscription_tier,
       extra.subscription_tier,
       row.credentials?.plan_type,
-      row.parent_plan_type,
     )
   }
   if (row.platform === 'antigravity') {
     return resolveAntigravityPlanType(row, usageBatchByProviderId.value[String(row.id)])
   }
-  return firstNonBlankString(row.credentials?.plan_type, row.parent_plan_type)
+  return firstNonBlankString(row.credentials?.plan_type)
 }
 
 // getOpenAIAuthMode returns a nonblank authentication mode for OpenAI OAuth
@@ -1580,12 +1548,8 @@ function getOpenAIAuthMode(row: any): string | undefined {
 }
 
 // providerDisplayEmail chooses the email shown in the provider name cell.
-// Provider extra metadata takes precedence over credentials, then a shadow
-// provider can use its parent email before returning an empty string.
 function providerDisplayEmail(row: any): string {
-  return (
-    row.extra?.email_address || row.extra?.email || row.credentials?.email || row.parent_email || ''
-  )
+  return row.extra?.email_address || row.extra?.email || row.credentials?.email || ''
 }
 
 // providerHomepageUrl returns the origin of a sanitized API-key forwarding
@@ -2192,8 +2156,7 @@ const openExportDataDialog = () => {
 // handleExportData downloads the selected providers or current filtered result
 // after step-up authorization. It prevents duplicate starts, obtains the export
 // payload, creates a JSON download, and releases its object URL after
-// triggering the link. Backend-reported skipped shadows produce a warning
-// instead of the ordinary success message.
+// triggering the link.
 //
 // Step-up cancellation closes silently, blocked authorization produces its
 // specific message, and other failures display the returned error. The
@@ -2215,25 +2178,12 @@ const handleExportData = async () => {
     )
     const timestamp = formatExportTimestamp()
     downloadJsonBlob(dataPayload, `tokenrouter-provider-${timestamp}.json`)
-    // The backend omits Spark shadows from credential exports because their
-    // parent supplies credentials; report how many selected providers are
-    // absent from the downloaded payload.
-    if (dataPayload.skipped_shadows && dataPayload.skipped_shadows > 0) {
-      appStore.showWarning(
-        t('admin.providers.dataExportedSkippedShadows', { count: dataPayload.skipped_shadows }),
-      )
-    } else {
-      appStore.showSuccess(t('admin.providers.dataExported'))
-    }
+    appStore.showSuccess(t('admin.providers.dataExported'))
   } catch (error: any) {
     if (isStepUpCancelled(error)) {
       // Cancellation is the administrator declining verification, so close the export flow without displaying an additional request-error notification.
     } else if (isStepUpBlocked(error)) {
-      appStore.showError(
-        stepUpBlockReason(error) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
-          ? t('stepUp.adminApiKeyForbidden')
-          : t('stepUp.notEnabled'),
-      )
+      appStore.showError(t('stepUp.notEnabled'))
     } else {
       appStore.showError(error?.message || t('admin.providers.dataExportFailed'))
     }
@@ -2431,29 +2381,6 @@ const onRevertFallback = async (a: Provider) => {
   } catch (error: any) {
     console.error('Failed to revert proxy fallback:', error)
     appStore.showError(error?.response?.data?.message || t('admin.providers.revertProxyFailed'))
-  }
-}
-// handleCreateSparkShadow selects a parent provider and opens shadow-creation
-// confirmation.
-const handleCreateSparkShadow = (a: Provider) => {
-  activeModal.value = { kind: 'createShadow', provider: a }
-}
-// confirmCreateSparkShadow creates a named Spark shadow for the selected parent
-// provider. Missing selection does nothing; success clears the dialog target
-// and reloads rows, while failure leaves confirmation available for retry.
-const confirmCreateSparkShadow = async () => {
-  if (activeModal.value?.kind !== 'createShadow') return
-  const a = activeModal.value.provider
-  try {
-    await adminAPI.providers.createSparkShadow(a.id, { name: `${a.name} (Spark)` })
-    activeModal.value = null
-    appStore.showSuccess(t('admin.providers.createSparkShadowSuccess'))
-    reload()
-  } catch (error: any) {
-    console.error('Failed to create spark shadow:', error)
-    appStore.showError(
-      error?.response?.data?.message || t('admin.providers.createSparkShadowFailed'),
-    )
   }
 }
 // handleDelete selects a provider and opens its deletion confirmation dialog.

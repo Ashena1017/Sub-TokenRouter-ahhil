@@ -4,7 +4,7 @@ import { keysAPI } from '@/api/keys'
 import { userGroupsAPI } from '@/api/groups'
 import { teamAPI, type TeamAPIKey } from '@/api/team'
 import { usageAPI, type TrendParams } from '@/api/usage'
-import type { SelectOption } from '@/components/common/Select.vue'
+import type { SelectOption } from '@/types/ui'
 import type { ModelStat, UsageRequestType } from '@/api/usage.types'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import { isTeamMissingError } from '@/utils/apiError'
@@ -121,7 +121,6 @@ export function useUsageChartFilters() {
       [
         { value: null, label: t('admin.usage.allTypes') },
         { value: 'ws_v2', label: t('usage.ws') },
-        { value: 'live', label: t('usage.live') },
         { value: 'stream', label: t('usage.stream') },
         { value: 'sync', label: t('usage.sync') },
       ],

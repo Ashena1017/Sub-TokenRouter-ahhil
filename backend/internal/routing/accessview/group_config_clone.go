@@ -33,9 +33,9 @@ func CloneGroupConfig(g *GroupConfig) *GroupConfig {
 		out.ModelProtocols[model] = slices.Clone(protocols)
 	}
 	out.RoutingPolicy = g.RoutingPolicy.Clone()
+	out.ClaudeCodeAllowedClients = slices.Clone(g.ClaudeCodeAllowedClients)
 
 	out.FallbackGroupID = cloneGroupPointer(g.FallbackGroupID)
-	out.FallbackGroupIDOnInvalidRequest = cloneGroupPointer(g.FallbackGroupIDOnInvalidRequest)
 	out.UnavailableFallbackGroupID = cloneGroupPointer(g.UnavailableFallbackGroupID)
 	out.ModelRouting = maps.Clone(g.ModelRouting)
 	for key, value := range out.ModelRouting {
@@ -46,7 +46,7 @@ func CloneGroupConfig(g *GroupConfig) *GroupConfig {
 	out.ProtocolFallbacks = protocol.CloneFallbacks(g.ProtocolFallbacks)
 	out.OpenAIFastAllowedTiers = slices.Clone(g.OpenAIFastAllowedTiers)
 	out.ReasoningEffortMappings = slices.Clone(g.ReasoningEffortMappings)
-	out.AdvancedSchedulerOverrides = CloneGroupAdvancedSchedulerOverrides(g.AdvancedSchedulerOverrides)
+	out.AdvancedSchedulerOverrides = policy.CloneGroupAdvancedSchedulerOverrides(g.AdvancedSchedulerOverrides)
 	out.ModelsListConfig.Models = slices.Clone(g.ModelsListConfig.Models)
 	out.AvailabilityProbeConfig.MaxRetries = cloneGroupPointer(g.AvailabilityProbeConfig.MaxRetries)
 	return &out
@@ -61,11 +61,4 @@ func cloneGroupPointer[T any](value *T) *T {
 	}
 	out := *value
 	return &out
-}
-
-// CloneGroupAdvancedSchedulerOverrides delegates copying of every supplied
-// override pointer to the scheduler policy package. Nil fields retain
-// inheritance, and callers can modify populated result values independently.
-func CloneGroupAdvancedSchedulerOverrides(overrides GroupAdvancedSchedulerOverrides) GroupAdvancedSchedulerOverrides {
-	return policy.CloneGroupAdvancedSchedulerOverrides(overrides)
 }

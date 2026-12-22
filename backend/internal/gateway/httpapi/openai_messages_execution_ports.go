@@ -10,16 +10,16 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	protocolforward "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
-	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
-	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	claude "github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
@@ -106,20 +106,19 @@ func IsOpenAICompatMessagesBridgeContext(c *gin.Context) bool {
 	return ok && enabled
 }
 
-// Prepare resolves this attempt's provider and resets model, endpoint and
+// PrepareMessages resolves this attempt's provider and resets model, endpoint and
 // reverse-tool observations before preparing identity. It replaces provider
 // state on successful route resolution even if later identity preparation
-// fails. The returned profile carries platform, credential and shadow state.
+// fails. The returned profile carries platform and credential state.
 //
 // Native Anthropic and adaptive protocol routes choose NativeMessages
 // dispatch, while raw-Chat model policy or a resolved other-platform Chat preference
 // selects Chat conversion. The remaining route uses Responses conversion.
-// These routing hints describe one selected provider; RunConvertedResponses owns the
-// subsequent exchange and the outer text loop owns provider switching.
-func (p *openAIMessagesExecutionAdapter) Prepare(ctx context.Context) (openaiexecution.MessagesProfile, openaiexecution.Dispatch, error) {
-	provider, err := gatewayprovider.ProviderForProtocolAttempt(ctx, p.provider)
+// The outer request retains the same target throughout local recovery.
+func (p *openAIMessagesExecutionAdapter) PrepareMessages(ctx context.Context) (gatewayprovider.MessagesProfile, error) {
+	provider, err := gatewayprovider.TextDispatchTarget(ctx, p.provider)
 	if err != nil {
-		return openaiexecution.MessagesProfile{}, openaiexecution.DispatchResponses, err
+		return gatewayprovider.MessagesProfile{}, err
 	}
 	p.provider = provider
 	BeginUpstreamResponseModelObservation(p.c)
@@ -128,32 +127,34 @@ func (p *openAIMessagesExecutionAdapter) Prepare(ctx context.Context) (openaiexe
 		SetActualOpenAIUpstreamEndpoint(p.c, "/v1/chat/completions")
 	}
 	SetCodexToolNameReverse(p.c, nil)
-	if _, err := PrepareCodexIdentity(ctx, p.c, p.s.Requests.Providers, provider); err != nil {
-		return openaiexecution.MessagesProfile{}, openaiexecution.DispatchResponses, err
+	PrepareCodexIdentity(p.c, provider)
+	profile := gatewayprovider.MessagesProfile{Profile: openAIForwardProfile(provider), ID: provider.Record.ID, GrokOAuth: provider.View().IsGrokOAuth()}
+	route := provider.Route.Protocol()
+	if route == "" {
+		switch {
+		case profile.Upstream == protocol.ProtocolAnthropicMessages || gatewayprovider.ExecutionProtocolTarget(provider).IsAdaptiveAPIProtocol():
+			route = protocol.ProtocolAnthropicMessages
+		case profile.Upstream == protocol.ProtocolOpenAIChatCompletions || !provider.View().HasProtocolEndpointDefaults() && resolveOpenAITextProtocolForAttempt(p.c, provider, protocolopenai.TextProtocolResponses) == protocolopenai.TextProtocolChatCompletions:
+			route = protocol.ProtocolOpenAIChatCompletions
+		default:
+			route = protocol.ProtocolOpenAIResponses
+		}
 	}
-	profile := openaiexecution.MessagesProfile{Profile: openAIForwardProfile(provider), ID: provider.Record.ID, GrokOAuth: provider.View().IsGrokOAuth(), Shadow: provider.View().IsShadow()}
-	route := openaiexecution.DispatchResponses
-	if gatewayprovider.ExecutionProtocolTarget(provider).IsAnthropicProtocol() || gatewayprovider.ExecutionProtocolTarget(provider).IsAdaptiveAPIProtocol() {
-		route = openaiexecution.DispatchAnthropic
-	} else if gatewayprovider.ExecutionModelPolicy(provider).RawChat() || (!provider.View().HasProtocolEndpointDefaults() && resolveOpenAITextProtocolForAttempt(p.c, provider, providercore.TextProtocolResponses) == providercore.TextProtocolChatCompletions) {
-		route = openaiexecution.DispatchRawChat
-	}
-	return profile, route, nil
+	profile.Upstream = route
+	return profile, nil
 }
 
-// Dispatch executes native Messages for DispatchAnthropic and
-// MessagesViaRawChat for other supplied routes. The prompt-key argument is
-// unused by this adapter; the delegated runner derives its own request fields
-// while model and TLS inputs follow the selected attempt.
-func (p *openAIMessagesExecutionAdapter) Dispatch(ctx context.Context, route openaiexecution.Dispatch, body []byte, key, model string) (*openaiexecution.Result, error) {
-	var r *protocolforward.OpenAIResult
+// DispatchMessages handles the selected Messages or Chat endpoint using
+// the same attempt credentials, model snapshot and transport settings.
+func (p *openAIMessagesExecutionAdapter) DispatchMessages(ctx context.Context, route protocol.ProtocolID, body []byte, model string) (*gatewayexecution.Observation, error) {
+	var r *gatewayexecution.Observation
 	var err error
-	if route == openaiexecution.DispatchAnthropic {
+	if route == protocol.ProtocolAnthropicMessages {
 		r, err = p.s.NativeMessages(ctx, p.c, p.provider, body, model)
 	} else {
 		r, err = p.s.MessagesViaRawChat(ctx, p.c, p.provider, body, model, p.tls...)
 	}
-	return openaiexecution.FromForwardResult(r), err
+	return r.DetachUsage(), err
 }
 
 // Error marks semantic commitment and writes the current request's rejection in
@@ -210,7 +211,7 @@ func (p *openAIMessagesExecutionAdapter) FindDigestKey(key int64, chain string) 
 
 // BetaFast reports whether the inbound Anthropic beta list contains fast mode.
 func (p *openAIMessagesExecutionAdapter) BetaFast() bool {
-	return claude.ContainsBetaToken(p.c.GetHeader("anthropic-beta"), claude.BetaFastMode)
+	return claude.ContainsBetaToken(p.c.GetHeader("anthropic-beta"), anthropic.BetaFastMode)
 }
 
 // Debug writes supplied structured execution diagnostics through the shared
@@ -235,7 +236,7 @@ func (p *openAIMessagesExecutionAdapter) ForcedTemplate() string {
 // map and supplied template data. The returned change flag identifies
 // installed instructions, and a render error stops RunConvertedResponses before outgoing
 // request serialization.
-func (p *openAIMessagesExecutionAdapter) ForcedInstructions(body map[string]any, text string, data openaiexecution.TemplateData) (bool, error) {
+func (p *openAIMessagesExecutionAdapter) ForcedInstructions(body map[string]any, text string, data gatewayresponses.TemplateData) (bool, error) {
 	return applyForcedCodexInstructionsTemplate(body, text, forcedCodexInstructionsTemplateData(data))
 }
 
@@ -252,19 +253,6 @@ func (p *openAIMessagesExecutionAdapter) ProviderIdentity(body map[string]any, k
 // rather than the unused context argument.
 func (p *openAIMessagesExecutionAdapter) TurnState(ctx context.Context, key string) string {
 	return p.s.Continuation.TurnState(compatResponseKey(p.c, p.provider, key))
-}
-
-// ApplyEffort applies the request-context group reasoning policy after
-// Messages conversion. An over-limit error marks local policy limitation and
-// writes an Anthropic forbidden error; callers stop forwarding on the returned
-// error and use changed only for adopted bytes.
-func (p *openAIMessagesExecutionAdapter) ApplyEffort(ctx context.Context, body []byte) ([]byte, bool, error) {
-	updated, changed, err := requeststate.ApplyOpenAIReasoningEffortPolicyFromContext(ctx, body)
-	if limited, ok := errors.AsType[*routing.ReasoningEffortOverLimitError](err); ok {
-		MarkOpsClientBusinessLimited(p.c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-		p.Error(403, "forbidden_error", limited.Error())
-	}
-	return updated, changed, err
 }
 
 // ApplyFast applies current provider fast-tier policy to the prepared
@@ -427,7 +415,7 @@ func (p *openAIMessagesExecutionAdapter) FailoverHTTP(ctx context.Context, r *ht
 // ErrorResponse handles the captured upstream rejection through the Messages
 // error formatter. It returns the handler error and no result; the runner has
 // prepared a replayable body and retains its overall response cleanup.
-func (p *openAIMessagesExecutionAdapter) ErrorResponse(r *http.Response, model string) (*openaiexecution.Result, error) {
+func (p *openAIMessagesExecutionAdapter) ErrorResponse(r *http.Response, model string) (*gatewayexecution.Observation, error) {
 	_, err := p.s.messagesError(r, p.c, p.provider, model)
 	return nil, err
 }

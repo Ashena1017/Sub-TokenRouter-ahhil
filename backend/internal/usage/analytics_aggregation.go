@@ -3,8 +3,6 @@ package usage
 import (
 	"context"
 	"time"
-
-	"github.com/TokenFlux/TokenRouter/internal/settings/preaggregation"
 )
 
 // analytics_aggregation.go defines multidimensional usage-aggregation progress
@@ -35,6 +33,9 @@ type UsageAnalyticsAggregationState struct {
 	// SourceOldestAt remains nil until a retained raw timestamp is found;
 	// automatic backfill skips work when the raw source is empty.
 	SourceOldestAt *time.Time // oldest recorded source instant
+	// PerformanceCoverageStart is also the next exclusive reverse-scan bound.
+	// Existing hourly rows can predate the timing columns.
+	PerformanceCoverageStart *time.Time // earliest continuous performance hour
 	// ModelMetricsCoverageStart and ModelMetricsBackfillCursor track coverage
 	// and reverse backfill progress for usage_group_model_metrics_hourly
 	// independently so existing deployments catch up without rebuilding
@@ -94,7 +95,3 @@ type UsageAnalyticsAggregationRepository interface {
 	// coordinate their cutoff values with raw-record retention and query coverage.
 	CleanupUsageAnalytics(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error
 }
-
-// PreAggregationRuntimeStatus is the shared settings-page view of aggregation
-// runtime progress.
-type PreAggregationRuntimeStatus = preaggregation.PreAggregationRuntimeStatus

@@ -6,8 +6,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
 // jwt_auth.go authenticates panel requests and validates current-account JWT
@@ -30,19 +32,19 @@ func JWTAuth(
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
-			AbortWithError(c, 401, "UNAUTHORIZED", "Authorization header is required")
+			httpx.AbortWithError(c, 401, "UNAUTHORIZED", "Authorization header is required")
 			return
 		}
 
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-			AbortWithError(c, 401, "INVALID_AUTH_HEADER", "Authorization header format must be 'Bearer {token}'")
+			httpx.AbortWithError(c, 401, "INVALID_AUTH_HEADER", "Authorization header format must be 'Bearer {token}'")
 			return
 		}
 
 		tokenString := strings.TrimSpace(parts[1])
 		if tokenString == "" {
-			AbortWithError(c, 401, "EMPTY_TOKEN", "Token cannot be empty")
+			httpx.AbortWithError(c, 401, "EMPTY_TOKEN", "Token cannot be empty")
 			return
 		}
 
@@ -76,29 +78,35 @@ func validateCurrentJWT(
 	claims, err := authService.ValidateToken(token)
 	if err != nil {
 		if errors.Is(err, identity.ErrTokenExpired) {
-			AbortWithError(c, 401, "TOKEN_EXPIRED", "Token has expired")
+			httpx.AbortWithError(c, 401, "TOKEN_EXPIRED", "Token has expired")
 			return nil, nil, false
 		}
-		AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
+		httpx.AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
 		return nil, nil, false
 	}
 
 	// Read current state so disabling a user takes effect before token expiry.
+	// Return 401 only when the user is confirmed missing; transient lookup
+	// failures return 503 so clients do not wipe valid local sessions.
 	user, err := userService.GetByID(c.Request.Context(), claims.UserID)
 	if err != nil {
-		AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")
+		if errors.Is(err, billing.ErrUserNotFound) {
+			httpx.AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")
+			return nil, nil, false
+		}
+		httpx.AbortWithError(c, 503, "SERVICE_UNAVAILABLE", "Authentication service temporarily unavailable")
 		return nil, nil, false
 	}
 
 	if !user.IsActive() {
-		AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
+		httpx.AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 		return nil, nil, false
 	}
 
 	// Credential changes update the current user fingerprint; comparing it with
 	// the signed version prevents an earlier token from authenticating afterward.
 	if claims.TokenVersion != user.TokenVersion {
-		AbortWithError(c, 401, "TOKEN_REVOKED", "Token has been revoked (password changed)")
+		httpx.AbortWithError(c, 401, "TOKEN_REVOKED", "Token has been revoked (password changed)")
 		return nil, nil, false
 	}
 

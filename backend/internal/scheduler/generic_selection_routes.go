@@ -8,6 +8,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
+type retryProviderKey struct{}
+
 // generic_selection_routes.go selects provider execution data from model
 // routes, session bindings, and the ordinary group pool.
 // A model route supplies a preferred provider list inside the already admitted
@@ -33,7 +35,8 @@ import (
 // SelectPlatform, which may write a binding before hydration. The caller
 // therefore receives hydration errors after candidate selection and must
 // retain the invocation's provider lookup until these callbacks finish.
-func (s *GenericSelector) selectRoutes(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*FlowProvider, error) {
+func (s *GenericSelector) selectRoutes(ctx context.Context, input SelectionInput) (*FlowProvider, error) {
+	groupID, sessionHash, requestedModel, excludedIDs := input.GroupID, input.SessionHash, input.RequestedModel, input.ExcludedIDs
 	var platform string
 	var resolvedGroup *FlowGroup
 	forcePlatform, hasForcePlatform := s.ports.ForcePlatform(ctx)
@@ -64,7 +67,13 @@ func (s *GenericSelector) selectRoutes(ctx context.Context, groupID *int64, sess
 	// probes. Select-only context lets the adapter skip physical slot and session
 	// admission.
 	if resolvedGroup != nil && resolvedGroup.UsesAdvancedScheduler() {
-		selection, err := s.Select(WithSelectOnly(ctx), SelectionInput{GroupID: groupID, SessionHash: sessionHash, RequestedModel: requestedModel, ExcludedIDs: excludedIDs})
+		selection, err := s.Select(WithSelectOnly(ctx), SelectionInput{
+			RoutePlan:      input.RoutePlan,
+			GroupID:        groupID,
+			SessionHash:    sessionHash,
+			RequestedModel: requestedModel,
+			ExcludedIDs:    excludedIDs,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -139,7 +148,7 @@ func (s *GenericSelector) SelectPlatform(ctx context.Context, groupID *int64, se
 			// positive cached IDs still need provider and request eligibility checks.
 			providerID, err := s.cache.GetSessionProviderID(ctx, derefGroupID(groupID), sessionHash)
 			if err == nil && providerID > 0 && slices.Contains(routingProviderIDs, providerID) {
-				if _, excluded := excludedIDs[providerID]; !excluded {
+				if !isCandidateExcluded(providerID, RetryProvider(ctx), excludedIDs) {
 					// A stale binding can point to an unavailable record. Ignore that read
 					// error here so the preferred or ordinary pool can supply another
 					// candidate.
@@ -190,7 +199,7 @@ func (s *GenericSelector) SelectPlatform(ctx context.Context, groupID *int64, se
 			if _, ok := routingSet[acc.ID]; !ok {
 				continue
 			}
-			if _, excluded := excludedIDs[acc.ID]; excluded {
+			if _, excluded := excludedIDs[acc.ID]; excluded || (RetryProvider(ctx) != 0 && RetryProvider(ctx) != acc.ID) {
 				continue
 			}
 
@@ -252,7 +261,7 @@ func (s *GenericSelector) SelectPlatform(ctx context.Context, groupID *int64, se
 				// The binding is attempted before execution hydration. A cache failure is
 				// logged, while this eligible metadata choice remains available to the
 				// caller.
-				if err := s.cache.SetSessionProviderID(ctx, derefGroupID(groupID), sessionHash, selected.ID, stickySessionTTL); err != nil {
+				if err := s.cache.SetSessionProviderID(ctx, derefGroupID(groupID), sessionHash, selected.ID, StickySessionTTL); err != nil {
 					s.diagnostics.printf("service.gateway", "set session provider failed: session=%s provider_id=%d err=%v", sessionHash, selected.ID, err)
 				}
 			}
@@ -272,7 +281,7 @@ func (s *GenericSelector) SelectPlatform(ctx context.Context, groupID *int64, se
 		// positive cached IDs still need provider and request eligibility checks.
 		providerID, err := s.cache.GetSessionProviderID(ctx, derefGroupID(groupID), sessionHash)
 		if err == nil && providerID > 0 {
-			if _, excluded := excludedIDs[providerID]; !excluded {
+			if _, excluded := excludedIDs[providerID]; !excluded && (RetryProvider(ctx) == 0 || RetryProvider(ctx) == providerID) {
 				// A stale binding can point to an unavailable record. Ignore that read
 				// error here so the preferred or ordinary pool can supply another
 				// candidate.
@@ -311,7 +320,7 @@ func (s *GenericSelector) SelectPlatform(ctx context.Context, groupID *int64, se
 	var selected *FlowProvider
 	for i := range providers {
 		acc := &providers[i]
-		if _, excluded := excludedIDs[acc.ID]; excluded {
+		if _, excluded := excludedIDs[acc.ID]; excluded || (RetryProvider(ctx) != 0 && RetryProvider(ctx) != acc.ID) {
 			continue
 		}
 
@@ -383,10 +392,24 @@ func (s *GenericSelector) SelectPlatform(ctx context.Context, groupID *int64, se
 		// The binding is attempted before execution hydration. A cache failure is
 		// logged, while this eligible metadata choice remains available to the
 		// caller.
-		if err := s.cache.SetSessionProviderID(ctx, derefGroupID(groupID), sessionHash, selected.ID, stickySessionTTL); err != nil {
+		if err := s.cache.SetSessionProviderID(ctx, derefGroupID(groupID), sessionHash, selected.ID, StickySessionTTL); err != nil {
 			s.diagnostics.printf("service.gateway", "set session provider failed: session=%s provider_id=%d err=%v", sessionHash, selected.ID, err)
 		}
 	}
 
 	return selected, nil
+}
+
+// WithRetryProvider limits one selection call to the failed provider. It is
+// intentionally scoped to the selection context, never to subsequent attempts.
+func WithRetryProvider(ctx context.Context, id int64) context.Context {
+	if id == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, retryProviderKey{}, id)
+}
+
+func RetryProvider(ctx context.Context) int64 {
+	id, _ := ctx.Value(retryProviderKey{}).(int64)
+	return id
 }

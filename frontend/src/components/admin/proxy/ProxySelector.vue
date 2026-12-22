@@ -4,10 +4,10 @@
       type="button"
       @click="toggle"
       :disabled="disabled"
+      :aria-expanded="isOpen"
       :class="[
         'input input-trigger',
         'text-gray-900 dark:text-gray-100',
-        isOpen && 'select-trigger-open',
         disabled && 'select-trigger-disabled',
       ]"
     >
@@ -71,7 +71,7 @@
               v-if="modelValue === null"
               name="check"
               size="sm"
-              class="text-primary-500"
+              class="flex-shrink-0"
               :animate-on-hover="false"
             />
           </div>
@@ -90,7 +90,7 @@
                 <!-- Provider count badge -->
                 <span
                   v-if="proxy.provider_count !== undefined"
-                  class="inline-flex flex-shrink-0 items-center rounded-compact bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-dark-600 dark:text-gray-400"
+                  class="inline-flex flex-shrink-0 items-center rounded-compact bg-surface-badge px-1.5 py-0.5 text-xs text-gray-600 dark:text-gray-400"
                 >
                   {{ proxy.provider_count }}
                 </span>
@@ -142,14 +142,15 @@
               v-if="modelValue === proxy.id"
               name="check"
               size="sm"
-              class="flex-shrink-0 text-primary-500"
+              class="flex-shrink-0"
               :animate-on-hover="false"
             />
           </div>
 
           <!-- Empty state -->
           <div v-if="filteredProxies.length === 0 && searchQuery" class="select-empty">
-            {{ t('common.noOptionsFound') }}
+            <Icon name="search" size="lg" class="text-gray-300 dark:text-dark-600" />
+            <span>{{ t('common.noOptionsFound') }}</span>
           </div>
         </div>
       </div>
@@ -358,16 +359,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/*
-  The input recipe owns trigger geometry; these rules style open and disabled states.
-  The open state keeps the hover border like Select instead of drawing a halo.
-*/
-.select-trigger-open {
-  @apply border-black/20 dark:border-dark-500;
-}
-
 .select-trigger-disabled {
-  @apply cursor-not-allowed bg-gray-100 opacity-60 dark:bg-dark-950;
+  @apply cursor-not-allowed bg-surface-subtle opacity-60;
 }
 
 .select-value {
@@ -380,16 +373,16 @@ onUnmounted(() => {
 
 .select-dropdown {
   @apply absolute z-tooltip mt-2 w-full;
-  @apply bg-white dark:bg-dark-900;
+  @apply bg-surface;
   @apply rounded-control;
-  @apply border border-primary-900/10 dark:border-dark-600;
+  @apply border border-black/8 dark:border-dark-600;
   @apply shadow-lg shadow-black/10 dark:shadow-black/30;
   @apply overflow-hidden;
 }
 
 .select-header {
   @apply flex items-center gap-2 px-3 py-2;
-  @apply border-b border-primary-900/10 dark:border-dark-600;
+  @apply border-b border-black/8 dark:border-dark-600;
 }
 
 .select-search {
@@ -399,33 +392,32 @@ onUnmounted(() => {
 .select-search-input {
   @apply flex-1 bg-transparent text-sm;
   @apply text-gray-900 dark:text-gray-100;
-  @apply placeholder:text-gray-400 dark:placeholder:text-dark-400;
+  @apply placeholder:text-ink-muted;
   @apply focus:outline-none;
 }
 
 .batch-test-btn {
   @apply flex-shrink-0 rounded-control p-1.5;
-  @apply text-primary-900/90 hover:text-emerald-600 dark:hover:text-emerald-400;
+  @apply text-ink-ui hover:text-emerald-600 dark:hover:text-emerald-400;
   @apply hover:bg-emerald-50 dark:hover:bg-emerald-900/20;
   @apply transition-colors disabled:cursor-not-allowed disabled:opacity-50;
 }
 
 .select-options {
-  @apply max-h-60 overflow-y-auto py-1;
+  @apply max-h-60 overflow-y-auto p-1.5;
 }
 
 .select-option {
   @apply flex items-center justify-between gap-2;
-  @apply px-4 py-2.5 text-sm;
-  @apply text-gray-700 dark:text-gray-300;
+  @apply rounded-compact px-2.5 py-2 text-sm;
+  @apply text-ink-ui;
   @apply cursor-pointer transition-colors duration-fast;
-  @apply hover:bg-gray-50 dark:hover:bg-dark-800;
+  @apply hover:bg-surface-hover hover:text-ink;
 }
 
 .select-option-selected {
-  /* Selected options combine a neutral background with brand text and a checkmark. */
-  @apply bg-gray-100 dark:bg-dark-700;
-  @apply text-primary-700 dark:text-primary-300;
+  /* Selected options emphasize brand ink and a trailing checkmark without a resting background fill. */
+  @apply font-medium text-primary-700 hover:bg-surface-hover hover:text-primary-700 dark:text-primary-500 dark:hover:text-primary-500;
 }
 
 .select-option-label {
@@ -433,8 +425,8 @@ onUnmounted(() => {
 }
 
 .select-empty {
-  @apply px-4 py-8 text-center text-sm;
-  @apply text-primary-900/90 dark:text-dark-400;
+  @apply flex flex-col items-center justify-center gap-2 px-4 py-6 text-center text-sm;
+  @apply text-gray-500 dark:text-dark-400;
 }
 
 .test-btn {

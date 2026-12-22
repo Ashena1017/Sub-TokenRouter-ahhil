@@ -14,7 +14,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
@@ -215,25 +214,37 @@ func (r *mediaAttributeRepo) ForGroup(context.Context, int64) (*routing.ModelAtt
 	return r.config, nil
 }
 
-// TestPrepareModelAttributeParametersImageToolOverrides overrides fidelity for
-// one image-tool model while other tools use catalogue or unknown data. Only
-// that model's field follows the override, original bytes remain unchanged,
-// and group config is read once.
+// TestPrepareModelAttributeParametersImageToolOverrides overrides fidelity and
+// complexity for image-tool models while other tools use catalogue or unknown
+// data. Only models with disabled fidelity or an explicit empty complexities
+// list drop those controls, original bytes remain unchanged, and group config
+// is read once.
 func TestPrepareModelAttributeParametersImageToolOverrides(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		repo := &mediaAttributeRepo{config: &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{{Models: []string{"gpt-image-2"}, Attributes: modelcatalog.Attributes{Media: &modelcatalog.MediaCapabilities{InputFidelity: &enabled}}}}}}
+		var overrideComplexities []string
+		if enabled {
+			overrideComplexities = []string{"low", "medium", "high"}
+		} else {
+			overrideComplexities = []string{}
+		}
+		repo := &mediaAttributeRepo{config: &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{{Models: []string{"gpt-image-2"}, Attributes: modelcatalog.Attributes{Media: &modelcatalog.MediaCapabilities{InputFidelity: &enabled, Complexities: overrideComplexities}}}}}}
 		image := []string{"image"}
 		repo.config.Rules = append(repo.config.Rules, routing.ModelAttributeRule{Models: []string{"private-image"}, Attributes: modelcatalog.Attributes{OutputModalities: &image}})
 		service := &routing.ModelAttributeService{Repo: repo, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}
 		ctx := requeststate.WithGroup(context.Background(), &routing.Group{ID: 1})
 		provider := &ExecutionProvider{Record: providercore.Record{Platform: "openai", Type: "apikey"}}
-		original := []byte(`{"model":"gpt-4o","tools":[{"type":"image_generation","model":"gpt-image-2","input_fidelity":"high"},{"type":"image_generation","model":"gpt-image-1.5","input_fidelity":"high"},{"type":"image_generation","model":"private-image","input_fidelity":"high"}]}`)
+		original := []byte(`{"model":"gpt-4o","tools":[{"type":"image_generation","model":"gpt-image-2","input_fidelity":"high","complexity":"low"},{"type":"image_generation","model":"gpt-image-1.5","input_fidelity":"high","complexity":"low"},{"type":"image_generation","model":"gpt-image-2.6-sunburst","complexity":"low"},{"type":"image_generation","model":"private-image","input_fidelity":"high","complexity":"low"}]}`)
 		body, err := PrepareModelAttributeParameters(ctx, provider, "gpt-4o", original, service, "openai_responses")
 		require.NoError(t, err)
 		require.Equal(t, enabled, gjson.GetBytes(body, "tools.0.input_fidelity").Exists())
+		require.Equal(t, enabled, gjson.GetBytes(body, "tools.0.complexity").Exists())
 		require.Equal(t, "high", gjson.GetBytes(body, "tools.1.input_fidelity").String())
-		require.Equal(t, "high", gjson.GetBytes(body, "tools.2.input_fidelity").String())
+		require.False(t, gjson.GetBytes(body, "tools.1.complexity").Exists())
+		require.Equal(t, "low", gjson.GetBytes(body, "tools.2.complexity").String())
+		require.Equal(t, "high", gjson.GetBytes(body, "tools.3.input_fidelity").String())
+		require.Equal(t, "low", gjson.GetBytes(body, "tools.3.complexity").String())
 		require.Equal(t, "high", gjson.GetBytes(original, "tools.0.input_fidelity").String())
+		require.Equal(t, "low", gjson.GetBytes(original, "tools.0.complexity").String())
 		require.Equal(t, 1, repo.reads)
 	}
 }
@@ -618,24 +629,24 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 	t.Parallel()
 
 	view := testkit.OfflineView()
-	hostedAndFunction := convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch
+	hostedAndFunction := ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 
 	cases := []struct {
-		name              string                // route scenario label
-		provider          *ExecutionProvider    // optional execution target
-		target            modelrules.Target     // attribute resolution target
-		upstream          protocol.ProtocolID   // selected upstream protocol
-		wantName          string                // expected diagnostic dialect name
-		wantProviderID    int64                 // expected account-bound provider ID
-		wantTools         convert.ToolSupport   // expected native tool capability mask
-		wantMaxBytes      int                   // expected tool name byte limit
-		wantReplayScheme  string                // expected continuity replay scheme
-		wantHistory       convert.HistoryMode   // expected plaintext reasoning history mode
-		wantSchema        convert.SchemaDialect // expected JSON Schema cleaning dialect
-		wantOmitStore     bool                  // expected OmitStoreAndInclude flag
-		wantBillingHeader bool                  // expected AllowBillingHeader flag
-		wantPlaceholder   string                // expected Gemini thoughtSignature placeholder
-		wantForceBudget   bool                  // expected Antigravity Claude ForceBudget flag
+		name              string              // route scenario label
+		provider          *ExecutionProvider  // optional execution target
+		target            modelrules.Target   // attribute resolution target
+		upstream          protocol.ProtocolID // selected upstream protocol
+		wantName          string              // expected diagnostic dialect name
+		wantProviderID    int64               // expected account-bound provider ID
+		wantTools         ir.ToolSupport      // expected native tool capability mask
+		wantMaxBytes      int                 // expected tool name byte limit
+		wantReplayScheme  string              // expected continuity replay scheme
+		wantHistory       ir.HistoryMode      // expected plaintext reasoning history mode
+		wantSchema        ir.SchemaDialect    // expected JSON Schema cleaning dialect
+		wantOmitStore     bool                // expected OmitStoreAndInclude flag
+		wantBillingHeader bool                // expected AllowBillingHeader flag
+		wantPlaceholder   string              // expected Gemini thoughtSignature placeholder
+		wantForceBudget   bool                // expected Antigravity Claude ForceBudget flag
 	}{
 		{
 			name:             "openai_oauth_responses",
@@ -644,11 +655,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIResponses,
 			wantName:         "openai",
 			wantProviderID:   101,
-			wantTools:        convert.ToolSupportAllResponses,
+			wantTools:        ir.ToolSupportAllResponses,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_setup_token_responses_ws",
@@ -657,11 +668,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolResponsesWebSocket,
 			wantName:         "openai",
 			wantProviderID:   102,
-			wantTools:        convert.ToolSupportAllResponses,
+			wantTools:        ir.ToolSupportAllResponses,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_apikey_responses_function_only",
@@ -673,8 +684,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_apikey_responses_ws_bridge_function_only",
@@ -686,8 +697,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_apikey_local_relay_retains_openai_scheme",
@@ -699,8 +710,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_apikey_xai_host_uses_xai_scheme",
@@ -712,8 +723,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeXAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 			wantOmitStore:    false,
 		},
 		{
@@ -723,11 +734,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIResponses,
 			wantName:         "openai",
 			wantProviderID:   107,
-			wantTools:        convert.ToolSupportFunction,
+			wantTools:        ir.ToolSupportFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_apikey_relay_passback_model_clears_scheme",
@@ -739,8 +750,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "openai_apikey_chat_completions",
@@ -749,11 +760,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIChatCompletions,
 			wantName:         "openai",
 			wantProviderID:   109,
-			wantTools:        convert.ToolSupportFunction,
+			wantTools:        ir.ToolSupportFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "anthropic_oauth_messages",
@@ -765,8 +776,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: ir.SchemeAnthropic,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "anthropic_bedrock_messages",
@@ -778,8 +789,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: ir.SchemeAnthropic,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "anthropic_vertex_service_account_messages",
@@ -791,8 +802,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: ir.SchemeAnthropic,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "grok_oauth_responses",
@@ -804,8 +815,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeXAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 			wantOmitStore:    true,
 		},
 		{
@@ -818,8 +829,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeXAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 			wantOmitStore:    true,
 		},
 		{
@@ -829,11 +840,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIChatCompletions,
 			wantName:         "grok",
 			wantProviderID:   303,
-			wantTools:        convert.ToolSupportFunction,
+			wantTools:        ir.ToolSupportFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 			wantOmitStore:    false,
 		},
 		{
@@ -846,9 +857,9 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeGemini,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaGemini,
-			wantPlaceholder:  gemini.DummyThoughtSignature,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaGemini,
+			wantPlaceholder:  protocol.DummyThoughtSignature,
 		},
 		{
 			name:             "gemini_vertex_service_account_resource_model",
@@ -860,9 +871,9 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeGemini,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaGemini,
-			wantPlaceholder:  gemini.DummyThoughtSignature,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaGemini,
+			wantPlaceholder:  protocol.DummyThoughtSignature,
 		},
 		{
 			name:             "gemini_count_tokens_clears_scheme_and_placeholder",
@@ -874,8 +885,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaGemini,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaGemini,
 			wantPlaceholder:  "",
 		},
 		{
@@ -888,8 +899,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeAntigravityClaude,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaAntigravity,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaAntigravity,
 			wantPlaceholder:  "",
 			wantForceBudget:  true,
 		},
@@ -903,9 +914,9 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeGemini,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaAntigravity,
-			wantPlaceholder:  gemini.DummyThoughtSignature,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaAntigravity,
+			wantPlaceholder:  protocol.DummyThoughtSignature,
 			wantForceBudget:  false,
 		},
 		{
@@ -918,8 +929,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaAntigravity,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaAntigravity,
 			wantPlaceholder:  "",
 			wantForceBudget:  false,
 		},
@@ -933,8 +944,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "deepseek_responses_function_only",
@@ -943,11 +954,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIResponses,
 			wantName:         "deepseek",
 			wantProviderID:   602,
-			wantTools:        convert.ToolSupportFunction,
+			wantTools:        ir.ToolSupportFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "kimi_responses_keeps_full_tools",
@@ -956,11 +967,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIResponses,
 			wantName:         "kimi",
 			wantProviderID:   603,
-			wantTools:        convert.ToolSupportAllResponses,
+			wantTools:        ir.ToolSupportAllResponses,
 			wantMaxBytes:     64,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "kimi_messages_passback",
@@ -972,8 +983,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "zhipu_messages_passback",
@@ -985,8 +996,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "compatible_relay_minimax_and_qwen_passback",
@@ -998,8 +1009,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "opencode_claude_messages",
@@ -1011,8 +1022,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: ir.SchemeAnthropic,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "opencode_openai_responses",
@@ -1021,11 +1032,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIResponses,
 			wantName:         "opencode",
 			wantProviderID:   702,
-			wantTools:        convert.ToolSupportAllResponses,
+			wantTools:        ir.ToolSupportAllResponses,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "opencode_xai_responses",
@@ -1034,11 +1045,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         protocol.ProtocolOpenAIResponses,
 			wantName:         "opencode",
 			wantProviderID:   703,
-			wantTools:        convert.ToolSupportAllResponses,
+			wantTools:        ir.ToolSupportAllResponses,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeXAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 			wantOmitStore:    false,
 		},
 		{
@@ -1051,9 +1062,9 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeGemini,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaGemini,
-			wantPlaceholder:  gemini.DummyThoughtSignature,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaGemini,
+			wantPlaceholder:  protocol.DummyThoughtSignature,
 		},
 		{
 			name:             "opencode_minimax_passback_messages",
@@ -1065,8 +1076,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryToolTurns,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryToolTurns,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:             "opencode_unverified_author_clears_scheme",
@@ -1078,8 +1089,8 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			wantTools:        hostedAndFunction,
 			wantMaxBytes:     128,
 			wantReplayScheme: "",
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 		{
 			name:              "qoder_cosy_retains_billing_header",
@@ -1088,11 +1099,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:          protocol.ProtocolQoderChat,
 			wantName:          "qoder",
 			wantProviderID:    801,
-			wantTools:         convert.ToolSupportFunction,
+			wantTools:         ir.ToolSupportFunction,
 			wantMaxBytes:      64,
 			wantReplayScheme:  "",
-			wantHistory:       convert.HistoryNone,
-			wantSchema:        convert.SchemaJSONSchema,
+			wantHistory:       ir.HistoryNone,
+			wantSchema:        ir.SchemaJSONSchema,
 			wantBillingHeader: true,
 		},
 		{
@@ -1102,11 +1113,11 @@ func TestConversionDialect_PlatformsAuthAndReplaySchemes(t *testing.T) {
 			upstream:         "",
 			wantName:         "openai",
 			wantProviderID:   0,
-			wantTools:        convert.ToolSupportAllResponses,
+			wantTools:        ir.ToolSupportAllResponses,
 			wantMaxBytes:     64,
 			wantReplayScheme: ir.SchemeOpenAI,
-			wantHistory:      convert.HistoryNone,
-			wantSchema:       convert.SchemaJSONSchema,
+			wantHistory:      ir.HistoryNone,
+			wantSchema:       ir.SchemaJSONSchema,
 		},
 	}
 
@@ -1852,7 +1863,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 			Type:     "oauth",
 		},
 	}
-	wantTools := convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch
+	wantTools := ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 
 	t.Run("claude_and_gemini_prefixes_and_thinking_variants", func(t *testing.T) {
 		t.Parallel()
@@ -1995,7 +2006,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "anthropic_messages",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   65000,
@@ -2008,7 +2019,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "openai_responses",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   65000,
@@ -2021,7 +2032,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "openai_chat_completions",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   64000,
@@ -2034,7 +2045,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "anthropic_messages",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   65000,
@@ -2047,7 +2058,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "anthropic_messages",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   65000,
@@ -2061,7 +2072,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "openai_responses",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   65000,
@@ -2075,7 +2086,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "anthropic_messages",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   32768,
@@ -2088,7 +2099,7 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				clientProto:       "gemini_generate_content",
 				upstream:          protocol.ProtocolGeminiGenerateContent,
 				wantScheme:        ir.SchemeGemini,
-				wantPlaceholder:   gemini.DummyThoughtSignature,
+				wantPlaceholder:   protocol.DummyThoughtSignature,
 				wantForceBudget:   false,
 				wantAdaptive:      0,
 				wantOutputLimit:   65536,
@@ -2219,9 +2230,9 @@ func TestConversionDialect_AntigravityModelFamiliesAndThinkingAlignment(t *testi
 				require.Equal(t, int64(588), got.ProviderID)
 				require.Equal(t, wantTools, got.Tools)
 				require.Equal(t, 64, got.ToolNameMaxBytes)
-				require.Equal(t, convert.SchemaAntigravity, got.SchemaDialect)
+				require.Equal(t, ir.SchemaAntigravity, got.SchemaDialect)
 				require.Equal(t, tc.wantScheme, got.ReplayScheme)
-				require.Equal(t, convert.HistoryNone, got.ReasoningHistory)
+				require.Equal(t, ir.HistoryNone, got.ReasoningHistory)
 				require.Equal(t, tc.wantPlaceholder, got.PlaceholderToken)
 				require.False(t, got.OmitStoreAndInclude)
 				require.False(t, got.AllowBillingHeader)
@@ -2539,5 +2550,87 @@ func TestConversionDialect_CrossProtocolMessagesThinkingRealCatalogModels(t *tes
 				require.False(t, gjson.GetBytes(prepared, "temperature").Exists(), string(prepared))
 			})
 		}
+	}
+}
+
+// TestConversionDialectOpenAIRelayReplaySchemeUsesCanonicalAuthor checks that
+// custom OpenAI API-key relays strip OpenAI continuity envelopes when resolved
+// catalog or reference authorship belongs to another vendor while preserving
+// OpenAI continuity for verified OpenAI references and opaque custom names.
+func TestConversionDialectOpenAIRelayReplaySchemeUsesCanonicalAuthor(t *testing.T) {
+	view := testkit.OfflineView()
+	relayTarget := modelrules.Target{
+		Platform:         "openai",
+		ProviderType:     "apikey",
+		BaseURL:          "https://relay.example/v1",
+		Model:            "custom-relay-model",
+		UpstreamProtocol: "openai_responses",
+	}
+
+	claudeRef := view.ResolveReference(relayTarget, "claude-opus-4-7", modelcatalog.Attributes{})
+	require.Empty(t, ConversionDialect(context.Background(), nil, claudeRef, protocol.ProtocolOpenAIResponses).ReplayScheme)
+
+	qwenRef := view.ResolveReference(relayTarget, "alibaba/qwen4-max", modelcatalog.Attributes{})
+	require.Empty(t, ConversionDialect(context.Background(), nil, qwenRef, protocol.ProtocolOpenAIResponses).ReplayScheme)
+
+	gptRef := view.ResolveReference(relayTarget, "gpt-5.4", modelcatalog.Attributes{})
+	require.Equal(t, ir.SchemeOpenAI, ConversionDialect(context.Background(), nil, gptRef, protocol.ProtocolOpenAIResponses).ReplayScheme)
+
+	opaque := view.Resolve(relayTarget, modelcatalog.Attributes{})
+	require.Equal(t, ir.SchemeOpenAI, ConversionDialect(context.Background(), nil, opaque, protocol.ProtocolOpenAIResponses).ReplayScheme)
+}
+
+// TestHostedImageGroupDefault checks that the billing identity follows the
+// actual hosted tool, including a group override and an explicit selection.
+func TestHostedImageGroupDefault(t *testing.T) {
+	for _, tc := range []struct{ group, client, want string }{
+		{"", "", routing.DefaultImageModel}, {"gpt-image-2.6-flare", "", "gpt-image-2.6-flare"}, {"gpt-image-2.6-flare", "gpt-image-2", "gpt-image-2"},
+	} {
+		group := &routing.Group{ID: 19, Hydrated: true, Status: routing.StatusActive, DefaultImageModel: tc.group}
+		ctx := routing.WithModelAttributes(requeststate.WithGroup(t.Context(), group), &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}})
+		target := &ExecutionProvider{Record: providercore.Record{Platform: "openai", Type: "apikey"}}
+		raw := fmt.Appendf(nil, `{"model":"gpt-5.4","tools":[{"type":"image_generation","model":%q}]}`, tc.client)
+		cost, err := ResolveResponsesImageBilling(ctx, target, raw, nil)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cost.Model)
+		out, err := PrepareModelAttributeParameters(ctx, target, "gpt-5.4", raw, nil, "openai_responses")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, gjson.GetBytes(out, "tools.0.model").String())
+	}
+}
+
+// TestConversionDialectGoogleSearch scopes the opt-out to Gemini credentials.
+// Official model limits use the final resource name, while third-party aliases
+// and unknown models follow the saved capability.
+func TestConversionDialectGoogleSearch(t *testing.T) {
+	for _, tc := range []struct {
+		platform, kind, model       string
+		relay, disabled, standalone bool
+	}{
+		{"gemini", "apikey", "models/gemini-2.5-pro", false, false, true},
+		{"gemini", "oauth", "gemini-1.5-flash", false, false, true},
+		{"gemini", "service_account", "projects/p/locations/global/publishers/google/models/gemini-2.0-flash", false, false, true},
+		{"gemini", "apikey", "gemini-3.1-pro-preview", false, false, false},
+		{"gemini", "oauth", "gemini-4-carbon", false, true, true},
+		{"gemini", "service_account", "publishers/google/models/gemini-4-hydrogen", false, true, true},
+		{"gemini", "apikey", "gemini-2.5-pro", true, false, false},
+		{"gemini", "apikey", "gemini-4-carbon", true, true, true},
+		{"gemini", "apikey", "custom-alias", false, false, false},
+		{"gemini", "apikey", "gemini-20-experimental", false, false, false},
+		{"opencode", "apikey", "google/gemini-2.5-pro", false, true, false},
+		{"antigravity", "oauth", "gemini-2.5-pro", false, true, false},
+	} {
+		target := &ExecutionProvider{Record: providercore.Record{Platform: tc.platform, Type: tc.kind}}
+		if tc.relay {
+			target.Record.Credentials = map[string]any{"provider_type": "third_party"}
+		}
+		if tc.disabled {
+			target.Record.Extra = map[string]any{providercore.GeminiMixedToolsEnabledExtraKey: false}
+		}
+		result := modelrules.Resolution{Target: modelrules.Target{Model: tc.model, ClientProtocol: string(protocol.ProtocolOpenAIResponses)}}
+		got := ConversionDialect(t.Context(), target, result, protocol.ProtocolGeminiGenerateContent)
+		require.Equal(t, tc.standalone, got.GoogleSearchStandaloneOnly, "%+v", tc)
+		require.Equal(t, tc.platform == "opencode" || tc.platform == "antigravity", got.PreserveSearchToolMode)
+		require.True(t, got.Tools.Has(ir.ToolSupportHostedWebSearch))
 	}
 }

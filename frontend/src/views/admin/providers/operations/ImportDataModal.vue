@@ -22,8 +22,8 @@
           class="flex flex-col gap-3 rounded-control border border-dashed px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between"
           :class="
             dragActive
-              ? 'border-primary-400 bg-primary-50/70 dark:border-primary-500 dark:bg-primary-900/20'
-              : 'border-gray-300 bg-gray-50 dark:border-dark-600 dark:bg-dark-800'
+              ? 'border-gray-900 bg-surface-strong dark:border-dark-300'
+              : 'border-gray-300 bg-surface-subtle dark:border-dark-600'
           "
           @dragenter.prevent="handleDragEnter"
           @dragover.prevent
@@ -89,7 +89,7 @@
             {{ t('admin.providers.dataImportErrors') }}
           </div>
           <div
-            class="mt-2 max-h-48 overflow-auto rounded-control bg-gray-50 p-3 font-mono text-xs dark:bg-dark-800"
+            class="mt-2 max-h-48 overflow-auto rounded-control bg-surface-subtle p-3 font-mono text-xs"
           >
             <div v-for="(item, idx) in errorItems" :key="idx" class="whitespace-pre-wrap">
               {{ item.kind }} {{ item.name || item.proxy_key || '-' }} - {{ item.message }}
@@ -340,8 +340,7 @@ const isValidDataPayload = (payload: unknown): payload is AdminDataPayload => {
 
 /**
  * mergeDataPayloads returns the original payload when there is exactly one input. Multiple
- * inputs concatenate provider and proxy records, generate a new export timestamp, and sum
- * finite skipped-shadow counts without deduplicating records.
+ * inputs concatenate provider and proxy records in order and use a new export timestamp.
  */
 const mergeDataPayloads = (payloads: AdminDataPayload[]): AdminDataPayload => {
   const [firstPayload] = payloads
@@ -353,10 +352,6 @@ const mergeDataPayloads = (payloads: AdminDataPayload[]): AdminDataPayload => {
     exported_at: new Date().toISOString(),
     proxies: payloads.flatMap((item) => item.proxies),
     providers: payloads.flatMap((item) => item.providers),
-    skipped_shadows: payloads.reduce((sum, item) => {
-      const count = Number(item.skipped_shadows || 0)
-      return Number.isFinite(count) ? sum + count : sum
-    }, 0),
   }
 }
 

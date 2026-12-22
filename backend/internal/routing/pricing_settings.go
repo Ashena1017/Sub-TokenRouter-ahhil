@@ -17,13 +17,12 @@ import (
 // separately from its amount pointer, while ordinary pointer settings allow
 // partial changes to be merged with the current configuration.
 //
-// Apply checks the merged peak window, finite nonnegative amounts, and batch
-// hold versus discount factors before copying accepted amount pointers.
-// Assignments occur before validation, so an error can leave the supplied
-// working settings changed and still sharing supplied price pointers. Callers
-// use a disposable working value until acceptance. Disabled peak settings
-// retain valid clocks for re-enablement, while the active window requires
-// increasing same-day minute values.
+// Apply checks the merged peak window and finite nonnegative amounts before
+// copying accepted amount pointers. Assignments occur before validation, so an
+// error can leave the supplied working settings changed and still sharing
+// supplied price pointers. Callers use a disposable working value until
+// acceptance. Disabled peak settings retain valid clocks for re-enablement,
+// while the active window requires increasing same-day minute values.
 
 // PriceUpdate distinguishes omitted optional amounts, cleared overrides, and
 // supplied free prices.
@@ -46,20 +45,16 @@ type BillingSettingsPatch struct {
 	PeakStart          *string  // peak window start clock
 	PeakEnd            *string  // peak window end clock
 	PeakRateMultiplier *float64 // peak-window amount scaling factor
-	// LongContextPricingEnabled, BatchImageDiscountMultiplier, and
-	// BatchImageHoldMultiplier retain omitted pointer values. Supplied false and
-	// zero remain present, and Apply checks discount and hold factors together.
-	FreeOpenAIFast               *bool    // stored legacy Fast compatibility flag
-	LongContextPricingEnabled    *bool    // enable built-in long-context pricing
-	BatchImageDiscountMultiplier *float64 // batch image settlement scaling factor
-	// BatchImageHoldMultiplier cannot be below the merged discount factor. A
-	// smaller value rejects Apply even when the patch did not supply the existing
-	// discount.
-	BatchImageHoldMultiplier *float64 // batch image reservation scaling factor
+	FreeOpenAIFast     *bool    // stored legacy Fast compatibility flag
+	// LongContextPricingEnabled retains its stored boolean when nil; supplied
+	// false disables built-in catalog thresholds without altering price-card tiers.
+	LongContextPricingEnabled *bool // enable built-in long-context pricing
 	// WebSearchPricePerCall, SearchPricePer1k, AudioRealtimePricePerMin,
 	// AudioTTSPricePerMillionChars, AudioSTTPricePerHour, DeepSeekSearchPricePer1k,
-	// and DeepSeekFetchPricePer1k use PriceUpdate presence rules. Explicit zero is
-	// free, explicit nil clears an override, and omitted updates retain it.
+	// DeepSeekFetchPricePer1k, DeepSeekOCRPricePer1kPages,
+	// DeepSeekTTSPricePer10kChars, and DeepSeekASRPricePerHour use PriceUpdate
+	// presence rules. Explicit zero is free, explicit nil clears an override, and
+	// omitted updates retain it.
 	WebSearchPricePerCall           PriceUpdate // USD per web-search call
 	SearchPricePer1k                PriceUpdate // USD per thousand searches
 	AudioRealtimePricePerMin        PriceUpdate // USD per realtime audio minute
@@ -67,6 +62,9 @@ type BillingSettingsPatch struct {
 	AudioSTTPricePerHour            PriceUpdate // USD per transcribed audio hour
 	DeepSeekSearchPricePer1k        PriceUpdate // USD per thousand DeepSeek searches
 	DeepSeekFetchPricePer1k         PriceUpdate // USD per thousand DeepSeek fetches
+	DeepSeekOCRPricePer1kPages      PriceUpdate // USD per thousand DeepSeek OCR pages
+	DeepSeekTTSPricePer10kChars     PriceUpdate // USD per ten thousand DeepSeek TTS characters
+	DeepSeekASRPricePerHour         PriceUpdate // USD per DeepSeek ASR audio hour
 	DeepSeekModelToolBillingEnabled *bool       // charge DeepSeek model server-side tool calls
 }
 
@@ -75,10 +73,9 @@ type BillingSettingsPatch struct {
 // validation and a returned error can leave fields changed.
 //
 // Optional amounts preserve omitted, cleared, and explicit-zero input through
-// PriceUpdate. Accepted amounts and factors must be finite and nonnegative, the
-// reservation factor cannot be below the discount factor, and enabled peak
-// clocks must form an increasing same-day range. Only after validation does
-// Clone detach the optional price pointers from input storage.
+// PriceUpdate. Accepted amounts and factors must be finite and nonnegative, and
+// enabled peak clocks must form an increasing same-day range. Only after
+// validation does Clone detach the optional price pointers from input storage.
 func (p BillingSettingsPatch) Apply(s *pricing.BillingSettings) error {
 	if p.PeakRateEnabled != nil {
 		s.PeakRateEnabled = *p.PeakRateEnabled
@@ -97,12 +94,6 @@ func (p BillingSettingsPatch) Apply(s *pricing.BillingSettings) error {
 	}
 	if p.LongContextPricingEnabled != nil {
 		s.LongContextPricingEnabled = *p.LongContextPricingEnabled
-	}
-	if p.BatchImageDiscountMultiplier != nil {
-		s.BatchImageDiscountMultiplier = *p.BatchImageDiscountMultiplier
-	}
-	if p.BatchImageHoldMultiplier != nil {
-		s.BatchImageHoldMultiplier = *p.BatchImageHoldMultiplier
 	}
 	if p.WebSearchPricePerCall.Set {
 		s.WebSearchPricePerCall = p.WebSearchPricePerCall.Value
@@ -125,29 +116,33 @@ func (p BillingSettingsPatch) Apply(s *pricing.BillingSettings) error {
 	if p.DeepSeekFetchPricePer1k.Set {
 		s.DeepSeekFetchPricePer1k = p.DeepSeekFetchPricePer1k.Value
 	}
+	if p.DeepSeekOCRPricePer1kPages.Set {
+		s.DeepSeekOCRPricePer1kPages = p.DeepSeekOCRPricePer1kPages.Value
+	}
+	if p.DeepSeekTTSPricePer10kChars.Set {
+		s.DeepSeekTTSPricePer10kChars = p.DeepSeekTTSPricePer10kChars.Value
+	}
+	if p.DeepSeekASRPricePerHour.Set {
+		s.DeepSeekASRPricePerHour = p.DeepSeekASRPricePerHour.Value
+	}
 	if p.DeepSeekModelToolBillingEnabled != nil {
 		s.DeepSeekModelToolBillingEnabled = *p.DeepSeekModelToolBillingEnabled
 	}
 
-	// Validate the merged factors after applying supplied values, so existing
-	// settings and the patch jointly satisfy amount bounds and
-	// reservation-versus-settlement ordering.
-	for _, v := range []float64{s.PeakRateMultiplier, s.BatchImageDiscountMultiplier, s.BatchImageHoldMultiplier} {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			return infraerrors.BadRequest("INVALID_BILLING_SETTINGS", "Multipliers must be finite nonnegative numbers")
-		}
+	// Validate the merged factor after applying supplied values, so existing
+	// settings and the patch jointly satisfy finite nonnegative amount bounds.
+	if math.IsNaN(s.PeakRateMultiplier) || math.IsInf(s.PeakRateMultiplier, 0) || s.PeakRateMultiplier < 0 {
+		return infraerrors.BadRequest("INVALID_BILLING_SETTINGS", "Multipliers must be finite nonnegative numbers")
 	}
 	for _, v := range []*float64{
 		s.WebSearchPricePerCall, s.SearchPricePer1k,
 		s.AudioRealtimePricePerMin, s.AudioTTSPricePerMillionChars, s.AudioSTTPricePerHour,
 		s.DeepSeekSearchPricePer1k, s.DeepSeekFetchPricePer1k,
+		s.DeepSeekOCRPricePer1kPages, s.DeepSeekTTSPricePer10kChars, s.DeepSeekASRPricePerHour,
 	} {
 		if v != nil && (math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0) {
 			return infraerrors.BadRequest("INVALID_BILLING_SETTINGS", "Prices must be finite nonnegative numbers")
 		}
-	}
-	if s.BatchImageHoldMultiplier < s.BatchImageDiscountMultiplier {
-		return infraerrors.BadRequest("INVALID_BILLING_SETTINGS", "Precharge multiplier must not be lower than the discount multiplier")
 	}
 	s.PeakRateEnabled, s.PeakStart, s.PeakEnd, s.PeakRateMultiplier = NormalizePeakRateConfig(s.PeakRateEnabled, s.PeakStart, s.PeakEnd, s.PeakRateMultiplier)
 	if err := ValidatePeakRateConfig(s.PeakRateEnabled, s.PeakStart, s.PeakEnd, s.PeakRateMultiplier); err != nil {

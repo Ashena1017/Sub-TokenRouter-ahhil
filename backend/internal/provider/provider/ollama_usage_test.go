@@ -18,13 +18,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
 	upstreamollama "github.com/TokenFlux/TokenRouter/internal/upstream/ollama"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // Ollama fixture values express session bytes, the expected parallel-fetch
@@ -132,7 +135,7 @@ type ollamaUsageContract struct {
 	// lockCache optionally supplies the lease backend read by the retained
 	// callback. Nil lets AcquireSingletonLease apply its no-backend execution
 	// rule.
-	lockCache providercore.LeaderLocker
+	lockCache lease.LeaderLocker
 }
 
 // ollamaUsageLeader models owner-checked lease acquisition and release without
@@ -267,7 +270,7 @@ func TestOllamaCloudUsageGroupSharesAcrossPlatformsURLVariantsAndDynamicSiblings
 	source.Extra[providercore.OllamaCloudUsageAutoRefreshExtraKey] = true
 	source.Extra[providercore.OllamaCloudUsageSnapshotExtraKey] = &providercore.OllamaCloudUsageSnapshot{
 		Status: providercore.OllamaCloudUsageStatusOK,
-		Data:   &providercore.OllamaCloudUsageData{Plan: "pro"},
+		Data:   &usageview.OllamaCloudUsageData{Plan: "pro"},
 	}
 	source.UpdatedAt = time.Now().Add(-time.Minute)
 	sibling := ollamaUsageProvider(72)
@@ -551,7 +554,10 @@ func TestOllamaCloudUsageRunnerHonorsLeaderLockAndBackoff(t *testing.T) {
 		providercore.SettingKeyOllamaCloudUsageSettings: `{"enabled":true,"interval_minutes":60}`,
 	}}
 	cache := &ollamaUsageLeader{}
-	_, acquired := providercore.AcquireSingletonLease(context.Background(), cache, nil, ollamaCloudUsageLeaderLockKey, "peer", time.Minute)
+	_, acquired := lease.AcquireSingletonLease(context.Background(), ollamaCloudUsageLeaderLockKey, "peer", time.Minute, lease.Options{
+		Leader: cache,
+		Policy: lease.FailOpen,
+	})
 	require.True(t, acquired)
 	svc := newOllamaUsageTestService(t, repo, upstream, settingsRepo, true)
 	svc.lockCache = cache
@@ -1095,7 +1101,7 @@ func (r *ollamaUsageRows) GetByID(_ context.Context, id int64) (*providercore.Re
 	defer r.mu.Unlock()
 	v := r.providers[id]
 	if v == nil {
-		return nil, providercore.ErrProviderNotFound
+		return nil, billing.ErrProviderNotFound
 	}
 	copy := cloneOllamaUsageTestProvider(*v)
 	return &copy, nil
@@ -1139,7 +1145,10 @@ func newOllamaUsageContract(repo providercore.OllamaProviderReader, transport ol
 		Jitter:                  rand.Int64N,
 		InstanceID:              "ollama-contract",
 		Lease: func(ctx context.Context, key, owner string, ttl time.Duration) (func(), bool) {
-			return providercore.AcquireSingletonLease(ctx, s.lockCache, nil, key, owner, ttl)
+			return lease.AcquireSingletonLease(ctx, key, owner, ttl, lease.Options{
+				Leader: s.lockCache,
+				Policy: lease.FailOpen,
+			})
 		},
 	}
 	if transport != nil {

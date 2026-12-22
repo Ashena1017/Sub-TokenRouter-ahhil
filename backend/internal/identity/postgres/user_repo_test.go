@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,14 +23,16 @@ import (
 	dbent "github.com/TokenFlux/TokenRouter/ent"
 	"github.com/TokenFlux/TokenRouter/ent/enttest"
 	"github.com/TokenFlux/TokenRouter/ent/schema/mixins"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/migrations"
 )
 
 // user_repo_test.go compares normalized email lookup, mailbox alias probes,
-// registration-domain guards, and two-caller creation results on SQLite, while
-// PostgreSQL SQL mocks verify single-query user and avatar reads, null slice
-// preservation, and redeem balance adjustments.
+// registration-domain guards, user-list ID search, and two-caller creation
+// results on SQLite, while PostgreSQL SQL mocks verify single-query user and
+// avatar reads, null slice preservation, and redeem balance adjustments.
 
 // currentUserWithAvatarMockColumns lists the 37 columns returned by the
 // single-query PostgreSQL user and avatar read.
@@ -457,7 +460,7 @@ func TestApplyRedeemAdjustment_MissingUser(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	err := repo.ApplyRedeemBalanceAdjustment(context.Background(), 404, -1)
-	require.ErrorIs(t, err, identity.ErrUserNotFound)
+	require.ErrorIs(t, err, billing.ErrUserNotFound)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -577,7 +580,7 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 			WillReturnRows(sqlmock.NewRows(currentUserWithAvatarMockColumns))
 
 		_, err := svc.GetByID(context.Background(), 404)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		// Missing user + user_avatars permission failure on combined SQL falls back
 		// to Ent users lookup so ErrUserNotFound still wins over relation error.
@@ -590,7 +593,7 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 		_, err = svc.GetByID(context.Background(), 405)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		// Existing user + user_avatars permission failure on combined SQL falls back
 		// to Ent user read followed by GetUserAvatar so "get user avatar:" is preserved.
@@ -638,7 +641,7 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 		_, err = repo.GetByID(mixins.SkipSoftDelete(context.Background()), 99)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		mock.ExpectBegin()
 		tx, err := repo.client.Tx(context.Background())
@@ -647,14 +650,14 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 			WithArgs(int64(99)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		_, err = repo.GetByID(dbent.NewTxContext(context.Background(), tx), 99)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		txBoundRepo := NewUserStoreWithSQL(tx.Client(), tx)
 		mock.ExpectQuery(`SELECT .* FROM "users" WHERE "users"\."id" = \$1 AND "users"\."deleted_at" IS NULL`).
 			WithArgs(int64(99)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		_, err = txBoundRepo.GetByID(context.Background(), 99)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		// NewUserStoreWithSQL(tx.Client(), nil) and typed-nil SQLExecutor inputs must keep
 		// r.sql nil so UserService.GetByID hydrates an existing user's avatar via the
@@ -706,7 +709,7 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 		require.NotPanics(t, func() {
 			_, err = rawTxRepo.GetByID(context.Background(), 100)
 		})
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		rawTxSvc := identity.NewUserService(rawTxRepo, nil, nil, nil, nil)
 		mock.ExpectQuery(`SELECT .* FROM "users" WHERE "users"\."id" = \$1 AND "users"\."deleted_at" IS NULL`).
@@ -809,7 +812,7 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 		require.Equal(t, "committed@example.com", outsideCommitted.Username)
 		require.Equal(t, "https://cdn.example.com/v1.png", outsideCommitted.AvatarURL)
 		_, err = poolSvc.GetByID(ctx, uncommittedEntity.ID)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 
 		// Transaction-bound service created via NewUserStoreWithSQL(tx.Client(), nil) reads
 		// both uncommitted user mutations and uncommitted avatar rows without panicking.
@@ -829,8 +832,144 @@ func TestUserServiceGetByIDConsolidatesPostgresReadAndPreservesNullSlices(t *tes
 		require.Equal(t, "committed@example.com", afterRollback.Username)
 		require.Equal(t, "https://cdn.example.com/v1.png", afterRollback.AvatarURL)
 		_, err = poolSvc.GetByID(ctx, uncommittedEntity.ID)
-		require.ErrorIs(t, err, identity.ErrUserNotFound)
+		require.ErrorIs(t, err, billing.ErrUserNotFound)
 	})
+}
+
+// TestParseIdentityUserSearchID passes canonical positive integers, padded
+// whitespace, signs, leading zeros, non-digits, and overflowing numbers into
+// parseIdentityUserSearchID. It checks that only valid positive decimal int64
+// spellings produce an exact ID search branch.
+func TestParseIdentityUserSearchID(t *testing.T) {
+	cases := []struct {
+		name   string // search ID parser case
+		input  string // raw search string input
+		wantID int64  // expected parsed account ID
+		wantOK bool   // expected exact-ID match flag
+	}{
+		{name: "single digit", input: "1", wantID: 1, wantOK: true},
+		{name: "multi digit", input: "42", wantID: 42, wantOK: true},
+		{name: "surrounding whitespace", input: " 42 \t", wantID: 42, wantOK: true},
+		{name: "max int64", input: "9223372036854775807", wantID: 9223372036854775807, wantOK: true},
+		{name: "empty", input: "", wantID: 0, wantOK: false},
+		{name: "blank", input: "   ", wantID: 0, wantOK: false},
+		{name: "zero", input: "0", wantID: 0, wantOK: false},
+		{name: "leading zero", input: "007", wantID: 0, wantOK: false},
+		{name: "negative", input: "-1", wantID: 0, wantOK: false},
+		{name: "plus sign", input: "+42", wantID: 0, wantOK: false},
+		{name: "hash prefix", input: "#42", wantID: 0, wantOK: false},
+		{name: "alphanumeric", input: "42a", wantID: 0, wantOK: false},
+		{name: "int64 overflow", input: "9223372036854775808", wantID: 0, wantOK: false},
+		{name: "fullwidth digits", input: "１２３", wantID: 0, wantOK: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotID, gotOK := parseIdentityUserSearchID(tc.input)
+			require.Equal(t, tc.wantOK, gotOK)
+			require.Equal(t, tc.wantID, gotID)
+		})
+	}
+}
+
+// TestUserRepositoryListWithFiltersSearchByUserID seeds active and soft-deleted
+// SQLite accounts whose text fields either overlap or avoid stored IDs. It
+// verifies exact positive ID matches, combined text matches, leading-zero and
+// signed exclusions, and soft-delete visibility.
+func TestUserRepositoryListWithFiltersSearchByUserID(t *testing.T) {
+	repo, _ := newUserEntRepo(t)
+	ctx := context.Background()
+
+	first := &identity.User{
+		Email:        "alpha@example.com",
+		Username:     "alpha",
+		Notes:        "plain",
+		PasswordHash: "hash",
+		Role:         identity.RoleUser,
+		Status:       identity.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, first))
+
+	second := &identity.User{
+		Email:        fmt.Sprintf("user%d@example.com", first.ID),
+		Username:     "beta",
+		Notes:        fmt.Sprintf("ref 00%d", first.ID),
+		PasswordHash: "hash",
+		Role:         identity.RoleUser,
+		Status:       identity.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, second))
+
+	deleted := &identity.User{
+		Email:        "gone@example.com",
+		Username:     "gone",
+		Notes:        "archived",
+		PasswordHash: "hash",
+		Role:         identity.RoleUser,
+		Status:       identity.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, deleted))
+	require.NoError(t, repo.Delete(ctx, deleted.ID))
+
+	noSubscriptions := false
+	params := pagination.PaginationParams{Page: 1, PageSize: 20, SortBy: "id", SortOrder: "asc"}
+
+	cases := []struct {
+		name           string  // user ID search scenario
+		search         string  // filter search query text
+		includeDeleted bool    // soft-deleted row visibility flag
+		wantIDs        []int64 // expected ordered account identifiers
+	}{
+		{
+			name:    "combines exact id match and text match",
+			search:  strconv.FormatInt(first.ID, 10),
+			wantIDs: []int64{first.ID, second.ID},
+		},
+		{
+			name:    "exact id match without text overlap and surrounding spaces",
+			search:  " " + strconv.FormatInt(second.ID, 10) + " ",
+			wantIDs: []int64{second.ID},
+		},
+		{
+			name:    "leading zero does not match numeric id",
+			search:  fmt.Sprintf("00%d", first.ID),
+			wantIDs: []int64{second.ID},
+		},
+		{
+			name:    "plus sign does not match numeric id",
+			search:  fmt.Sprintf("+%d", first.ID),
+			wantIDs: nil,
+		},
+		{
+			name:           "soft deleted account excluded by default",
+			search:         strconv.FormatInt(deleted.ID, 10),
+			includeDeleted: false,
+			wantIDs:        nil,
+		},
+		{
+			name:           "soft deleted account matched when include deleted is true",
+			search:         strconv.FormatInt(deleted.ID, 10),
+			includeDeleted: true,
+			wantIDs:        []int64{deleted.ID},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			users, page, err := repo.ListWithFilters(ctx, params, identity.UserListFilters{
+				Search:               tc.search,
+				IncludeDeleted:       tc.includeDeleted,
+				IncludeSubscriptions: &noSubscriptions,
+			})
+			require.NoError(t, err)
+			var gotIDs []int64
+			for _, u := range users {
+				gotIDs = append(gotIDs, u.ID)
+			}
+			require.EqualValues(t, len(tc.wantIDs), page.Total)
+			require.Equal(t, tc.wantIDs, gotIDs)
+		})
+	}
 }
 
 // seedAliasUser creates an active account with the supplied email for alias

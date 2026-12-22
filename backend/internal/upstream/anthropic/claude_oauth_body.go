@@ -13,6 +13,7 @@ import (
 
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 )
 
 // claude_oauth_body.go normalizes OAuth request bodies, system instructions,
@@ -120,23 +121,6 @@ func SanitizeSystemText(text string) string {
 		strings.TrimSpace(ClaudeCodeSystemPrompt),
 	)
 	return text
-}
-
-// MarshalAnthropicSystemTextBlock encodes a text block with optional ephemeral
-// cache control. The cache flag selects DefaultCacheControlTTL; returned bytes
-// form a complete JSON object for raw array assembly.
-func MarshalAnthropicSystemTextBlock(text string, includeCacheControl bool) ([]byte, error) {
-	block := AnthropicSystemTextBlockPayload{
-		Type: "text",
-		Text: text,
-	}
-	if includeCacheControl {
-		block.CacheControl = &AnthropicCacheControlPayload{
-			Type: "ephemeral",
-			TTL:  DefaultCacheControlTTL,
-		}
-	}
-	return json.Marshal(block)
 }
 
 // MarshalAnthropicSystemTextBlockWithCacheControl encodes a text block and an
@@ -444,26 +428,6 @@ func NormalizeSystemParam(system any) any {
 	return parsed
 }
 
-// SystemIncludesClaudeCodePrompt reports a recognized banner at the start of
-// system text. Raw JSON is normalized first, and arrays inspect string text
-// fields regardless of the block's type.
-func SystemIncludesClaudeCodePrompt(system any) bool {
-	system = NormalizeSystemParam(system)
-	switch v := system.(type) {
-	case string:
-		return HasClaudeCodePrefix(v)
-	case []any:
-		for _, item := range v {
-			if m, ok := item.(map[string]any); ok {
-				if text, ok := m["text"].(string); ok && HasClaudeCodePrefix(text) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 // HasClaudeCodePrefix reports an exact recognized banner at text's start.
 func HasClaudeCodePrefix(text string) bool {
 	for _, prefix := range ClaudeCodePromptPrefixes {
@@ -472,132 +436,6 @@ func HasClaudeCodePrefix(text string) bool {
 		}
 	}
 	return false
-}
-
-// InjectClaudeCodePrompt constructs a system array starting with a cached
-// Claude Code identity block. It removes matching standalone identity entries
-// and can prefix a later nonempty text block so client instructions still carry
-// the identity.
-//
-// When body already contains a system array, its raw elements supply the
-// rebuilt content. Otherwise supplied []any maps are serialized, and a prefixed
-// map can be mutated in place; callers must account for that sharing. Marshal
-// failures can skip fallback elements, while a final system write failure
-// returns the supplied body.
-func InjectClaudeCodePrompt(body []byte, system any) []byte {
-	system = NormalizeSystemParam(system)
-	// Build the identity block before selecting replacement content, so an
-	// encoding failure can return the supplied request instead of installing an
-	// incomplete system array.
-	claudeCodeBlock, err := MarshalAnthropicSystemTextBlock(ClaudeCodeSystemPrompt, true)
-	if err != nil {
-		logger.LegacyPrintf("service.gateway", "Warning: failed to build Claude Code prompt block: %v", err)
-		return body
-	}
-	// Put identity into its own cached block, then prefix an additional client
-	// text instruction when needed so both positions carry the recognized banner.
-	claudeCodePrefix := strings.TrimSpace(ClaudeCodeSystemPrompt)
-
-	var items [][]byte
-
-	switch v := system.(type) {
-	case nil:
-		items = [][]byte{claudeCodeBlock}
-	case string:
-		// Trim the identity comparison so surrounding whitespace does not create
-		// another instruction block alongside the generated banner for the same text.
-		if strings.TrimSpace(v) == "" || strings.TrimSpace(v) == strings.TrimSpace(ClaudeCodeSystemPrompt) {
-			items = [][]byte{claudeCodeBlock}
-		} else {
-			// Retain the custom string as a separate instruction after adding its banner,
-			// so replacing system shape does not intentionally discard the client's prompt.
-			merged := v
-			if !strings.HasPrefix(v, claudeCodePrefix) {
-				merged = claudeCodePrefix + "\n\n" + v
-			}
-			nextBlock, buildErr := MarshalAnthropicSystemTextBlock(merged, false)
-			if buildErr != nil {
-				logger.LegacyPrintf("service.gateway", "Warning: failed to build prefixed Claude Code system block: %v", buildErr)
-				return body
-			}
-			items = [][]byte{claudeCodeBlock, nextBlock}
-		}
-	case []any:
-		items = make([][]byte, 0, len(v)+1)
-		items = append(items, claudeCodeBlock)
-		prefixedNext := false
-		systemResult := gjson.GetBytes(body, "system")
-		if systemResult.IsArray() {
-			systemResult.ForEach(func(_, item gjson.Result) bool {
-				textResult := item.Get("text")
-				if textResult.Exists() && textResult.Type == gjson.String &&
-					strings.TrimSpace(textResult.String()) == strings.TrimSpace(ClaudeCodeSystemPrompt) {
-					return true
-				}
-
-				raw := []byte(item.Raw)
-				// Prefix an eligible subsequent raw text block and retain its other fields.
-				// A failed edit leaves that block available and allows a later candidate to
-				// be tried.
-				if !prefixedNext && item.Get("type").String() == "text" && textResult.Exists() && textResult.Type == gjson.String {
-					text := textResult.String()
-					if strings.TrimSpace(text) != "" && !strings.HasPrefix(text, claudeCodePrefix) {
-						next, setErr := sjson.SetBytes(raw, "text", claudeCodePrefix+"\n\n"+text)
-						if setErr == nil {
-							raw = next
-							prefixedNext = true
-						}
-					}
-				}
-				items = append(items, raw)
-				return true
-			})
-		} else {
-			for _, item := range v {
-				m, ok := item.(map[string]any)
-				if !ok {
-					// An unsupported fallback element can fail JSON serialization. Skip that
-					// element so remaining encodable items still follow the generated identity
-					// block in order.
-					raw, marshalErr := json.Marshal(item)
-					if marshalErr == nil {
-						items = append(items, raw)
-					}
-					continue
-				}
-				if text, ok := m["text"].(string); ok && strings.TrimSpace(text) == strings.TrimSpace(ClaudeCodeSystemPrompt) {
-					continue
-				}
-				if !prefixedNext {
-					if blockType, _ := m["type"].(string); blockType == "text" {
-						if text, ok := m["text"].(string); ok && strings.TrimSpace(text) != "" && !strings.HasPrefix(text, claudeCodePrefix) {
-							// This fallback has caller-supplied maps rather than body raw elements;
-							// prefixing writes into that map before serialization, so callers can
-							// observe the mutation.
-							m["text"] = claudeCodePrefix + "\n\n" + text
-							prefixedNext = true
-						}
-					}
-				}
-				// Fallback map serialization is best effort; a failed map is omitted after
-				// any prefix mutation, while subsequent encodable elements can still be
-				// added.
-				raw, marshalErr := json.Marshal(m)
-				if marshalErr == nil {
-					items = append(items, raw)
-				}
-			}
-		}
-	default:
-		items = [][]byte{claudeCodeBlock}
-	}
-
-	result, ok := SetJSONRawBytes(body, "system", BuildJSONArrayRaw(items))
-	if !ok {
-		logger.LegacyPrintf("service.gateway", "Warning: failed to inject Claude Code prompt")
-		return body
-	}
-	return result
 }
 
 // ClaudeOAuthSystemPromptBlocksForModel selects the fixed Fable template when
@@ -999,7 +837,9 @@ func CollectCacheControlPaths(body []byte) (invalidThinking []CacheControlPath, 
 
 // EnforceCacheControlLimit removes collected thinking markers and reduces other
 // collected block markers toward MaxCacheControlBlocks. It counts message,
-// tool, and system paths, with top-level cache_control outside the count.
+// tool, and system paths alongside any present top-level cache_control marker,
+// because Anthropic counts automatic top-level caching as one of the four
+// allowed breakpoint slots.
 //
 // Excess deletion prefers tools from the end, then messages from the start,
 // then system blocks from the end. This order retains message anchors ahead of
@@ -1031,10 +871,12 @@ func EnforceCacheControlLimit(body []byte) []byte {
 		logger.LegacyPrintf("service.gateway", "%s", item.Log)
 	}
 
-	// Count collected nonthinking block markers after attempted cleanup. The
-	// collected paths exclude top-level cache_control, so that separate marker
-	// does not affect this reduction.
+	// Count collected nonthinking block markers together with any top-level
+	// cache_control marker, which occupies one slot of the four-breakpoint limit.
 	count := len(messagePaths) + len(toolPaths) + len(systemPaths)
+	if mayContainCacheControlToken(out) && parseAnthropicBodyView(out).Get("cache_control").Exists() {
+		count++
+	}
 	if count <= MaxCacheControlBlocks {
 		if modified {
 			return out
@@ -1102,6 +944,81 @@ func EnforceCacheControlLimit(body []byte) []byte {
 // successful edits.
 func InjectAnthropicCacheControlTTL1h(body []byte) []byte {
 	return ForceEphemeralCacheControlTTL(body, CacheTTLTarget1h)
+}
+
+// StripEphemeralCacheControlTTL removes explicit ttl fields from existing
+// ephemeral cache_control markers at top level and in system, message, and
+// tool arrays so every ephemeral marker uses Anthropic's universal five-minute
+// default without emitting explicit ttl strings that older Bedrock models or
+// compatible relays may reject. Non-ephemeral markers and markers without ttl
+// remain untouched.
+func StripEphemeralCacheControlTTL(body []byte) []byte {
+	if len(body) == 0 || !mayContainCacheControlToken(body) {
+		return body
+	}
+	root := parseAnthropicBodyView(body)
+	var paths []string
+	addPath := func(path string, value gjson.Result) {
+		cc := value.Get("cache_control")
+		if !cc.Exists() || cc.Get("type").String() != "ephemeral" || !cc.Get("ttl").Exists() {
+			return
+		}
+		paths = append(paths, path+".cache_control.ttl")
+	}
+
+	if topCC := root.Get("cache_control"); topCC.Exists() && topCC.Get("type").String() == "ephemeral" && topCC.Get("ttl").Exists() {
+		paths = append(paths, "cache_control.ttl")
+	}
+
+	system := root.Get("system")
+	if system.IsArray() {
+		idx := -1
+		system.ForEach(func(_, block gjson.Result) bool {
+			idx++
+			addPath(fmt.Sprintf("system.%d", idx), block)
+			return true
+		})
+	}
+
+	messages := root.Get("messages")
+	if messages.IsArray() {
+		msgIdx := -1
+		messages.ForEach(func(_, msg gjson.Result) bool {
+			msgIdx++
+			content := msg.Get("content")
+			if !content.IsArray() {
+				return true
+			}
+			contentIdx := -1
+			content.ForEach(func(_, block gjson.Result) bool {
+				contentIdx++
+				addPath(fmt.Sprintf("messages.%d.content.%d", msgIdx, contentIdx), block)
+				return true
+			})
+			return true
+		})
+	}
+
+	tools := root.Get("tools")
+	if tools.IsArray() {
+		idx := -1
+		tools.ForEach(func(_, tool gjson.Result) bool {
+			idx++
+			addPath(fmt.Sprintf("tools.%d", idx), tool)
+			return true
+		})
+	}
+
+	if len(paths) == 0 {
+		return body
+	}
+	out := body
+	for _, path := range paths {
+		if next, err := sjson.DeleteBytes(out, path); err == nil {
+			out = next
+		}
+	}
+	return out
 }
 
 // ForceEphemeralCacheControlTTL sets ttl on existing ephemeral markers at top
@@ -1190,7 +1107,7 @@ func SystemHasClaudeCodeBillingAttribution(body []byte) bool {
 	found := false
 	system.ForEach(func(_, item gjson.Result) bool {
 		text := item.Get("text").String()
-		if strings.HasPrefix(text, ClaudeCodeBillingHeaderPrefix+":") && strings.Contains(text, ClaudeCodeEntrypointMarker) {
+		if strings.HasPrefix(text, wire.ClaudeCodeBillingHeaderPrefix+":") && strings.Contains(text, wire.ClaudeCodeEntrypointMarker) {
 			found = true
 			return false
 		}
@@ -1203,7 +1120,7 @@ func SystemHasClaudeCodeBillingAttribution(body []byte) bool {
 // system billing attribution. Both checks need to succeed for the request to
 // qualify, while authorization policy remains with the caller.
 func IsProxiedClaudeCodeRequest(body []byte, metadataUserID string) bool {
-	return ParseMetadataUserID(metadataUserID) != nil && SystemHasClaudeCodeBillingAttribution(body)
+	return wire.ParseMetadataUserID(metadataUserID) != nil && SystemHasClaudeCodeBillingAttribution(body)
 }
 
 // mayContainCacheControlToken screens raw JSON bytes for literal cache_control

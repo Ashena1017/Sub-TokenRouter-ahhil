@@ -9,7 +9,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/text"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/counting"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
@@ -50,11 +50,6 @@ type OpenAITokenBackend interface {
 	// an unavailable response when the HTTP writer can still accept an
 	// error.
 	Dependencies(*gin.Context, *zap.Logger) bool
-	// AllowsMessages reports whether the effective key permits the Messages
-	// counting protocol. Missing key or group data leaves this adapter
-	// check permissive; authentication and request-subject validation
-	// remain the entry handler's earlier responsibility.
-	AllowsMessages(*apikey.APIKey) bool
 	// PolicyDenied records a local protocol-policy limitation for request
 	// observations.
 	PolicyDenied(*gin.Context)
@@ -65,25 +60,14 @@ type OpenAITokenBackend interface {
 	// request type for observations.
 	ObserveEndpoint(*gin.Context, bool)
 	// Plan resolves the effective key and requested model into a request
-	// route. The result carries the group mapping consumed by counting;
-	// BindPlan publishes that plan to the request context before provider
-	// selection.
+	// route. The admission step binds its effective effort before selection.
 	Plan(context.Context, *apikey.APIKey, string) routing.RoutePlan
-	// BindPlan publishes the supplied route plan on the HTTP request
-	// context. Later provider selection and model tracing read that
-	// context; callers bind the plan belonging to the same effective key.
-	BindPlan(*gin.Context, routing.RoutePlan)
 	// PreviousKind classifies a supplied previous_response_id string using
 	// OpenAI Responses identifier prefix rules.
 	PreviousKind(string) string
 	// ValidateOwner reports whether the continuation response ID belongs to
 	// the authenticated user or legacy API key in the effective group.
 	ValidateOwner(context.Context, int64, string, int64, int64) (bool, error)
-	// MessageProviderModel supplies the provider-layer model after group
-	// mapping for Messages counting. Its result is used for selection and
-	// forwarding, while the original requested model remains available for
-	// client-facing errors and observations.
-	MessageProviderModel(context.Context, *apikey.APIKey, string) string
 	// MappedBodyCache returns a request-local reader for bodies with an
 	// optional mapped model. Returned bytes can reuse the original or
 	// cached body storage. Callers treat that storage as immutable while
@@ -105,16 +89,11 @@ type OpenAITokenBackend interface {
 	// AuthLatency records elapsed authentication and funding preparation
 	// time in milliseconds.
 	AuthLatency(*gin.Context, int64)
-	// CountExecution creates request-local operations for one selection and
-	// Messages-compatible count. The caller passes funding-approved routing
-	// inputs. The returned operations own their count output and do not
-	// submit generation completion work.
-	CountExecution(*gin.Context, OpenAICountCall) text.SingleCountPorts
 	// InputTokensExecution creates request-local operations for the
 	// Responses counting retry loop. Each forward releases any returned
 	// selection resource before it completes. The loop uses the selected
 	// provider's retry allowance and handler switch budget.
-	InputTokensExecution(*gin.Context, InputTokensCall) text.InputTokensPorts
+	InputTokensExecution(*gin.Context, InputTokensCall) counting.InputTokensPorts
 }
 
 // OpenAITokensHandler serves auxiliary token counts with protocol-specific HTTP
@@ -140,12 +119,6 @@ func NewOpenAITokensHandler(options OpenAITokenOptions, backend OpenAITokenBacke
 // output.
 func (h *OpenAITokensHandler) errorResponse(c *gin.Context, status int, kind, message string) {
 	writeOpenAITokenError(c, status, kind, message)
-}
-
-// anthropicErrorResponse writes a Messages-compatible token-entry error using
-// Anthropic framing.
-func (h *OpenAITokensHandler) anthropicErrorResponse(c *gin.Context, status int, kind, message string) {
-	WriteAnthropicError(c, status, kind, "", message)
 }
 
 // writeOpenAITokenError writes token-entry errors with request correlation and

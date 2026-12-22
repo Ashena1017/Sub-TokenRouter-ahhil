@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	"github.com/TokenFlux/TokenRouter/internal/settings/preaggregation"
 )
 
 // dashboard_service.go serves dashboard statistics and coordinates cached
@@ -20,13 +21,10 @@ import (
 //
 // Cache age and aggregation lag answer separate questions. Cache age controls
 // refreshing; the aggregation watermark, runtime enablement, interval and
-// lookback determine StatsStale at each read. Queries have optional range and
-// public-counter capabilities discovered during construction. User-scoped
-// snapshots replace recent rates on a copy after reading global statistics,
-// keeping actor observations out of the shared statistics cache. Cache
-// publication and eviction receive independent timeout contexts so a query can
-// still publish its result after the requesting context ends. Background
-// admission is supplied by the application lifecycle owner.
+// lookback determine StatsStale at each read. Cache publication and eviction
+// receive independent timeout contexts so a query can still publish its result
+// after the requesting context ends. Background admission is supplied by the
+// application lifecycle owner.
 
 // Dashboard defaults govern snapshot freshness, stored expiration and bounded
 // refresh or cache-operation timeouts.
@@ -96,7 +94,7 @@ type dashboardStatsCacheEntry struct {
 }
 
 // DashboardPublicStats carries homepage counters returned by the dedicated
-// public reader or dashboard derivation.
+// public dashboard query.
 type DashboardPublicStats struct {
 	TodayTokens int64 // reported today token count
 	TotalTokens int64 // reported total token count
@@ -106,10 +104,10 @@ type DashboardPublicStats struct {
 // DashboardService supplies administrator reports, cache refreshes and
 // aggregation freshness annotations.
 type DashboardService struct {
+	readers     DashboardReaders
 	calendar    timezone.Calendar            // dashboard batch date calendar
 	queryCaches *dashboardQueryCaches        // chart and batch query caches
 	reporter    func(string, string, ...any) // optional dashboard diagnostic reporter
-	readers     DashboardReaders             // optional repository query capabilities
 	// runBackground is bound before concurrent service use to the application's
 	// task owner. Its return reports admission, though
 	// refreshDashboardStatsAsync currently ignores a rejected dispatch.
@@ -215,8 +213,8 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 		queryCaches: newDashboardQueryCaches(), reporter: usageReporter(cfg),
 		calendar:       calendar,
 		runBackground:  background,
-		readers:        sources,
 		usageRepo:      usageRepo,
+		readers:        sources,
 		aggRepo:        aggRepo,
 		cache:          cache,
 		cacheFreshTTL:  freshTTL,
@@ -239,7 +237,7 @@ func (s *DashboardService) SetPreAggregationSettings(settings AggregationSetting
 	}
 	s.preAggregation = settings
 	if settings != nil {
-		settings.RegisterListener(func(previous, next PreAggregationSettings) {
+		settings.RegisterListener(func(previous, next preaggregation.PreAggregationSettings) {
 			if previous.Usage != next.Usage {
 				s.runBackground("service/dashboard_service.go:SetPreAggregationSettings", func() { s.evictDashboardStatsCache(nil) })
 			}
@@ -343,145 +341,36 @@ func (s *DashboardService) GetPublicDashboardStats(ctx context.Context) (*Dashbo
 	}, nil
 }
 
-// GetUsageTrendWithFilters queries the repository for the selected usage
-// trend and wraps failures.
-func (s *DashboardService) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, providerID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]TrendDataPoint, error) {
-	trend, err := s.usageRepo.GetUsageTrendWithFilters(ctx, startTime, endTime, granularity, userID, apiKeyID, providerID, groupID, model, requestType, stream, billingType)
+// GetUsageTrendWithUsageFilters queries the repository for trend buckets using
+// the complete unified usage filter set and wraps failures.
+func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, error) {
+	trend, err := s.usageRepo.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, filters)
 	if err != nil {
-		return nil, fmt.Errorf("get usage trend with filters: %w", err)
+		return nil, fmt.Errorf("get usage trend with usage filters: %w", err)
 	}
 	return trend, nil
 }
 
-// GetUsageTrendWithUsageFilters uses the unified-filter capability when the
-// repository supplies it. Otherwise it calls the reduced signature, which
-// omits team, ownership, personal, request-ID, billing-mode, model-source and
-// compaction selectors.
-func (s *DashboardService) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, error) {
-	// filteredRepository supplies the unified selectors for this trend query.
-	type filteredRepository interface {
-		// GetUsageTrendWithUsageFilters receives the complete selector set and
-		// supplied context for trend loading. Implementations apply team,
-		// ownership, request identity and compaction conditions before returning
-		// the selected buckets.
-		GetUsageTrendWithUsageFilters(context.Context, time.Time, time.Time, string, UsageLogFilters) ([]TrendDataPoint, error)
-	}
-	if repo, ok := s.usageRepo.(filteredRepository); ok {
-		trend, err := repo.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, filters)
-		if err != nil {
-			return nil, fmt.Errorf("get usage trend with usage filters: %w", err)
-		}
-		return trend, nil
-	}
-	// The reduced repository signature cannot carry the complete selectors. Delegate
-	// its supported fields so older readers remain callable. Full-scope queries
-	// require the optional capability.
-	return s.GetUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.ProviderID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType)
-}
-
-// GetModelStatsWithFilters queries the repository for the selected model
-// grouping and wraps failures.
-func (s *DashboardService) GetModelStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, providerID, groupID int64, requestType *int16, stream *bool, billingType *int8) ([]ModelStat, error) {
-	stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, startTime, endTime, userID, apiKeyID, providerID, groupID, requestType, stream, billingType)
-	if err != nil {
-		return nil, fmt.Errorf("get model stats with filters: %w", err)
-	}
-	return stats, nil
-}
-
-// GetModelStatsWithFiltersBySource normalizes the model dimension and uses
-// source-aware storage for nonrequested dimensions. A repository lacking that
-// capability answers through its requested-model grouping, so callers cannot
-// assume source-specific output there.
-func (s *DashboardService) GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, providerID, groupID int64, requestType *int16, stream *bool, billingType *int8, modelSource string) ([]ModelStat, error) {
-	normalizedSource := NormalizeModelSource(modelSource)
-	if normalizedSource == ModelSourceRequested {
-		return s.GetModelStatsWithFilters(ctx, startTime, endTime, userID, apiKeyID, providerID, groupID, requestType, stream, billingType)
-	}
-
-	// modelStatsBySourceRepo supplies model grouping for a selected reporting
-	// dimension.
-	type modelStatsBySourceRepo interface {
-		// GetModelStatsWithFiltersBySource groups model statistics by the selected
-		// normalized source using the supplied context. Repositories supporting
-		// this capability can distinguish requested, upstream and mapping output
-		// under the reduced selectors.
-		GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, providerID, groupID int64, requestType *int16, stream *bool, billingType *int8, source string) ([]ModelStat, error)
-	}
-
-	if sourceRepo, ok := s.usageRepo.(modelStatsBySourceRepo); ok {
-		stats, err := sourceRepo.GetModelStatsWithFiltersBySource(ctx, startTime, endTime, userID, apiKeyID, providerID, groupID, requestType, stream, billingType, normalizedSource)
-		if err != nil {
-			return nil, fmt.Errorf("get model stats with filters by source: %w", err)
-		}
-		return stats, nil
-	}
-
-	// A reader lacking source-aware grouping can still answer its requested-model
-	// query. This result follows that grouping even when the caller selected another dimension.
-	return s.GetModelStatsWithFilters(ctx, startTime, endTime, userID, apiKeyID, providerID, groupID, requestType, stream, billingType)
-}
-
-// GetModelStatsWithUsageFiltersBySource uses full selectors and normalized
-// grouping when supported. Its reduced-signature path omits team, ownership,
-// personal, model, request-ID, billing-mode and compaction selectors while
-// retaining source-aware dispatch where available.
+// GetModelStatsWithUsageFiltersBySource normalizes modelSource and queries
+// model grouping under the complete unified selector set, wrapping repository
+// failures. Unrecognized model sources default to requested-model grouping
+// before invoking storage.
 func (s *DashboardService) GetModelStatsWithUsageFiltersBySource(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, modelSource string) ([]ModelStat, error) {
-	// filteredRepository supplies complete selectors and source-aware model
-	// grouping for dashboard reads.
-	type filteredRepository interface {
-		// GetModelStatsWithUsageFiltersBySource applies the complete selector set
-		// and normalized model dimension to its query. The supplied context
-		// controls loading, and the resulting grouping retains repository-specific
-		// aggregate eligibility.
-		GetModelStatsWithUsageFiltersBySource(context.Context, time.Time, time.Time, UsageLogFilters, string) ([]ModelStat, error)
-	}
-	if repo, ok := s.usageRepo.(filteredRepository); ok {
-		stats, err := repo.GetModelStatsWithUsageFiltersBySource(ctx, startTime, endTime, filters, NormalizeModelSource(modelSource))
-		if err != nil {
-			return nil, fmt.Errorf("get model stats with usage filters: %w", err)
-		}
-		return stats, nil
-	}
-	// Older repository signatures omit several unified selectors. Pass the supported
-	// fields and selected model source while full-scope callers require the optional capability.
-	return s.GetModelStatsWithFiltersBySource(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.ProviderID, filters.GroupID, filters.RequestType, filters.Stream, filters.BillingType, modelSource)
-}
-
-// GetGroupStatsWithFilters queries the repository for the selected group
-// grouping and wraps failures.
-func (s *DashboardService) GetGroupStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, providerID, groupID int64, requestType *int16, stream *bool, billingType *int8) ([]GroupStat, error) {
-	stats, err := s.usageRepo.GetGroupStatsWithFilters(ctx, startTime, endTime, userID, apiKeyID, providerID, groupID, requestType, stream, billingType)
+	stats, err := s.usageRepo.GetModelStatsWithUsageFiltersBySource(ctx, startTime, endTime, filters, NormalizeModelSource(modelSource))
 	if err != nil {
-		return nil, fmt.Errorf("get group stats with filters: %w", err)
+		return nil, fmt.Errorf("get model stats with usage filters: %w", err)
 	}
 	return stats, nil
 }
 
-// GetGroupStatsWithUsageFilters uses full selectors when supported by the
-// repository. Its reduced-signature path omits team, ownership, personal,
-// model, request-ID, billing-mode and compaction selectors, so those scopes
-// require the optional capability.
+// GetGroupStatsWithUsageFilters queries the repository for group statistics
+// using the complete unified selector set and wraps failures.
 func (s *DashboardService) GetGroupStatsWithUsageFilters(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]GroupStat, error) {
-	// filteredRepository supplies complete selectors for a dashboard
-	// group-statistics query.
-	type filteredRepository interface {
-		// GetGroupStatsWithUsageFilters applies the complete selector set with the
-		// supplied context before grouping usage by group. Implementations retain
-		// team, ownership, request identity and compaction conditions required by
-		// these reads.
-		GetGroupStatsWithUsageFilters(context.Context, time.Time, time.Time, UsageLogFilters) ([]GroupStat, error)
+	stats, err := s.usageRepo.GetGroupStatsWithUsageFilters(ctx, startTime, endTime, filters)
+	if err != nil {
+		return nil, fmt.Errorf("get group stats with usage filters: %w", err)
 	}
-	if repo, ok := s.usageRepo.(filteredRepository); ok {
-		stats, err := repo.GetGroupStatsWithUsageFilters(ctx, startTime, endTime, filters)
-		if err != nil {
-			return nil, fmt.Errorf("get group stats with usage filters: %w", err)
-		}
-		return stats, nil
-	}
-	// Older group readers accept a reduced selector set. Delegate the supported fields
-	// here while queries requiring team or other omitted scope use the optional capability.
-	return s.GetGroupStatsWithFilters(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.ProviderID, filters.GroupID, filters.RequestType, filters.Stream, filters.BillingType)
+	return stats, nil
 }
 
 // GetGroupUsageSummary returns group charges for today, yesterday and
@@ -581,10 +470,9 @@ func (s *DashboardService) refreshDashboardStatsAsync() {
 	})
 }
 
-// fetchDashboardStats selects the raw range capability when aggregation is
-// disabled, using the configured UTC retention start. Other cases call the
-// base dashboard query, whose own repository policy determines its data
-// source.
+// fetchDashboardStats selects the raw retention-range query when aggregation is
+// disabled, using the configured UTC retention start. Otherwise it calls the
+// base dashboard query, whose own repository policy determines its data source.
 func (s *DashboardService) fetchDashboardStats(ctx context.Context) (*DashboardStats, error) {
 	if !s.aggregationEnabled(ctx) {
 		if fetcher := s.readers.Range; fetcher != nil {

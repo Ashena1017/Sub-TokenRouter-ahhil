@@ -13,6 +13,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewayhealth "github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -329,7 +330,7 @@ func TestOpenAIStreamEchoedAccessStateMessageDoesNotDisableOrFailover(t *testing
 	payload := []byte(`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"unknown_parameter","message":"Unknown parameter: account disabled"}}}`)
 	message := openai.ExtractOpenAISSEErrorMessage(payload)
 
-	require.False(t, gatewayprovider.IsOpenAIUpstreamAccessStateError(message, payload))
+	require.False(t, openai.IsOpenAIUpstreamAccessStateError(message, payload))
 	require.False(t, openai.OpenAIStreamFailedEventShouldFailover(payload, message))
 	status, disabled := svc.Output.TerminalProviderEffects(nil, provider, payload, message, nil)
 	require.Equal(t, http.StatusBadGateway, status)
@@ -907,78 +908,6 @@ func TestOpenAIStream429IgnoresSuccessfulQuotaSnapshotHeaders(t *testing.T) {
 	}
 }
 
-// TestOpenAI429FastPath_SparkQuotaOnlyBlocksSparkModel supplies exhausted
-// seven-day quota for Spark model execution. It checks model-only persistence
-// and reset, no provider-rate write and no provider-wide runtime block.
-func TestOpenAI429FastPath_SparkQuotaOnlyBlocksSparkModel(t *testing.T) {
-	repo := &oauth429RateLimitRepo{}
-	var svc *OpenAIResponsesExecutor
-
-	rateLimits := newHTTPHealthFixture(repo, &responsesFixtureOptions{}, nil, providercore.HealthOptions{Block: func(v *providercore.Record, until time.Time, reason string) {
-		svc.Output.Health.Runtime.BlockProviderScheduling(v, until, reason)
-	}}, nil)
-
-	svc = newResponsesFixture(responsesFixtureInputs{health: rateLimits})
-	rateLimits.Limits.RetryOpenAI = func(v *providercore.Record, h http.Header, body []byte) bool {
-		return provideradapter.CanRetryOpenAI429(svc.Output.Health.Runtime, v, h, body)
-	}
-
-	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 425, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}}
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "100")
-	headers.Set("x-codex-primary-reset-after-seconds", "604800")
-	headers.Set("x-codex-primary-window-minutes", "10080")
-	headers.Set("x-codex-secondary-used-percent", "20")
-	headers.Set("x-codex-secondary-reset-after-seconds", "3600")
-	headers.Set("x-codex-secondary-window-minutes", "300")
-
-	shouldDisable := gatewayprovider.ApplyOpenAIResponseHealth(context.Background(), svc.Output.Health, provider, http.StatusTooManyRequests, headers, []byte(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded"}}`), false, "gpt-5.3-codex-spark").StopScheduling
-
-	require.False(t, shouldDisable)
-	require.False(t, httpFixtureRuntimeBlocked(svc, provider))
-	require.Zero(t, repo.setRateLimitedCalls)
-	require.Equal(t, 1, repo.setModelRateLimitCalls)
-	require.Equal(t, "gpt-5.3-codex-spark", repo.lastModelRateLimitKey)
-	require.Greater(t, time.Until(repo.lastModelRateLimitedUntil), 6*24*time.Hour)
-}
-
-// TestOpenAIStreamFailover_Spark429KeepsModelScope builds failover from a
-// Spark rate-limit event and exhausted quota headers. It checks HTTP 429 and
-// model-scoped recording with no provider-wide rate or runtime block.
-func TestOpenAIStreamFailover_Spark429KeepsModelScope(t *testing.T) {
-	repo := &oauth429RateLimitRepo{}
-	var svc *OpenAIResponsesExecutor
-
-	rateLimits := newHTTPHealthFixture(repo, &responsesFixtureOptions{}, nil, providercore.HealthOptions{Block: func(v *providercore.Record, until time.Time, reason string) {
-		svc.Output.Health.Runtime.BlockProviderScheduling(v, until, reason)
-	}}, nil)
-
-	svc = newResponsesFixture(responsesFixtureInputs{health: rateLimits})
-	rateLimits.Limits.RetryOpenAI = func(v *providercore.Record, h http.Header, body []byte) bool {
-		return provideradapter.CanRetryOpenAI429(svc.Output.Health.Runtime, v, h, body)
-	}
-
-	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 432, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}}
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "100")
-	headers.Set("x-codex-primary-reset-after-seconds", "604800")
-	headers.Set("x-codex-primary-window-minutes", "10080")
-	headers.Set("x-codex-secondary-used-percent", "20")
-	headers.Set("x-codex-secondary-reset-after-seconds", "3600")
-	headers.Set("x-codex-secondary-window-minutes", "300")
-	payload := []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded"}}`)
-
-	failoverErr := svc.Output.NewStreamFailureWithModel(
-		nil, provider, false, "", payload, "quota exhausted", "gpt-5.3-codex-spark", headers,
-	)
-
-	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
-	require.Zero(t, repo.setRateLimitedCalls)
-	require.Equal(t, 1, repo.setModelRateLimitCalls)
-	require.Equal(t, "gpt-5.3-codex-spark", repo.lastModelRateLimitKey)
-	require.False(t, httpFixtureRuntimeBlocked(svc, provider))
-}
-
 // TestOpenAI429FastPath_OpenCodeGoUsageLimitUsesMessageResetDuration supplies
 // the fixture four-hour-fifty-nine-minute reset message. It checks provider
 // identity, bounded reset timestamp and runtime blocking after the rate-limit
@@ -1053,7 +982,7 @@ func TestOpenAIRuntimeBlocker_IgnoresNonOpenAIFromRateLimitService(t *testing.T)
 
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 45, Platform: capability.PlatformGemini, Type: capability.ProviderTypeOAuth}}
 
-	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), healthObserver, provider, gatewayprovider.HealthObservationFromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte("forbidden"), nil)).StopScheduling
+	shouldDisable := gatewayprovider.ApplyExecutionHealth(context.Background(), healthObserver, provider, gatewayhealth.FromContext(context.Background(), http.StatusForbidden, http.Header{}, []byte("forbidden"), nil)).StopScheduling
 
 	require.True(t, shouldDisable)
 	require.False(t, httpFixtureRuntimeBlocked(gateway, provider))
@@ -1374,7 +1303,7 @@ func TestHandleOpenAITransientError_CanonicalModelIsNotMappedTwice(t *testing.T)
 	}
 
 	require.True(t, wsFixtureModelBlocked(svc, provider, "public-alias"))
-	svc.choices.ReportOpenAIProviderScheduleResult(provider, canonicalModel, true, nil)
+	svc.choices.ReportOpenAIProviderScheduleResultForSelection(nil, provider.Record.ID, canonicalModel, true, nil)
 	require.False(t, wsFixtureModelBlocked(svc, provider, "public-alias"))
 }
 

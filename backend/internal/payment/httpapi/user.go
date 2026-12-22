@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billinghttpapi "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
+	idempotencyhttp "github.com/TokenFlux/TokenRouter/internal/idempotency/httpapi"
 	middleware2 "github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
@@ -34,6 +36,7 @@ import (
 // PaymentHandler adapts buyer payment requests using runtime, configuration
 // and sale-plan dependencies.
 type PaymentHandler struct {
+	idempotencyhttp.Executor
 	paymentService *payment.Runtime       // buyer payment runtime
 	configService  *payment.ConfigService // checkout configuration service
 	plans          *billing.Plans         // sale plan lookup
@@ -350,11 +353,6 @@ func (h *PaymentHandler) GetPaymentConfig(c *gin.Context) {
 	response.Success(c, cfg)
 }
 
-// GetPlans delegates the buyer sale-plan response to billing's plan handler.
-func (h *PaymentHandler) GetPlans(c *gin.Context) {
-	billinghttpapi.NewPlanHandler(h.plans).GetPlans(c)
-}
-
 // GetCheckoutInfo assembles available method limits, checkout configuration
 // and sale-plan displays for the authenticated buyer. Limit, configuration and
 // buyer lookup errors abort the request, while the sale-plan read error is discarded.
@@ -417,8 +415,8 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 			ValidityDays:         p.ValidityDays,
 			ValidityUnit:         p.ValidityUnit,
 			GroupIDs:             append([]int64(nil), p.GroupIDs...),
-			GroupRateMultipliers: UserCloneInt64Float64Map(p.GroupRateMultipliers),
-			Features:             UserParseFeatures(p.Features),
+			GroupRateMultipliers: billinghttpapi.ClonePlanOfferRates(p.GroupRateMultipliers),
+			Features:             billinghttpapi.ParsePlanFeatures(p.Features),
 			ProductName:          p.ProductName,
 		})
 	}
@@ -441,18 +439,6 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		AlipayForceQRCode:                cfg.AlipayForceQRCode,
 		AlipayMobilePrecreateDeepLink:    alipayMobilePrecreateDeepLink,
 	})
-}
-
-// UserParseFeatures delegates newline feature parsing to billing's shared
-// display helper. It returns trimmed nonempty entries in order, using an
-// allocated empty slice for empty input so JSON remains an array.
-func UserParseFeatures(raw string) []string { return billinghttpapi.ParsePlanFeatures(raw) }
-
-// UserCloneInt64Float64Map delegates scalar rate copying to billing's offer
-// helper. It returns independent map storage, including an allocated empty map
-// for nil/empty input, so response mutations do not change plan rates.
-func UserCloneInt64Float64Map(in map[int64]float64) map[int64]float64 {
-	return billinghttpapi.ClonePlanOfferRates(in)
 }
 
 // GetLimits writes method availability and limits derived by ConfigService
@@ -508,7 +494,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 	if req.IsMobile != nil {
 		mobile = *req.IsMobile
 	}
-	result, err := h.paymentService.CreateOrder(c.Request.Context(), payment.CreateOrderRequest{
+	orderReq := payment.CreateOrderRequest{
 		UserID:          subject.UserID,
 		Amount:          req.Amount,
 		PaymentType:     req.PaymentType,
@@ -524,12 +510,10 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		PlanID:          req.PlanID,
 		BillingInfo:     req.BillingInfo,
 		Locale:          c.GetHeader("Accept-Language"),
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
 	}
-	response.Success(c, result)
+	h.ExecuteUserIdempotentJSON(c, "payment.orders.create", req, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		return h.paymentService.CreateOrder(ctx, orderReq)
+	})
 }
 
 // UserApplyWeChatPaymentResumeClaims applies a previously parsed continuation
@@ -700,11 +684,12 @@ func (h *PaymentHandler) RequestRefund(c *gin.Context) {
 		return
 	}
 
-	if err := h.paymentService.RequestRefund(c.Request.Context(), orderID, subject.UserID, req.Reason); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Success(c, gin.H{"message": "refund requested"})
+	h.ExecuteUserIdempotentJSON(c, "payment.orders.request_refund", gin.H{"order_id": orderID, "request": req}, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		if err := h.paymentService.RequestRefund(ctx, orderID, subject.UserID, req.Reason); err != nil {
+			return nil, err
+		}
+		return gin.H{"message": "refund requested"}, nil
+	})
 }
 
 // GetRefundEligibleProviders writes IDs whose administrative and user-refund

@@ -1062,17 +1062,6 @@ func (s *ConcurrencyService) GetUsersLoadBatch(ctx context.Context, users []User
 	return s.cache.GetUsersLoadBatch(ctx, users)
 }
 
-// CleanupExpiredProviderSlots delegates one provider's expiry maintenance
-// under the supplied context. An absent cache skips the operation and adapter
-// errors are returned, while request release remains the prompt path for
-// confirmed owned capacity.
-func (s *ConcurrencyService) CleanupExpiredProviderSlots(ctx context.Context, providerID int64) error {
-	if s.cache == nil {
-		return nil
-	}
-	return s.cache.CleanupExpiredProviderSlots(ctx, providerID)
-}
-
 // StartSlotCleanupWorker starts immediate and periodic indexed provider expiry
 // maintenance through the runtime. Missing receiver, cache, or positive
 // interval skips startup; each cleanup receives a five-second context and
@@ -1205,18 +1194,6 @@ func (s *ConcurrencyService) EnterProviderWait(ctx context.Context, id int64, li
 	}
 	result.resource = NewLease(context.Background(), ReleaseOnCompletion, done, release)
 	return result, nil
-}
-
-// LiveLeases returns the adapter's long-session lease capability or nil when
-// unavailable. Missing receiver, cache, or unsupported interface leaves
-// callers without this capability, while ordinary request admission remains a
-// separate service operation.
-func (s *ConcurrencyService) LiveLeases() LiveConcurrencyCache {
-	if s == nil || s.cache == nil {
-		return nil
-	}
-	cache, _ := s.cache.(LiveConcurrencyCache)
-	return cache
 }
 
 // AcquireProviderSlot admits a provider request under runtime tracking and

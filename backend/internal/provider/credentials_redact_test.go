@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // A redacted administrator credential object leaves secret keys absent while
@@ -28,7 +30,7 @@ func TestSanitizeStoredCredentials_StripsEphemeralSSOSecrets(t *testing.T) {
 		"cookie":            "jar",
 		"base_url":          "https://api.x.ai",
 	}
-	out := SanitizeStoredCredentials(PlatformGrok, creds)
+	out := SanitizeStoredCredentials(capability.PlatformGrok, creds)
 	require.Equal(t, "at", out["access_token"])
 	require.Equal(t, "rt", out["refresh_token"])
 	require.Equal(t, "https://api.x.ai", out["base_url"])
@@ -46,7 +48,7 @@ func TestSanitizeStoredCredentials_StripsEphemeralSSOSecrets(t *testing.T) {
 func TestSanitizeStoredCredentials_AlwaysStripsCookie(t *testing.T) {
 	// Bulk updates may omit the platform, but cookies must still be removed before
 	// storage.
-	for _, platform := range []string{PlatformOpenAI, PlatformGrok, ""} {
+	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformGrok, ""} {
 		creds := map[string]any{
 			"cookie":   "session",
 			"password": "x",
@@ -63,7 +65,7 @@ func TestSanitizeStoredCredentials_AlwaysStripsCookie(t *testing.T) {
 // storage sanitizer. The result remains nil, allowing absent credentials to
 // pass through cleanup as an absent object.
 func TestSanitizeStoredCredentials_NilSafe(t *testing.T) {
-	require.Nil(t, SanitizeStoredCredentials(PlatformGrok, nil))
+	require.Nil(t, SanitizeStoredCredentials(capability.PlatformGrok, nil))
 }
 
 // TestMergePreservingSensitiveCreds_PreservesSensitiveWhenIncomingMissing
@@ -76,6 +78,7 @@ func TestMergePreservingSensitiveCreds_PreservesSensitiveWhenIncomingMissing(t *
 		"access_token":              "at-old",
 		"api_key":                   "sk-old",
 		"new_api_user_access_token": "wallet-old",
+		"getoken_balance_query_key": "balance-old",
 		"base_url":                  "https://old.example.com",
 	}
 	incoming := map[string]any{
@@ -89,6 +92,7 @@ func TestMergePreservingSensitiveCreds_PreservesSensitiveWhenIncomingMissing(t *
 	require.Equal(t, "at-old", out["access_token"])
 	require.Equal(t, "sk-old", out["api_key"])
 	require.Equal(t, "wallet-old", out["new_api_user_access_token"])
+	require.Equal(t, "balance-old", out["getoken_balance_query_key"])
 	require.Equal(t, "https://new.example.com", out["base_url"], "非敏感键由 incoming 决定")
 	require.Equal(t, map[string]any{"foo": "bar"}, out["model_mapping"])
 }

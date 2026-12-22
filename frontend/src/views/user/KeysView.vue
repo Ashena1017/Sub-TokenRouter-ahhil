@@ -3,56 +3,48 @@
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-col gap-2">
-          <div class="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
-            <div class="flex min-w-0 flex-1 items-center gap-2">
-              <SearchInput
-                v-model="filterSearch"
-                :placeholder="t('keys.searchPlaceholder')"
-                class="min-w-0 flex-1 sm:w-56 sm:flex-none lg:w-48 xl:w-64"
-                @search="onFilterChange"
-              />
-              <FilterDropdown
-                :active-count="activeFilterCount"
-                keep-mounted
-                @reset="resetKeyFilters"
-              >
-                <FilterField :label="t('keys.group')" icon="folder">
-                  <FilterOptions
-                    :model-value="filterGroupId"
-                    :options="groupFilterOptions"
-                    searchable
-                    @update:model-value="onGroupFilterChange"
-                  >
-                    <template #icon="{ option }">
-                      <ProviderIcon
-                        v-if="option?.brand"
-                        :brand="String(option.brand)"
-                        size="16px"
-                        hide-fallback
-                      />
-                    </template>
-                  </FilterOptions>
-                </FilterField>
-                <FilterField :label="t('common.status')" icon="checkCircle">
-                  <FilterOptions
-                    :model-value="filterStatus"
-                    :options="statusFilterOptions"
-                    @update:model-value="onStatusFilterChange"
-                  />
-                </FilterField>
-              </FilterDropdown>
-            </div>
-            <div class="flex shrink-0 justify-end gap-2">
-              <button
-                @click="loadApiKeys"
-                :disabled="loading"
-                class="btn btn-secondary shrink-0 btn-icon"
-                :title="t('common.refresh')"
-              >
-                <Icon name="refresh" size="sm" :class="loading ? 'animate-spin' : ''" />
-              </button>
+          <CredentialListToolbar
+            v-model="filterSearch"
+            :placeholder="t('keys.searchPlaceholder')"
+            :active-filter-count="activeFilterCount"
+            :loading="loading"
+            :create-label="t('keys.createKey')"
+            create-tour="keys-create-btn"
+            @search="onFilterChange"
+            @reset="resetKeyFilters"
+            @refresh="loadApiKeys"
+            @create="openCreateModal"
+          >
+            <template #filters>
+              <FilterField :label="t('keys.group')" icon="folder">
+                <FilterOptions
+                  :model-value="filterGroupId"
+                  :options="groupFilterOptions"
+                  searchable
+                  @update:model-value="onGroupFilterChange"
+                >
+                  <template #icon="{ option }">
+                    <ProviderIcon
+                      v-if="option?.brand"
+                      :brand="String(option.brand)"
+                      size="16px"
+                      hide-fallback
+                    />
+                  </template>
+                </FilterOptions>
+              </FilterField>
+              <FilterField :label="t('common.status')" icon="checkCircle">
+                <FilterOptions
+                  :model-value="filterStatus"
+                  :options="statusFilterOptions"
+                  @update:model-value="onStatusFilterChange"
+                />
+              </FilterField>
+            </template>
+            <template #actions>
               <div class="relative" ref="columnDropdownRef">
                 <button
+                  :aria-expanded="showColumnDropdown"
                   @click.stop="showColumnDropdown = !showColumnDropdown"
                   class="btn btn-secondary shrink-0 btn-icon"
                   :title="t('keys.columnSettings')"
@@ -63,21 +55,21 @@
                   <div
                     v-if="showColumnDropdown"
                     :inert="!showColumnDropdown || undefined"
-                    class="dropdown top-full z-50 mt-2 max-h-menu overflow-y-auto p-2"
+                    class="dropdown top-full z-50 mt-2 max-h-menu overflow-y-auto"
                     :style="columnPanelStyle"
                   >
                     <button
                       v-for="column in toggleableColumns"
                       :key="column.key"
                       @click="toggleColumn(column.key)"
-                      class="dropdown-item-sm justify-between rounded-control"
+                      class="dropdown-item-sm justify-between"
                     >
                       <span>{{ column.label }}</span>
                       <Icon
                         v-if="isColumnVisible(column.key)"
                         name="check"
                         size="sm"
-                        class="text-primary-500"
+                        class="text-primary-700 dark:text-primary-500"
                         :stroke-width="2"
                         :animate-on-hover="false"
                       />
@@ -86,12 +78,8 @@
                 </MotionTransition>
               </div>
               <ScopeDropdown v-if="teamFeatureEnabled" v-model="scope" @change="onScopeChange" />
-              <button @click="openCreateModal" class="btn btn-primary" data-tour="keys-create-btn">
-                <Icon name="plus" size="sm" class="mr-2" />
-                {{ t('keys.createKey') }}
-              </button>
-            </div>
-          </div>
+            </template>
+          </CredentialListToolbar>
           <!-- The endpoint strip belongs to the toolbar; its negative margin reduces the default table gap to match the strip's other spacing. -->
           <EndpointPopover
             v-if="
@@ -126,7 +114,7 @@
               </code>
               <button
                 @click="copyToClipboard(value, row.id)"
-                class="rounded-control p-1 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
+                class="rounded-control p-1 transition-colors hover:bg-surface-hover"
                 :class="
                   copiedKeyId === row.id
                     ? 'text-green-500'
@@ -189,7 +177,7 @@
               v-if="row.is_composite"
               type="button"
               data-test="composite-group-summary"
-              class="-mx-1 -my-1 flex max-w-[22rem] flex-wrap items-center gap-1.5 rounded-control p-1 text-left transition duration-normal hover:bg-gray-100 dark:hover:bg-dark-700"
+              class="-mx-1 -my-1 flex max-w-[22rem] flex-wrap items-center gap-1.5 rounded-control p-1 text-left transition duration-normal hover:bg-surface-hover"
               :title="t('keys.composite.editMappings')"
               @click="editKey(row)"
             >
@@ -210,7 +198,7 @@
               </span>
               <span
                 v-if="hiddenCompositeGroupCount(row) > 0"
-                class="inline-flex items-center rounded-compact bg-gray-100 px-2 py-0.5 text-xs leading-5 text-gray-500 dark:bg-dark-800 dark:text-dark-400"
+                class="inline-flex items-center rounded-compact bg-surface-subtle px-2 py-0.5 text-xs leading-5 text-gray-500 dark:text-dark-400"
               >
                 {{ t('keys.composite.moreMappings', { count: hiddenCompositeGroupCount(row) }) }}
               </span>
@@ -219,13 +207,14 @@
               <button
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
-                class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-control px-2 py-1 transition duration-normal hover:bg-gray-100 dark:hover:bg-dark-700"
+                class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-control px-2 py-1 transition duration-normal hover:bg-surface-hover"
                 :title="t('keys.clickToChangeGroup')"
               >
                 <GroupBadge
                   v-if="row.group"
                   :name="row.group.display_name || row.group.name"
                   :display-brand="row.group.display_brand"
+                  :show-rate="!row.group.hide_rate_multiplier"
                   :rate-multiplier="row.group.rate_multiplier"
                   :user-rate-multiplier="userGroupRates[row.group.id]"
                 />
@@ -279,7 +268,7 @@
                   </span>
                 </div>
               </div>
-              <!-- Quota progress (if quota is set) -->
+              <!-- Quota progress switches from emerald to yellow at eighty percent and red at full usage. -->
               <div v-if="row.quota > 0" class="mt-1.5">
                 <div class="flex items-center justify-end gap-1.5 lg:justify-start">
                   <span class="text-gray-500 dark:text-gray-400">{{ t('keys.quota') }}:</span>
@@ -296,17 +285,16 @@
                     {{ formatBalancePair(row.quota_used, row.quota, 2, 2) }}
                   </span>
                 </div>
-                <div
-                  class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
-                >
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
+                    data-test="key-quota-progress-fill"
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
                       row.quota_used >= row.quota
                         ? 'bg-red-500'
                         : row.quota_used >= row.quota * 0.8
                           ? 'bg-yellow-500'
-                          : 'bg-primary-500',
+                          : 'bg-emerald-500',
                     ]"
                     :style="{ width: Math.min((row.quota_used / row.quota) * 100, 100) + '%' }"
                   />
@@ -337,7 +325,7 @@
                     {{ formatBalancePair(row.usage_5h, row.rate_limit_5h, 2, 2, false) }}
                   </span>
                 </div>
-                <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
+                <div class="h-1 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
@@ -376,7 +364,7 @@
                     {{ formatBalancePair(row.usage_1d, row.rate_limit_1d, 2, 2, false) }}
                   </span>
                 </div>
-                <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
+                <div class="h-1 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
@@ -415,7 +403,7 @@
                     {{ formatBalancePair(row.usage_7d, row.rate_limit_7d, 2, 2, false) }}
                   </span>
                 </div>
-                <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
+                <div class="h-1 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
@@ -441,7 +429,7 @@
               <button
                 v-if="row.usage_5h > 0 || row.usage_1d > 0 || row.usage_7d > 0"
                 @click.stop="confirmResetRateLimitFromTable(row)"
-                class="mt-0.5 inline-flex items-center gap-1 rounded-compact px-1.5 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                class="mt-0.5 inline-flex items-center gap-1 rounded-compact px-1.5 py-0.5 text-xs text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 :title="t('keys.resetRateLimitUsage')"
               >
                 <Icon name="refresh" size="xs" />
@@ -518,7 +506,7 @@
               <!-- Keep frequent actions visible and collect less frequent or destructive actions in the overflow menu. -->
               <button
                 @click="editKey(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
               >
                 <Icon name="edit" size="sm" />
                 <span class="text-xs">{{ t('common.edit') }}</span>
@@ -550,10 +538,9 @@
                 }}</span>
               </button>
               <button
-                class="key-action-menu-trigger flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white"
+                class="key-action-menu-trigger flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 :class="{
-                  'bg-gray-100 text-gray-900 dark:bg-dark-700 dark:text-white':
-                    actionMenuKey?.id === row.id,
+                  'bg-surface-hover text-gray-900 dark:text-white': actionMenuKey?.id === row.id,
                 }"
                 aria-haspopup="menu"
                 :aria-expanded="actionMenuKey?.id === row.id"
@@ -1026,7 +1013,7 @@
             <div v-if="showEditModal && selectedKey && selectedKey.quota > 0">
               <label class="input-label">{{ t('keys.quotaUsed') }}</label>
               <div class="flex items-center gap-2">
-                <div class="flex-1 h-9 rounded-control bg-gray-100 px-3 py-1.5 dark:bg-dark-700">
+                <div class="flex-1 h-9 rounded-control bg-surface-subtle px-3 py-1.5">
                   <span class="font-medium text-gray-900 dark:text-white">
                     {{ formatBalanceAmount(selectedKey.quota_used, { fractionDigits: 4 }) }}
                   </span>
@@ -1122,9 +1109,7 @@
                 class="mt-2"
               >
                 <div class="flex items-center gap-2">
-                  <div
-                    class="flex-1 h-9 rounded-control bg-gray-100 px-3 py-1.5 text-sm dark:bg-dark-700"
-                  >
+                  <div class="flex-1 h-9 rounded-control bg-surface-subtle px-3 py-1.5 text-sm">
                     <span
                       :class="[
                         'font-medium',
@@ -1143,9 +1128,7 @@
                     </span>
                   </div>
                 </div>
-                <div
-                  class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
-                >
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
@@ -1185,9 +1168,7 @@
                 class="mt-2"
               >
                 <div class="flex items-center gap-2">
-                  <div
-                    class="flex-1 h-9 rounded-control bg-gray-100 px-3 py-1.5 text-sm dark:bg-dark-700"
-                  >
+                  <div class="flex-1 h-9 rounded-control bg-surface-subtle px-3 py-1.5 text-sm">
                     <span
                       :class="[
                         'font-medium',
@@ -1206,9 +1187,7 @@
                     </span>
                   </div>
                 </div>
-                <div
-                  class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
-                >
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
@@ -1248,9 +1227,7 @@
                 class="mt-2"
               >
                 <div class="flex items-center gap-2">
-                  <div
-                    class="flex-1 h-9 rounded-control bg-gray-100 px-3 py-1.5 text-sm dark:bg-dark-700"
-                  >
+                  <div class="flex-1 h-9 rounded-control bg-surface-subtle px-3 py-1.5 text-sm">
                     <span
                       :class="[
                         'font-medium',
@@ -1269,9 +1246,7 @@
                     </span>
                   </div>
                 </div>
-                <div
-                  class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
-                >
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-strong">
                   <div
                     :class="[
                       'h-full rounded-full transition-[width,background-color]',
@@ -1343,7 +1318,7 @@
                   'rounded-control px-3 py-1.5 text-sm transition-colors',
                   formData.expiration_preset === days
                     ? 'bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500'
-                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-400 dark:hover:bg-dark-600',
+                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-gray-400',
                 ]"
               >
                 {{
@@ -1357,7 +1332,7 @@
                   'rounded-control px-3 py-1.5 text-sm transition-colors',
                   formData.expiration_preset === 'custom'
                     ? 'bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500'
-                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-400 dark:hover:bg-dark-600',
+                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-gray-400',
                 ]"
               >
                 {{ t('keys.customDate') }}
@@ -1543,10 +1518,12 @@ import { useAppStore } from '@/stores/app'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
-import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
+import { keysAPI } from '@/api/keys'
+import { usageAPI } from '@/api/usage'
+import { userGroupsAPI } from '@/api/groups'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/table/DataTable.vue'
@@ -1555,13 +1532,11 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Select from '@/components/common/Select.vue'
-import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
 import FilterOptions from '@/components/common/FilterOptions.vue'
 import type { FilterOption } from '@/components/common/filterPanel'
 import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import Toggle from '@/components/common/Toggle.vue'
-import SearchInput from '@/components/common/SearchInput.vue'
 import RuleListEditor from '@/components/common/RuleListEditor.vue'
 import ModelMappingEditor from '@/components/common/ModelMappingEditor.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -1570,6 +1545,7 @@ import { buildKeyFormPayload } from '@/components/keys/keyForm'
 import UseKeyModal from '@/components/keys/UseKeyModal.vue'
 import ModelRedirectHelp from '@/components/keys/ModelRedirectHelp.vue'
 import TfCliImportDialog from '@/components/keys/TfCliImportDialog.vue'
+import CredentialListToolbar from '@/components/keys/CredentialListToolbar.vue'
 import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
@@ -1611,6 +1587,7 @@ import {
   compositeGroupChipClass,
   concurrencyTone,
   formatKeyResetCountdown,
+  type KeyGroupSelectOption as GroupOption,
   resolveKeyGroupWithModels,
   visibleCompositeGroups,
 } from './keys/keysPresentation'
@@ -1642,17 +1619,6 @@ const formatDateTimeLocal = (isoDate: string): string => {
   const pad = (n: number) => n.toString().padStart(2, '0')
   // Omit seconds and milliseconds to match the datetime-local control's precision.
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-// GroupOption combines a routing-group identity with labels and rates used by the selector.
-interface GroupOption {
-  search_terms?: string[] // Additional group search aliases.
-  value: number // Routing-group numeric identity.
-  label: string // Group display name.
-  description: string | null // Optional group description text.
-  displayBrand: string | null // Optional badge brand identifier.
-  rate: number // Default group billing multiplier.
-  userRate: number | null // Account-specific multiplier when present.
 }
 
 // Route scope, account presentation, clipboard support, and onboarding state connect key-
@@ -1772,11 +1738,11 @@ let resetTimer: ReturnType<typeof setInterval> | null = null
 const usageStats = ref<Record<string, BatchApiKeyUsageStats>>({})
 const userGroupRates = ref<Record<number, number>>({})
 
-// pagination stores the selected page and persisted page size alongside server totals;
+// pagination stores the selected page and configured page size alongside server totals;
 // sortState supplies the request ordering for that list.
 const pagination = ref({
   page: 1,
-  page_size: getPersistedPageSize(),
+  page_size: normalizeTablePageSize(),
   total: 0,
   pages: 0,
 })
@@ -2132,7 +2098,7 @@ const formGroupOptions = computed(() => {
   const options = buildKeyGroupOptions(availableGroups, userGroupRates.value)
   if (showEditModal.value) return options
   return options.sort(
-    (left, right) => (left.userRate ?? left.rate) - (right.userRate ?? right.rate),
+    (left, right) => (left.userRate ?? left.rate ?? 1) - (right.userRate ?? right.rate ?? 1),
   )
 })
 

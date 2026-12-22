@@ -112,14 +112,14 @@
               </button>
               <button
                 @click="handleViewUsages(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:hover:bg-primary-500/8 dark:hover:text-primary-500"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:hover:text-white"
                 :title="t('admin.promo.viewUsages')"
               >
                 <Icon name="eye" size="sm" />
               </button>
               <button
                 @click="handleEdit(row)"
-                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-700 dark:hover:text-gray-300"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-700 dark:hover:text-gray-300"
                 :title="t('common.edit')"
               >
                 <Icon name="edit" size="sm" />
@@ -295,12 +295,7 @@
       @close="showUsagesDialog = false"
     >
       <ContentSkeleton v-if="usagesLoading" :rows="4" class="py-4" />
-      <div
-        v-else-if="usages.length === 0"
-        class="py-8 text-center text-gray-500 dark:text-gray-400"
-      >
-        {{ t('admin.promo.noUsages') }}
-      </div>
+      <EmptyState v-else-if="usages.length === 0" compact :title="t('admin.promo.noUsages')" />
       <div v-else class="space-y-3">
         <div
           v-for="usage in usages"
@@ -368,14 +363,16 @@
 </template>
 
 <script setup lang="ts">
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import ContentSkeleton from '@/components/common/ContentSkeleton.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput } from '@/utils/format'
 import type { PromoCode, PromoCodeUsage } from '@/api/admin/promo.types'
@@ -424,7 +421,7 @@ const filters = reactive({
 
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: getPersistedPageSize(), // requested row count
+  page_size: normalizeTablePageSize(), // requested row count
   total: 0, // matching row count
 })
 const sortState = reactive({

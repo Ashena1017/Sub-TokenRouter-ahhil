@@ -12,7 +12,7 @@
       v-bind="$attrs"
       :value="modelValue"
       type="text"
-      class="filter-text-input-control"
+      class="input-frame filter-text-input-control"
       :class="[
         leadingIcon && 'filter-text-input-control-icon',
         mono && 'font-mono placeholder:font-sans',
@@ -120,12 +120,8 @@ defineExpose({
 }
 
 .filter-text-input-control {
-  @apply block h-8 w-full rounded-compact border pl-2.5 pr-8 text-sm;
-  @apply border-primary-900/10 bg-gray-50 text-gray-900 placeholder:text-gray-400;
-  @apply dark:border-dark-600 dark:bg-dark-950 dark:text-dark-100 dark:placeholder:text-dark-400;
-  @apply transition-colors duration-fast;
-  @apply focus:border-primary-900/20 focus:bg-white focus:outline-none;
-  @apply dark:focus:border-dark-400 dark:focus:bg-dark-950;
+  @apply block h-8 w-full rounded-compact pl-2.5 pr-8 text-sm;
+  @apply bg-surface-subtle text-ink outline-none placeholder:text-ink-muted;
 }
 
 .filter-text-input-control-icon {

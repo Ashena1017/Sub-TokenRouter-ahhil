@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -61,7 +62,7 @@ type clientGroupFallbackBackend interface {
 // group consistency and protocol eligibility; retaining key identity is the
 // resolver's calling rule.
 func resolveClientGroupForRequest(c *gin.Context, backend any, key *apikey.APIKey, source protocol.ProtocolID) (*apikey.APIKey, error) {
-	if key == nil || key.Group == nil || !key.Group.ClaudeCodeOnly || (source == protocol.ProtocolAnthropicMessages && requeststate.IsClaudeCodeClient(c.Request.Context())) {
+	if key == nil || key.Group == nil || groupAllowsRequestClaudeCodeClient(c.Request.Context(), key.Group, source) {
 		return key, nil
 	}
 	resolver, ok := backend.(clientGroupFallbackBackend)
@@ -74,7 +75,7 @@ func resolveClientGroupForRequest(c *gin.Context, backend any, key *apikey.APIKe
 	if err != nil {
 		return nil, err
 	}
-	if resolved == nil || resolved.Group == nil || resolved.GroupID == nil || *resolved.GroupID != resolved.Group.ID || !resolved.Group.IsActive() || resolved.Group.ClaudeCodeOnly || !resolved.Group.AllowsClientProtocol(source) {
+	if resolved == nil || resolved.Group == nil || resolved.GroupID == nil || *resolved.GroupID != resolved.Group.ID || !resolved.Group.IsActive() || !groupAllowsRequestClaudeCodeClient(c.Request.Context(), resolved.Group, source) || !resolved.Group.AllowsClientProtocol(source) {
 		return nil, routing.ErrClaudeCodeOnly
 	}
 	// Publish the checked group with its key and funding data before planning.
@@ -84,15 +85,33 @@ func resolveClientGroupForRequest(c *gin.Context, backend any, key *apikey.APIKe
 	ctx = apikey.WithRuntimeAPIKey(ctx, resolved)
 	ctx = requeststate.WithPrefetchedStickySession(ctx, 0, 0)
 	c.Request = c.Request.WithContext(ctx)
+	PublishTextFunding(c, resolved, subscription)
+	return resolved, nil
+}
+
+// PublishTextFunding installs the authorized group and funding snapshot
+// atomically with respect to the next synchronous selection.
+func PublishTextFunding(c *gin.Context, resolved *apikey.APIKey, subscription *billing.UserSubscription) {
 	c.Set("gateway_effective_key", resolved)
 	c.Set(string(keyhttp.ContextKeyAPIKey), resolved)
-	c.Set("subscription", subscription)
+	c.Set(ContextKeySubscription, subscription)
 	funds := &billing.APIKeyBillingContext{Mode: apikey.APIKeyEffectiveBillingMode(resolved), Source: admission.FundingSourceBalance, Available: true, Subscription: subscription}
 	if subscription != nil {
 		funds.Source = admission.FundingSourceSubscription
 	}
-	c.Set("api_key_billing", funds)
-	return resolved, nil
+	c.Set(ContextKeyAPIKeyBilling, funds)
+}
+
+// groupAllowsRequestClaudeCodeClient reports whether group admits the request's
+// detected Claude Code client surface for the inbound protocol source. Internal
+// probe bypasses and unrestricted groups pass immediately; restricted groups
+// require Anthropic Messages ingress and a surface in ClaudeCodeAllowedClients.
+func groupAllowsRequestClaudeCodeClient(ctx context.Context, group *routing.Group, source protocol.ProtocolID) bool {
+	if group == nil || requeststate.IsClaudeCodeRestrictionBypassed(ctx) || !group.ClaudeCodeOnly {
+		return true
+	}
+	return source == protocol.ProtocolAnthropicMessages &&
+		group.AllowsClaudeCodeClient(requeststate.GetClaudeCodeClientType(ctx))
 }
 
 // writeClientGroupFallbackError writes an initial group resolution failure in the entry protocol.
@@ -102,7 +121,7 @@ func resolveClientGroupForRequest(c *gin.Context, backend any, key *apikey.APIKe
 func writeClientGroupFallbackError(c *gin.Context, err error, write func(*gin.Context, int, string, string)) {
 	MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
 	status, code, message, retryAfter := BillingErrorDetails(err)
-	if err == routing.ErrClaudeCodeOnly {
+	if errors.Is(err, routing.ErrClaudeCodeOnly) {
 		status, code, message = http.StatusForbidden, "permission_error", err.Error()
 	}
 	if retryAfter > 0 {
@@ -111,20 +130,10 @@ func writeClientGroupFallbackError(c *gin.Context, err error, write func(*gin.Co
 	write(c, status, code, message)
 }
 
-// ResolveClientGroup invokes the group resolver bound to Messages request preparation.
-// Missing bindings return the Claude Code-only policy error. A configured
-// resolver supplies the target key and subscription that preparation subsequently validates and publishes.
-func (p messagesHTTPBackend) ResolveClientGroup(ctx context.Context, key *apikey.APIKey, source protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
-	if p.bindings.ClientGroupFallback == nil {
-		return nil, nil, routing.ErrClaudeCodeOnly
-	}
-	return p.bindings.ClientGroupFallback(ctx, key, source)
-}
-
 // ResolveClientGroup invokes the resolver used by the unified OpenAI text entry.
 // Its result supplies the next key and funding subscription before route
 // planning; an absent binding returns the Claude Code-only policy error to preparation.
-func (p openAITextHTTPBackend) ResolveClientGroup(ctx context.Context, key *apikey.APIKey, source protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
+func (p textHTTPBackend) ResolveClientGroup(ctx context.Context, key *apikey.APIKey, source protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
 	if p.bindings.ClientGroupFallback == nil {
 		return nil, nil, routing.ErrClaudeCodeOnly
 	}

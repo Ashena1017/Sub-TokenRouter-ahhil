@@ -13,7 +13,6 @@
         quickPresets.length > 0 && 'w-auto',
         // Date text uses neutral gray, lighter than the default input text color.
         'text-gray-700 dark:text-gray-300',
-        isOpen && 'date-picker-trigger-open',
       ]"
     >
       <span class="date-picker-icon">
@@ -1066,15 +1065,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/*
-  The template combines input and input-trigger for baseline control styling.
-  The open state keeps the hover border like Select, while selected dates and
-  presets use the brand color.
-*/
-.date-picker-trigger-open {
-  @apply border-black/20 dark:border-dark-500;
-}
-
 .date-picker-icon {
   @apply text-gray-400 dark:text-dark-400;
 }
@@ -1193,13 +1183,13 @@ onUnmounted(() => {
 .date-picker-day {
   @apply relative flex h-9 w-9 items-center justify-center rounded-control text-sm tabular-nums;
   @apply text-gray-700 dark:text-gray-300;
-  @apply hover:bg-gray-100 dark:hover:bg-dark-800;
+  @apply hover:bg-surface-hover;
   @apply transition-colors duration-fast;
   @apply disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent dark:disabled:text-dark-600;
 }
 
 .date-picker-day-in-range .date-picker-day {
-  @apply text-primary-800 hover:bg-primary-200/70 dark:text-primary-400 dark:hover:bg-primary-500/15;
+  @apply text-ink dark:text-dark-100;
 }
 
 /* A bottom dot identifies today independently of the filled selection surface. */

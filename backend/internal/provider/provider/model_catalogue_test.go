@@ -365,13 +365,20 @@ func TestBuildUpstreamModelsRequestsForAPIKeyProviders(t *testing.T) {
 		Platform: capability.PlatformGemini,
 		Type:     capability.ProviderTypeAPIKey,
 		Credentials: map[string]any{
-			"api_key":  "gemini-key",
-			"base_url": "https://generativelanguage.googleapis.com/v1beta",
+			"api_key":                 "gemini-key",
+			"base_url":                "https://generativelanguage.googleapis.com/v1beta",
+			"header_override_enabled": true,
+			"header_overrides": map[string]any{
+				"X-Static-Relay": "relay-v1",
+				"X-End-User-Id":  "{{user.id}}",
+			},
 		},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "https://generativelanguage.googleapis.com/v1beta/models", geminiReq.URL.String())
 	require.Equal(t, "gemini-key", geminiReq.Header.Get("x-goog-api-key"))
+	require.Equal(t, "relay-v1", anthropic.GetHeaderRaw(geminiReq.Header, "x-static-relay"))
+	require.Empty(t, anthropic.GetHeaderRaw(geminiReq.Header, "x-end-user-id"))
 }
 
 // TestBuildUpstreamModelsRequestSupportsGrokOAuth prepares a valid OAuth record
@@ -644,7 +651,7 @@ func (f *modelCatalogueTransportFixture) DoWithTLS(req *http.Request, _ string, 
 // defaults, and IDs must be sorted from complete names.
 func TestJevModelSyncUsesNames(t *testing.T) {
 	service := &ModelCatalogue{Options: upstreamModelSyncTestConfig()}
-	value := &providercore.Record{Platform: providercore.PlatformJev, Type: providercore.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "test"}}
+	value := &providercore.Record{Platform: capability.PlatformJev, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_key": "test"}}
 	request, err := service.buildUpstreamModelsRequest(context.Background(), value)
 	require.NoError(t, err)
 	require.Equal(t, "https://api.typesafe.ai/v1/models", request.URL.String())

@@ -1,8 +1,6 @@
 package routing
 
 import (
-	"slices"
-
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -56,13 +54,14 @@ type PlanInput struct {
 	// changing the input pointer after construction leaves the captured identifier
 	// unchanged.
 	GroupID        *int64
-	RequestedModel string             // model after key redirection
-	GroupMapping   GroupMappingResult // completed group mapping metadata
+	ImageIntent    protocol.ImageIntent // optional GenerateContent or Images operation
+	RequestedModel string               // model after key redirection
+	GroupMapping   GroupMappingResult   // completed group mapping metadata
 	// Group supplies scheduler and protocol settings for Plan. The caller
 	// authorizes this group first; Plan copies its protocol collections for
 	// retained request use.
 	Group          *Group
-	ClientProtocol capability.ProtocolID // admitted client entry protocol
+	ClientProtocol protocol.ProtocolID // admitted client entry protocol
 	// ReasoningEffort carries the optional post-policy effort label used when
 	// resolving provider effort_model_mapping rules; blank values use ordinary
 	// model mappings only.
@@ -72,31 +71,26 @@ type PlanInput struct {
 // RoutePlan retains group policy, optional effort, and model metadata for
 // provider-attempt resolution.
 type RoutePlan struct {
-	models          ModelChain            // retained request identity stages
-	groupID         int64                 // captured final group identifier
-	schedulerType   GroupSchedulerType    // captured group scheduler selection
-	clientProtocol  capability.ProtocolID // current plan client source
-	reasoningEffort string                // normalized effort for provider mapping
-	// allowed and fallbacks retain copied group protocol policy. Plan copies the
-	// admission selection and each conversion list; plan copies with a different
-	// client protocol share these collections as read-only values.
-	allowed []capability.ProtocolID // copied client admission selection
+	imageIntent     protocol.ImageIntent // requested image operation and constraints
+	models          ModelChain           // retained request identity stages
+	groupID         int64                // captured final group identifier
+	clientProtocol  protocol.ProtocolID  // current plan client source
+	reasoningEffort string               // normalized effort for provider mapping
 	// fallbacks is copied, including each target list, when Plan captures group
 	// policy. Missing and present empty entries retain their distinct automatic
 	// and native-only choices.
-	fallbacks map[capability.ProtocolID][]capability.ProtocolID
+	fallbacks map[protocol.ProtocolID][]protocol.ProtocolID
 }
 
 // CandidatePlan records the provider and protocol selected for one request
 // attempt.
 type CandidatePlan struct {
-	ModelMappingMatched  bool                  // one-hop provider mapping match
-	EffortMappingMatched bool                  // effort-scoped provider mapping match
-	Models               ModelChain            // attempt-specific model identity stages
-	ProviderID           int64                 // selected provider row identifier
-	GroupID              int64                 // authorized final group identifier
-	ClientProtocol       capability.ProtocolID // resolved client entry identity
-	UpstreamProtocol     capability.ProtocolID // selected provider execution protocol
+	capability.ExecutionPlan
+	ModelMappingMatched  bool       // one-hop provider mapping match
+	EffortMappingMatched bool       // effort-scoped provider mapping match
+	Models               ModelChain // attempt-specific model identity stages
+	ProviderID           int64      // selected provider row identifier
+	GroupID              int64      // authorized final group identifier
 }
 
 // Mapping returns the retained group mapping, restriction settings, and billing
@@ -122,6 +116,7 @@ func (p RoutePlan) Models() ModelChain { return p.models }
 // supplied GroupID overrides the ID from Group.
 func Plan(input PlanInput) RoutePlan {
 	plan := RoutePlan{
+		imageIntent:     input.ImageIntent,
 		clientProtocol:  input.ClientProtocol,
 		reasoningEffort: protocol.NormalizeReasoningEffort(input.ReasoningEffort),
 		models: ModelChain{
@@ -138,8 +133,6 @@ func Plan(input PlanInput) RoutePlan {
 	}
 	if input.Group != nil {
 		plan.groupID = input.Group.ID
-		plan.schedulerType = input.Group.SchedulerType
-		plan.allowed = slices.Clone(input.Group.AllowedProtocols)
 		plan.fallbacks = protocol.CloneFallbacks(input.Group.ProtocolFallbacks)
 	}
 	if input.GroupID != nil {
@@ -162,47 +155,37 @@ func (p RoutePlan) ResolveCandidate(candidate provider.ProviderSnapshot) (Candid
 	if model == "" {
 		model = p.models.RequestedModel
 	}
-	resolved, ok := candidate.ResolveModelRouteForEffort(model, p.reasoningEffort, p.clientProtocol, p.fallbacks)
+	resolved, ok := candidate.ResolveModelRouteForIntent(model, p.reasoningEffort, p.clientProtocol, p.fallbacks, p.imageIntent)
 	if !ok {
 		return CandidatePlan{}, false
 	}
 	models := p.models
 	models.ProviderMappedModel = resolved.Model
 	return CandidatePlan{
+		ExecutionPlan:        capability.PlanExecution(p.clientProtocol, resolved.Protocol, p.imageIntent),
 		Models:               models,
 		ModelMappingMatched:  resolved.MappingMatched,
 		EffortMappingMatched: resolved.EffortMappingMatched,
 		ProviderID:           candidate.ID,
 		GroupID:              p.groupID,
-		ClientProtocol:       p.clientProtocol,
-		UpstreamProtocol:     resolved.Protocol,
 	}, true
 }
 
 // GroupID returns the captured final group identifier for this request.
 func (p RoutePlan) GroupID() int64 { return p.groupID }
 
-// SchedulerType returns the group selection strategy captured when planning
-// began.
-func (p RoutePlan) SchedulerType() GroupSchedulerType { return p.schedulerType }
-
 // ReasoningEffort returns the normalized effort label captured for provider
 // model mapping, or empty when no effort was supplied.
 func (p RoutePlan) ReasoningEffort() string { return p.reasoningEffort }
 
-// AllowedProtocols returns a copy of the captured client admission selection.
-// Callers may modify the returned slice independently; a missing group produces
-// nil because no selection was captured.
-func (p RoutePlan) AllowedProtocols() []capability.ProtocolID { return slices.Clone(p.allowed) }
-
 // ClientProtocol returns the client protocol source captured on this route plan,
 // or empty when planning began without a client protocol.
-func (p RoutePlan) ClientProtocol() capability.ProtocolID { return p.clientProtocol }
+func (p RoutePlan) ClientProtocol() protocol.ProtocolID { return p.clientProtocol }
 
 // WithClientProtocol returns a plan copy with the supplied client protocol.
 // Retained group policy collections remain shared between copies as read-only
 // plan data, and candidate routing uses the replacement source.
-func (p RoutePlan) WithClientProtocol(source capability.ProtocolID) RoutePlan {
+func (p RoutePlan) WithClientProtocol(source protocol.ProtocolID) RoutePlan {
 	p.clientProtocol = source
 	return p
 }
@@ -213,5 +196,11 @@ func (p RoutePlan) WithClientProtocol(source capability.ProtocolID) RoutePlan {
 // effort for candidate resolution.
 func (p RoutePlan) WithReasoningEffort(effort string) RoutePlan {
 	p.reasoningEffort = protocol.NormalizeReasoningEffort(effort)
+	return p
+}
+
+// WithImageIntent applies candidate-specific image requirements to a plan copy.
+func (p RoutePlan) WithImageIntent(intent protocol.ImageIntent) RoutePlan {
+	p.imageIntent = intent
 	return p
 }

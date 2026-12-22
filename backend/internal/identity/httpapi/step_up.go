@@ -3,12 +3,12 @@ package httpapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
 // step_up.go checks session-specific TOTP grants before sensitive
@@ -16,14 +16,12 @@ import (
 // Sensitive administrator operations require a recent TOTP grant for the
 // requesting session when step-up is enabled. A recorded refresh-family ID
 // identifies that session; requests with older context use a digest of their
-// Authorization credential and finally a user-based key when both values are
-// absent.
+// Authorization credential, and requests lacking both fail closed with an empty
+// session key so grants are never shared across unrelated user sessions.
 //
-// The verified principal supplies the credential kind when present.
-// Administrator API keys are refused before user lookup, while JWT requests
-// must identify a user with TOTP enabled and a current grant. Settings can
-// disable this check, but missing settings leave it active; grant lookup
-// failures produce a service-unavailable response.
+// Internal MCP calls require a confirmed session when step-up is enabled.
+// Missing settings leave enforcement active, and grant lookup failures
+// produce a service-unavailable response.
 
 // StepUpSessionKey selects the session identifier used to store and check TOTP
 // grants. A private principal overrides the compatibility session ID, even
@@ -32,9 +30,9 @@ import (
 // Requests with no usable session ID receive a digest of the Authorization
 // credential, using its second field when there are exactly two fields. This
 // separates legacy credentials belonging to one user without retaining
-// credential text in the grant key. With no Authorization header, the key
-// identifies the supplied user.
-func StepUpSessionKey(c *gin.Context, userID int64) string {
+// credential text in the grant key. With neither a session ID nor an
+// Authorization header, an empty string is returned so callers fail closed.
+func StepUpSessionKey(c *gin.Context, _ int64) string {
 	sid := c.GetString(authctx.ContextKeySessionID)
 	if principal, ok := authctx.GetPrincipal(c); ok {
 		sid = principal.SessionID
@@ -53,9 +51,8 @@ func StepUpSessionKey(c *gin.Context, userID int64) string {
 		// Keep sixteen digest bytes, producing a 32-character legacy session suffix.
 		return "legacy:" + hex.EncodeToString(sum[:16])
 	}
-	// Requests lacking both session and credential information share the
-	// user-based grant key; middleware normally supplies a more specific value.
-	return fmt.Sprintf("u%d", userID)
+	// Fail closed when neither a session ID nor a credential header is present.
+	return ""
 }
 
 // StepUpAuth builds middleware that enforces recent TOTP verification before
@@ -81,49 +78,43 @@ func EnforceStepUp(c *gin.Context, grantChecker StepUpGrantChecker, userReader U
 		return true
 	}
 
-	adminAPIKey := c.GetString("auth_method") == "admin_api_key"
-	if principal, ok := authctx.GetPrincipal(c); ok {
-		// The private principal captures the verified credential kind, so later
-		// compatibility auth_method writes cannot change API-key admission here.
-		adminAPIKey = principal.CredentialKind == "admin_api_key"
-	}
-	if adminAPIKey {
-		AbortWithError(c, 403, "STEP_UP_ADMIN_API_KEY_FORBIDDEN",
-			"Admin API key cannot access this endpoint; a two-factor verified admin session is required")
-		return false
-	}
 	if principal, ok := authctx.GetPrincipal(c); ok && principal.CredentialKind == "mcp_token" && principal.SessionID == "" {
-		AbortWithError(c, 403, "STEP_UP_REQUIRED", "This operation requires browser confirmation with recent two-factor verification")
+		httpx.AbortWithError(c, 403, "STEP_UP_REQUIRED", "This operation requires browser confirmation with recent two-factor verification")
 		return false
 	}
 
 	subject, ok := authctx.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
-		AbortWithError(c, 401, "UNAUTHORIZED", "Authorization required")
+		httpx.AbortWithError(c, 401, "UNAUTHORIZED", "Authorization required")
 		return false
 	}
 
 	user, err := userReader.GetByID(c.Request.Context(), subject.UserID)
 	if err != nil || user == nil {
-		AbortWithError(c, 500, "INTERNAL_ERROR", "Failed to load user")
+		httpx.AbortWithError(c, 500, "INTERNAL_ERROR", "Failed to load user")
 		return false
 	}
 	if !user.TotpEnabled {
-		AbortWithError(c, 403, "STEP_UP_TOTP_NOT_ENABLED",
+		httpx.AbortWithError(c, 403, "STEP_UP_TOTP_NOT_ENABLED",
 			"This operation requires two-factor authentication; please enable TOTP first")
 		return false
 	}
 
 	sessionKey := StepUpSessionKey(c, subject.UserID)
+	if sessionKey == "" {
+		httpx.AbortWithError(c, 403, "STEP_UP_REQUIRED",
+			"This operation requires recent two-factor verification")
+		return false
+	}
 	granted, err := grantChecker.HasStepUpGrant(c.Request.Context(), subject.UserID, sessionKey)
 	if err != nil {
 		// An unavailable grant reader cannot establish recent verification, so
 		// callers retry after a 503 rather than continuing the sensitive operation.
-		AbortWithError(c, 503, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")
+		httpx.AbortWithError(c, 503, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")
 		return false
 	}
 	if !granted {
-		AbortWithError(c, 403, "STEP_UP_REQUIRED",
+		httpx.AbortWithError(c, 403, "STEP_UP_REQUIRED",
 			"This operation requires recent two-factor verification")
 		return false
 	}

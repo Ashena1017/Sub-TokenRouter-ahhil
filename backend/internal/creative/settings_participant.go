@@ -11,8 +11,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
-// settings_participant.go prepares partial creative administrator settings
-// updates while retaining request-field presence.
+// settings_participant.go reads stored creative settings for administrator
+// responses and prepares partial creative updates while retaining request-field
+// presence.
 // Creative administrator requests can update one field while keeping the
 // other stored settings. Encoding a partial Fields map into AdminSettings gives
 // omitted fields their Go zero values, and preparation expands that typed
@@ -30,8 +31,6 @@ import (
 // These persisted keys store the feature switch, worker pool target, and exact
 // group/model allowlist and prompt route prepared by the creative settings participant.
 const (
-	// runtime feature enable switch.
-	SettingKeyCreativeEnabled = "creative_enabled"
 	// desired worker pool size.
 	SettingKeyCreativeWorkerCount = "creative_worker_count"
 	// configured group model allowlist.
@@ -74,7 +73,7 @@ func PrepareAdminSettings(value AdminSettings) (AdminSettings, map[string]string
 	values := map[string]string{}
 	values[SettingKeyCreativePromptGroupID] = strconv.FormatInt(value.CreativePromptGroupID, 10)
 	values[SettingKeyCreativePromptModel] = value.CreativePromptModel
-	values[SettingKeyCreativeEnabled] = strconv.FormatBool(value.CreativeEnabled)
+	values[settings.SettingKeyCreativeEnabled] = strconv.FormatBool(value.CreativeEnabled)
 	raw, normalized, err := MarshalCreativeModelSettings(value.CreativeModelSettings)
 	if err != nil {
 		return value, nil, apperror.BadRequest("INVALID_CREATIVE_MODEL_SETTINGS", err.Error())
@@ -103,7 +102,7 @@ func PrepareAdminSettings(value AdminSettings) (AdminSettings, map[string]string
 // its typed representation is false or empty.
 func SettingsParticipant() settings.Participant {
 	fields := []string{"creative_enabled", "creative_worker_count", "creative_model_settings", "creative_prompt_group_id", "creative_prompt_model"}
-	keys := []string{SettingKeyCreativeEnabled, SettingKeyCreativeWorkerCount, SettingKeyCreativeModelSettings, SettingKeyCreativePromptGroupID, SettingKeyCreativePromptModel}
+	keys := []string{settings.SettingKeyCreativeEnabled, SettingKeyCreativeWorkerCount, SettingKeyCreativeModelSettings, SettingKeyCreativePromptGroupID, SettingKeyCreativePromptModel}
 	return settings.Participant{Module: "creative", Fields: fields, Keys: keys, Prepare: func(_ context.Context, input settings.Fields, current map[string]string) (settings.PreparedChange, error) {
 		if len(input) == 0 {
 			return settings.PreparedChange{}, nil
@@ -137,4 +136,19 @@ func SettingsParticipant() settings.Participant {
 		}
 		return settings.PreparedChange{Values: values}, nil
 	}}
+}
+
+// ReadAdminSettings parses creative values for the administration response.
+// Only the exact string false disables the feature; model parsing fails closed
+// and invalid worker counts use DefaultCreativeWorkerCount.
+func ReadAdminSettings(values map[string]string) *AdminSettings {
+	result := &AdminSettings{}
+	result.CreativeModelSettings = ParseCreativeModelSettings(values[SettingKeyCreativeModelSettings])
+	result.CreativeWorkerCount = ParseCreativeWorkerCount(values[SettingKeyCreativeWorkerCount])
+	result.CreativeEnabled = values[settings.SettingKeyCreativeEnabled] != "false"
+	if groupID, err := strconv.ParseInt(strings.TrimSpace(values[SettingKeyCreativePromptGroupID]), 10, 64); err == nil {
+		result.CreativePromptGroupID = groupID
+	}
+	result.CreativePromptModel = strings.TrimSpace(values[SettingKeyCreativePromptModel])
+	return result
 }

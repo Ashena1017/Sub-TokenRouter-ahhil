@@ -180,6 +180,45 @@ func TestGitHubReleaseClientRedirectAuthorization(t *testing.T) {
 	})
 }
 
+// TestNewReleaseClientFailsClosedAndValidatesDownloadRedirects supplies an
+// invalid proxy and redirects to allowed and untrusted hosts. It checks that
+// downloads reject unusable settings, discard credentials and bound checksum data.
+func TestNewReleaseClientFailsClosedAndValidatesDownloadRedirects(t *testing.T) {
+	rc := NewReleaseClient(ReleaseOptions{
+		ProxyURL: "://bad-proxy",
+	})
+	_, err := rc.FetchLatestRelease(context.Background(), "test/repo")
+	require.Error(t, err)
+	require.Error(t, rc.DownloadFile(context.Background(), "https://github.com/a", filepath.Join(t.TempDir(), "x"), 10))
+
+	configured, ok := NewReleaseClient(ReleaseOptions{}).(*githubReleaseClient)
+	require.True(t, ok)
+	check := configured.downloadHTTPClient.CheckRedirect
+	badReq, err := http.NewRequest(http.MethodGet, "https://evil.example.com/asset.tar.gz", nil)
+	require.NoError(t, err)
+	badReq.Header.Set("Authorization", "Bearer secret")
+	require.Error(t, check(badReq, nil))
+	require.Empty(t, badReq.Header.Get("Authorization"))
+
+	goodReq, err := http.NewRequest(http.MethodGet, "https://objects.githubusercontent.com/asset.tar.gz", nil)
+	require.NoError(t, err)
+	goodReq.Header.Set("Authorization", "Bearer secret")
+	require.NoError(t, check(goodReq, nil))
+	require.Empty(t, goodReq.Header.Get("Authorization"))
+
+	client := newTestGitHubReleaseClient()
+	client.httpClient.Transport = githubReleaseRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(strings.Repeat("a", int(maxChecksumFileBytes)+1))),
+			Request:    req,
+		}, nil
+	})
+	_, err = client.FetchChecksumFile(context.Background(), "https://github.com/test/repo/releases/download/v1/checksums.txt")
+	require.Error(t, err)
+}
+
 // TestGitHubReleaseClientDoesNotAuthorizeExternalDownloads configures an update token
 // and captures asset/checksum request headers through a fake transport. It
 // checks both generic download paths omit Authorization when requesting the
@@ -237,9 +276,9 @@ func TestGitHubReleaseClientPrivateAssetDownloads(t *testing.T) {
 				case "downloads.api.github.com":
 					require.Empty(t, req.Header.Get("Authorization"))
 					response.StatusCode = http.StatusFound
-					response.Header.Set("Location", "https://objects.githubusercontent.com/private-asset")
+					response.Header.Set("Location", "https://release-assets.githubusercontent.com/private-asset")
 				default:
-					require.Equal(t, "objects.githubusercontent.com", req.URL.Host)
+					require.Equal(t, "release-assets.githubusercontent.com", req.URL.Host)
 					require.Empty(t, req.Header.Get("Authorization"))
 				}
 				return response, nil
@@ -753,8 +792,8 @@ func (s *GitHubReleaseServiceSuite) TearDownTest() {
 // proxy/recovery values into ReleaseOptions. It delegates client construction
 // to NewReleaseClient, allowing environment-token fixtures to exercise the
 // production request policy.
-func NewGitHubReleaseClient(proxy string, allow bool) ReleaseClient {
-	return NewReleaseClient(ReleaseOptions{ProxyURL: proxy, AllowDirectOnProxyError: allow, GitHubToken: os.Getenv("UPDATE_GITHUB_TOKEN")})
+func NewGitHubReleaseClient(proxy string, _ bool) ReleaseClient {
+	return NewReleaseClient(ReleaseOptions{ProxyURL: proxy, GitHubToken: os.Getenv("UPDATE_GITHUB_TOKEN")})
 }
 
 // localListenerAvailable returns the process-cached outcome of its first

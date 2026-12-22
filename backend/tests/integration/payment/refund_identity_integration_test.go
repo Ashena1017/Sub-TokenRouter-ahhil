@@ -126,7 +126,7 @@ func TestIdentityPendingRefundPostgresClampsAvailableBalance(t *testing.T) {
 	// Spending after pending compensation reproduces a lower wallet balance at
 	// confirmation, when the provider's successful refund can no longer be rejected.
 	require.NoError(t, client.User.UpdateOneID(order.UserID).SetBalance(7.25).Exec(ctx))
-	result, err = workflow.QueryAndFinalizeRefund(ctx, order.ID)
+	result, err = workflow.QueryAndFinalizeRefundWithReference(ctx, order.ID, "")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Equal(t, 7.25, result.BalanceDeducted)
@@ -144,7 +144,7 @@ func TestIdentityPendingRefundPostgresClampsAvailableBalance(t *testing.T) {
 
 	// Replay observes the terminal order state before another provider submission
 	// or balance write, retaining the first successful deduction and its audit.
-	_, err = workflow.QueryAndFinalizeRefund(ctx, order.ID)
+	_, err = workflow.QueryAndFinalizeRefundWithReference(ctx, order.ID, "")
 	require.Error(t, err)
 	require.EqualValues(t, 1, submissions.Load())
 	assertRefundPostgresState(t, ctx, client, order.UserID, order.ID, 0, payment.OrderStatusRefunded, 1)

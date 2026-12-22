@@ -98,3 +98,20 @@ export function formatPaymentAmount(
     return `${normalized} ${(Number.isFinite(amount) ? amount : 0).toFixed(fractionDigits)}`
   }
 }
+
+export const PAYMENT_CURRENCY_OPTIONS = [
+  'CNY',
+  'USD',
+  'EUR',
+  'GBP',
+  'HKD',
+  'SGD',
+  'JPY',
+  'KRW',
+  'CAD',
+  'AUD',
+  'NZD',
+  'TWD',
+  'MYR',
+  'THB',
+] as const

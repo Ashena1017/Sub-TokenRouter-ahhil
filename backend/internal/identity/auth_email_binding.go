@@ -7,7 +7,9 @@ import (
 	"net/mail"
 	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // auth_email_binding.go validates mailbox ownership and replaces local email
@@ -124,7 +126,7 @@ func (s *AuthService) BindEmailIdentity(
 	// database-backed; refresh-session cleanup follows its successful return,
 	// while externally joined transactions keep caller-owned completion.
 	if s.HasDatabase() {
-		if err := s.AuthUpdateBoundEmailIdentityTx(ctx, currentUser, normalizedEmail, registrationNormalizedEmail, hashedPassword, firstRealEmailBind); err != nil {
+		if err := s.Storage.AuthUpdateBoundEmailIdentityTx(ctx, currentUser, normalizedEmail, registrationNormalizedEmail, hashedPassword, firstRealEmailBind); err != nil {
 			return nil, err
 		}
 		s.AuthRevokeEmailIdentitySessions(ctx, userID)
@@ -154,7 +156,7 @@ func (s *AuthService) BindEmailIdentity(
 	}
 
 	if firstRealEmailBind {
-		if err := s.ApplyProviderDefaultSettingsOnFirstBind(ctx, userID, "email"); err != nil {
+		if err := s.Storage.ApplyProviderDefaultSettingsOnFirstBind(ctx, userID, "email"); err != nil {
 			return nil, fmt.Errorf("apply email first bind defaults: %w", err)
 		}
 	}
@@ -182,8 +184,8 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 	}
 	currentUser, err := s.Users.GetByID(ctx, userID)
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
-			return ErrUserNotFound
+		if errors.Is(err, billing.ErrUserNotFound) {
+			return billing.ErrUserNotFound
 		}
 		return ErrServiceUnavailable
 	}
@@ -201,7 +203,7 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 		return err
 	}
 
-	siteName := "TokenRouter"
+	siteName := settings.DefaultSiteName
 	if s.Settings != nil {
 		siteName = s.Settings.GetSiteName(ctx)
 	}
@@ -221,7 +223,7 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 // replacing an account mailbox.
 func (s *AuthService) AuthEnsureUserEmailChangeAllowed(ctx context.Context, currentUser *User, targetEmail string) error {
 	if currentUser == nil {
-		return ErrUserNotFound
+		return billing.ErrUserNotFound
 	}
 	if !AuthHasBindableEmailIdentitySubject(currentUser.Email) || strings.EqualFold(strings.TrimSpace(currentUser.Email), targetEmail) {
 		return nil
@@ -292,7 +294,7 @@ func (s *AuthService) AuthEnsureEmailBindingTargetAvailable(
 		if existingUser != nil && (currentUser == nil || existingUser.ID != currentUser.ID) {
 			return ErrEmailExists
 		}
-	case err != nil && !errors.Is(err, ErrUserNotFound):
+	case err != nil && !errors.Is(err, billing.ErrUserNotFound):
 		return ErrServiceUnavailable
 	}
 
@@ -327,7 +329,7 @@ func (s *AuthService) AuthEnsureEmailBindingTargetAvailable(
 // alias.
 func (s *AuthService) AuthEnsureEmailAliasTargetAvailable(ctx context.Context, currentUser *User, email string) error {
 	if currentUser == nil {
-		return ErrUserNotFound
+		return billing.ErrUserNotFound
 	}
 	if lookup := s.AliasOwner; lookup != nil {
 		ownerID, exists, err := lookup.EmailAliasOwnerID(ctx, email, currentUser.ID)

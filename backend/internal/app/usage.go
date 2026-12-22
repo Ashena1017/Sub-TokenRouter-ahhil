@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,10 +19,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/infra/timingwheel"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
-	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/settings/preaggregation"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -96,7 +95,6 @@ func provideUsageOptions(c *config.Config, calendar timezone.Calendar) *usage.Op
 			LookbackSeconds: c.Usage.Aggregation.LookbackSeconds,
 			BackfillEnabled: c.Usage.Aggregation.BackfillEnabled,
 			BackfillMaxDays: c.Usage.Aggregation.BackfillMaxDays,
-			RecomputeDays:   c.Usage.Aggregation.RecomputeDays,
 			Retention: usage.DashboardAggregationRetentionConfig{
 				UsageLogsDays:         c.Usage.Retention.LogsDays,
 				UsageBillingDedupDays: c.Usage.Retention.BillingDedupDays,
@@ -148,12 +146,22 @@ func provideUsageService(store *usagepg.Store) *usage.UsageService {
 	return usage.NewUsageService(store)
 }
 
-// provideUsageAggregationRepository binds calendar aggregation and billing
-// deduplication archiving to SQL. If construction returns no repository, the
-// interface result remains nil; otherwise its archive callback uses that same
-// database pool.
-func provideUsageAggregationRepository(db *sql.DB, calendar timezone.Calendar) usage.DashboardAggregationRepository {
-	store := usagepg.NewDashboardAggregationRepository(db, calendar, func(ctx context.Context, t time.Time) error { return billingpg.ArchiveUsageDedup(ctx, db, t) })
+// provideUsageAggregationRepository binds calendar aggregation, billing
+// deduplication archiving, and bounded archive purging to SQL. Archived rows
+// are retained for an additional BillingDedupDays window (default 365 days)
+// past the active-table cutoff before PurgeUsageDedupArchive removes them.
+func provideUsageAggregationRepository(db *sql.DB, calendar timezone.Calendar, cfg *config.Config) usage.DashboardAggregationRepository {
+	archiveRetentionDays := 365
+	if cfg != nil && cfg.Usage.Retention.BillingDedupDays > 0 {
+		archiveRetentionDays = cfg.Usage.Retention.BillingDedupDays
+	}
+	store := usagepg.NewDashboardAggregationRepository(db, calendar, func(ctx context.Context, t time.Time) error {
+		if err := billingpg.ArchiveUsageDedup(ctx, db, t); err != nil {
+			return err
+		}
+		_, err := billingpg.PurgeUsageDedupArchive(ctx, db, t.AddDate(0, 0, -archiveRetentionDays))
+		return err
+	})
 	if store == nil {
 		return nil
 	}
@@ -163,7 +171,9 @@ func provideUsageAggregationRepository(db *sql.DB, calendar timezone.Calendar) u
 // provideUsageCleanupRepository constructs usage retention persistence with
 // shared Ent and SQL.
 func provideUsageCleanupRepository(client *dbent.Client, db *sql.DB) usage.UsageCleanupRepository {
-	return usagepg.NewUsageCleanupRepository(client, db)
+	store := usagepg.NewCleanupStoreWithSQL(client, db)
+	store.SetMaintenanceLocker(databaseHeavyMaintenanceLock(db))
+	return store
 }
 
 // provideUsageExportRepository constructs usage-export task persistence over
@@ -204,32 +214,29 @@ func provideUsageExportArtifactStore(cfg *config.Config, manager *lifecycle.Mana
 }
 
 // resolveUsageExportDir returns the configured usage-export directory or
-// derives <DATA_DIR or storage.dir or ./data>/exports/usage when omitted.
+// derives <config.ResolveDataDir(storage.dir)>/exports/usage when omitted.
 func resolveUsageExportDir(cfg *config.Config) string {
+	var storageDir string
 	if cfg != nil {
 		if dir := strings.TrimSpace(cfg.Usage.ExportTasks.Dir); dir != "" {
 			return dir
 		}
+		storageDir = cfg.Storage.Dir
 	}
-	base := strings.TrimSpace(os.Getenv("DATA_DIR"))
-	if base == "" && cfg != nil {
-		base = strings.TrimSpace(cfg.Storage.Dir)
-	}
-	if base == "" {
-		base = "./data"
-	}
-	return filepath.Join(base, "exports", "usage")
+	return filepath.Join(config.ResolveDataDir(storageDir), "exports", "usage")
 }
 
 // provideUsageAggregation constructs aggregation with shared time-wheel and
 // settings dependencies. It installs singleton acquisition using Redis and
 // optional database advisory locks; the aggregation service owns recurring
 // execution and the returned release callbacks.
-func provideUsageAggregation(repo usage.DashboardAggregationRepository, wheel *timingwheel.Wheel, cache provider.LeaderLocker, db *sql.DB, options *usage.Options, settings *preaggregation.PreAggregationSettingsService) *usage.DashboardAggregationService {
+func provideUsageAggregation(repo usage.DashboardAggregationRepository, wheel *timingwheel.Wheel, cache lease.LeaderLocker, db *sql.DB, options *usage.Options, settings *preaggregation.PreAggregationSettingsService) *usage.DashboardAggregationService {
 	s := usage.NewDashboardAggregationService(repo, wheel, options)
+	leaseOpts := singletonLeaseOptions(cache, db)
 	s.SetSingletonLocker(func(ctx context.Context, key, owner string, ttl time.Duration) (func(), bool) {
-		return provider.AcquireSingletonLease(ctx, cache, databaseAdvisoryLease(db), key, owner, ttl)
+		return lease.AcquireSingletonLease(ctx, key, owner, ttl, leaseOpts)
 	})
+	s.SetMaintenanceLocker(databaseHeavyMaintenanceLock(db))
 	s.SetPreAggregationSettings(settings)
 	return s
 }
@@ -237,7 +244,11 @@ func provideUsageAggregation(repo usage.DashboardAggregationRepository, wheel *t
 // provideUsageCleanup constructs usage retention work with time-wheel and
 // aggregation coordination.
 func provideUsageCleanup(repo usage.UsageCleanupRepository, wheel *timingwheel.Wheel, agg *usage.DashboardAggregationService, options *usage.Options) *usage.UsageCleanupService {
-	return usage.NewUsageCleanupService(repo, wheel, agg, options)
+	s := usage.NewUsageCleanupService(repo, wheel, agg, options)
+	if lockerProvider, ok := repo.(usage.MaintenanceLockProvider); ok {
+		s.SetMaintenanceLocker(lockerProvider.MaintenanceLocker())
+	}
+	return s
 }
 
 // provideUsageExport constructs background usage CSV export workers with shared

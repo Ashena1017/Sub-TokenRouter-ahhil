@@ -19,7 +19,7 @@ TokenRouter 支持长时间运行的 SSE 和 WebSocket 请求，因此不能用�
 | `server.max_header_bytes` | `65536`（64 KiB） | 限制 HTTP/1 请求头并映射为 HTTP/2 Header List 上限 |
 | `server.read_header_timeout_seconds` | `10` | 防慢请求头攻击，不限制请求处理或流响应时长 |
 | `server.max_request_body_bytes` | `268435456`（256 MiB） | 全局绝对请求体安全上限 |
-| `gateway.max_request_body_bytes` | `268435456`（256 MiB） | 多模态、Gemini、图片、视频与批量图片端点上限 |
+| `gateway.max_request_body_bytes` | `268435456`（256 MiB） | 多模态、Gemini、图片与视频端点上限 |
 | `gateway.text_max_request_body_bytes` | `33554432`（32 MiB） | 纯文本 `/embeddings` 与 `/alpha/search` 上限 |
 | H2C 连接限制 | 50 并发流 / 2 MiB 连接窗口 / 512 KiB 单流窗口 | 通过 `x/net/http2.ConfigureServer` 单独应用 `server.h2c.idle_timeout_seconds`（HTTP/1 用 `server.idle_timeout_seconds`） |
 | 无效凭据滥用限制 | 60 秒 120 次失败后封禁 60 秒 | 进程内按可信客户端 IP（IPv6 聚合 `/64`）生效 |
@@ -52,9 +52,10 @@ TokenRouter 支持长时间运行的 SSE 和 WebSocket 请求，因此不能用�
 
 ```yaml
 server:
-  trusted_proxies:
-    - 127.0.0.1/32
-    - ::1/128
+  client_ip:
+    trusted_proxies:
+      - 127.0.0.1/32
+      - ::1/128
 ```
 
 ## Nginx 基线
@@ -138,9 +139,13 @@ gzip_types text/plain text/css application/json application/javascript applicati
 
 仓库内 `deploy/Caddyfile` 设置了 64 KiB 请求头上限、10 秒请求头超时和 256 MiB 绝对请求体上限，并根据 TCP 对端覆盖转发地址，因此它是客户端直连 Caddy 的基线。Caddy 位于 CDN 后面时，其中的 `{remote_host}` 转发行要按下面的方式修改；原样使用的话，所有客户端都会被算成 CDN 的出口地址，使拒绝聚合和无效认证限速错误地作用于互不相关的用户。
 
-仓库内 Caddy 配置没有设置 `flush_interval`，让 Caddy 自动刷新 `text/event-stream` 响应，同时把客户端取消向上游传播。不要全局设置它：正值会增加流式延迟，而 Caddy 2.6.2 的特殊 `-1` 模式还会让反向代理请求在客户端断开后继续执行。配置用一个明确的响应内容类型列表决定压缩哪些内容。`text/*` 或简写的 `encode gzip zstd` 都会匹配 `text/event-stream`，可能把 SSE 缓冲到响应结束才发出，所以不要这样替换。流式响应应保持不压缩，Web 管理界面、JSON 和静态资源仍可压缩。
+仓库内 Caddy 配置没有设置 `flush_interval`，让 Caddy 自动刷新 `text/event-stream` 响应，同时把客户端取消向上游传播。不要全局设置它：正值会增加流式延迟，而 Caddy 2.6.2 的特殊 `-1` 模式还会让反向代理请求在客户端断开后继续执行。配置用一个明确的响应内容类型列表决定压缩哪些内容。
 
-Caddy 的 HTTP 后端传输同时发送请求正文和等待响应。`transport http` 的 `read_timeout` 会在等待后端响应时开始计时，慢上传期间也可能到期并关闭连接，表现为应用正文截断和客户端 502。定制部署的 `deploy/superahhil/Caddyfile.example` 使用 `response_header_timeout 300s`，在请求发送完成后限制响应头等待，不设置后端 `read_timeout`。`write_timeout 300s` 继续限制向后端写入停顿；入口请求头和正文大小限制仍然适用。已部署实例需要单独修改 Caddy 配置并验证后热加载，应用 Release 不会替换宿主机配置。
+`text/*` 或简写的 `encode gzip zstd` 都会匹配 `text/event-stream`，可能把 SSE 缓冲到响应结束才发出，所以不要这样替换。流式响应应保持不压缩，Web 管理界面、JSON 和静态资源仍可压缩。
+
+Caddy 的 HTTP 后端传输同时发送请求正文和等待响应。`transport http` 的 `read_timeout` 会在等待后端响应时开始计时，慢上传期间也可能到期并关闭连接，表现为应用正文截断和客户端 502。定制部署的 `deploy/superahhil/Caddyfile.example` 使用 `response_header_timeout 300s`，在请求发送完成后限制响应头等待，不设置后端 `read_timeout`。
+
+`write_timeout 300s` 继续限制向后端写入停顿；入口请求头和正文大小限制仍然适用。已部署实例需要单独修改 Caddy 配置并验证后热加载，应用 Release 不会替换宿主机配置。
 
 排查慢请求时，把原始正文读取、认证、审核入口和提供商等待分开比较，字段定义见 [响应与错误](../interfaces/http_api.md#response_errors)。移除读取超时能减少慢上传截断，不能使原有网络停顿自动消失。验收要同时比较客户端完整耗时、审核前 P95/P99、超过 10 秒与 60 秒的比例、正文读取失败和代理 502；正文读取失败未进入审核，需单列计数。若调整代理请求缓冲，应保留代理接收正文的时间，防止等待移到应用日志之外。
 
@@ -173,4 +178,4 @@ Caddy 核心不内置通用限速，应由 CDN/WAF、限速模块或宿主机防
 - 应用层职责：降低合法连接到达 Go 进程后的资源放大效应；拒绝风暴期间避免高基数指标，不逐请求写数据库安全日志。
 - 网络边缘职责：容量型攻击、TLS 洪泛、带宽打满和大规模分布式来源必须由 CDN、WAF、云防火墙与源站隔离拦截，应用端口不直接暴露公网。
 
-相关文档：[HTTP 接口](../interfaces/http_api.md)、[配置](../interfaces/configuration.md)、[网关请求生命周期](../architecture/gateway_request_lifecycle.md)、[可观测性与数据生命周期](observability_and_data_lifecycle.md)、[运维目录](index.md)。
+相关文档：[HTTP](../interfaces/http_api.md)、[配置](../interfaces/configuration.md)、[管线](../architecture/gateway_request_lifecycle.md)、[可观测性](observability_and_data_lifecycle.md)、[目录](index.md)。

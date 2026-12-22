@@ -15,17 +15,14 @@ const mockLogin2FA = vi.fn()
 const mockLogout = vi.fn()
 const mockGetCurrentUser = vi.fn()
 const mockRegister = vi.fn()
-const mockRefreshToken = vi.fn()
 
-vi.mock('@/api/auth', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/api/auth')>()),
+vi.mock('@/api/auth', () => ({
   authAPI: {
     login: (...args: any[]) => mockLogin(...args),
     login2FA: (...args: any[]) => mockLogin2FA(...args),
     logout: (...args: any[]) => mockLogout(...args),
     getCurrentUser: (...args: any[]) => mockGetCurrentUser(...args),
     register: (...args: any[]) => mockRegister(...args),
-    refreshToken: (...args: any[]) => mockRefreshToken(...args),
   },
   isTotp2FARequired: (response: any) => response?.requires_2fa === true,
 }))
@@ -72,6 +69,7 @@ describe('useAuthStore', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -405,6 +403,192 @@ describe('useAuthStore', () => {
     it('未认证时抛出错误', async () => {
       const store = useAuthStore()
       await expect(store.refreshUser()).rejects.toThrow('Not authenticated')
+    })
+  })
+
+  describe('401 session invalidation wiring', () => {
+    // Instantiating useAuthStore registers clearAuth with the shared API client so an
+    // unrecoverable session-invalid 401 clears reactive state and stored tokens while
+    // retaining an active pending external authentication session.
+    it('clears reactive auth state via registered handler while preserving pending session', async () => {
+      const { apiClient, setAuthSessionClearedHandler } = await import('@/api/client')
+      mockLogin.mockResolvedValue({ ...fakeAuthResponse, refresh_token: undefined })
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      store.setPendingAuthSession({
+        token: '',
+        token_field: 'pending_oauth_token',
+        provider: 'oidc',
+      })
+
+      const originalAdapter = apiClient.defaults.adapter
+      const originalLocation = window.location
+      Object.defineProperty(window, 'location', {
+        value: { ...originalLocation, pathname: '/dashboard', href: '/dashboard' },
+        writable: true,
+      })
+      apiClient.defaults.adapter = vi.fn(async (config) => {
+        throw {
+          config,
+          code: 'ERR_BAD_REQUEST',
+          response: { status: 401, data: { code: 'TOKEN_REVOKED' }, headers: {} },
+        }
+      })
+
+      try {
+        await expect(apiClient.get('/protected')).rejects.toMatchObject({ status: 401 })
+        expect(store.isAuthenticated).toBe(false)
+        expect(store.token).toBeNull()
+        expect(store.user).toBeNull()
+        expect(localStorage.getItem('auth_token')).toBeNull()
+        expect(localStorage.getItem('auth_user')).toBeNull()
+        expect(store.pendingAuthSession?.provider).toBe('oidc')
+      } finally {
+        apiClient.defaults.adapter = originalAdapter
+        setAuthSessionClearedHandler(null)
+        Object.defineProperty(window, 'location', {
+          value: originalLocation,
+          writable: true,
+        })
+      }
+    })
+
+    // Login persistence publishes refresh_token strictly after auth_user, auth_token,
+    // and token_expires_at so peer tabs never observe partial credentials.
+    it('writes refresh_token last when publishing login response', async () => {
+      const writtenKeys: string[] = []
+      const originalSetItem = Storage.prototype.setItem
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (this === localStorage) writtenKeys.push(key)
+        originalSetItem.call(this, key, value)
+      })
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      expect(writtenKeys).toEqual(['auth_user', 'auth_token', 'token_expires_at', 'refresh_token'])
+    })
+
+    // A 401 refresh handled by apiClient invokes the registered token-refresh
+    // handler so authStore.token updates immediately for reactive consumers.
+    it('syncs authStore.token when a 401 response refreshes tokens', async () => {
+      const axios = (await import('axios')).default
+      const { apiClient } = await import('@/api/client')
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      const originalAdapter = apiClient.defaults.adapter
+      apiClient.defaults.adapter = vi
+        .fn()
+        .mockRejectedValueOnce({
+          config: { url: '/protected', headers: { Authorization: 'Bearer test-token-123' } },
+          code: 'ERR_BAD_REQUEST',
+          response: { status: 401, data: { code: 'TOKEN_EXPIRED' }, headers: {} },
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          data: { code: 0, data: { ok: true } },
+          headers: {},
+          config: {},
+          statusText: 'OK',
+        })
+      vi.spyOn(axios, 'post').mockResolvedValueOnce({
+        data: {
+          code: 0,
+          data: {
+            access_token: 'rotated-access-token',
+            refresh_token: 'rotated-refresh-token',
+            expires_in: 3600,
+            token_type: 'Bearer',
+          },
+        },
+      })
+
+      try {
+        await apiClient.get('/protected')
+        expect(store.token).toBe('rotated-access-token')
+        expect(localStorage.getItem('auth_token')).toBe('rotated-access-token')
+      } finally {
+        apiClient.defaults.adapter = originalAdapter
+      }
+    })
+
+    // Cross-tab storage events update reactive tokens on rotation and clear the
+    // session when another tab removes auth_token.
+    it('synchronizes cross-tab token rotation and logout via storage events', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      localStorage.setItem('auth_token', 'peer-token-999')
+      localStorage.setItem('token_expires_at', String(Date.now() + 7200_000))
+      localStorage.setItem('refresh_token', 'peer-refresh-999')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'refresh_token' }))
+
+      expect(store.token).toBe('peer-token-999')
+      expect(store.isAuthenticated).toBe(true)
+
+      localStorage.removeItem('auth_token')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: null }))
+
+      expect(store.token).toBeNull()
+      expect(store.user).toBeNull()
+      expect(store.isAuthenticated).toBe(false)
+    })
+
+    // An in-flight refreshUser from user A must not overwrite logout or a later
+    // login as user B.
+    it('ignores stale refreshUser responses after logout or account switch', async () => {
+      let resolveStale!: (value: { data: typeof fakeUser }) => void
+      mockGetCurrentUser.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve
+          }),
+      )
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      const pendingRefresh = store.refreshUser()
+
+      // Switch to admin user before stale response resolves.
+      mockLogin.mockResolvedValueOnce({
+        ...fakeAuthResponse,
+        access_token: 'admin-token',
+        refresh_token: 'admin-refresh',
+        user: { ...fakeAdminUser },
+      })
+      await store.login({ email: 'admin@example.com', password: '123456' })
+
+      resolveStale({ data: { ...fakeUser, username: 'stale-user-a' } })
+      await pendingRefresh
+
+      expect(store.user?.id).toBe(fakeAdminUser.id)
+      expect(JSON.parse(localStorage.getItem('auth_user')!).id).toBe(fakeAdminUser.id)
+
+      // Logout while another refreshUser is in flight.
+      let resolveAfterLogout!: (value: { data: typeof fakeAdminUser }) => void
+      mockGetCurrentUser.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAfterLogout = resolve
+          }),
+      )
+      const pendingLogoutRefresh = store.refreshUser()
+      store.clearAuth()
+      resolveAfterLogout({ data: { ...fakeAdminUser } })
+      await pendingLogoutRefresh
+
+      expect(store.user).toBeNull()
+      expect(localStorage.getItem('auth_user')).toBeNull()
     })
   })
 })

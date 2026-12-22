@@ -115,7 +115,7 @@
             <template #header-extra>
               <!-- Shared column headings replace per-row labels so remove buttons remain horizontally aligned with their mapping selectors. -->
               <div
-                class="hidden gap-2 pr-11 text-sm font-medium text-primary-900 md:grid md:grid-cols-[minmax(0,1fr)_1.25rem_minmax(0,1fr)] dark:text-dark-50"
+                class="hidden gap-2 pr-11 text-sm font-medium text-ink-ui md:grid md:grid-cols-[minmax(0,1fr)_1.25rem_minmax(0,1fr)]"
               >
                 <span>{{ t('admin.groups.form.reasoningEffortFrom') }}</span>
                 <span />
@@ -193,8 +193,8 @@ import {
   createReasoningEffortMappingRow,
   normalizeReasoningEffortOverLimit,
   normalizeReasoningEffortMatchType,
-  reasoningEffortMappingOptionsForPlatform,
-  reasoningEffortOptionsForPlatform,
+  groupEffortMappingOptions,
+  groupEffortLimitOptions,
   reasoningEffortOverLimitDeny,
   reasoningEffortOverLimitDowngrade,
   validateReasoningEffortMappings,
@@ -235,8 +235,8 @@ const { t } = useI18n()
 // showValidation controls error visibility, while the adjacent choice lists translate supported
 // ceiling, over-limit, and scope values.
 const showValidation = ref(false)
-const reasoningEffortOptions = computed(() => reasoningEffortOptionsForPlatform())
-const reasoningEffortMappingOptions = computed(() => reasoningEffortMappingOptionsForPlatform())
+const reasoningEffortOptions = groupEffortLimitOptions()
+const reasoningEffortMappingOptions = groupEffortMappingOptions()
 const overLimitOptions = computed(() => [
   {
     value: reasoningEffortOverLimitDowngrade,

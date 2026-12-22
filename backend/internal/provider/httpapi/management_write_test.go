@@ -70,7 +70,7 @@ type failOnceMarkSucceededRepo struct {
 // the supplied fixture.
 func TestProviderCreateWithoutAutomaticGrokProbeServiceStillSucceeds(t *testing.T) {
 	source := newGrokImportAdminService()
-	presenter := NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), source, nil)
+	presenter := NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), nil)
 	handler := NewManagementHandler(source, ManagementOptions{Presenter: presenter, Privacy: source})
 
 	router := gin.New()
@@ -441,7 +441,7 @@ func setupDuplicateProviderRouter(t *testing.T, svc ProviderManagement, coordina
 		c.Set(string(authctx.ContextKeyUser), authctx.AuthSubject{UserID: 77})
 		c.Next()
 	})
-	handler := NewManagementHandler(svc, ManagementOptions{Presenter: NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), svc, nil)})
+	handler := NewManagementHandler(svc, ManagementOptions{Presenter: NewRuntimePresenter(providercore.NewRuntimeStatusReader(providercore.RuntimeStatusOptions{}), nil)})
 	if len(coordinators) > 0 {
 		handler.BindIdempotency(coordinators[0])
 	}
@@ -464,7 +464,7 @@ func TestProviderDisplayOrderHandler(test *testing.T) {
 		{name: "saves order", body: `{"ids":[2,1]}`, status: http.StatusOK},
 		{name: "rejects empty order", body: `{"ids":[]}`, status: http.StatusBadRequest},
 		{name: "rejects scheduling fields", body: `{"ids":[1],"priority":0}`, status: http.StatusBadRequest},
-		{name: "reports deleted provider", body: `{"ids":[2,1]}`, status: http.StatusNotFound, failure: providercore.ErrProviderNotFound},
+		{name: "reports deleted provider", body: `{"ids":[2,1]}`, status: http.StatusNotFound, failure: billing.ErrProviderNotFound},
 	} {
 		test.Run(scenario.name, func(test *testing.T) {
 			stub := &displayOrderManagementStub{err: scenario.failure}

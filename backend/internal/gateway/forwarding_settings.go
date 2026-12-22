@@ -29,7 +29,6 @@ import (
 const (
 	SettingKeyClaudeOAuthSystemPrompt                = "claude_oauth_system_prompt"
 	SettingKeyClaudeOAuthSystemPromptBlocks          = "claude_oauth_system_prompt_blocks"
-	SettingKeyEnableAnthropicCacheTTL1hInjection     = "enable_anthropic_cache_ttl_1h_injection"
 	SettingKeyEnableCCHSigning                       = "enable_cch_signing"
 	SettingKeyEnableClaudeOAuthSystemPromptInjection = "enable_claude_oauth_system_prompt_injection"
 	SettingKeyEnableClientDatelineNormalization      = "enable_client_dateline_normalization"
@@ -38,9 +37,6 @@ const (
 	SettingKeyMaxClaudeCodeVersion                   = "max_claude_code_version"
 	SettingKeyMinClaudeCodeVersion                   = "min_claude_code_version"
 	SettingKeyTTFTMode                               = "ttft_mode"
-	SettingKeyRewriteMessageCacheControl             = "rewrite_message_cache_control"
-	TTFTModeFirstEvent                               = timing.FirstEvent  // first upstream event selection
-	TTFTModeFirstOutput                              = timing.FirstOutput // first useful content selection
 
 	// versionBoundsCacheTTL retains successfully loaded version bounds until a
 	// later gateway read needs to refresh their paired values.
@@ -87,10 +83,6 @@ type cachedGatewayForwardingSettings struct {
 	// configured Anthropic system text
 	claudeOAuthSystemPrompt       string
 	claudeOAuthSystemPromptBlocks string // JSON system content blocks
-	// one-hour cache injection toggle
-	anthropicCacheTTL1hInjection bool
-	// message cache-control rewrite toggle
-	rewriteMessageCacheControl bool
 	// client dateline normalization toggle
 	clientDatelineNormalization bool
 	expiresAt                   int64 // unix nano
@@ -100,10 +92,9 @@ type cachedGatewayForwardingSettings struct {
 type gatewayForwardingSettingsResult struct {
 	ttftMode string // stored TTFT mode string
 	// fp selects provider fingerprint unification, mp client metadata passthrough,
-	// cch billing attribution signing, claudeOAuthSystemPromptInjection Anthropic
-	// system injection, cacheTTL1h one-hour cache injection, and
-	// rewriteMessageCacheControl message cache-control rewriting.
-	fp, mp, cch, claudeOAuthSystemPromptInjection, cacheTTL1h, rewriteMessageCacheControl bool
+	// cch billing attribution signing, and claudeOAuthSystemPromptInjection
+	// Anthropic system injection.
+	fp, mp, cch, claudeOAuthSystemPromptInjection bool
 	// client dateline normalization toggle
 	clientDatelineNormalization bool
 	// configured system prompt text and configured JSON content blocks
@@ -126,10 +117,6 @@ type ForwardingSnapshot struct {
 	// configured Anthropic system text
 	ClaudeOAuthSystemPrompt       string
 	ClaudeOAuthSystemPromptBlocks string // JSON system content blocks
-	// one-hour cache injection toggle
-	AnthropicCacheTTL1hInjection bool
-	// message cache-control rewrite toggle
-	RewriteMessageCacheControl bool
 	// client dateline normalization toggle
 	ClientDatelineNormalization bool
 }
@@ -154,11 +141,6 @@ func (s *RuntimeSettings) GetGrokDefaultBaseURLMode(ctx context.Context) string 
 	return NormalizeGrokDefaultBaseURLMode(raw)
 }
 
-// NormalizeTTFTMode applies the shared upstream event selection to stored settings.
-// First-event spelling is case insensitive; an absent or unsupported value selects
-// first useful output, matching new installations and request collector defaults.
-func NormalizeTTFTMode(mode string) string { return timing.NormalizeMode(mode) }
-
 // getGatewayForwardingSettingsCached returns interpreted forwarding values from
 // the current unexpired cache or a shared refresh. Supply a nonnil runtime,
 // repository, and context; refreshes have a five-second budget detached from
@@ -181,8 +163,6 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 				claudeOAuthSystemPromptInjection: cached.claudeOAuthSystemPromptInjection,
 				claudeOAuthSystemPrompt:          cached.claudeOAuthSystemPrompt,
 				claudeOAuthSystemPromptBlocks:    cached.claudeOAuthSystemPromptBlocks,
-				cacheTTL1h:                       cached.anthropicCacheTTL1hInjection,
-				rewriteMessageCacheControl:       cached.rewriteMessageCacheControl,
 				clientDatelineNormalization:      cached.clientDatelineNormalization,
 			}
 		}
@@ -198,8 +178,6 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 					claudeOAuthSystemPromptInjection: cached.claudeOAuthSystemPromptInjection,
 					claudeOAuthSystemPrompt:          cached.claudeOAuthSystemPrompt,
 					claudeOAuthSystemPromptBlocks:    cached.claudeOAuthSystemPromptBlocks,
-					cacheTTL1h:                       cached.anthropicCacheTTL1hInjection,
-					rewriteMessageCacheControl:       cached.rewriteMessageCacheControl,
 					clientDatelineNormalization:      cached.clientDatelineNormalization,
 				}, nil
 			}
@@ -217,8 +195,6 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 			SettingKeyEnableClaudeOAuthSystemPromptInjection,
 			SettingKeyClaudeOAuthSystemPrompt,
 			SettingKeyClaudeOAuthSystemPromptBlocks,
-			SettingKeyEnableAnthropicCacheTTL1hInjection,
-			SettingKeyRewriteMessageCacheControl,
 			SettingKeyEnableClientDatelineNormalization,
 		})
 		if err != nil {
@@ -227,25 +203,22 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 			// recovers instead of retaining these defaults for the normal lifetime.
 			slog.Warn("failed to get gateway forwarding settings", "error", err)
 			s.gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
-				ttftMode:                         TTFTModeFirstOutput,
+				ttftMode:                         timing.FirstOutput,
 				fingerprintUnification:           true,
 				metadataPassthrough:              false,
 				cchSigning:                       false,
 				claudeOAuthSystemPromptInjection: true,
-				anthropicCacheTTL1hInjection:     false,
-				rewriteMessageCacheControl:       false,
 				clientDatelineNormalization:      true,
 				expiresAt:                        time.Now().Add(gatewayForwardingErrorTTL).UnixNano(),
 			})
 			return gatewayForwardingSettingsResult{
-				ttftMode:                         TTFTModeFirstOutput,
+				ttftMode:                         timing.FirstOutput,
 				fp:                               true,
 				claudeOAuthSystemPromptInjection: true,
-				rewriteMessageCacheControl:       false,
 				clientDatelineNormalization:      true,
 			}, nil
 		}
-		ttftMode := NormalizeTTFTMode(values[SettingKeyTTFTMode])
+		ttftMode := timing.NormalizeMode(values[SettingKeyTTFTMode])
 		fp := true
 		if v, ok := values[SettingKeyEnableFingerprintUnification]; ok && v != "" {
 			fp = v == "true"
@@ -258,11 +231,6 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 		}
 		claudeOAuthSystemPrompt := values[SettingKeyClaudeOAuthSystemPrompt]
 		claudeOAuthSystemPromptBlocks := values[SettingKeyClaudeOAuthSystemPromptBlocks]
-		cacheTTL1h := values[SettingKeyEnableAnthropicCacheTTL1hInjection] == "true"
-		rewriteMessageCacheControl := false
-		if v, ok := values[SettingKeyRewriteMessageCacheControl]; ok && v != "" {
-			rewriteMessageCacheControl = v == "true"
-		}
 		clientDatelineNormalization := true
 		if v, ok := values[SettingKeyEnableClientDatelineNormalization]; ok && v != "" {
 			clientDatelineNormalization = v == "true"
@@ -277,8 +245,6 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 			claudeOAuthSystemPromptInjection: claudeOAuthSystemPromptInjection,
 			claudeOAuthSystemPrompt:          claudeOAuthSystemPrompt,
 			claudeOAuthSystemPromptBlocks:    claudeOAuthSystemPromptBlocks,
-			anthropicCacheTTL1hInjection:     cacheTTL1h,
-			rewriteMessageCacheControl:       rewriteMessageCacheControl,
 			clientDatelineNormalization:      clientDatelineNormalization,
 			expiresAt:                        time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 		})
@@ -290,8 +256,6 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 			claudeOAuthSystemPromptInjection: claudeOAuthSystemPromptInjection,
 			claudeOAuthSystemPrompt:          claudeOAuthSystemPrompt,
 			claudeOAuthSystemPromptBlocks:    claudeOAuthSystemPromptBlocks,
-			cacheTTL1h:                       cacheTTL1h,
-			rewriteMessageCacheControl:       rewriteMessageCacheControl,
 			clientDatelineNormalization:      clientDatelineNormalization,
 		}, nil
 	})
@@ -301,7 +265,7 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 	// An unexpected shared value uses the same interpreted defaults as storage
 	// failure, so forwarding accessors receive a defined tuple rather than
 	// unresolved switch values.
-	return gatewayForwardingSettingsResult{ttftMode: TTFTModeFirstOutput, fp: true, claudeOAuthSystemPromptInjection: true, clientDatelineNormalization: true}
+	return gatewayForwardingSettingsResult{ttftMode: timing.FirstOutput, fp: true, claudeOAuthSystemPromptInjection: true, clientDatelineNormalization: true}
 }
 
 // GetTTFTMode returns the normalized time-to-first-token interpretation
@@ -309,7 +273,7 @@ func (s *RuntimeSettings) getGatewayForwardingSettingsCached(ctx context.Context
 // expired entries use the shared refresh rules documented by
 // getGatewayForwardingSettingsCached.
 func (s *RuntimeSettings) GetTTFTMode(ctx context.Context) string {
-	return NormalizeTTFTMode(s.getGatewayForwardingSettingsCached(ctx).ttftMode)
+	return timing.NormalizeMode(s.getGatewayForwardingSettingsCached(ctx).ttftMode)
 }
 
 // GetGatewayForwardingSettings returns fingerprint, metadata passthrough, and CCH signing switches.
@@ -319,21 +283,6 @@ func (s *RuntimeSettings) GetTTFTMode(ctx context.Context) string {
 func (s *RuntimeSettings) GetGatewayForwardingSettings(ctx context.Context) (fingerprintUnification, metadataPassthrough, cchSigning bool) {
 	result := s.getGatewayForwardingSettingsCached(ctx)
 	return result.fp, result.mp, result.cch
-}
-
-// IsAnthropicCacheTTL1hInjectionEnabled reports whether to inject the one-hour Anthropic cache TTL.
-// Missing or failed forwarding reads return false. The value comes from the
-// shared snapshot, whose expiration and refresh rules apply to this accessor.
-func (s *RuntimeSettings) IsAnthropicCacheTTL1hInjectionEnabled(ctx context.Context) bool {
-	return s.getGatewayForwardingSettingsCached(ctx).cacheTTL1h
-}
-
-// IsRewriteMessageCacheControlEnabled reports whether to rewrite message cache_control.
-// Missing or failed forwarding reads return false. This accessor uses the shared
-// interpreted snapshot, with refresh and default selection delegated to
-// getGatewayForwardingSettingsCached.
-func (s *RuntimeSettings) IsRewriteMessageCacheControlEnabled(ctx context.Context) bool {
-	return s.getGatewayForwardingSettingsCached(ctx).rewriteMessageCacheControl
 }
 
 // IsClientDatelineNormalizationEnabled reports whether to normalize client datelines.
@@ -455,36 +404,9 @@ func (s *RuntimeSettings) PublishForwarding(minVersion, maxVersion string, value
 		claudeOAuthSystemPromptInjection: value.ClaudeOAuthSystemPromptInjection,
 		claudeOAuthSystemPrompt:          value.ClaudeOAuthSystemPrompt,
 		claudeOAuthSystemPromptBlocks:    value.ClaudeOAuthSystemPromptBlocks,
-		anthropicCacheTTL1hInjection:     value.AnthropicCacheTTL1hInjection,
-		rewriteMessageCacheControl:       value.RewriteMessageCacheControl,
 		clientDatelineNormalization:      value.ClientDatelineNormalization,
 		expiresAt:                        time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 	})
-}
-
-// InvalidateForwarding expires this instance's forwarding snapshot so a later
-// reader queries the store. It forgets future shared work but leaves an already-running
-// refresh able to store its result; the separate version-bounds cache is unaffected.
-func (s *RuntimeSettings) InvalidateForwarding() {
-	// Store an expired zero snapshot to force a later reader through refresh.
-	// Forgetting the key permits new shared work without cancelling callbacks
-	// already reading a prior settings value.
-	s.gatewayForwardingSF.Forget("gateway_forwarding")
-	s.gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{})
-}
-
-// IsIdentityPatchEnabled reads the switch per request and returns true on read failure.
-// A successful read enables it only for the literal "true", including false
-// for an empty value. The caller supplies the request context directly to
-// storage, and this setting is not cached.
-func (s *RuntimeSettings) IsIdentityPatchEnabled(ctx context.Context) bool {
-	value, err := s.settingRepo.GetValue(ctx, SettingKeyEnableIdentityPatch)
-	if err != nil {
-		// A missing or failed read keeps identity patching enabled for this
-		// request, while a successful empty value remains the explicit disabled result.
-		return true
-	}
-	return value == "true"
 }
 
 // GetIdentityPatchPrompt reads the identity patch prompt and returns empty on read failure.

@@ -1,6 +1,12 @@
 import { apiClient } from '../client'
+import {
+  executeIdempotent,
+  fingerprintIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+} from '../idempotency'
 import type {
   RedeemCode,
+  RedeemCodeStatus,
   GenerateRedeemCodesRequest,
   UpdateRedeemCodeRequest,
   BatchUpdateRedeemCodeFields,
@@ -25,7 +31,7 @@ export async function list(
   pageSize: number = 20,
   filters?: {
     type?: RedeemCodeType // Represented record category.
-    status?: 'active' | 'used' | 'expired' | 'unused' | 'disabled' // Current server-reported status.
+    status?: RedeemCodeStatus // Current server-reported status.
     search?: string // Free-text search query.
     sort_by?: string // Requested sort column.
     sort_order?: 'asc' | 'desc' // Requested ordering direction.
@@ -95,8 +101,19 @@ export async function generate(
     payload.plan_id = planId
   }
 
-  const { data } = await apiClient.post<RedeemCode[]>('/admin/redeem-codes/generate', payload)
-  return data
+  return executeIdempotent(
+    {
+      scope: 'admin:redeem-generate',
+      keyPrefix: 'redeem-generate',
+      operationKey: fingerprintIdempotencyPayload(payload),
+    },
+    async (idempotencyKey) => {
+      const { data } = await apiClient.post<RedeemCode[]>('/admin/redeem-codes/generate', payload, {
+        headers: { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey },
+      })
+      return data
+    },
+  )
 }
 
 /**
@@ -158,7 +175,7 @@ export async function batchUpdate(
  */
 export async function exportCodes(filters?: {
   type?: RedeemCodeType // Represented record category.
-  status?: 'active' | 'used' | 'expired' | 'unused' | 'disabled' // Current server-reported status.
+  status?: RedeemCodeStatus // Current server-reported status.
   search?: string // Free-text search query.
   sort_by?: string // Requested sort column.
   sort_order?: 'asc' | 'desc' // Requested ordering direction.

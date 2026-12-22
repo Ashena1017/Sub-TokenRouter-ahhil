@@ -6,27 +6,32 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
-	mediaprovider "github.com/TokenFlux/TokenRouter/internal/gateway/media/provider"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/modeltrace"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
-	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/codec/images"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
+	upstreamopenai "github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // grok_media_execution.go executes Grok image and video requests and captures
@@ -47,8 +52,10 @@ import (
 // grokMediaUsageMetadata holds endpoint-specific observations used to build
 // completion results.
 type grokMediaUsageMetadata struct {
-	ResponseID string              // upstream video task identity
-	Usage      openai.ForwardUsage // observed token usage
+	ImageOperation     string              // Image endpoint choice.
+	ServedImageQuality string              // Explicit quality reported by the service.
+	ResponseID         string              // upstream video task identity
+	Usage              openai.ForwardUsage // observed token usage
 	// Model and BillingModel are filled by accepted video-status billing data.
 	// Nonempty values replace the request-derived identities in ForwardGrokMedia's
 	// status result; other endpoints retain their request identities.
@@ -71,15 +78,15 @@ type grokMediaUsageMetadata struct {
 // and returns its billing result, or nil when completion evidence is absent.
 // Status model and duration take precedence when supplied; saved creation data
 // provides resolution and missing billing identities.
-func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *gatewaymedia.GrokVideoPendingBilling, requestID string) *forwardcore.OpenAIResult {
-	value := gatewaymedia.ExtractGrokVideoBillingFromStatusBody(statusBody, pending, requestID, extractGrokMediaVideoRequestID(statusBody))
+func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *gatewayvideo.GrokVideoPendingBilling, requestID string) *gatewayexecution.Observation {
+	value := gatewayvideo.ExtractGrokVideoBillingFromStatusBody(statusBody, pending, requestID, extractGrokMediaVideoRequestID(statusBody))
 	if value == nil {
 		return nil
 	}
-	return &forwardcore.OpenAIResult{ResponseID: value.ResponseID, Model: value.Model, BillingModel: value.BillingModel, UpstreamModel: value.UpstreamModel, VideoCount: value.VideoCount, VideoResolution: value.VideoResolution, VideoDurationSeconds: value.VideoDurationSeconds}
+	return &gatewayexecution.Observation{ResponseID: value.ResponseID, ModelIdentity: gatewayexecution.ModelIdentity{Model: value.Model, BillingModel: value.BillingModel, UpstreamModel: value.UpstreamModel}, VideoResult: gatewayexecution.VideoResult{VideoCount: value.VideoCount, VideoResolution: value.VideoResolution, VideoDurationSeconds: value.VideoDurationSeconds}}
 }
 
-// ForwardGrokMedia executes a selected Grok media endpoint and returns
+// ForwardGrokMedia executes image or video submission or status and returns
 // observations for request completion. The provider is required and must be
 // Grok; video-content endpoints take their dedicated status-and-download path.
 // Other requests are prepared, normalized and mapped before transport, with
@@ -97,9 +104,10 @@ func (s *GrokExecutor) ForwardGrokMedia(
 	provider *gatewayprovider.ExecutionProvider,
 	endpoint grok.GrokMediaEndpoint,
 	requestID string,
+	parsed *upstream.ImageRequest,
 	body []byte,
 	contentType string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	startTime := time.Now()
 	if provider == nil {
 		return nil, fmt.Errorf("grok provider is required")
@@ -108,70 +116,118 @@ func (s *GrokExecutor) ForwardGrokMedia(
 		return nil, fmt.Errorf("provider platform %s is not supported for grok media", provider.Record.Platform)
 	}
 
+	var route routing.CandidatePlan
+	if endpoint == grok.GrokMediaEndpointImagesGenerations || endpoint == grok.GrokMediaEndpointImagesEdits {
+		if parsed == nil {
+			return nil, errors.New("missing parsed image request")
+		}
+		selected, err := gatewayprovider.ProviderForProtocolAttempt(ctx, provider)
+		if err != nil {
+			return nil, err
+		}
+		provider = selected
+		route, err = gatewayprovider.ResolveImageCapabilities(ctx, provider, s.Attributes)
+		if err != nil {
+			return nil, err
+		}
+		if route.UpstreamProtocol != parsed.Protocol() {
+			return nil, errors.New("unexpected xAI image route")
+		}
+		// Native requests keep their quality on the wire. Reject unsupported
+		// choices before an upstream can return an image with no price cell.
+		media := provider.Capabilities.Attributes.Media
+		quality := strings.ToLower(strings.TrimSpace(parsed.Image.Quality))
+		if quality != "" && quality != "auto" && media != nil && media.Qualities != nil && !slices.Contains(media.Qualities, quality) {
+			return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "the selected image model does not support this quality")
+		}
+	}
 	token, _, err := s.Credentials.Resolve(ctx, RequestCredentialBudget(c), CredentialObserver{Context: c}, provider)
 	if err != nil {
 		return nil, err
 	}
 	if endpoint == grok.GrokMediaEndpointVideoContent {
-		return s.forwardGrokMediaVideoContent(ctx, c, provider, token, requestID, startTime)
+		return nil, errors.New("video downloads require bound content access")
 	}
 	targetURL, err := s.Routes.Media(provider, endpoint, requestID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Endpoint preparation can change body representation before model lookup;
-	// retain the paired Content-Type so subsequent normalization reads the same request.
-	body, contentType, err = prepareGrokMediaForwardBody(endpoint, body, contentType)
-	if err != nil {
-		return nil, err
+	// The public multipart reader owns all uploaded bytes. Only native
+	// JSON needs xAI's legacy field normalization and video metadata parser.
+	codec := gatewayprovider.GrokMediaCodec()
+	binaryEdit := parsed != nil && parsed.Multipart && parsed.IsEdits()
+	var requestInfo grok.GrokMediaRequestInfo
+	var references int
+	if binaryEdit {
+		requestInfo.Model = parsed.Model
+		requestInfo.Size = parsed.Image.Size
+		requestInfo.Quality = parsed.Image.Quality
+		requestInfo.ImageResolution = codec.GrokImagineImageResolutionFromSize(parsed.Image.Size)
+		references = parsed.ImageIntent().References
+	} else {
+		body, contentType, err = codec.NormalizeGrokMediaForwardBody(endpoint, body, contentType)
+		if err != nil {
+			return nil, err
+		}
+		// Read the final resolution after adapting geometry. The original size
+		// is client evidence only and may not be an available xAI rate.
+		body, contentType, err = codec.SanitizeGrokMediaForwardBody(endpoint, body, contentType)
+		if err != nil {
+			return nil, err
+		}
+		requestInfo = codec.ParseGrokMediaRequest(contentType, body)
+		references = len(requestInfo.InputImageURLs) + len(requestInfo.Uploads)
 	}
-	body, contentType, err = normalizeGrokMediaForwardBody(endpoint, body, contentType)
-	if err != nil {
-		return nil, err
-	}
-	requestInfo := gatewayprovider.GrokMediaCodec().ParseGrokMediaRequest(contentType, body)
 	billingModel := requestInfo.Model
 	upstreamModel := billingModel
 	if endpoint.RequiresRequestBody() {
-		if mappedModel := strings.TrimSpace(gatewayprovider.ExecutionModelPolicy(provider).Mapped(requestInfo.Model)); mappedModel != "" {
-			billingModel = mappedModel
+		if route.Operation.IsImage() {
+			billingModel = route.Models.ProviderMappedModel
+			upstreamModel = billingModel
+		} else {
+			policy := gatewayprovider.ExecutionModelPolicy(provider)
+			if mapped := strings.TrimSpace(policy.Mapped(requestInfo.Model)); mapped != "" {
+				billingModel = mapped
+			}
+			upstreamModel = policy.NormalizeOpenAI(billingModel)
+			resolved, err := gatewayprovider.ResolveModelAttributes(ctx, provider, upstreamModel, s.Attributes)
+			if err != nil {
+				return nil, err
+			}
+			provider.Capabilities = &resolved
 		}
-		upstreamModel = gatewayprovider.ExecutionModelPolicy(provider).NormalizeOpenAI(billingModel)
-		// Rewrite only the model field after provider mapping; requestInfo retains
-		// the original dimensions and model needed to describe the returned media result.
-		if upstreamModel != requestInfo.Model {
-			body, contentType, err = gatewayprovider.GrokMediaCodec().RewriteGrokMediaRequestModel(body, contentType, upstreamModel)
+		if binaryEdit {
+			req := *parsed.Request
+			req.Model = upstreamModel
+			req.Image = parsed.Image.Clone()
+			req.Image.Size = requestInfo.ImageResolution
+			if req.Image.AspectRatio == "" {
+				req.Image.AspectRatio = codec.GrokImagineAspectRatioFromSize(requestInfo.Size)
+			}
+			body, contentType, _, err = convert.EncodeImageRequest(&req, convert.Route{Client: route.ClientProtocol, Upstream: route.UpstreamProtocol, Dialect: ir.Dialect{Image: ir.ImageDialect{Grok: true}}})
+			if err != nil {
+				return nil, err
+			}
+		} else if upstreamModel != requestInfo.Model {
+			body, contentType, err = upstream.RewriteImageModel(body, contentType, upstreamModel)
 			if err != nil {
 				return nil, fmt.Errorf("rewrite grok media provider mapped model: %w", err)
 			}
 		}
-		resolved, err := gatewayprovider.ResolveModelAttributes(ctx, provider, upstreamModel, s.Attributes)
-		if err != nil {
-			return nil, err
-		}
-		if endpoint == grok.GrokMediaEndpointImagesGenerations || endpoint == grok.GrokMediaEndpointImagesEdits {
-			if err := routing.RequireImageOutput(resolved.Attributes); err != nil {
-				return nil, err
-			}
-		}
-		provider.Capabilities = &resolved
 		modeltrace.RegisterStage(ctx, upstreamModel)
-	}
-	body, contentType, err = sanitizeGrokMediaForwardBody(endpoint, body, contentType)
-	if err != nil {
-		return nil, err
 	}
 
 	// Retain request values and server-abort state while detaching client deadlines,
 	// giving this platform exchange the same context policy as Grok text and Voice.
+	ctx = gatewayprovider.WithClientModelIfAbsent(ctx, requestInfo.Model)
 	upstreamCtx, releaseUpstreamCtx := gatewayprovider.DetachUpstreamContext(ctx)
 	defer releaseUpstreamCtx()
 	var cliHeaders func(http.Header)
 	if provider.View().IsGrokOAuth() && isGrokCLIProxyTarget(targetURL) {
 		cliHeaders = grok.ApplyCLIHeaders
 	}
-	req, err := grok.BuildMediaRequest(upstreamCtx, endpoint, targetURL, token, contentType, body, cliHeaders, gatewayprovider.BindExecutionHeaders(provider))
+	req, err := grok.BuildMediaRequest(upstreamCtx, endpoint, targetURL, token, contentType, body, cliHeaders, gatewayprovider.BindExecutionHeadersWithModel(upstreamCtx, provider, upstreamModel))
 	if err != nil {
 		return nil, err
 	}
@@ -180,8 +236,8 @@ func (s *GrokExecutor) ForwardGrokMedia(
 		proxyURL = provider.Record.Proxy.URL()
 	}
 	handled := false
-	var handledResult *forwardcore.OpenAIResult
-	target := &mediaprovider.GrokMediaOptions{
+	var handledResult *gatewayexecution.Observation
+	target := &grok.MediaTarget{
 		ProviderID: provider.Record.ID,
 		Endpoint:   endpoint,
 		Request:    req,
@@ -211,7 +267,7 @@ func (s *GrokExecutor) ForwardGrokMedia(
 		ReadBody: func(reader io.Reader) ([]byte, error) {
 			return ReadUpstreamResponseBody(reader, s.Output.Options.ReadLimit, c, OpenAIResponseTooLarge)
 		},
-		CountImages: openai.CountOpenAIResponseImageOutputsFromJSONBytes,
+
 		TransformBody: func(data []byte) []byte {
 			if endpoint == grok.GrokMediaEndpointVideoStatus {
 				return rewriteGrokMediaVideoContentURLs(data, requestID, GrokMediaContentProxyURL(c, requestID))
@@ -222,34 +278,53 @@ func (s *GrokExecutor) ForwardGrokMedia(
 			WriteOpenAIPassthroughResponseHeaders(dst, src, s.Output.Headers)
 		},
 	}
+	var meta grokMediaUsageMetadata
+	if route.Operation.IsImage() {
+		target.ConsumeImage = func(doc *images.Document) error {
+			meta.ImageCount = len(doc.Items)
+			meta.Usage = doc.Usage
+			meta.ImageOperation = "generate"
+			if endpoint == grok.GrokMediaEndpointImagesEdits {
+				meta.ImageOperation = "edit"
+			}
+			meta.ServedImageQuality = grok.ServedImageQuality(doc.Body)
+			meta.ImageSize = grok.ImageBillingResolution(requestInfo.ImageResolution)
+			meta.ImageInputSize = parsed.Image.Size
+			meta.ImageOutputSizes = doc.Sizes
+			return upstream.RequireImageCount(parsed.Image.N, meta.ImageCount)
+		}
+		target.ImageResponse = upstream.NewImageResponse(s.Output.Options.ImageLimits)
+	}
 	var sink upstream.OutputSink
 	if c != nil {
 		sink = ResponseSink{Writer: c.Writer}
 	}
-	protocols := map[grok.GrokMediaEndpoint]protocol.ProtocolID{
-		grok.GrokMediaEndpointImagesGenerations: protocol.ProtocolImagesGenerations,
-		grok.GrokMediaEndpointImagesEdits:       protocol.ProtocolImagesEdits,
-		grok.GrokMediaEndpointVideosGenerations: protocol.ProtocolVideosGenerations,
-		grok.GrokMediaEndpointVideosEdits:       protocol.ProtocolVideosEdits,
-		grok.GrokMediaEndpointVideosExtensions:  protocol.ProtocolVideosExtensions,
-		grok.GrokMediaEndpointVideoStatus:       protocol.ProtocolVideosGenerations,
-	}
-	result, err := (mediaprovider.GrokMedia{Options: *target}).Execute(upstreamCtx, upstream.AttemptInput{Protocol: protocols[endpoint], Body: body, ResponseModel: requestInfo.Model}, sink)
+	result, err := (grok.MediaExecutor{}).Execute(upstreamCtx, upstream.AttemptInput{Protocol: gatewayprovider.GrokMediaPlan(endpoint).UpstreamProtocol, Body: body, ResponseModel: requestInfo.Model, Target: target}, sink)
 	if handled {
 		return handledResult, err
 	}
-	if err != nil {
+	if failure, ok := errors.AsType[*upstream.ImageFailure](err); ok {
+		SetOpsUpstreamError(c, target.ImageResponse.HTTPStatus, failure.Message, target.ImageResponse.Detail(failure.Stage))
+		report := upstreamopenai.ImageFailureResponse(failure)
+		WriteOpenAIImagesUpstreamErrorResponse(c, report)
+		if !errors.Is(failure, upstream.ErrIncompleteImageCount) {
+			return nil, report
+		}
+		// The partial receipt still travels through completion, without retry.
+		err = report
+	} else if err != nil {
 		// An empty HTTP success has supplied no image units or client body; retain
 		// its response evidence as failover data so another provider can satisfy generation.
 		if missing, ok := errors.AsType[*grok.MissingImageOutput](err); ok {
 			SetOpsUpstreamError(c, http.StatusBadGateway, missing.Error(), logredact.TruncateUTF8(string(missing.Body), 512))
-			return nil, &forwardcore.UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: missing.Body, ResponseHeaders: missing.Headers}
+			return nil, &failover.UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: missing.Body, ResponseHeaders: missing.Headers}
 		}
 		return nil, err
 	}
-	respBody := result.MediaBody
-
-	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
+	if target.ImageResponse == nil {
+		meta = grokVideoUsageFromResponse(endpoint, requestInfo, result.MediaBody)
+	}
+	usage := meta
 	resultModel := requestInfo.Model
 	resultBillingModel := billingModel
 	if endpoint == grok.GrokMediaEndpointVideoStatus {
@@ -261,64 +336,32 @@ func (s *GrokExecutor) ForwardGrokMedia(
 			resultBillingModel = m
 		}
 	}
-	return &forwardcore.OpenAIResult{
-		RequestAttempt: result.RequestAttempt,
-		RequestID:      result.RequestID,
-
+	return &gatewayexecution.Observation{
+		RequestAttempt:  result.RequestAttempt,
+		RequestID:       result.RequestID,
 		UpstreamHeaders: result.UpstreamHeaders,
-
-		ResponseID: usage.ResponseID,
-
-		Usage: usage.Usage,
-
-		Model: resultModel,
-
-		BillingModel: resultBillingModel,
-
-		UpstreamModel: upstreamModel,
-
+		ResponseID:      usage.ResponseID,
+		Usage:           usage.Usage,
+		ModelIdentity:   gatewayexecution.ModelIdentity{Model: resultModel, BillingModel: resultBillingModel, UpstreamModel: upstreamModel},
 		ResponseHeaders: result.UpstreamHeaders.Clone(),
-
-		Duration: time.Since(startTime),
-
-		ImageCount:      usage.ImageCount,
-		ImageFrameCount: usage.ImageFrameCount,
-
-		ImageSize: usage.ImageSize,
-
-		ImageInputSize: usage.ImageInputSize,
-
-		ImageOutputSizes: usage.ImageOutputSizes,
-
-		VideoCount: usage.VideoCount,
-		VideoState: usage.VideoState,
-
-		VideoResolution: usage.VideoResolution,
-
-		VideoDurationSeconds: usage.VideoDurationSeconds,
-	}, nil
+		Duration:        time.Since(startTime),
+		ImageResult:     gatewayexecution.ImageResult{ImageCount: usage.ImageCount, ImageOperation: usage.ImageOperation, ImageQuality: requestInfo.Quality, ServedImageQuality: usage.ServedImageQuality, ImageInputCount: references, ImageFrameCount: usage.ImageFrameCount, ImageSize: usage.ImageSize, FixedImageTier: usage.ImageSize, ImageInputSize: usage.ImageInputSize, ImageOutputSizes: usage.ImageOutputSizes},
+		VideoResult:     gatewayexecution.VideoResult{VideoCount: usage.VideoCount, VideoState: usage.VideoState, VideoResolution: usage.VideoResolution, VideoDurationSeconds: usage.VideoDurationSeconds},
+	}, err
 }
 
-// forwardGrokMediaVideoContent opens task status and its validated content
-// resource, then streams safe content headers and bytes. The request owner
-// supplies the bound provider and task identity; the acquired resource is
-// closed after output to release its platform activity.
-//
-// Range input is carried to the content request, and the provider layer
-// distinguishes authenticated relay paths from signed vendor URLs. A completed
-// status can also supply video units even when this call was for download. The
-// returned result carries those observations; saved creation metadata and
-// settlement claiming remain in the media completion owner. The status and
-// download exchanges retain separate dispatch references. Opening the download
-// completes status processing; the final return records the download outcome,
-// including body-read and downstream-write failures after successful headers.
-func (s *GrokExecutor) forwardGrokMediaVideoContent(
-	ctx context.Context,
-	c *gin.Context,
-	provider *gatewayprovider.ExecutionProvider,
-	token, requestID string,
-	startTime time.Time,
-) (result *forwardcore.OpenAIResult, failure error) {
+// ForwardVideoContent publishes the validated task receipt before opening the
+// download. A later error retains the receipt while delivery diagnostics belong
+// to the download exchange. No media bytes are retained for settlement.
+func (s *GrokExecutor) ForwardVideoContent(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, requestID string, observe func(*gatewayexecution.Observation)) (result *gatewayexecution.Observation, failure error) {
+	startTime := time.Now()
+	if provider == nil || provider.Record.Platform != capability.PlatformGrok || strings.TrimSpace(requestID) == "" {
+		return nil, errors.New("missing Grok video owner")
+	}
+	token, _, err := s.Credentials.Resolve(ctx, RequestCredentialBudget(c), CredentialObserver{Context: c}, provider)
+	if err != nil {
+		return nil, err
+	}
 	statusURL, err := s.Routes.Media(provider, grok.GrokMediaEndpointVideoStatus, requestID)
 	if err != nil {
 		return nil, err
@@ -337,10 +380,25 @@ func (s *GrokExecutor) forwardGrokMediaVideoContent(
 		rangeHeader = c.GetHeader("Range")
 	}
 	handled := false
-	var handledResult *forwardcore.OpenAIResult
+	var handledResult *gatewayexecution.Observation
 	var dispatch telemetry.RequestAttemptRef
 	defer func() { telemetry.ObserveRequestResult(ctx, dispatch, failure) }()
-	resource, err := mediaprovider.OpenVideoContent(upstreamCtx, mediaprovider.VideoContentOptions{
+	resource, err := grok.OpenVideoContent(upstreamCtx, grok.VideoContentOptions{
+		ObserveStatus: func(body []byte, headers http.Header, statusID string) {
+			receipt := ExtractGrokVideoBillingFromStatusBody(body, nil, requestID)
+			if receipt == nil {
+				receipt = &gatewayexecution.Observation{}
+			}
+			receipt.VideoState = gatewayvideo.GrokVideoRequestState(body)
+			receipt.RequestAttempt = dispatch
+			receipt.UpstreamHeaders = headers
+			receipt.RequestID = statusID
+			receipt.Duration = time.Since(startTime)
+			result = receipt
+			if observe != nil {
+				observe(receipt)
+			}
+		},
 		StatusURL: statusURL,
 		RequestID: requestID,
 		Token:     token,
@@ -353,7 +411,7 @@ func (s *GrokExecutor) forwardGrokMediaVideoContent(
 			if provider.View().IsGrokOAuth() && isGrokCLIProxyTarget(target) {
 				grok.ApplyCLIHeaders(headers)
 			}
-			provideradapter.ApplyProviderHeaderOverrides(gatewayprovider.ExecutionProtocolRecord(provider), headers)
+			gatewayprovider.ApplyExecutionHeaders(upstreamCtx, provider, headers)
 		},
 		Do: func(req *http.Request) (*http.Response, error) {
 			// A second exchange starts only after status reading and URL validation
@@ -379,46 +437,24 @@ func (s *GrokExecutor) forwardGrokMediaVideoContent(
 		},
 		Enter: s.Enter,
 	})
-	if handled {
+	if handled && result == nil {
 		return handledResult, err
 	}
-	if err != nil {
-		return nil, err
+	if err != nil || resource == nil {
+		return result, err
 	}
-	// This content resource also carries the attempt activity release, so close
-	// it after forwarding succeeds or fails to finish both body and activity ownership.
 	defer func() { _ = resource.Close() }()
 	contentResp := &http.Response{StatusCode: resource.StatusCode, ContentLength: resource.ContentLength, Header: resource.Headers, Body: resource}
-	contentRequestID := resource.RequestID
-	statusBody := resource.StatusBody
-
 	s.Health.ObserveResponse(ctx, provider.View(), contentResp.Header, contentResp.StatusCode, "")
-	if err := WriteGrokMediaContentResponse(c, contentResp, func() { MarkResponseCommitted(c) }); err != nil {
-		return nil, err
-	}
-	// Content download also observes completion: done with video.url yields billing units.
-	// The handler merges pending billing data and claims settlement as it does for status polling.
-	result = &forwardcore.OpenAIResult{
-		RequestAttempt: dispatch,
-		RequestID:      contentRequestID,
-		VideoState:     gatewaymedia.GrokVideoRequestState(statusBody),
-
-		UpstreamHeaders: contentResp.Header,
-
-		ResponseHeaders: contentResp.Header.Clone(),
-
-		Duration: time.Since(startTime),
-	}
-	if billed := ExtractGrokVideoBillingFromStatusBody(statusBody, nil, requestID); billed != nil {
-		result.ResponseID = requeststate.FirstNonEmpty(billed.ResponseID, strings.TrimSpace(requestID))
-		result.Model = billed.Model
-		result.BillingModel = billed.BillingModel
-		result.UpstreamModel = billed.UpstreamModel
-		result.VideoCount = billed.VideoCount
-		result.VideoResolution = billed.VideoResolution
-		result.VideoDurationSeconds = billed.VideoDurationSeconds
-	}
-	return result, nil
+	// Keep the status snapshot immutable, including its dispatch and headers.
+	delivered := *result
+	delivered.RequestAttempt = dispatch
+	delivered.RequestID = resource.RequestID
+	delivered.UpstreamHeaders = contentResp.Header
+	delivered.ResponseHeaders = contentResp.Header.Clone()
+	err = WriteGrokMediaContentResponse(c, contentResp, func() { MarkResponseCommitted(c) })
+	delivered.Duration = time.Since(startTime)
+	return &delivered, err
 }
 
 // isGrokCLIProxyTarget reports whether the URL uses the Grok CLI proxy target.
@@ -426,33 +462,8 @@ func isGrokCLIProxyTarget(rawURL string) bool {
 	return gatewayprovider.GrokMediaCodec().IsGrokCLIProxyTarget(rawURL)
 }
 
-// prepareGrokMediaForwardBody prepares image-edit references and can convert
-// multipart input to JSON. Other endpoints and unrecognized body
-// representations pass through with their Content-Type; any codec error is
-// returned before forwarding.
-func prepareGrokMediaForwardBody(endpoint grok.GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
-	return gatewayprovider.GrokMediaCodec().PrepareGrokMediaForwardBody(endpoint, body, contentType)
-}
-
-// normalizeGrokMediaForwardBody canonicalizes legacy image_url references into
-// url for supported valid JSON image-edit and video-generation bodies. Model
-// IDs remain supplied; invalid JSON or body-free endpoints pass through with
-// their Content-Type.
-func normalizeGrokMediaForwardBody(endpoint grok.GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
-	return gatewayprovider.GrokMediaCodec().NormalizeGrokMediaForwardBody(endpoint, body, contentType)
-}
-
-// sanitizeGrokMediaForwardBody applies image geometry cleanup after provider
-// model resolution. Invalid JSON and body-free or other endpoints pass
-// through, while geometry errors return to the caller with transport still
-// unstarted.
-func sanitizeGrokMediaForwardBody(endpoint grok.GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
-	return gatewayprovider.GrokMediaCodec().SanitizeGrokMediaForwardBody(endpoint, body, contentType)
-}
-
-// grokMediaUsageFromResponse combines token observations with endpoint-specific
-// media billing metadata. Image endpoints count outputs and retain
-// requested dimensions. Video creation retains task identity, resolution and
+// grokVideoUsageFromResponse combines token observations with endpoint-specific
+// video billing metadata. Video creation retains task identity, resolution and
 // duration with no completed-video count.
 //
 // Status endpoints separately preserve terminal-state observations and invoke
@@ -461,17 +472,12 @@ func sanitizeGrokMediaForwardBody(endpoint grok.GrokMediaEndpoint, body []byte, 
 // bookkeeping with zero video units. Missing token usage remains its zero
 // observation while media-specific evidence supplies the applicable pricing
 // dimensions.
-func grokMediaUsageFromResponse(endpoint grok.GrokMediaEndpoint, requestInfo grok.GrokMediaRequestInfo, responseBody []byte) grokMediaUsageMetadata {
+func grokVideoUsageFromResponse(endpoint grok.GrokMediaEndpoint, requestInfo grok.GrokMediaRequestInfo, responseBody []byte) grokMediaUsageMetadata {
 	// Missing token usage leaves zero counters; the availability flag is discarded
 	// because image and video completion can still use their independently observed units.
 	usage, _ := openai.ExtractOpenAIUsageFromJSONBytes(responseBody)
 	meta := grokMediaUsageMetadata{Usage: usage}
 	switch endpoint {
-	case grok.GrokMediaEndpointImagesGenerations, grok.GrokMediaEndpointImagesEdits:
-		meta.ImageCount = openai.CountOpenAIResponseImageOutputsFromJSONBytes(responseBody)
-		meta.ImageSize = requestInfo.SizeTier
-		meta.ImageInputSize = requestInfo.Size
-		meta.ImageOutputSizes = openai.CollectOpenAIResponseImageOutputSizesFromJSONBytes(responseBody)
 	case grok.GrokMediaEndpointVideosGenerations, grok.GrokMediaEndpointVideosEdits, grok.GrokMediaEndpointVideosExtensions:
 		// Creation accepts asynchronous work. Retain task identity and pricing
 		// parameters while leaving the video count zero until status confirms completion.
@@ -479,7 +485,7 @@ func grokMediaUsageFromResponse(endpoint grok.GrokMediaEndpoint, requestInfo gro
 		meta.VideoResolution = requestInfo.Resolution
 		meta.VideoDurationSeconds = requestInfo.DurationSeconds
 	case grok.GrokMediaEndpointVideoStatus:
-		meta.VideoState = gatewaymedia.GrokVideoRequestState(responseBody)
+		meta.VideoState = gatewayvideo.GrokVideoRequestState(responseBody)
 		// Terminal state still reaches task bookkeeping, but billing units require
 		// the extraction helper's done status and nonempty video URL evidence.
 		if billed := ExtractGrokVideoBillingFromStatusBody(responseBody, nil, ""); billed != nil {
@@ -511,7 +517,7 @@ func (s *GrokExecutor) handleGrokMediaErrorResponse(
 	provider *gatewayprovider.ExecutionProvider,
 	requestIDHeader string,
 	requestedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	body := s.Output.ReadErrorBody(resp)
 	// Apply health policy before final client rules so rewritten presentation cannot
 	// alter the pool observation, cooldown or retry decision derived from this response.
@@ -532,7 +538,7 @@ func (s *GrokExecutor) handleGrokMediaErrorResponse(
 		upstreamDetail = logredact.TruncateUTF8(string(body), maxBytes)
 	}
 	SetOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
-	return nil, gatewaymedia.ResolveGrokFailure(resp.StatusCode, upstreamMsg, gatewaymedia.GrokFailurePorts{
+	return nil, gatewaygeneration.ResolveGrokFailure(resp.StatusCode, upstreamMsg, gatewaygeneration.GrokFailurePorts{
 		ContentRejection: func() (bool, string) {
 			if !grok.IsGrokContentPolicyRejection(resp.StatusCode, body) {
 				return false, ""
@@ -540,12 +546,9 @@ func (s *GrokExecutor) handleGrokMediaErrorResponse(
 			return true, gatewayprovider.GrokContentPolicyClientMessage(body)
 		},
 		Generic: decision.ShouldReturnGenericError,
-		Failover: func() bool {
-			return decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, gatewayprovider.ShouldFailoverGrokResponse(resp.StatusCode, body))
-		},
-		Retry: func() gatewaymedia.GrokRetry {
-			retryable, delay, deadline, maximum := gatewayprovider.GrokSameProviderRetryMetadata(provider, resp.StatusCode, body)
-			return gatewaymedia.GrokRetry{Retryable: retryable, PolicyRetryable: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode), Delay: delay, Deadline: deadline, Maximum: maximum}
+		Failover: func() *failover.UpstreamFailoverError {
+			failure := gatewayprovider.GrokFailure(provider, resp.StatusCode, resp.Header, body, decision)
+			return failure
 		},
 		Observe: func(kind, message string) {
 			AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
@@ -559,16 +562,13 @@ func (s *GrokExecutor) handleGrokMediaErrorResponse(
 				Detail:             upstreamDetail,
 			}, telemetry.RequestAttemptFromResponse(resp))
 		},
-		Rewrite: func() (gatewaymedia.ErrorResponse, bool) {
+		Rewrite: func() (gatewaygeneration.ErrorResponse, bool) {
 			status, typ, message, matched := ApplyErrorPassthroughRule(c, provider.Record.Platform, resp.StatusCode, body, http.StatusBadGateway, "upstream_error", "Upstream request failed")
-			return gatewaymedia.ErrorResponse{Status: status, Type: typ, Message: message}, matched
+			return gatewaygeneration.ErrorResponse{Status: status, Type: typ, Message: message}, matched
 		},
-		Write: func(response gatewaymedia.ErrorResponse) {
+		Write: func(response gatewaygeneration.ErrorResponse) {
 			MarkResponseCommitted(c)
 			WriteGrokMediaErrorResponse(c, response.Status, response.Type, response.Message)
-		},
-		NewFailover: func(retry gatewaymedia.GrokRetry, transient bool) error {
-			return &forwardcore.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body, ResponseHeaders: resp.Header.Clone(), RetryableOnSameProvider: retry.Retryable || retry.PolicyRetryable, RequestScopedTransient: transient, SameProviderRetryDelay: retry.Delay, SameProviderRetryDeadline: retry.Deadline, SameProviderRetryMax: retry.Maximum}
 		},
 	})
 }
@@ -578,5 +578,5 @@ func (s *GrokExecutor) handleGrokMediaErrorResponse(
 // the supplied proxy path, while unrelated values remain in the response
 // bytes.
 func rewriteGrokMediaVideoContentURLs(body []byte, requestID, proxyURL string) []byte {
-	return gatewaymedia.RewriteVideoContentURLs(body, requestID, proxyURL, gatewayprovider.GrokMediaCodec().IsGrokMediaVideoContentURL)
+	return gatewayvideo.RewriteVideoContentURLs(body, requestID, proxyURL, gatewayprovider.GrokMediaCodec().IsGrokMediaVideoContentURL)
 }

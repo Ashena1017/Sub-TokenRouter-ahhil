@@ -13,6 +13,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // Managed refresh recovery clears health state in five independently applied
@@ -59,13 +60,10 @@ func TestManagedRecoveryIndependentCommitsAndIdentity(t *testing.T) {
 				// window instants for the recovery predicates and subsequent comparisons.
 				now := time.Now().UTC().Truncate(time.Second)
 				until := now.Add(time.Hour)
-				row, err := client.Provider.Create().SetName("test-ag-recovery").SetPlatform(provider.PlatformAntigravity).SetType(provider.ProviderTypeOAuth).SetStatus(provider.StatusError).SetErrorMessage("missing_project_id: original").SetCredentials(map[string]any{"access_token": "old", "refresh_token": "old"}).SetRateLimitedAt(now).SetRateLimitResetAt(until).SetOverloadUntil(until).SetTempUnschedulableUntil(until).SetTempUnschedulableReason("old reason").SetExtra(map[string]any{"antigravity_quota_scopes": map[string]any{"old": true}, "model_rate_limits": map[string]any{"old": true}, "unrelated": "keep"}).Save(ctx)
+				row, err := client.Provider.Create().SetName("test-ag-recovery").SetPlatform(capability.PlatformAntigravity).SetType(capability.ProviderTypeOAuth).SetStatus(provider.StatusError).SetErrorMessage("missing_project_id: original").SetCredentials(map[string]any{"access_token": "old", "refresh_token": "old"}).SetRateLimitedAt(now).SetRateLimitResetAt(until).SetOverloadUntil(until).SetTempUnschedulableUntil(until).SetTempUnschedulableReason("old reason").SetExtra(map[string]any{"antigravity_quota_scopes": map[string]any{"old": true}, "model_rate_limits": map[string]any{"old": true}, "unrelated": "keep"}).Save(ctx)
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, client.Provider.DeleteOneID(row.ID).Exec(context.Background())) })
 				store := newProviderStoreContract(client, integrationDB, nil)
-				if scenario == "outbox_failure" {
-					store.SetEvents(failConfigurationOutbox{})
-				}
 				observed, err := store.GetByID(ctx, row.ID)
 				require.NoError(t, err)
 				var before int
@@ -98,6 +96,8 @@ func TestManagedRecoveryIndependentCommitsAndIdentity(t *testing.T) {
 						}
 					case "write_failure":
 						return errors.New("fixture step failed")
+					case "outbox_failure":
+						store.SetEvents(failConfigurationOutbox{})
 					case "cancel":
 						cancel()
 					case "unchanged":
@@ -106,12 +106,12 @@ func TestManagedRecoveryIndependentCommitsAndIdentity(t *testing.T) {
 					return nil
 				}}
 				_, applied, err := provider.NewAdmin(writer, provider.AdminOptions{}).ClearManagedRefreshError(operation, observed)
-				if scenario == "write_failure" || scenario == "cancel" {
+				if scenario == "write_failure" || scenario == "outbox_failure" || scenario == "cancel" {
 					require.Error(t, err)
 				} else {
 					require.NoError(t, err)
 				}
-				success := scenario == "unchanged" || scenario == "outbox_failure"
+				success := scenario == "unchanged"
 				require.Equal(t, success, applied)
 				current, err := store.GetByID(ctx, row.ID)
 				require.NoError(t, err)
@@ -128,9 +128,6 @@ func TestManagedRecoveryIndependentCommitsAndIdentity(t *testing.T) {
 				if expectedEvents > 0 {
 					expectedEvents = 1
 				}
-				if scenario == "outbox_failure" {
-					expectedEvents = 0
-				}
 				require.Equal(t, before+expectedEvents, after)
 				if success {
 					require.Equal(t, provider.StatusActive, current.Status)
@@ -146,7 +143,7 @@ func TestManagedRecoveryIndependentCommitsAndIdentity(t *testing.T) {
 					require.Equal(t, "administrator", current.GetCredential("access_token"))
 				} else if scenario == "error" {
 					require.Equal(t, "administrator error", current.ErrorMessage)
-				} else if scenario == "write_failure" || scenario == "cancel" {
+				} else if scenario == "write_failure" || scenario == "outbox_failure" || scenario == "cancel" {
 					// The configured executor autocommits each earlier step; inspect
 					// error and rate-limit state to locate where the injected failure stopped recovery.
 					if step > provider.ManagedRecoveryError {

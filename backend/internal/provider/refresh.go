@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // refresh.go coordinates OAuth token exchange, conditional credential
@@ -206,8 +208,7 @@ func (api *OAuthRefreshAPI) RefreshWithAttemptSnapshot(ctx context.Context, valu
 // current state after the single exchange; reread failures and reached request
 // eligibility failures are still reported. Grok persistence is followed by cache
 // deletion and durable readback; uncertain persistence or readback is contained.
-// A nil credential map still yields Refreshed=true, and credential shadows skip
-// durable persistence. Locks and activity registration remain owned until result
+// A nil credential map still yields Refreshed=true. Locks and activity registration remain owned until result
 // handling and deferred cleanup complete.
 func (api *OAuthRefreshAPI) refreshIfNeeded(
 	ctx context.Context,
@@ -272,14 +273,14 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 		}
 		return &OAuthRefreshResult{Provider: freshProvider}, nil
 	}
-	if requestPath && freshProvider.Platform == PlatformGrok {
-		if eligibilityErr := api.options.Platform.Eligibility(freshProvider); eligibilityErr != nil {
-			return nil, api.options.Platform.SnapshotError(eligibilityErr, freshProvider)
+	if requestPath && freshProvider.Platform == capability.PlatformGrok {
+		if eligibilityErr := GrokOAuthRequestProviderEligibilityError(freshProvider); eligibilityErr != nil {
+			return nil, WithGrokCredentialFailureSnapshot(eligibilityErr, freshProvider)
 		}
 	}
 	if !executor.CanRefresh(freshProvider) {
 		if requestPath && freshProvider.IsGrokOAuth() && strings.TrimSpace(freshProvider.GetGrokRefreshToken()) == "" {
-			return nil, api.options.Platform.SnapshotError(api.options.Platform.MissingRefreshToken(), freshProvider)
+			return nil, WithGrokCredentialFailureSnapshot(ErrGrokOAuthRefreshTokenMissing, freshProvider)
 		}
 		if requestPath {
 			return nil, fmt.Errorf("%w: provider is no longer refreshable", ErrRefreshProviderStateChanged)
@@ -321,9 +322,9 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 		// credentials after one exchange rather than invalidating their provider.
 		if IsInvalidGrantError(refreshErr) {
 			if recoveredProvider, recovered := api.tryRecoverFromRefreshRace(ctx, freshProvider); recovered {
-				if requestPath && recoveredProvider.Platform == PlatformGrok {
-					if eligibilityErr := api.options.Platform.Eligibility(recoveredProvider); eligibilityErr != nil {
-						return nil, api.options.Platform.SnapshotError(eligibilityErr, recoveredProvider)
+				if requestPath && recoveredProvider.Platform == capability.PlatformGrok {
+					if eligibilityErr := GrokOAuthRequestProviderEligibilityError(recoveredProvider); eligibilityErr != nil {
+						return nil, WithGrokCredentialFailureSnapshot(eligibilityErr, recoveredProvider)
 					}
 				}
 				api.options.Info("oauth_refresh_race_recovered",
@@ -338,8 +339,8 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 		// Return the captured attempted identity with the exchange error so failure
 		// persistence can reject a newer administrator credential or proxy state.
 		result := &OAuthRefreshResult{Provider: attemptedProvider}
-		if requestPath && attemptedProvider.Platform == PlatformGrok {
-			return result, api.options.Platform.SnapshotError(refreshErr, attemptedProvider)
+		if requestPath && attemptedProvider.Platform == capability.PlatformGrok {
+			return result, WithGrokCredentialFailureSnapshot(refreshErr, attemptedProvider)
 		}
 		return result, refreshErr
 	}
@@ -357,7 +358,7 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 		if freshProvider.IsGrokOAuth() {
 			conditionalRepo, ok := api.providerRepo.(GrokRefreshSuccessWriter)
 			if !ok {
-				return nil, api.options.Platform.ConfigurationError(fmt.Errorf("grok OAuth refresh success CAS repository is not configured"))
+				return nil, &ProviderConfigurationRefreshError{Cause: fmt.Errorf("grok OAuth refresh success CAS repository is not configured")}
 			}
 			applied, updateErr := conditionalRepo.UpdateGrokOAuthCredentialsIfUnchanged(
 				ctx,
@@ -378,7 +379,7 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 				// another attempt does not reuse that
 				// token as if persistence had safely
 				// failed before rotation.
-				return nil, api.options.Platform.ContainmentError(fmt.Errorf("OAuth refresh succeeded but credential persistence failed: %w", updateErr))
+				return nil, &ProviderCycleContainmentRefreshError{Cause: fmt.Errorf("OAuth refresh succeeded but credential persistence failed: %w", updateErr)}
 			}
 			// Discard rotated values when the comparison loses to a newer identity;
 			// reread that row rather than exchanging its refresh token a second time.
@@ -388,7 +389,7 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 					if readErr == nil {
 						readErr = fmt.Errorf("provider not found after Grok OAuth success CAS miss")
 					}
-					return nil, api.options.Platform.ContainmentError(fmt.Errorf("grok OAuth success CAS lost and current state is unavailable: %w", readErr))
+					return nil, &ProviderCycleContainmentRefreshError{Cause: fmt.Errorf("grok OAuth success CAS lost and current state is unavailable: %w", readErr)}
 				}
 				api.options.Info("oauth_refresh_success_cas_skipped_stale_credentials",
 					"provider_id", freshProvider.ID,
@@ -401,7 +402,7 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 				if readErr == nil {
 					readErr = fmt.Errorf("provider not found after Grok OAuth success CAS")
 				}
-				return nil, api.options.Platform.ContainmentError(fmt.Errorf("grok OAuth success persisted but durable provider state is unavailable: %w", readErr))
+				return nil, &ProviderCycleContainmentRefreshError{Cause: fmt.Errorf("grok OAuth success persisted but durable provider state is unavailable: %w", readErr)}
 			}
 			// Readback carries current administrative
 			// and scheduling fields after the
@@ -410,12 +411,12 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 			// later field in the exchanged working
 			// record.
 			freshProvider = durableProvider
-		} else if !freshProvider.IsCredentialShadow() {
+		} else {
 			writer, ok := api.providerRepo.(CredentialRefreshWriter)
 			if !ok {
 				return nil, fmt.Errorf("%w: conditional credential writer is not configured", ErrRefreshCredentialPersist)
 			}
-			applied, updateErr := writer.UpdateOAuthCredentialsIfUnchanged(ctx, CredentialVersion{ID: attemptedProvider.ID, Platform: attemptedProvider.Platform, Type: attemptedProvider.Type, Status: attemptedProvider.Status, ProxyID: attemptedProvider.ProxyID, Credentials: attemptedProvider.Credentials}, newCredentials)
+			applied, updateErr := writer.UpdateOAuthCredentialsIfUnchanged(ctx, CredentialVersion{ID: attemptedProvider.ID, Version: attemptedProvider.Version, Platform: attemptedProvider.Platform, Type: attemptedProvider.Type, Status: attemptedProvider.Status, ProxyID: attemptedProvider.ProxyID, Credentials: attemptedProvider.Credentials}, newCredentials)
 			if updateErr != nil {
 				api.options.Error("oauth_refresh_update_failed", "provider_id", freshProvider.ID, "error", updateErr)
 				return nil, fmt.Errorf("%w: %v", ErrRefreshCredentialPersist, updateErr)
@@ -438,17 +439,15 @@ func (api *OAuthRefreshAPI) refreshIfNeeded(
 				return &OAuthRefreshResult{Provider: current}, nil
 			}
 			freshProvider.Credentials = CloneValues(newCredentials)
-		} else {
-			// A shadow inherits parent authentication. Leave its durable credentials
-			// untouched while reporting the exchanged map from a permissive executor;
-			// the production OpenAI refresher excludes this target before exchange.
-			api.options.Warn("skip persisting credentials to spark shadow provider", "provider_id", freshProvider.ID, "parent_id", *freshProvider.ParentProviderID)
+			if freshProvider.Version > 0 {
+				freshProvider.Version++
+			}
 		}
 	}
 
-	if requestPath && freshProvider.Platform == PlatformGrok {
-		if eligibilityErr := api.options.Platform.Eligibility(freshProvider); eligibilityErr != nil {
-			return nil, api.options.Platform.SnapshotError(eligibilityErr, freshProvider)
+	if requestPath && freshProvider.Platform == capability.PlatformGrok {
+		if eligibilityErr := GrokOAuthRequestProviderEligibilityError(freshProvider); eligibilityErr != nil {
+			return nil, WithGrokCredentialFailureSnapshot(eligibilityErr, freshProvider)
 		}
 	}
 

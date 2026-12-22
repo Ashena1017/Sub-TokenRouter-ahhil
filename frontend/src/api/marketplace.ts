@@ -108,18 +108,3 @@ export async function getMarketplaceStats(): Promise<MarketplaceStats> {
   const { data } = await apiClient.get<MarketplaceStats>('/marketplace/stats')
   return data
 }
-
-/**
- * marketplaceAPI exposes public and personal model catalogs, on-demand runtime
- * metrics, and statistics for callers using the module's named or default API object.
- */
-export const marketplaceAPI = {
-  getMarketplaceModels,
-  getMarketplaceModelOptions,
-  getAvailableMarketplaceModels,
-  getMarketplaceModelMetrics,
-  getAvailableMarketplaceModelMetrics,
-  getMarketplaceStats,
-}
-
-export default marketplaceAPI

@@ -3,12 +3,14 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { useI18n } from 'vue-i18n'
 import { logs } from '@/api/admin/plugins'
 import type { PluginInstallation, PluginLogLine } from '@/api/admin/plugins.types'
+import EmptyState from '@/components/common/EmptyState.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import SettingsNotice from '@/components/common/settings/SettingsNotice.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useScrollEdges } from '@/composables/useScrollEdges'
 import { vSegmented } from '@/directives/segmented'
 import { formatDateTime } from '@/utils/format'
 import { pluginErrorMessage } from '../pluginErrors'
@@ -46,6 +48,10 @@ const level = ref<LevelFilter>('all')
 const search = ref('')
 const autoRefresh = ref(true)
 const scroller = ref<HTMLElement | null>(null)
+// The toolbar and hint dividers appear only while log lines scroll beyond them.
+const { hiddenAbove: logsHiddenAbove, hiddenBelow: logsHiddenBelow } = useScrollEdges(
+  () => scroller.value,
+)
 let controller: AbortController | null = null
 let generation = 0
 let timer: ReturnType<typeof setInterval> | null = null
@@ -160,7 +166,8 @@ onBeforeUnmount(() => {
 <template>
   <section class="card flex min-h-0 flex-1 flex-col overflow-hidden">
     <div
-      class="flex flex-wrap items-center gap-2 border-b border-gray-100 px-4 py-3 dark:border-dark-700"
+      class="scroll-divider-b flex flex-wrap items-center gap-2 px-4 py-3"
+      :data-clipped="logsHiddenAbove || undefined"
     >
       <div
         v-segmented
@@ -219,16 +226,16 @@ onBeforeUnmount(() => {
       <div v-if="loading && !lines.length" class="space-y-2 px-4 py-2">
         <Skeleton v-for="row in 8" :key="row" :width="`${40 + ((row * 37) % 55)}%`" height="12px" />
       </div>
-      <p
+      <EmptyState
         v-else-if="!visible.length"
-        class="px-4 py-10 text-center text-sm text-gray-500 dark:text-dark-400"
-        >{{ t(lines.length ? 'admin.plugins.logView.noMatches' : 'admin.plugins.logsEmpty') }}</p
-      >
+        compact
+        :title="t(lines.length ? 'admin.plugins.logView.noMatches' : 'admin.plugins.logsEmpty')"
+      />
       <ol v-else class="font-mono text-xs leading-5">
         <li
           v-for="(line, index) in visible"
           :key="`${line.time}:${index}`"
-          class="flex gap-3 px-4 py-0.5 hover:bg-gray-50 dark:hover:bg-dark-800"
+          class="flex gap-3 px-4 py-0.5 hover:bg-surface-hover"
           :class="severity(line.level) === 'error' && 'bg-red-50/60 dark:bg-red-500/5'"
         >
           <time class="w-36 shrink-0 tabular-nums text-gray-400 dark:text-dark-500">{{
@@ -245,7 +252,8 @@ onBeforeUnmount(() => {
       </ol>
     </div>
     <p
-      class="border-t border-gray-100 px-4 py-2 text-xs text-gray-500 dark:border-dark-700 dark:text-dark-400"
+      class="scroll-divider-t px-4 py-2 text-xs text-gray-500 dark:text-dark-400"
+      :data-clipped="logsHiddenBelow || undefined"
       >{{ t('admin.plugins.logsHint') }}</p
     >
   </section>

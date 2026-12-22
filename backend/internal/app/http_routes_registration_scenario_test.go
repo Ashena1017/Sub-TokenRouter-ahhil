@@ -81,13 +81,7 @@ func TestNativeRouteInventory(t *testing.T) {
 			require.GreaterOrEqual(t, position("inventoryJWT"), 0)
 			require.Greater(t, position("inventoryAudit"), position("inventoryJWT"))
 		}
-		// Contact enumeration belongs to the JWT-authenticated messaging workflow.
-		// Verify both guards here because MCP dispatches do not carry browser JWTs.
-		if route.Path == "/api/v1/site-messages/contacts" {
-			require.GreaterOrEqual(t, position("inventoryJWT"), 0, route.Path)
-			require.Greater(t, position("inventoryAdmin"), position("inventoryJWT"), route.Path)
-			require.Nil(t, descriptions[route.Method+" "+route.Path])
-		} else if position("inventoryAdmin") >= 0 {
+		if position("inventoryAdmin") >= 0 && !adminapi.IsRetired(route.Method, route.Path) {
 			require.NotNil(t, descriptions[route.Method+" "+route.Path], "administrator route lacks operation metadata: "+route.Path)
 		}
 		if strings.HasPrefix(route.Path, "/api/v1/admin/") {
@@ -117,7 +111,8 @@ func TestNativeRouteInventory(t *testing.T) {
 	sort.Strings(expected)
 	expectedAdminCount := 0
 	for _, registered := range expected {
-		if strings.Contains(registered, " /api/v1/admin/") {
+		method, path, _ := strings.Cut(registered, " ")
+		if (strings.HasPrefix(path, "/api/v1/admin/") || registered == "GET /api/v1/site-messages/contacts") && !adminapi.IsRetired(method, path) {
 			expectedAdminCount++
 		}
 	}
@@ -126,12 +121,44 @@ func TestNativeRouteInventory(t *testing.T) {
 	require.ErrorContains(t, missingMetadata, "missing management operation")
 	sort.Strings(actual)
 	require.Equal(t, expected, actual)
-	// Retired administrative routes return 404; callers need to use current endpoints.
-	for _, legacy := range []string{"/api/v1/admin/accounts", "/api/v1/admin/accounts/1", "/api/v1/admin/openai/accounts/1/quota"} {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, legacy, nil))
-		require.Equal(t, 404, rec.Code, legacy)
+	for _, id := range []string{"settings.admin_api_key.list", "settings.admin_api_key.delete", "settings.admin_api_key.regenerate.create", "groups.live_capability.list", "data_management.agent.health.list", "data_management.config.list", "ops.ws.qps.list"} {
+		_, ok := catalog.Get(id)
+		require.False(t, ok, id)
 	}
+	spec := catalog.OpenAPI()
+	require.Equal(t, []map[string]any{{"adminSession": []string{}}}, spec["security"])
+	components, ok := spec["components"].(map[string]any)
+	require.True(t, ok)
+	schemes, ok := components["securitySchemes"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, schemes, "adminSession")
+	require.NotContains(t, schemes, "adminKey")
+	// Retired administrative routes must remain absent even for authenticated callers.
+	for _, legacy := range []struct {
+		method string // retired HTTP method
+		path   string // concrete request path
+	}{
+		{http.MethodGet, "/api/v1/admin/accounts"},
+		{http.MethodGet, "/api/v1/admin/accounts/1"},
+		{http.MethodGet, "/api/v1/admin/openai/accounts/1/quota"},
+		{http.MethodGet, "/api/v1/admin/settings/admin-api-key"},
+		{http.MethodDelete, "/api/v1/admin/settings/admin-api-key"},
+		{http.MethodPost, "/api/v1/admin/settings/admin-api-key/regenerate"},
+		{http.MethodPost, "/v1/live"},
+		{http.MethodGet, "/v1/live/call_1"},
+		{http.MethodPost, "/backend-api/codex/realtime/calls"},
+		{http.MethodGet, "/backend-api/codex/call_1"},
+		{http.MethodGet, "/api/v1/admin/ops/ws/qps"},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(legacy.method, legacy.path, nil))
+		require.Equal(t, http.StatusNotFound, rec.Code, "%s %s", legacy.method, legacy.path)
+		require.NotContains(t, spec["paths"], legacy.path)
+	}
+	// GET /api/v1/admin/groups/live-capability is absent from routes and OpenAPI;
+	// live traffic now matches /api/v1/admin/groups/:id and fails numeric ID parsing with 400.
+	require.NotContains(t, actual, "GET /api/v1/admin/groups/live-capability")
+	require.NotContains(t, spec["paths"], "/api/v1/admin/groups/live-capability")
 }
 
 // inventoryJWT identifies the injected bearer-auth marker while allowing chain

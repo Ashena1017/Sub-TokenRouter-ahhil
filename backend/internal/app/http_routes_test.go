@@ -13,6 +13,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
+	audithttp "github.com/TokenFlux/TokenRouter/internal/audit/httpapi"
 	billinghttp "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	creativehttp "github.com/TokenFlux/TokenRouter/internal/creative/httpapi"
@@ -35,29 +36,14 @@ import (
 // processing, covering method and path admission separately from retired paths
 // and generation endpoints.
 
-// Protocol error aliases select the expected Anthropic, OpenAI, and Google
-// envelopes in group-admission denial scenarios.
-const (
-	groupClientProtocolErrorAnthropic = gatewayhttp.GroupClientProtocolErrorAnthropic // Messages denial envelope
-	groupClientProtocolErrorOpenAI    = gatewayhttp.GroupClientProtocolErrorOpenAI    // OpenAI denial envelope
-	groupClientProtocolErrorGoogle    = gatewayhttp.GroupClientProtocolErrorGoogle    // Google denial envelope
-)
-
-// Route classification aliases and request-reading guard callbacks connect
-// protocol admission scenarios to the production gateway adapters.
+// Request-reading guard callbacks connect protocol admission scenarios to the
+// production gateway adapters.
 var (
-	routeProtocol = gatewayhttp.RouteProtocol
-
 	// Protocol checks use stateless adapters that read the current request.
-	testRouteGuards                      = gatewayhttp.NewRouteGuards(legacyRouteMiddleware(nil, nil, nil, nil, nil, &config.Config{}))
+	testRouteGuards                      = gatewayhttp.NewRouteGuards(legacyRouteMiddleware(nil, nil, nil, nil, &config.Config{}))
 	requireGroupClientProtocol           = testRouteGuards.RequireGroupClientProtocol
-	extendedRouteProtocol                = gatewayhttp.ExtendedRouteProtocol
 	requireGeminiGenerateContentProtocol = testRouteGuards.RequireGeminiGenerateContentProtocol
 )
-
-// groupClientProtocolErrorFormat aliases the production error-envelope choice
-// for route guards.
-type groupClientProtocolErrorFormat = gatewayhttp.GroupClientProtocolErrorFormat
 
 // TestAuthRoutesRateLimitFailCloseWhenRedisUnavailable points Redis at an
 // unavailable local port and requests eight public authentication paths. Every
@@ -252,14 +238,14 @@ func TestGatewayRoutesResponsesSubpathGuardRunsBeforeProtocolGate(t *testing.T) 
 // guard finishes.
 func TestRequireGroupClientProtocolUsesNativeErrorEnvelopes(t *testing.T) {
 	tests := []struct {
-		name     string                         // client envelope scenario
-		protocol protocolcore.ProtocolID        // denied group protocol
-		format   groupClientProtocolErrorFormat // selected client envelope
-		contains []string                       // expected message fragments
+		name     string                                     // client envelope scenario
+		protocol protocolcore.ProtocolID                    // denied group protocol
+		format   gatewayhttp.GroupClientProtocolErrorFormat // selected client envelope
+		contains []string                                   // expected message fragments
 	}{
-		{"anthropic", protocolcore.ProtocolAnthropicMessages, groupClientProtocolErrorAnthropic, []string{"permission_error", "Anthropic Messages"}},
-		{"openai", protocolcore.ProtocolOpenAIResponses, groupClientProtocolErrorOpenAI, []string{"protocol_not_allowed", "OpenAI Responses"}},
-		{"google", protocolcore.ProtocolGeminiGenerateContent, groupClientProtocolErrorGoogle, []string{"PERMISSION_DENIED", "Gemini GenerateContent"}},
+		{"anthropic", protocolcore.ProtocolAnthropicMessages, gatewayhttp.GroupClientProtocolErrorAnthropic, []string{"permission_error", "Anthropic Messages"}},
+		{"openai", protocolcore.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI, []string{"protocol_not_allowed", "OpenAI Responses"}},
+		{"google", protocolcore.ProtocolGeminiGenerateContent, gatewayhttp.GroupClientProtocolErrorGoogle, []string{"PERMISSION_DENIED", "Gemini GenerateContent"}},
 	}
 
 	for _, tt := range tests {
@@ -473,9 +459,9 @@ func TestGatewayRoutesOpenAIImagesPathsAreRegistered(t *testing.T) {
 }
 
 // TestGatewayRoutesAsyncImagesPathsAreRemoved inspects and requests retired
-// asynchronous image patterns and concrete paths. It checks absence plus
-// NotFound, while the independent batch-image submission and resource routes
-// remain registered.
+// asynchronous and batch image patterns and concrete paths. Both the routing
+// table lookup and direct HTTP requests must report NotFound for every retired
+// endpoint and bare-prefix alias.
 func TestGatewayRoutesAsyncImagesPathsAreRemoved(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 	registered := make(map[string]bool)
@@ -494,6 +480,26 @@ func TestGatewayRoutesAsyncImagesPathsAreRemoved(t *testing.T) {
 		{method: http.MethodPost, routePath: "/images/generations/async", requestPath: "/images/generations/async"},
 		{method: http.MethodPost, routePath: "/images/edits/async", requestPath: "/images/edits/async"},
 		{method: http.MethodGet, routePath: "/images/tasks/:task_id", requestPath: "/images/tasks/task-123"},
+		{method: http.MethodPost, routePath: "/v1/images/batches", requestPath: "/v1/images/batches"},
+		{method: http.MethodGet, routePath: "/v1/images/batches", requestPath: "/v1/images/batches"},
+		{method: http.MethodGet, routePath: "/v1/images/batches/models", requestPath: "/v1/images/batches/models"},
+		{method: http.MethodGet, routePath: "/v1/images/batches/:id", requestPath: "/v1/images/batches/imgbatch_123"},
+		{method: http.MethodGet, routePath: "/v1/images/batches/:id/items", requestPath: "/v1/images/batches/imgbatch_123/items"},
+		{method: http.MethodGet, routePath: "/v1/images/batches/:id/items/:custom_id/content", requestPath: "/v1/images/batches/imgbatch_123/items/item-1/content"},
+		{method: http.MethodGet, routePath: "/v1/images/batches/:id/download", requestPath: "/v1/images/batches/imgbatch_123/download"},
+		{method: http.MethodPost, routePath: "/v1/images/batches/:id/cancel", requestPath: "/v1/images/batches/imgbatch_123/cancel"},
+		{method: http.MethodDelete, routePath: "/v1/images/batches/:id", requestPath: "/v1/images/batches/imgbatch_123"},
+		{method: http.MethodDelete, routePath: "/v1/images/batches/:id/outputs", requestPath: "/v1/images/batches/imgbatch_123/outputs"},
+		{method: http.MethodPost, routePath: "/images/batches", requestPath: "/images/batches"},
+		{method: http.MethodGet, routePath: "/images/batches", requestPath: "/images/batches"},
+		{method: http.MethodGet, routePath: "/images/batches/models", requestPath: "/images/batches/models"},
+		{method: http.MethodGet, routePath: "/images/batches/:id", requestPath: "/images/batches/imgbatch_123"},
+		{method: http.MethodGet, routePath: "/images/batches/:id/items", requestPath: "/images/batches/imgbatch_123/items"},
+		{method: http.MethodGet, routePath: "/images/batches/:id/items/:custom_id/content", requestPath: "/images/batches/imgbatch_123/items/item-1/content"},
+		{method: http.MethodGet, routePath: "/images/batches/:id/download", requestPath: "/images/batches/imgbatch_123/download"},
+		{method: http.MethodPost, routePath: "/images/batches/:id/cancel", requestPath: "/images/batches/imgbatch_123/cancel"},
+		{method: http.MethodDelete, routePath: "/images/batches/:id", requestPath: "/images/batches/imgbatch_123"},
+		{method: http.MethodDelete, routePath: "/images/batches/:id/outputs", requestPath: "/images/batches/imgbatch_123/outputs"},
 	}
 	for _, route := range removed {
 		routeKey := route.method + " " + route.routePath
@@ -503,22 +509,6 @@ func TestGatewayRoutesAsyncImagesPathsAreRemoved(t *testing.T) {
 		req := httptest.NewRequest(route.method, route.requestPath, nil)
 		router.ServeHTTP(w, req)
 		require.Equal(t, http.StatusNotFound, w.Code, "method=%s path=%s", route.method, route.requestPath)
-	}
-
-	// Gemini batch image jobs have separate routes.
-	for _, route := range []string{
-		"POST /v1/images/batches",
-		"GET /v1/images/batches",
-		"GET /v1/images/batches/models",
-		"GET /v1/images/batches/:id",
-		"GET /v1/images/batches/:id/items",
-		"GET /v1/images/batches/:id/items/:custom_id/content",
-		"GET /v1/images/batches/:id/download",
-		"POST /v1/images/batches/:id/cancel",
-		"DELETE /v1/images/batches/:id",
-		"DELETE /v1/images/batches/:id/outputs",
-	} {
-		require.True(t, registered[route], "%s should remain registered", route)
 	}
 }
 
@@ -757,7 +747,7 @@ func RegisterUserRoutes(
 	v1 *gin.RouterGroup,
 	h *routeTestHandlers,
 	jwtAuth identityhttp.JWTAuthMiddleware,
-	auditLog servermiddleware.AuditLogMiddleware,
+	auditLog audithttp.AuditLogMiddleware,
 	stepUpAuth identityhttp.StepUpAuthMiddleware,
 	settingService *admission.BackendMode,
 	panelRateLimiter *servermiddleware.PanelRateLimiter,
@@ -802,7 +792,6 @@ func TestProtocolAllPublicRoutesDeniedBeforeUpstream(t *testing.T) {
 		{"openai", "POST", "/images/generations"},
 		{"openai", "POST", "/v1/images/edits"},
 		{"openai", "POST", "/images/edits"},
-		{"gemini", "POST", "/v1/images/batches"},
 		{"grok", "POST", "/v1/videos"},
 		{"grok", "POST", "/videos"},
 		{"grok", "POST", "/v1/videos/generations"},
@@ -822,8 +811,6 @@ func TestProtocolAllPublicRoutesDeniedBeforeUpstream(t *testing.T) {
 		{"openai", "GET", "/v1/responses"},
 		{"openai", "GET", "/responses"},
 		{"openai", "GET", "/backend-api/codex/responses"},
-		{"openai", "POST", "/v1/live"},
-		{"openai", "POST", "/backend-api/codex/realtime/calls"},
 		{"openai", "POST", "/v1/responses/compact"},
 		{"openai", "POST", "/responses/compact"},
 		{"openai", "POST", "/backend-api/codex/responses/compact"},
@@ -858,19 +845,15 @@ func TestProtocolAllPublicRoutesDeniedBeforeUpstream(t *testing.T) {
 	}
 }
 
-// TestProtocolAuxiliaryAndExistingJobs classifies existing job, model, usage,
-// and Live resource operations. It checks those paths have no extended
-// generation protocol, while custom-voice deletion retains its dedicated
-// protocol identity.
+// TestProtocolAuxiliaryAndExistingJobs classifies existing job, model, and
+// usage resource operations. It checks those paths have no extended generation
+// protocol, while custom-voice deletion retains its dedicated protocol identity.
 func TestProtocolAuxiliaryAndExistingJobs(t *testing.T) {
-	for _, path := range []string{"/v1/videos/id", "/v1/videos/id/content", "/v1/images/batches/id", "/v1/images/batches/id/download", "/v1/live/id", "/models", "/v1/usage"} {
-		require.Empty(t, extendedRouteProtocol(http.MethodGet, path), path)
+	for _, path := range []string{"/v1/videos/id", "/v1/videos/id/content", "/v1/images/batches/id", "/models", "/v1/usage"} {
+		require.Empty(t, gatewayhttp.ExtendedRouteProtocol(http.MethodGet, path), path)
 	}
-	for _, path := range []string{"/v1/images/batches/id/cancel", "/v1/images/batches/id/outputs"} {
-		require.Empty(t, extendedRouteProtocol(http.MethodPost, path), path)
-		require.Empty(t, extendedRouteProtocol(http.MethodDelete, path), path)
-	}
-	require.Equal(t, protocolcore.ProtocolCustomVoices, extendedRouteProtocol(http.MethodDelete, "/v1/custom-voices/id"))
+	require.Empty(t, gatewayhttp.ExtendedRouteProtocol(http.MethodPost, "/v1/images/batches"))
+	require.Equal(t, protocolcore.ProtocolCustomVoices, gatewayhttp.ExtendedRouteProtocol(http.MethodDelete, "/v1/custom-voices/id"))
 }
 
 // TestProtocolRouteAliases compares protocol identities across bare, versioned,
@@ -884,7 +867,6 @@ func TestProtocolRouteAliases(t *testing.T) {
 		{http.MethodPost, "/embeddings", protocolcore.ProtocolEmbeddings},
 		{http.MethodPost, "/images/generations", protocolcore.ProtocolImagesGenerations},
 		{http.MethodPost, "/images/edits", protocolcore.ProtocolImagesEdits},
-		{http.MethodPost, "/images/batches", protocolcore.ProtocolImageBatches},
 		{http.MethodPost, "/videos", protocolcore.ProtocolVideosGenerations},
 		{http.MethodPost, "/videos/generations", protocolcore.ProtocolVideosGenerations},
 		{http.MethodPost, "/videos/edits", protocolcore.ProtocolVideosEdits},
@@ -894,8 +876,6 @@ func TestProtocolRouteAliases(t *testing.T) {
 		{http.MethodPost, "/custom-voices", protocolcore.ProtocolCustomVoices},
 		{http.MethodGet, "/realtime", protocolcore.ProtocolVoiceRealtime},
 		{http.MethodGet, "/responses", protocolcore.ProtocolResponsesWebSocket},
-		{http.MethodPost, "/live", protocolcore.ProtocolLive},
-		{http.MethodPost, "/realtime/calls", protocolcore.ProtocolLive},
 		{http.MethodPost, "/responses/compact", protocolcore.ProtocolResponsesCompact},
 		{http.MethodPost, "/alpha/search", protocolcore.ProtocolAlphaSearch},
 		{http.MethodPost, "/web_search", protocolcore.ProtocolWebSearch},
@@ -903,16 +883,16 @@ func TestProtocolRouteAliases(t *testing.T) {
 	} {
 		for _, prefix := range []string{"", "/v1", "/backend-api/codex"} {
 			t.Run(tc.method+prefix+tc.path, func(t *testing.T) {
-				require.Equal(t, tc.want, routeProtocol(tc.method, prefix+tc.path))
+				require.Equal(t, tc.want, gatewayhttp.RouteProtocol(tc.method, prefix+tc.path))
 			})
 		}
 	}
 	for _, path := range []string{"/v10/responses", "/v1responses", "/backend-api/codexresponses"} {
-		require.Empty(t, routeProtocol(http.MethodGet, path), path)
+		require.Empty(t, gatewayhttp.RouteProtocol(http.MethodGet, path), path)
 	}
-	require.Empty(t, routeProtocol(http.MethodGet, "/v1/embeddings"))
+	require.Empty(t, gatewayhttp.RouteProtocol(http.MethodGet, "/v1/embeddings"))
 	// Compact validates its complete path before Responses admission.
-	require.Empty(t, extendedRouteProtocol(http.MethodPost, "/v1/responses/compact"))
+	require.Empty(t, gatewayhttp.ExtendedRouteProtocol(http.MethodPost, "/v1/responses/compact"))
 }
 
 // TestRemovedFeatureRoutesReturnNotFound mounts user and administrator fixtures
@@ -927,7 +907,7 @@ func TestRemovedFeatureRoutesReturnNotFound(t *testing.T) {
 		router.Group("/api/v1"),
 		allHandlers,
 		identityhttp.JWTAuthMiddleware(func(c *gin.Context) { c.Next() }),
-		servermiddleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
+		audithttp.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		identityhttp.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }),
 		nil,
 		nil,
@@ -936,7 +916,7 @@ func TestRemovedFeatureRoutesReturnNotFound(t *testing.T) {
 		router.Group("/api/v1"),
 		allHandlers,
 		identityhttp.AdminAuthMiddleware(func(c *gin.Context) { c.Next() }),
-		servermiddleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
+		audithttp.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		identityhttp.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }),
 		nil, func(c *gin.Context) { c.Status(http.StatusOK) })
 

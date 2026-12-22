@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	acctcore "github.com/TokenFlux/TokenRouter/internal/provider"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // upstream usage monitoring decisions use the observed database timestamp and suspension
@@ -25,7 +25,7 @@ import (
 func TestUsageMonitorDecisionCAS(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
-	row, err := client.Provider.Create().SetName("cn-monitor-cas").SetPlatform(acctcore.PlatformKimi).SetType(acctcore.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "old-fixture"}).Save(ctx)
+	row, err := client.Provider.Create().SetName("cn-monitor-cas").SetPlatform(capability.PlatformKimi).SetType(capability.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "old-fixture"}).Save(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Provider.DeleteOneID(row.ID).Exec(context.Background())) })
 	store := providerpostgres.NewProviderStore(client, integrationDB, providerpostgres.ProviderStoreOptions{Events: providerEventsFixture{}})
@@ -70,15 +70,16 @@ func TestUsageMonitorDecisionCAS(t *testing.T) {
 	require.False(t, wrote)
 	_, err = integrationDB.ExecContext(ctx, "UPDATE providers SET temp_unschedulable_reason=$2 WHERE id=$1", row.ID, reason)
 	require.NoError(t, err)
-	// Inject notification failure after the health statement's autocommit write;
-	// the following read checks recovery even though no new event is accepted.
+	// Inject notification failure inside the shared transaction; both the
+	// recovery write and the outbox insert must roll back together.
 	store.SetEvents(failConfigurationOutbox{})
 	wrote, err = store.SetUsageMonitorDecisionCAS(ctx, row.ID, current.UpdatedAt, time.Time{}, reason, true)
-	require.NoError(t, err)
-	require.True(t, wrote)
+	require.Error(t, err)
+	require.False(t, wrote)
 	current, err = client.Provider.Get(ctx, row.ID)
 	require.NoError(t, err)
-	require.Nil(t, current.TempUnschedulableUntil)
+	require.NotNil(t, current.TempUnschedulableUntil)
+	require.True(t, until.Equal(*current.TempUnschedulableUntil))
 	require.Equal(t, "new-fixture", current.Credentials["api_key"])
 	require.Equal(t, before+1, count())
 }

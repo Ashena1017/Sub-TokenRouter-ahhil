@@ -3,12 +3,12 @@ package anthropic
 import (
 	"bytes"
 	"encoding/json"
-	"maps"
 	"strings"
 	"unsafe"
 
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
 // repair.go repairs empty text and incompatible thinking or tool history in
@@ -54,72 +54,6 @@ func SliceRawFromBody(body []byte, r gjson.Result) []byte {
 	return []byte(r.Raw)
 }
 
-// StripEmptyTextBlocksFromSlice removes text blocks with empty or nonstring
-// text, including blocks nested inside tool_result content arrays. The boolean
-// reports whether a removal or nested repair occurred; unchanged input returns
-// the supplied slice.
-//
-// A changed result uses a new slice and shallow copies each tool_result map
-// whose nested content changed. Other blocks and their mutable values remain
-// shared with the input. Callers needing independent mutable history copy those
-// retained objects separately; this helper changes content membership, not every
-// block's ownership.
-func StripEmptyTextBlocksFromSlice(blocks []any) ([]any, bool) {
-	var result []any
-	changed := false
-	for i, block := range blocks {
-		blockMap, ok := block.(map[string]any)
-		if !ok {
-			if result != nil {
-				result = append(result, block)
-			}
-			continue
-		}
-		blockType, _ := blockMap["type"].(string)
-
-		// This cleanup treats text as readable only when its field is a nonempty
-		// string. Missing and nonstring values therefore disappear with empty text,
-		// allowing callers to detect content arrays emptied by repair.
-		if blockType == "text" {
-			if txt, _ := blockMap["text"].(string); txt == "" {
-				if result == nil {
-					result = make([]any, 0, len(blocks))
-					result = append(result, blocks[:i]...)
-				}
-				changed = true
-				continue
-			}
-		}
-
-		// Tool results can contain further block arrays. Repair nested empty
-		// text with a shallow map copy so the supplied parent map retains its content value.
-		if blockType == "tool_result" {
-			if nestedContent, ok := blockMap["content"].([]any); ok {
-				if cleaned, nestedChanged := StripEmptyTextBlocksFromSlice(nestedContent); nestedChanged {
-					if result == nil {
-						result = make([]any, 0, len(blocks))
-						result = append(result, blocks[:i]...)
-					}
-					changed = true
-					blockCopy := make(map[string]any, len(blockMap))
-					maps.Copy(blockCopy, blockMap)
-					blockCopy["content"] = cleaned
-					result = append(result, blockCopy)
-					continue
-				}
-			}
-		}
-
-		if result != nil {
-			result = append(result, block)
-		}
-	}
-	if !changed {
-		return blocks, false
-	}
-	return result, true
-}
-
 // StripEmptyTextBlocks removes empty text blocks from message content and
 // nested tool_result arrays when a recognized empty-text byte pattern triggers
 // inspection. Requests outside that heuristic, missing message arrays, failed
@@ -139,16 +73,6 @@ func StripEmptyTextBlocks(body []byte) []byte {
 	if !changed {
 		return body
 	}
-	return out
-}
-
-// FilterThinkingBlocksForRetry strips historical reasoning blocks and fills
-// emptied turns for a signature-recovery attempt without converting internal
-// reasoning into visible assistant text. It delegates to
-// FilterThinkingBlocksForRetryFromError across the full message array under
-// standard Claude rules.
-func FilterThinkingBlocksForRetry(body []byte) []byte {
-	out, _ := FilterThinkingBlocksForRetryFromError(body, nil, false)
 	return out
 }
 
@@ -196,7 +120,7 @@ func FilterThinkingBlocksForRetryFromError(body, errBody []byte, passback bool) 
 	// Fallback recovery disables top-level thinking when upstream rejected a
 	// thinking configuration on a payload carrying no removable thinking blocks.
 	if !passback {
-		if disabled, ok := DisableMessagesTopThinkingBytes(cleaned); ok {
+		if disabled, ok := protocol.DisableMessagesThinkingBytes(cleaned); ok {
 			return disabled, nil
 		}
 	}
@@ -221,67 +145,6 @@ func isRecordableSignatureRejection(errBody []byte) bool {
 		return false
 	}
 	return true
-}
-
-// RemoveThinkingDependentContextStrategies removes clear_thinking_20251015
-// from context_management.edits after the caller disables thinking. Missing,
-// nonarray, and unchanged edits return the supplied body, as do failed encoding
-// or patch operations.
-//
-// Other edits retain their order and raw JSON values, keeping unknown strategy
-// fields outside map decoding. When every edit is removed, the edits key is
-// deleted while its surrounding context_management object remains. Retry callers
-// invoke this cleanup after mode deletion so the corresponding thinking-specific
-// edit is removed alongside that option; unrelated strategies remain available
-// for subsequent request validation.
-func RemoveThinkingDependentContextStrategies(body []byte) []byte {
-	jsonStr := *(*string)(unsafe.Pointer(&body))
-	editsRes := gjson.Get(jsonStr, "context_management.edits")
-	if !editsRes.Exists() || !editsRes.IsArray() {
-		return body
-	}
-
-	var filtered []json.RawMessage
-	hasRemoved := false
-	editsRes.ForEach(func(_, v gjson.Result) bool {
-		// Mode-removal callers drop this thinking-specific strategy alongside the
-		// top-level option. Keep every other raw edit for its own preparation and
-		// upstream validation rules.
-		if v.Get("type").String() == "clear_thinking_20251015" {
-			hasRemoved = true
-			return true
-		}
-		filtered = append(filtered, json.RawMessage(v.Raw))
-		return true
-	})
-
-	if !hasRemoved {
-		return body
-	}
-
-	if len(filtered) == 0 {
-		// No strategy remains after removal. Delete the edits key rather than
-		// emitting an empty strategy list, leaving other context-management fields in the request.
-		if b, err := sjson.DeleteBytes(body, "context_management.edits"); err == nil {
-			return b
-		}
-		// A failed key deletion leaves the supplied context object available.
-		// Return the input so callers retain the complete request for their recovery decision.
-		return body
-	}
-
-	filteredBytes, err := json.Marshal(filtered)
-	if err != nil {
-		// Failed encoding cannot supply the retained strategy list. Keep the
-		// original context edits together instead of exposing only part of their ordered configuration.
-		return body
-	}
-	if b, err := sjson.SetRawBytes(body, "context_management.edits", filteredBytes); err == nil {
-		return b
-	}
-	// A failed strategy-list patch leaves the retained raw edits unpublished.
-	// Return the supplied body so later recovery still sees its complete context configuration.
-	return body
 }
 
 // FilterSignatureSensitiveBlocksForRetry downgrades reasoning, tool calls,
@@ -337,7 +200,7 @@ func FilterSignatureSensitiveBlocksForRetry(body []byte) []byte {
 				filtered := make([]any, 0, len(edits))
 				for _, edit := range edits {
 					if editMap, ok := edit.(map[string]any); ok {
-						if editMap["type"] == "clear_thinking_20251015" {
+						if editMap["type"] == protocol.ClearThinkingStrategyType {
 							continue
 						}
 					}

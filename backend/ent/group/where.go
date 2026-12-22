@@ -120,11 +120,6 @@ func AllowImageGeneration(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAllowImageGeneration, v))
 }
 
-// AllowBatchImageGeneration applies equality check predicate on the "allow_batch_image_generation" field. It's identical to AllowBatchImageGenerationEQ.
-func AllowBatchImageGeneration(v bool) predicate.Group {
-	return predicate.Group(sql.FieldEQ(FieldAllowBatchImageGeneration, v))
-}
-
 // ClaudeCodeOnly applies equality check predicate on the "claude_code_only" field. It's identical to ClaudeCodeOnlyEQ.
 func ClaudeCodeOnly(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldClaudeCodeOnly, v))
@@ -133,11 +128,6 @@ func ClaudeCodeOnly(v bool) predicate.Group {
 // FallbackGroupID applies equality check predicate on the "fallback_group_id" field. It's identical to FallbackGroupIDEQ.
 func FallbackGroupID(v int64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldFallbackGroupID, v))
-}
-
-// FallbackGroupIDOnInvalidRequest applies equality check predicate on the "fallback_group_id_on_invalid_request" field. It's identical to FallbackGroupIDOnInvalidRequestEQ.
-func FallbackGroupIDOnInvalidRequest(v int64) predicate.Group {
-	return predicate.Group(sql.FieldEQ(FieldFallbackGroupIDOnInvalidRequest, v))
 }
 
 // UnavailableFallbackGroupID applies equality check predicate on the "unavailable_fallback_group_id" field. It's identical to UnavailableFallbackGroupIDEQ.
@@ -170,9 +160,9 @@ func ResponsesImagePolicy(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldResponsesImagePolicy, v))
 }
 
-// AllowLive applies equality check predicate on the "allow_live" field. It's identical to AllowLiveEQ.
-func AllowLive(v bool) predicate.Group {
-	return predicate.Group(sql.FieldEQ(FieldAllowLive, v))
+// DefaultImageModel applies equality check predicate on the "default_image_model" field. It's identical to DefaultImageModelEQ.
+func DefaultImageModel(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldDefaultImageModel, v))
 }
 
 // OpenaiFastPolicy applies equality check predicate on the "openai_fast_policy" field. It's identical to OpenaiFastPolicyEQ.
@@ -193,6 +183,21 @@ func AnthropicFastPolicy(v string) predicate.Group {
 // AnthropicContext1mPolicy applies equality check predicate on the "anthropic_context_1m_policy" field. It's identical to AnthropicContext1mPolicyEQ.
 func AnthropicContext1mPolicy(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicy applies equality check predicate on the "anthropic_cache_breakpoint_policy" field. It's identical to AnthropicCacheBreakpointPolicyEQ.
+func AnthropicCacheBreakpointPolicy(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointMode applies equality check predicate on the "anthropic_cache_breakpoint_mode" field. It's identical to AnthropicCacheBreakpointModeEQ.
+func AnthropicCacheBreakpointMode(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheTTLPolicy applies equality check predicate on the "anthropic_cache_ttl_policy" field. It's identical to AnthropicCacheTTLPolicyEQ.
+func AnthropicCacheTTLPolicy(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicCacheTTLPolicy, v))
 }
 
 // ForceOpenaiFast applies equality check predicate on the "force_openai_fast" field. It's identical to ForceOpenaiFastEQ.
@@ -218,6 +223,11 @@ func DefaultMappedModel(v string) predicate.Group {
 // RpmLimit applies equality check predicate on the "rpm_limit" field. It's identical to RpmLimitEQ.
 func RpmLimit(v int) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldRpmLimit, v))
+}
+
+// OpenaiPersistentEnabled applies equality check predicate on the "openai_persistent_enabled" field. It's identical to OpenaiPersistentEnabledEQ.
+func OpenaiPersistentEnabled(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldOpenaiPersistentEnabled, v))
 }
 
 // MaxReasoningEffort applies equality check predicate on the "max_reasoning_effort" field. It's identical to MaxReasoningEffortEQ.
@@ -855,16 +865,6 @@ func AllowImageGenerationNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldAllowImageGeneration, v))
 }
 
-// AllowBatchImageGenerationEQ applies the EQ predicate on the "allow_batch_image_generation" field.
-func AllowBatchImageGenerationEQ(v bool) predicate.Group {
-	return predicate.Group(sql.FieldEQ(FieldAllowBatchImageGeneration, v))
-}
-
-// AllowBatchImageGenerationNEQ applies the NEQ predicate on the "allow_batch_image_generation" field.
-func AllowBatchImageGenerationNEQ(v bool) predicate.Group {
-	return predicate.Group(sql.FieldNEQ(FieldAllowBatchImageGeneration, v))
-}
-
 // RoutingPolicyIsNil applies the IsNil predicate on the "routing_policy" field.
 func RoutingPolicyIsNil() predicate.Group {
 	return predicate.Group(sql.FieldIsNull(FieldRoutingPolicy))
@@ -933,56 +933,6 @@ func FallbackGroupIDIsNil() predicate.Group {
 // FallbackGroupIDNotNil applies the NotNil predicate on the "fallback_group_id" field.
 func FallbackGroupIDNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldFallbackGroupID))
-}
-
-// FallbackGroupIDOnInvalidRequestEQ applies the EQ predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestEQ(v int64) predicate.Group {
-	return predicate.Group(sql.FieldEQ(FieldFallbackGroupIDOnInvalidRequest, v))
-}
-
-// FallbackGroupIDOnInvalidRequestNEQ applies the NEQ predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestNEQ(v int64) predicate.Group {
-	return predicate.Group(sql.FieldNEQ(FieldFallbackGroupIDOnInvalidRequest, v))
-}
-
-// FallbackGroupIDOnInvalidRequestIn applies the In predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestIn(vs ...int64) predicate.Group {
-	return predicate.Group(sql.FieldIn(FieldFallbackGroupIDOnInvalidRequest, vs...))
-}
-
-// FallbackGroupIDOnInvalidRequestNotIn applies the NotIn predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestNotIn(vs ...int64) predicate.Group {
-	return predicate.Group(sql.FieldNotIn(FieldFallbackGroupIDOnInvalidRequest, vs...))
-}
-
-// FallbackGroupIDOnInvalidRequestGT applies the GT predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestGT(v int64) predicate.Group {
-	return predicate.Group(sql.FieldGT(FieldFallbackGroupIDOnInvalidRequest, v))
-}
-
-// FallbackGroupIDOnInvalidRequestGTE applies the GTE predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestGTE(v int64) predicate.Group {
-	return predicate.Group(sql.FieldGTE(FieldFallbackGroupIDOnInvalidRequest, v))
-}
-
-// FallbackGroupIDOnInvalidRequestLT applies the LT predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestLT(v int64) predicate.Group {
-	return predicate.Group(sql.FieldLT(FieldFallbackGroupIDOnInvalidRequest, v))
-}
-
-// FallbackGroupIDOnInvalidRequestLTE applies the LTE predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestLTE(v int64) predicate.Group {
-	return predicate.Group(sql.FieldLTE(FieldFallbackGroupIDOnInvalidRequest, v))
-}
-
-// FallbackGroupIDOnInvalidRequestIsNil applies the IsNil predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestIsNil() predicate.Group {
-	return predicate.Group(sql.FieldIsNull(FieldFallbackGroupIDOnInvalidRequest))
-}
-
-// FallbackGroupIDOnInvalidRequestNotNil applies the NotNil predicate on the "fallback_group_id_on_invalid_request" field.
-func FallbackGroupIDOnInvalidRequestNotNil() predicate.Group {
-	return predicate.Group(sql.FieldNotNull(FieldFallbackGroupIDOnInvalidRequest))
 }
 
 // UnavailableFallbackGroupIDEQ applies the EQ predicate on the "unavailable_fallback_group_id" field.
@@ -1180,14 +1130,69 @@ func ResponsesImagePolicyContainsFold(v string) predicate.Group {
 	return predicate.Group(sql.FieldContainsFold(FieldResponsesImagePolicy, v))
 }
 
-// AllowLiveEQ applies the EQ predicate on the "allow_live" field.
-func AllowLiveEQ(v bool) predicate.Group {
-	return predicate.Group(sql.FieldEQ(FieldAllowLive, v))
+// DefaultImageModelEQ applies the EQ predicate on the "default_image_model" field.
+func DefaultImageModelEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldDefaultImageModel, v))
 }
 
-// AllowLiveNEQ applies the NEQ predicate on the "allow_live" field.
-func AllowLiveNEQ(v bool) predicate.Group {
-	return predicate.Group(sql.FieldNEQ(FieldAllowLive, v))
+// DefaultImageModelNEQ applies the NEQ predicate on the "default_image_model" field.
+func DefaultImageModelNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelIn applies the In predicate on the "default_image_model" field.
+func DefaultImageModelIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldDefaultImageModel, vs...))
+}
+
+// DefaultImageModelNotIn applies the NotIn predicate on the "default_image_model" field.
+func DefaultImageModelNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldDefaultImageModel, vs...))
+}
+
+// DefaultImageModelGT applies the GT predicate on the "default_image_model" field.
+func DefaultImageModelGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelGTE applies the GTE predicate on the "default_image_model" field.
+func DefaultImageModelGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelLT applies the LT predicate on the "default_image_model" field.
+func DefaultImageModelLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelLTE applies the LTE predicate on the "default_image_model" field.
+func DefaultImageModelLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelContains applies the Contains predicate on the "default_image_model" field.
+func DefaultImageModelContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelHasPrefix applies the HasPrefix predicate on the "default_image_model" field.
+func DefaultImageModelHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelHasSuffix applies the HasSuffix predicate on the "default_image_model" field.
+func DefaultImageModelHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelEqualFold applies the EqualFold predicate on the "default_image_model" field.
+func DefaultImageModelEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldDefaultImageModel, v))
+}
+
+// DefaultImageModelContainsFold applies the ContainsFold predicate on the "default_image_model" field.
+func DefaultImageModelContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldDefaultImageModel, v))
 }
 
 // OpenaiFastPolicyEQ applies the EQ predicate on the "openai_fast_policy" field.
@@ -1450,6 +1455,201 @@ func AnthropicContext1mPolicyContainsFold(v string) predicate.Group {
 	return predicate.Group(sql.FieldContainsFold(FieldAnthropicContext1mPolicy, v))
 }
 
+// AnthropicCacheBreakpointPolicyEQ applies the EQ predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyNEQ applies the NEQ predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyIn applies the In predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAnthropicCacheBreakpointPolicy, vs...))
+}
+
+// AnthropicCacheBreakpointPolicyNotIn applies the NotIn predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAnthropicCacheBreakpointPolicy, vs...))
+}
+
+// AnthropicCacheBreakpointPolicyGT applies the GT predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyGTE applies the GTE predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyLT applies the LT predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyLTE applies the LTE predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyContains applies the Contains predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyHasPrefix applies the HasPrefix predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyHasSuffix applies the HasSuffix predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyEqualFold applies the EqualFold predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointPolicyContainsFold applies the ContainsFold predicate on the "anthropic_cache_breakpoint_policy" field.
+func AnthropicCacheBreakpointPolicyContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldAnthropicCacheBreakpointPolicy, v))
+}
+
+// AnthropicCacheBreakpointModeEQ applies the EQ predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeNEQ applies the NEQ predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeIn applies the In predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAnthropicCacheBreakpointMode, vs...))
+}
+
+// AnthropicCacheBreakpointModeNotIn applies the NotIn predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAnthropicCacheBreakpointMode, vs...))
+}
+
+// AnthropicCacheBreakpointModeGT applies the GT predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeGTE applies the GTE predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeLT applies the LT predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeLTE applies the LTE predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeContains applies the Contains predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeHasPrefix applies the HasPrefix predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeHasSuffix applies the HasSuffix predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeEqualFold applies the EqualFold predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheBreakpointModeContainsFold applies the ContainsFold predicate on the "anthropic_cache_breakpoint_mode" field.
+func AnthropicCacheBreakpointModeContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldAnthropicCacheBreakpointMode, v))
+}
+
+// AnthropicCacheTTLPolicyEQ applies the EQ predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyNEQ applies the NEQ predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyIn applies the In predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAnthropicCacheTTLPolicy, vs...))
+}
+
+// AnthropicCacheTTLPolicyNotIn applies the NotIn predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAnthropicCacheTTLPolicy, vs...))
+}
+
+// AnthropicCacheTTLPolicyGT applies the GT predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyGTE applies the GTE predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyLT applies the LT predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyLTE applies the LTE predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyContains applies the Contains predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyHasPrefix applies the HasPrefix predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyHasSuffix applies the HasSuffix predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyEqualFold applies the EqualFold predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldAnthropicCacheTTLPolicy, v))
+}
+
+// AnthropicCacheTTLPolicyContainsFold applies the ContainsFold predicate on the "anthropic_cache_ttl_policy" field.
+func AnthropicCacheTTLPolicyContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldAnthropicCacheTTLPolicy, v))
+}
+
 // ForceOpenaiFastEQ applies the EQ predicate on the "force_openai_fast" field.
 func ForceOpenaiFastEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldForceOpenaiFast, v))
@@ -1583,6 +1783,16 @@ func RpmLimitLT(v int) predicate.Group {
 // RpmLimitLTE applies the LTE predicate on the "rpm_limit" field.
 func RpmLimitLTE(v int) predicate.Group {
 	return predicate.Group(sql.FieldLTE(FieldRpmLimit, v))
+}
+
+// OpenaiPersistentEnabledEQ applies the EQ predicate on the "openai_persistent_enabled" field.
+func OpenaiPersistentEnabledEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldOpenaiPersistentEnabled, v))
+}
+
+// OpenaiPersistentEnabledNEQ applies the NEQ predicate on the "openai_persistent_enabled" field.
+func OpenaiPersistentEnabledNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldOpenaiPersistentEnabled, v))
 }
 
 // MaxReasoningEffortEQ applies the EQ predicate on the "max_reasoning_effort" field.

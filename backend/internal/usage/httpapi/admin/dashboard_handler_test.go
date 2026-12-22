@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -23,9 +24,8 @@ import (
 //
 // Date tests use explicit calendars to check inclusive date input across a
 // spring DST transition. Response cases inspect selected fields and limits
-// rather than database grouping; for example, the accepted upstream-source
-// fixture only checks HTTP success through a repository lacking that optional
-// source capability.
+// rather than database grouping; the accepted upstream-source fixture checks
+// HTTP success without asserting returned model rows.
 
 // dashboardUsageRepoCacheProbe counts trend loader invocations through atomic
 // fixture counters.
@@ -57,17 +57,13 @@ type userBreakdownRepoCapture struct {
 	result                   []usage.UserBreakdownItem    // configured shared payer breakdown rows
 }
 
-// GetUsageTrendWithFilters counts the service-cache load and returns fixed
+// GetUsageTrendWithUsageFilters counts the service-cache load and returns fixed
 // trend fields for HTTP assertions.
-func (r *dashboardUsageRepoCacheProbe) GetUsageTrendWithFilters(
+func (r *dashboardUsageRepoCacheProbe) GetUsageTrendWithUsageFilters(
 	ctx context.Context,
 	startTime, endTime time.Time,
 	granularity string,
-	userID, apiKeyID, providerID, groupID int64,
-	model string,
-	requestType *int16,
-	stream *bool,
-	billingType *int8,
+	filters usage.UsageLogFilters,
 ) ([]usage.TrendDataPoint, error) {
 	r.trendCalls.Add(1)
 	return []usage.TrendDataPoint{{
@@ -104,7 +100,7 @@ func (r *dashboardUsageRepoCacheProbe) GetUserUsageTrend(
 // individual dashboard services construct their own chart caches for each
 // fixture.
 func resetDashboardReadCachesForTest() {
-	dashboardSnapshotV2Cache = newSnapshotCache(30 * time.Second)
+	dashboardSnapshotV2Cache = httpx.NewSnapshotCache(30 * time.Second)
 }
 
 // TestDashboardHandler_GetUsageTrend_UsesCache repeats identical trend
@@ -185,35 +181,29 @@ func TestDashboardHandler_GetUserUsageTrend_UsesCache(t *testing.T) {
 	require.Equal(t, int32(1), repo.usersTrendCalls.Load())
 }
 
-// GetUsageTrendWithFilters captures request category and stream pointers for
-// the synchronous HTTP test query.
-func (s *dashboardUsageRepoCapture) GetUsageTrendWithFilters(
+// GetUsageTrendWithUsageFilters captures request category and stream pointers
+// for the synchronous HTTP test query.
+func (s *dashboardUsageRepoCapture) GetUsageTrendWithUsageFilters(
 	ctx context.Context,
 	startTime, endTime time.Time,
 	granularity string,
-	userID, apiKeyID, providerID, groupID int64,
-	model string,
-	requestType *int16,
-	stream *bool,
-	billingType *int8,
+	filters usage.UsageLogFilters,
 ) ([]usage.TrendDataPoint, error) {
-	s.trendRequestType = requestType
-	s.trendStream = stream
+	s.trendRequestType = filters.RequestType
+	s.trendStream = filters.Stream
 	return []usage.TrendDataPoint{}, nil
 }
 
-// GetModelStatsWithFilters captures request category and stream pointers for
-// the synchronous model HTTP test query.
-func (s *dashboardUsageRepoCapture) GetModelStatsWithFilters(
+// GetModelStatsWithUsageFiltersBySource captures request category and stream
+// pointers for the synchronous model HTTP test query.
+func (s *dashboardUsageRepoCapture) GetModelStatsWithUsageFiltersBySource(
 	ctx context.Context,
 	startTime, endTime time.Time,
-	userID, apiKeyID, providerID, groupID int64,
-	requestType *int16,
-	stream *bool,
-	billingType *int8,
+	filters usage.UsageLogFilters,
+	source string,
 ) ([]usage.ModelStat, error) {
-	s.modelRequestType = requestType
-	s.modelStream = stream
+	s.modelRequestType = filters.RequestType
+	s.modelStream = filters.Stream
 	return []usage.ModelStat{}, nil
 }
 

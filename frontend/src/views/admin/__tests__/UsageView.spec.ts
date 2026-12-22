@@ -1,3 +1,4 @@
+import { formatLocalDate, resolveRollingRange } from '@/utils/dateRange'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
@@ -16,6 +17,7 @@ import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 const {
   list,
   getStats,
+  getPerformanceTrend,
   getSnapshotV2,
   getById,
   getModelStats,
@@ -32,6 +34,7 @@ const {
   return {
     list: vi.fn(),
     getStats: vi.fn(),
+    getPerformanceTrend: vi.fn().mockResolvedValue({ points: [] }),
     getSnapshotV2: vi.fn(),
     getById: vi.fn(),
     getModelStats: vi.fn(),
@@ -67,20 +70,12 @@ const messages: Record<string, string> = {
   'common.no': 'No',
 }
 
-// formatLocalDate formats fixture dates using browser-local calendar components for
-// expected query values.
-const formatLocalDate = (date: Date): string => {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     usage: {
       list,
       getStats,
+      getPerformanceTrend,
     },
     dashboard: {
       getSnapshotV2,
@@ -1041,6 +1036,8 @@ describe('admin UsageView distribution metric toggles', () => {
   // their separate selections and reuse of existing snapshot data
   // without another fetch.
   it('keeps model and group metric toggles independent without refetching chart data', async () => {
+    vi.setSystemTime(new Date(2026, 11, 3, 19, 30, 0))
+
     const wrapper = mount(UsageView, {
       global: {
         stubs: {
@@ -1667,5 +1664,80 @@ describe('admin UsageView ranking tab', () => {
     const table = wrapper.findComponent(AdminUsageTableStub)
     expect(table.exists()).toBe(true)
     expect(table.props('showProtocolConversion')).toBe(true)
+  })
+
+  // Manual refresh must resample the active rolling 24-hour timestamp range to the latest
+  // instant, and opening the Errors tab must serialize timestamp bounds to RFC3339 without
+  // throwing RangeError.
+  it('resamples rolling ranges on refresh and converts timestamp bounds for admin errors', async () => {
+    vi.setSystemTime(new Date(2026, 11, 3, 19, 30, 0))
+    listErrorLogs.mockReset().mockResolvedValue({ items: [], total: 0 })
+
+    const wrapper = mount(UsageView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          UsageStatsCards: true,
+          UsageFilters: UsageFiltersStub,
+          UsageTable: true,
+          UsageExportDialog: UsageExportDialogStub,
+          UsageCleanupDialog: true,
+          UserBalanceHistoryModal: true,
+          Pagination: true,
+          Select: true,
+          DateRangePicker: true,
+          Icon: true,
+          TokenUsageTrend: true,
+          ModelDistributionChart: true,
+          GroupDistributionChart: true,
+          EndpointDistributionChart: true,
+          UserTokenRanking: UserTokenRankingStub,
+          OpsErrorLogTable: true,
+          OpsErrorDetailModal: true,
+        },
+      },
+    })
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+
+    const initialRange = resolveRollingRange('last24Hours', new Date(2026, 11, 3, 19, 30, 0))
+    wrapper.getComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      ...initialRange,
+      preset: 'last24Hours',
+    })
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start_date: initialRange.startDate,
+        end_date: initialRange.endDate,
+      }),
+      expect.anything(),
+    )
+
+    // Advance the clock by five minutes and trigger manual refresh.
+    vi.setSystemTime(new Date(2026, 11, 3, 19, 35, 0))
+    const refreshedRange = resolveRollingRange('last24Hours', new Date(2026, 11, 3, 19, 35, 0))
+    ;(wrapper.vm as any).refreshData()
+    await flushPromises()
+
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start_date: refreshedRange.startDate,
+        end_date: refreshedRange.endDate,
+      }),
+      expect.anything(),
+    )
+
+    // Switch to the Errors tab with timestamp bounds active; listErrorLogs must receive valid RFC3339 instants.
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    await flushPromises()
+
+    expect(listErrorLogs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_time: new Date(refreshedRange.startDate).toISOString(),
+        end_time: new Date(refreshedRange.endDate).toISOString(),
+      }),
+    )
   })
 })

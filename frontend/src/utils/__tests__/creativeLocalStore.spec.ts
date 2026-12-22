@@ -13,9 +13,9 @@ import {
   LocalStoreError,
   __resetCreativeStoreForTest,
   clearAll,
-  clearKind,
-  deleteAsset,
+  getCreativeDatabaseName,
   getCreativeWorkspaceId,
+  getCreativeWorkspaceStorageKey,
   listAssets,
   loadAsset,
   loadSceneJson,
@@ -28,6 +28,7 @@ import {
   saveRunParams,
   saveSceneJson,
   saveSetting,
+  setCreativeStoreUserId,
   type LocalAsset,
   type LocalRunParams,
 } from '@/utils/creativeLocalStore'
@@ -137,19 +138,6 @@ describe('creativeLocalStore', () => {
     expect(sources.map((a) => a.key)).toEqual([sourceB.key, sourceA.key])
     expect((await listAssets('output')).map((a) => a.key)).toEqual([output.key])
     expect(await listAssets('mask')).toEqual([])
-  })
-
-  /**
-   * A stored source asset is deleted twice through the public helper. Both
-   * deletions must succeed, and a subsequent read must report the key as missing.
-   */
-  it('deleteAsset 幂等：重复删除不报错，删除后读取为 null', async () => {
-    const asset = makeAsset({ key: localAssetKey('source', 'del'), kind: 'source' })
-    await saveAsset(asset)
-
-    await deleteAsset(asset.key)
-    await deleteAsset(asset.key)
-    expect(await loadAsset(asset.key)).toBeNull()
   })
 
   /**
@@ -275,23 +263,6 @@ describe('creativeLocalStore', () => {
   })
 
   /**
-   * The asset store contains both source and output images when one kind is
-   * cleared. Source records must disappear while the unrelated output remains
-   * available for lookup.
-   */
-  it('clearKind 只清空指定种类的素材', async () => {
-    const source = makeAsset({ key: localAssetKey('source', 'k1'), kind: 'source' })
-    const output = makeAsset({ key: outputAssetKey('run-1', 0), kind: 'output' })
-    await saveAsset(source)
-    await saveAsset(output)
-
-    await clearKind('source')
-
-    expect(await listAssets('source')).toEqual([])
-    expect((await listAssets('output')).map((a) => a.key)).toEqual([output.key])
-  })
-
-  /**
    * An IndexedDB clear request reports an asynchronous underlying error. clearAll
    * must reject with the classified storage error used by callers to report
    * clearing failure.
@@ -335,5 +306,48 @@ describe('creativeLocalStore', () => {
     const attempt = saveAsset(makeAsset({ key: localAssetKey('source', 'quota'), kind: 'source' }))
     await expect(attempt).rejects.toBeInstanceOf(LocalStoreQuotaError)
     await expect(attempt).rejects.toMatchObject({ type: 'quota' })
+  })
+
+  /**
+   * Two authenticated accounts share the same browser origin. Each account must
+   * receive an isolated IndexedDB database and workspace localStorage key, and
+   * switching accounts must close the previous database connection handle.
+   */
+  it('isolates IndexedDB and workspace keys by userId and closes prior handles on switch', async () => {
+    const closeSpy = vi.spyOn(IDBDatabase.prototype, 'close')
+    setCreativeStoreUserId(101)
+    await Promise.resolve()
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(getCreativeDatabaseName()).toBe('tokenrouter-creative-studio:u101')
+    expect(getCreativeWorkspaceStorageKey()).toBe(`${CREATIVE_WORKSPACE_STORAGE_KEY}:u101`)
+    await clearAll()
+
+    const ws1 = getCreativeWorkspaceId()
+    await saveSetting('creative:selection', { prompt: 'secret-a' })
+    await saveSceneJson('creative:canvas', '{"user":101}')
+
+    setCreativeStoreUserId(202)
+    await Promise.resolve()
+    expect(closeSpy).toHaveBeenCalledTimes(2)
+    expect(getCreativeDatabaseName()).toBe('tokenrouter-creative-studio:u202')
+    expect(getCreativeWorkspaceStorageKey()).toBe(`${CREATIVE_WORKSPACE_STORAGE_KEY}:u202`)
+    await clearAll()
+
+    const ws2 = getCreativeWorkspaceId()
+    expect(ws2).not.toBe(ws1)
+    expect(await loadSetting('creative:selection')).toBeNull()
+    expect(await loadSceneJson('creative:canvas')).toBeNull()
+
+    await saveSetting('creative:selection', { prompt: 'secret-b' })
+    await clearAll()
+
+    setCreativeStoreUserId(101)
+    expect(await loadSetting('creative:selection')).toEqual({ prompt: 'secret-a' })
+
+    // Switching via auth_user in localStorage after clearing explicit binding also isolates data.
+    setCreativeStoreUserId(undefined)
+    localStorage.setItem('auth_user', JSON.stringify({ id: 303 }))
+    expect(getCreativeDatabaseName()).toBe('tokenrouter-creative-studio:u303')
+    expect(await loadSetting('creative:selection')).toBeNull()
   })
 })

@@ -28,7 +28,6 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
-	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/server/middleware"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -118,16 +117,16 @@ func TestTimingFramesBoundaries(t *testing.T) {
 	f := timingFrames{observe: func(data, _ string) { events = append(events, data) }}
 	f.feed([]byte("event: message\r\ndata:{\r\ndata: \"type\": \"message_start\"}\r\n\r\n"))
 	require.Len(t, events, 1)
-	require.False(t, timingVisible(events[0], ""))
+	require.False(t, timing.UsefulOutput(events[0], ""))
 	f.feed([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}"))
 	f.finish()
 	require.Len(t, events, 2)
-	require.True(t, timingVisible(events[1], ""))
+	require.True(t, timing.UsefulOutput(events[1], ""))
 	f.feed([]byte("data: {\"type\":\"truncated\""))
 	f.finish()
 	require.Len(t, events, 2)
 	for _, payload := range []string{`{"type":"content_block_delta","delta":{"signature":"secret"}}`, `{"type":"response.created","response":{"id":"r","model":"gpt"}}`, `{"type":"content_block_delta","delta":{"text":""}}`} {
-		require.False(t, timingVisible(payload, ""), payload)
+		require.False(t, timing.UsefulOutput(payload, ""), payload)
 	}
 }
 
@@ -201,8 +200,9 @@ func TestTextRequestTimingScope(t *testing.T) {
 		})
 	}
 	ctx, stages := timing.WithStages(context.Background(), time.Now(), nil)
-	ctx = scheduler.WithAdmissionObservation(ctx, stages.Admit)
-	scheduler.ObserveAdmission(ctx)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+	MarkOpsProviderSlotAcquired(c)
 	require.Equal(t, int64(1), stages.Snapshot()["timing_admitted"])
 }
 
@@ -405,10 +405,10 @@ func TestTextRequestTimingCompositeCompressedRead(t *testing.T) {
 // inconsistent Grok ping headers. Real payload types win over header hints,
 // while generated empty deltas cannot establish a response-data timestamp.
 func TestTimingDataEventDistinguishesKeepaliveFrames(t *testing.T) {
-	require.False(t, timingDataEvent(`{"type":"content_block_delta","delta":{"type":"text_delta","text":""}}`, "content_block_delta"))
-	require.False(t, timingDataEvent(`{"type":"ping"}`, "ping"))
-	require.True(t, timingDataEvent(`{"type":"response.output_text.delta","delta":"hello"}`, "ping"))
-	require.True(t, timingDataEvent(`{"type":"message_start"}`, "message_start"))
+	require.False(t, timing.DataEvent(`{"type":"content_block_delta","delta":{"type":"text_delta","text":""}}`, "content_block_delta"))
+	require.False(t, timing.DataEvent(`{"type":"ping"}`, "ping"))
+	require.True(t, timing.DataEvent(`{"type":"response.output_text.delta","delta":"hello"}`, "ping"))
+	require.True(t, timing.DataEvent(`{"type":"message_start"}`, "message_start"))
 }
 
 // TestTimingLocalFailureDoesNotFlushUpstream records a queue-only Responses failure.

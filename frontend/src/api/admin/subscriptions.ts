@@ -1,6 +1,12 @@
 import { apiClient } from '../client'
+import {
+  executeIdempotent,
+  fingerprintIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+} from '../idempotency'
 import type {
   UserSubscription,
+  SubscriptionStatus,
   AssignSubscriptionRequest,
   ExtendSubscriptionRequest,
 } from '@/api/subscriptions.types'
@@ -22,7 +28,7 @@ export async function list(
   page: number = 1,
   pageSize: number = 20,
   filters?: {
-    status?: 'active' | 'pending' | 'expired' | 'suspended' | 'revoked' // Current server-reported status.
+    status?: SubscriptionStatus // Current server-reported status.
     user_id?: number // Owning user identifier.
     plan_id?: number // Subscription plan identifier.
     platform?: string // Provider platform identifier.
@@ -62,11 +68,21 @@ export async function extend(
   id: number,
   request: ExtendSubscriptionRequest,
 ): Promise<UserSubscription> {
-  const { data } = await apiClient.post<UserSubscription>(
-    `/admin/subscriptions/${id}/extend`,
-    request,
+  return executeIdempotent(
+    {
+      scope: 'admin:subscription-extend',
+      keyPrefix: 'subscription-extend',
+      operationKey: `${id}-${fingerprintIdempotencyPayload(request)}`,
+    },
+    async (idempotencyKey) => {
+      const { data } = await apiClient.post<UserSubscription>(
+        `/admin/subscriptions/${id}/extend`,
+        request,
+        { headers: { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey } },
+      )
+      return data
+    },
   )
-  return data
 }
 
 /**

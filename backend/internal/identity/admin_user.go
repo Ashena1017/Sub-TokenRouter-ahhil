@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 )
 
@@ -290,7 +291,7 @@ func (s *UserAdmin) AdminAssignDefaultSubscriptions(ctx context.Context, userID 
 	// failures and continue, leaving transaction participation and any already
 	// completed grant to the assigner.
 	for _, item := range items {
-		if _, _, err := s.Subscriptions.AssignOrExtendSubscription(ctx, &AssignSubscriptionInput{
+		if _, _, err := s.Subscriptions.AssignOrExtendSubscription(ctx, &billing.AssignSubscriptionInput{
 			UserID: userID,
 			PlanID: item.PlanID,
 			Notes:  "auto assigned by default user subscriptions setting",
@@ -334,7 +335,7 @@ func (s *UserAdmin) UpdateUser(ctx context.Context, id int64, input *UpdateUserI
 		return nil, err
 	}
 
-	if user.Role == "admin" && input.Status == "disabled" {
+	if user.Role == RoleAdmin && input.Status == StatusDisabled {
 		return nil, errors.New("cannot disable admin user")
 	}
 
@@ -490,7 +491,7 @@ func (s *UserAdmin) UpdateUser(ctx context.Context, id int64, input *UpdateUserI
 	if concurrencyDiff != 0 {
 		// Express the concurrency difference as the numeric amount used by
 		// adjustment history.
-		if err := s.Records.RecordAdjustment(ctx, user.ID, AdjustmentTypeAdminConcurrency, float64(concurrencyDiff), ""); err != nil {
+		if err := s.Records.RecordAdjustment(ctx, user.ID, billing.AdjustmentTypeAdminConcurrency, float64(concurrencyDiff), ""); err != nil {
 			s.Observer.Printf("service.admin", "failed to create concurrency adjustment redeem code: %v", err)
 		}
 	}
@@ -657,69 +658,78 @@ func (s *UserAdmin) BatchUpdateLimits(ctx context.Context, userIDs []int64, conc
 // callers retain that ordering and do not infer rollback from a subsequent
 // read or auxiliary failure.
 func (s *UserAdmin) UpdateUserBalance(ctx context.Context, userID int64, balance float64, operation string, notes string) (*User, error) {
-	// Choose the adjuster's atomic delta/replacement operation instead of
-	// writing a read balance snapshot; successful funding precedes the account
-	// read and later auxiliary effects.
-	var (
-		change BalanceChange
-		err    error
-	)
 	switch operation {
-	case "set":
-		change, err = s.Balances.SetBalance(ctx, userID, balance)
-	case "add":
-		change, err = s.Balances.AdjustBalance(ctx, userID, balance)
-	case "subtract":
-		change, err = s.Balances.AdjustBalance(ctx, userID, -balance)
+	case "set", "add", "subtract":
 	default:
 		return nil, fmt.Errorf("unsupported balance operation: %q", operation)
+	}
+
+	// Run the balance mutation and adjustment audit record in a single
+	// transaction when the balance store exposes Within, so a failed adjustment
+	// write rolls back the balance change and a later readback error cannot skip
+	// recording it.
+	var change billing.BalanceChange
+	apply := func(txCtx context.Context) error {
+		var err error
+		switch operation {
+		case "set":
+			change, err = s.Balances.SetBalance(txCtx, userID, balance)
+		case "add":
+			change, err = s.Balances.AdjustBalance(txCtx, userID, balance)
+		case "subtract":
+			change, err = s.Balances.AdjustBalance(txCtx, userID, -balance)
+		}
+		if err != nil {
+			return err
+		}
+		if balanceDiff := change.New - change.Old; balanceDiff != 0 && s.Records != nil {
+			if err := s.Records.RecordAdjustment(txCtx, userID, billing.AdjustmentTypeAdminBalance, balanceDiff, notes); err != nil {
+				return fmt.Errorf("create balance adjustment redeem code: %w", err)
+			}
+		}
+		return nil
+	}
+
+	var err error
+	if txRunner, ok := s.Balances.(interface {
+		Within(context.Context, func(context.Context) error) error
+	}); ok {
+		err = txRunner.Within(ctx, apply)
+	} else {
+		err = apply(ctx)
 	}
 	// Report rejected balance observations at two-decimal USD display precision;
 	// the formatted error exposes companion amounts and does not wrap
 	// ErrBalanceNegative for errors.Is.
-	if errors.Is(err, ErrBalanceNegative) {
+	if errors.Is(err, billing.ErrBalanceNegative) {
 		return nil, fmt.Errorf("balance cannot be negative, current balance: %.2f, requested operation would result in: %.2f", change.Old, change.New)
 	}
 	if err != nil {
 		return nil, err
 	}
 
+	// Run cache invalidation and affiliate rebate before reading back the user so
+	// a transient readback failure cannot leave stale cached balances or skip
+	// post-commit side effects.
+	balanceDiff := change.New - change.Old
+	if s.Invalidator != nil && balanceDiff != 0 {
+		invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		s.Invalidator.InvalidateAuthCacheByUserID(invCtx, userID)
+		cancel()
+	}
+	if s.BalanceCache != nil {
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if err := s.BalanceCache.InvalidateUserBalance(cacheCtx, userID); err != nil {
+			s.Observer.Printf("service.admin", "invalidate user balance cache failed: user_id=%d err=%v", userID, err)
+		}
+		cancel()
+	}
+	s.AdminTryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+
 	user, err := s.Users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-
-	balanceDiff := change.New - change.Old
-	if s.Invalidator != nil && balanceDiff != 0 {
-		s.Invalidator.InvalidateAuthCacheByUserID(ctx, userID)
-	}
-	s.AdminTryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
-
-	// Funding has already completed; schedule optional cache cleanup
-	// independently of request cancellation, while a rejected configured runner
-	// supplies no automatic synchronous retry.
-	if s.BalanceCache != nil {
-		s.RunBackground("service/admin_user.go:UpdateUserBalance", func() {
-			// Give post-write funding-cache cleanup a fresh five-second budget and
-			// release its timer afterward; cleanup failure is diagnosed without
-			// undoing the account adjustment.
-			cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.BalanceCache.InvalidateUserBalance(cacheCtx, userID); err != nil {
-				s.Observer.Printf("service.admin", "invalidate user balance cache failed: user_id=%d err=%v", userID, err)
-			}
-		})
-	}
-
-	// Save history from the adjuster's successful before/after difference, after
-	// optional cache/rebate requests; a history error remains diagnostic for the
-	// already completed funding change.
-	if balanceDiff != 0 {
-		if err := s.Records.RecordAdjustment(ctx, user.ID, AdjustmentTypeAdminBalance, balanceDiff, notes); err != nil {
-			s.Observer.Printf("service.admin", "failed to create balance adjustment redeem code: %v", err)
-		}
-	}
-
 	return user, nil
 }
 
@@ -872,7 +882,7 @@ func (s *UserAdmin) GetUserUsageStats(ctx context.Context, userID int64, period 
 // Records with the supplied code type. It preserves returned records, counts,
 // aggregate amount and errors; this operation performs no account funding
 // mutation.
-func (s *UserAdmin) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
+func (s *UserAdmin) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]billing.RedeemCode, int64, float64, error) {
 	return s.Records.GetUserBalanceHistory(ctx, userID, page, pageSize, codeType)
 }
 

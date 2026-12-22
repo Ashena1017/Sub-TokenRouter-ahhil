@@ -5,6 +5,8 @@
 
 export default {
   scheduledTests: {
+    selectModel: '已暂停，请补选模型后启用',
+    standaloneTool: '独立工具',
     title: '定时测试',
     addPlan: '添加计划',
     editPlan: '编辑计划',

@@ -50,51 +50,6 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "PUT", Path: "/api/v1/admin/identity-groups/:code/rates", ReadOnly: false,
 		Input: adminapi.Arguments("/api/v1/admin/identity-groups/:code/rates", []string{}, (*SetMemberGroupRatesRequest)(nil)),
 	}),
-	"settings.admin_api_key.delete": adminapi.Define(adminapi.Operation{
-		ID:     "settings.admin_api_key.delete",
-		Module: "settings",
-		Title:  "Delete Admin API Key",
-		Description: "DeleteAdminAPIKey removes the stored administrator credential and writes a success message. " +
-			"Settings errors use the shared response mapping, and callers install administrator " +
-			"authentication before exposing this handler. Browser confirmation by the token owner is " +
-			"required.",
-		Method:      "DELETE",
-		Path:        "/api/v1/admin/settings/admin-api-key",
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/settings",
-		Input:       adminapi.Arguments("/api/v1/admin/settings/admin-api-key", []string{}, nil),
-	}),
-	"settings.admin_api_key.list": adminapi.Define(adminapi.Operation{
-		ID:     "settings.admin_api_key.list",
-		Module: "settings",
-		Title:  "Get Admin API Key",
-		Description: "GetAdminAPIKey writes credential existence and its masked display value in the panel " +
-			"envelope. Settings-read errors are mapped through the shared HTTP helper; callers install " +
-			"administrator authentication on the route. This operation is available through " +
-			"read_operation. Browser confirmation by the token owner is required.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/settings/admin-api-key",
-		ReadOnly:    true,
-		Sensitive:   true,
-		Response:    "json",
-		BrowserPath: "/admin/settings",
-		Input:       adminapi.Arguments("/api/v1/admin/settings/admin-api-key", []string{}, nil),
-	}),
-	"settings.admin_api_key.regenerate.create": adminapi.Define(adminapi.Operation{
-		ID:     "settings.admin_api_key.regenerate.create",
-		Module: "settings",
-		Title:  "Regenerate Admin API Key",
-		Description: "RegenerateAdminAPIKey generates and saves a replacement administrator credential before " +
-			"returning its full value. The route requires administrator authentication; settings errors " +
-			"produce the shared error response. Browser confirmation by the token owner is required.",
-		Method:      "POST",
-		Path:        "/api/v1/admin/settings/admin-api-key/regenerate",
-		Sensitive:   true,
-		Response:    "file",
-		BrowserPath: "/admin/settings",
-		Input:       adminapi.Arguments("/api/v1/admin/settings/admin-api-key/regenerate", []string{}, nil),
-	}),
 	"user_attributes.batch.create": adminapi.Define(adminapi.Operation{
 		ID:     "user_attributes.batch.create",
 		Module: "user-attributes",
@@ -111,7 +66,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/user-attributes/batch",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/user-attributes",
+		BrowserPath: "/admin/users",
 		Input:       adminapi.Arguments("/api/v1/admin/user-attributes/batch", []string{}, (*BatchGetUserAttributesRequest)(nil)),
 	}),
 	"user_attributes.create": adminapi.Define(adminapi.Operation{
@@ -125,7 +80,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/user-attributes",
 		Response:    "json",
-		BrowserPath: "/admin/user-attributes",
+		BrowserPath: "/admin/users",
 		Input:       adminapi.Arguments("/api/v1/admin/user-attributes", []string{}, (*CreateAttributeDefinitionRequest)(nil)),
 	}),
 	"user_attributes.delete": adminapi.Define(adminapi.Operation{
@@ -138,7 +93,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "DELETE",
 		Path:        "/api/v1/admin/user-attributes/:id",
 		Response:    "json",
-		BrowserPath: "/admin/user-attributes",
+		BrowserPath: "/admin/users",
 		Input:       adminapi.Arguments("/api/v1/admin/user-attributes/:id", []string{}, nil),
 	}),
 	"user_attributes.list": adminapi.Define(adminapi.Operation{
@@ -152,7 +107,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/user-attributes",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/user-attributes",
+		BrowserPath: "/admin/users",
 		Input:       adminapi.Arguments("/api/v1/admin/user-attributes", []string{"enabled"}, nil),
 	}),
 	"user_attributes.reorder.update": adminapi.Define(adminapi.Operation{
@@ -166,7 +121,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "PUT",
 		Path:        "/api/v1/admin/user-attributes/reorder",
 		Response:    "json",
-		BrowserPath: "/admin/user-attributes",
+		BrowserPath: "/admin/users",
 		Input:       adminapi.Arguments("/api/v1/admin/user-attributes/reorder", []string{}, (*ReorderRequest)(nil)),
 	}),
 	"user_attributes.update": adminapi.Define(adminapi.Operation{
@@ -180,7 +135,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "PUT",
 		Path:        "/api/v1/admin/user-attributes/:id",
 		Response:    "json",
-		BrowserPath: "/admin/user-attributes",
+		BrowserPath: "/admin/users",
 		Input:       adminapi.Arguments("/api/v1/admin/user-attributes/:id", []string{}, (*UpdateAttributeDefinitionRequest)(nil)),
 	}),
 	"users.api_keys.list": adminapi.Define(adminapi.Operation{
@@ -361,15 +316,22 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Title:   "List user records",
 		TitleZH: "查询用户",
 		Description: "List writes a filtered administrator account page with optional live concurrency " +
-			"observations. Search is trimmed and capped at one hundred runes; unsupported API-key group " +
-			"IDs are ignored, and failed concurrency reads leave the account page available. This " +
-			"operation is available through read_operation.",
+			"observations. Search is trimmed and capped at one hundred runes, supporting email, username, " +
+			"notes, API key, and exact positive decimal user ID lookup. Supports dynamic custom attribute " +
+			"filters via attr[<positive_id>] query parameters and sorting by balance_recharge_multiplier. " +
+			"Unsupported API-key group IDs are ignored, and failed concurrency reads leave the account " +
+			"page available. This operation is available through read_operation.",
 		Method:      "GET",
 		Path:        "/api/v1/admin/users",
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/users",
-		Input:       adminapi.Arguments("/api/v1/admin/users", []string{"api_key_group_id", "group_name", "include_subscriptions", "page", "page_size", "role", "search", "sort_by", "sort_order", "status"}, nil),
+		Input: adminapi.ArgumentsWithQueryPatterns(
+			"/api/v1/admin/users",
+			[]string{"api_key_group_id", "group_name", "identity_group", "include_subscriptions", "page", "page_size", "role", "search", "sort_by", "sort_order", "status"},
+			map[string]*jsonschema.Schema{`^attr\[[1-9][0-9]*\]$`: {Type: "string", Description: "Filter accounts matching custom user attribute definition ID."}},
+			nil,
+		),
 	}),
 	"users.replace_group.create": adminapi.Define(adminapi.Operation{
 		ID:     "users.replace_group.create",
@@ -408,13 +370,14 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		TitleZH: "修改用户",
 		Description: "Update validates account edits and rejects the authenticated administrator own demotion. Any " +
 			"submitted administrator role invokes step-up before the mutation, including when the current " +
-			"account already has that role.  The handler preserves pointer fields so an omitted edit " +
-			"remains distinct from an explicit zero or empty collection. It bases role step-up on the " +
-			"requested role instead of a preliminary current-role read, keeping a concurrent demotion " +
-			"from turning a later promotion into an unchecked write. Service errors remain panel " +
-			"failures. Omitted body fields follow the HTTP handler defaults; explicit null and empty " +
-			"collections retain their documented meanings. Browser confirmation by the token owner is " +
-			"required.",
+			"account already has that role. The handler preserves pointer fields so an omitted edit " +
+			"remains distinct from an explicit zero or empty collection; balance_recharge_multiplier " +
+			"omits to retain, accepts null to clear back to global default, or accepts a finite positive " +
+			"number. It bases role step-up on the requested role instead of a preliminary current-role " +
+			"read, keeping a concurrent demotion from turning a later promotion into an unchecked write. " +
+			"Service errors remain panel failures. Omitted body fields follow the HTTP handler defaults; " +
+			"explicit null and empty collections retain their documented meanings. Browser confirmation " +
+			"by the token owner is required.",
 		Method:      "PUT",
 		Path:        "/api/v1/admin/users/:id",
 		Sensitive:   true,

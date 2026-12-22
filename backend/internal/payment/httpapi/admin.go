@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strconv"
@@ -9,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	billinghttpapi "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
+	idempotencyhttp "github.com/TokenFlux/TokenRouter/internal/idempotency/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -35,9 +36,9 @@ import (
 // AdminHandler adapts administrative payment operations, configuration changes
 // and dashboard calendar requests.
 type AdminHandler struct {
+	idempotencyhttp.Executor
 	paymentService *payment.Runtime       // administrative payment runtime
 	configService  *payment.ConfigService // payment configuration service
-	plans          *billing.Plans         // administrative plan operations
 	calendar       timezone.Calendar      // dashboard timezone date parser
 }
 
@@ -47,7 +48,7 @@ type ForceExpireOrderRequest struct {
 	// Reason is supplied to ForceExpireOrder for validation and mandatory audit
 	// persistence. Blank or otherwise invalid reasons are rejected by lifecycle
 	// before the owned expiration transaction.
-	Reason string `json:"reason"`
+	Reason string `json:"reason" binding:"required"`
 }
 
 // AdminPaymentOrderResult selects administrator order fields while omitting
@@ -193,7 +194,7 @@ type AdminProcessRefundRequest struct {
 	// Amount is the local requested refund quantity. Nonpositive input selects
 	// the order amount during preparation; provider gateway quantity is derived
 	// separately from paid versus credited amount.
-	Amount float64 `json:"amount"`
+	Amount float64 `json:"amount" binding:"gte=0"`
 	Reason string  `json:"reason"` // refund processing reason text
 	// Force permits preparation's documented insufficient-entitlement paths to
 	// continue. It does not establish that recorded subscription days were fully
@@ -212,15 +213,13 @@ type AdminQueryRefundRequest struct {
 	RefundID string `json:"refund_id,omitempty"`
 }
 
-// NewAdminHandler retains runtime, configuration, plans and calendar
-// dependencies for administrator payment routes. Callers supply their access
-// middleware and usable services; custom date-range handling uses the given
-// calendar parser.
-func NewAdminHandler(paymentService *payment.Runtime, configService *payment.ConfigService, plans *billing.Plans, calendar timezone.Calendar) *AdminHandler {
+// NewAdminHandler retains runtime, configuration, and calendar dependencies
+// for administrator payment routes. Callers supply their access middleware and
+// usable services; custom date-range handling uses the given calendar parser.
+func NewAdminHandler(paymentService *payment.Runtime, configService *payment.ConfigService, calendar timezone.Calendar) *AdminHandler {
 	return &AdminHandler{
 		paymentService: paymentService,
 		configService:  configService,
-		plans:          plans,
 		calendar:       calendar,
 	}
 }
@@ -519,22 +518,16 @@ func (h *AdminHandler) ProcessRefund(c *gin.Context) {
 		return
 	}
 
-	plan, earlyResult, err := h.paymentService.PrepareRefund(c.Request.Context(), orderID, req.Amount, req.Reason, req.Force, req.DeductBalance)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if earlyResult != nil {
-		response.Success(c, earlyResult)
-		return
-	}
-
-	result, err := h.paymentService.ExecuteRefund(c.Request.Context(), plan)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Success(c, result)
+	h.ExecuteAdminIdempotentJSON(c, "admin.payment.orders.process_refund", gin.H{"order_id": orderID, "request": req}, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		plan, earlyResult, err := h.paymentService.PrepareRefund(ctx, orderID, req.Amount, req.Reason, req.Force, req.DeductBalance)
+		if err != nil {
+			return nil, err
+		}
+		if earlyResult != nil {
+			return earlyResult, nil
+		}
+		return h.paymentService.ExecuteRefund(ctx, plan)
+	})
 }
 
 // QueryAndFinalizeRefund reads the current channel outcome and applies it to
@@ -561,30 +554,6 @@ func (h *AdminHandler) QueryAndFinalizeRefund(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
-}
-
-// ListPlans delegates the administrator plan listing to billing's shared HTTP
-// handler.
-func (h *AdminHandler) ListPlans(c *gin.Context) {
-	billinghttpapi.NewPlanHandler(h.plans).ListPlans(c)
-}
-
-// CreatePlan delegates administrator plan creation to billing's shared HTTP
-// handler.
-func (h *AdminHandler) CreatePlan(c *gin.Context) {
-	billinghttpapi.NewPlanHandler(h.plans).CreatePlan(c)
-}
-
-// UpdatePlan delegates administrator plan updates to billing's shared HTTP
-// handler.
-func (h *AdminHandler) UpdatePlan(c *gin.Context) {
-	billinghttpapi.NewPlanHandler(h.plans).UpdatePlan(c)
-}
-
-// DeletePlan delegates administrator plan deletion to billing's shared HTTP
-// handler.
-func (h *AdminHandler) DeletePlan(c *gin.Context) {
-	billinghttpapi.NewPlanHandler(h.plans).DeletePlan(c)
 }
 
 // ListProviders writes administrator instance data with configuration returned
@@ -620,7 +589,7 @@ func (h *AdminHandler) CreateProvider(c *gin.Context) {
 	// publish current enabled rows. Its wrapper discards load errors, so Created
 	// can coexist with the previous registry table.
 	h.paymentService.RefreshProviders(c.Request.Context())
-	response.Created(c, inst)
+	response.Created(c, h.configService.ProviderInstanceResponseFrom(inst))
 }
 
 // TestProvider binds an unsaved EasyPay draft and delegates its query-only
@@ -663,7 +632,7 @@ func (h *AdminHandler) UpdateProvider(c *gin.Context) {
 	// current configuration. Load errors are discarded by the wrapper and do not
 	// undo the persisted administrator changes.
 	h.paymentService.RefreshProviders(c.Request.Context())
-	response.Success(c, inst)
+	response.Success(c, h.configService.ProviderInstanceResponseFrom(inst))
 }
 
 // DeleteProvider delegates protected-order-aware instance deletion before

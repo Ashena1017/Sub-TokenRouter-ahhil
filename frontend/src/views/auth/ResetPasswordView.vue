@@ -90,7 +90,7 @@
               type="email"
               readonly
               disabled
-              class="input input-has-icon bg-gray-50 dark:bg-dark-700"
+              class="input input-has-icon bg-surface-subtle"
             />
           </div>
         </div>
@@ -186,7 +186,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { resetPassword } from '@/api/auth'
 
 // ResetPasswordView.vue changes a password using the email and reset token from

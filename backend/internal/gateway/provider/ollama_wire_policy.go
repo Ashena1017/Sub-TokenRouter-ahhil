@@ -2,6 +2,7 @@ package provider
 
 import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/ollama"
@@ -25,8 +26,8 @@ func IsOllamaCloudRawChatCompletionsProvider(provider *ExecutionProvider) bool {
 	// Manual routing and probe results are stored separately; enable the bridge when their resolved protocol is Chat.
 	if providercore.ResolveUpstreamTextProtocol(
 		provider.Record.Extra,
-		providercore.TextProtocolResponses,
-	) != providercore.TextProtocolChatCompletions {
+		openai.TextProtocolResponses,
+	) != openai.TextProtocolChatCompletions {
 		return false
 	}
 	if ProviderHasOllamaCloudUsageExtra(provider) {
@@ -89,15 +90,4 @@ func ApplyOllamaCloudRawChatCompletionsSSELine(provider *ExecutionProvider, line
 		return line
 	}
 	return ollama.NormalizeOllamaCloudChatCompletionsSSELine(line)
-}
-
-// OllamaCloudMaxTokensCap resolves the provider output cap through Ollama's
-// numeric policy. Nil targets and absent or invalid values use its default;
-// nonpositive configured caps disable clamping.
-func OllamaCloudMaxTokensCap(provider *ExecutionProvider) int64 {
-	if provider == nil {
-		return ollama.MaxTokensCap(nil, false)
-	}
-	value, ok := provider.Record.Extra[ollama.MaxTokensCapExtraKey]
-	return ollama.MaxTokensCap(value, ok)
 }

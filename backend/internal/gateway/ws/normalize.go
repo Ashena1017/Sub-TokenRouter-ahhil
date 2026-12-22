@@ -9,6 +9,8 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
@@ -21,8 +23,8 @@ import (
 // image permission using the routing form.
 //
 // The request also carries identity metadata that must be scoped to its
-// selected provider. RequestNormalizer saves pre-scope bytes for later
-// replacement-provider replay, then applies provider scoping, Lite fields,
+// selected provider. RequestNormalizer retains client bytes for
+// replacement-provider replay and applies provider scoping, Lite fields,
 // image transformations, model mutation, and Fast policy. Requested effort is
 // captured before reasoning rules rewrite it. The retained client model changes
 // only after this sequence succeeds, so a rejected normalization does not
@@ -54,6 +56,11 @@ func (s *RequestNormalizer) Normalize(ctx context.Context, raw []byte, applyUser
 		// the first frame, before moderation and execution consumers read their
 		// normalized content.
 		trimmed = p.PromptReplace(ctx, trimmed)
+		// Normalize Codex standalone missing-call-ID outputs on subsequent turns
+		// with the same client-aware rules applied to the first WebSocket frame.
+		if normalizedFrame, normRes := requeststate.NormalizeCodexBootstrapsForClient(trimmed, o.Codex); normRes.Changed() {
+			trimmed = normalizedFrame
+		}
 	}
 
 	values := gjson.GetManyBytes(trimmed, "type", "model", "prompt_cache_key", "previous_response_id")
@@ -177,10 +184,6 @@ func (s *RequestNormalizer) Normalize(ctx context.Context, raw []byte, applyUser
 		}
 		normalized = next
 	}
-	// Retain separate bytes before provider identity scoping, giving current-turn
-	// failover construction metadata that can be scoped for the replacement
-	// target.
-	providerIdentitySourceRaw := append([]byte(nil), normalized...)
 	providerScopedPayload, providerScoped, scopeErr := p.ScopeIdentity(normalized)
 	if scopeErr != nil {
 		return ClientPayload{}, p.CloseError(1008, "invalid websocket identity metadata", scopeErr)
@@ -238,15 +241,6 @@ func (s *RequestNormalizer) Normalize(ctx context.Context, raw []byte, applyUser
 			p.Log(fmt.Sprintf("ingress_ws_codex_image_tool_stripped_by_policy provider_id=%d", o.ProviderID))
 		}
 	}
-	// Use the resolved provider model for Spark image compatibility, preventing
-	// client aliases from hiding tool declarations that its selected upstream
-	// model cannot accept.
-	if stripped, changed, stripErr := p.StripSparkImages(normalized, upstreamModel); stripErr != nil {
-		return ClientPayload{}, p.CloseError(1008, "invalid websocket request payload", stripErr)
-	} else if changed {
-		normalized = stripped
-		p.Log(fmt.Sprintf("ingress_ws_codex_spark_image_tool_stripped provider_id=%d", o.ProviderID))
-	}
 	// Inspect group-model image intent while returning actual upstream-model
 	// bytes, so group permission and image billing do not borrow a provider alias
 	// as their eligibility identifier.
@@ -298,18 +292,17 @@ func (s *RequestNormalizer) Normalize(ctx context.Context, raw []byte, applyUser
 	s.State.OriginalModel = originalModel
 
 	return ClientPayload{
-		PayloadRaw:                normalized,
-		ProviderIdentitySourceRaw: providerIdentitySourceRaw,
-		RawForHash:                trimmed,
-		PromptCacheKey:            promptCacheKey,
-		PreviousResponseID:        previousResponseID,
-		OriginalModel:             originalModel,
-		RoutingModel:              routingModel,
-		ImageBillingModel:         imageBillingModel,
-		ImageSizeTier:             imageSizeTier,
-		ImageInputSize:            imageInputSize,
-		PayloadBytes:              len(normalized),
-		RequestedReasoningEffort:  requestedReasoningEffort,
+		PayloadRaw:               normalized,
+		ClientRaw:                trimmed,
+		PromptCacheKey:           promptCacheKey,
+		PreviousResponseID:       previousResponseID,
+		OriginalModel:            originalModel,
+		RoutingModel:             routingModel,
+		ImageBillingModel:        imageBillingModel,
+		ImageSizeTier:            imageSizeTier,
+		ImageInputSize:           imageInputSize,
+		PayloadBytes:             len(normalized),
+		RequestedReasoningEffort: requestedReasoningEffort,
 	}, nil
 }
 
@@ -318,21 +311,13 @@ func (s *RequestNormalizer) Normalize(ctx context.Context, raw []byte, applyUser
 // supplied bytes; callers provide the retained client model when a later frame
 // omits it.
 func ApplyReasoningEffortPolicy(payload []byte, hooks *OpenAIIngressHooks, requestModel string) ([]byte, error) {
-	if hooks == nil || (hooks.MaxReasoningEffort == "" && len(hooks.ReasoningEffortMappings) == 0) {
+	if hooks == nil || hooks.Chain.InheritsEffort(payload) {
 		return payload, nil
 	}
-	updated, changed, err := requeststate.ApplyOpenAIReasoningEffortPolicyForModel(
-		payload,
-		hooks.MaxReasoningEffort,
-		hooks.ReasoningEffortMappings,
-		hooks.MaxReasoningEffortOverLimit,
-		strings.TrimSpace(requestModel),
-	)
-	if err != nil {
-		return payload, err
+	if hooks.EffortModel != nil && len(hooks.EffortPolicy.Mappings) > 0 {
+		requestModel = hooks.EffortModel(requestModel)
 	}
-	if changed {
-		return updated, nil
-	}
-	return payload, nil
+	ctx := requeststate.WithResponsesFeatures(context.Background(), wire.ResponsesFeatures{Codex: hooks.Chain.Codex()})
+	updated, _, err := requeststate.ApplyReasoningEffortPolicy(ctx, payload, protocol.ProtocolResponsesWebSocket, requestModel, hooks.EffortPolicy)
+	return updated, err
 }

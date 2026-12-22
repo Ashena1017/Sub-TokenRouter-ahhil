@@ -29,7 +29,7 @@
     </button>
 
     <MotionTransition name="dropdown-fade">
-      <div v-if="isOpen" class="dropdown right-0 z-50 mt-2 w-44 origin-top-right py-0">
+      <div v-if="isOpen" class="dropdown right-0 z-50 mt-2 w-44 origin-top-right p-0">
         <div class="menu-section">
           <button
             v-for="locale in availableLocales"
@@ -61,7 +61,8 @@ import MotionTransition from '@/components/common/MotionTransition.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { setLocale, availableLocales } from '@/i18n'
+import { setLocale } from '@/i18n'
+import { availableLocales } from '@/i18n/catalog'
 
 /**
  * LocaleSwitcher.vue switches the application locale from a dropdown opened by a flag
@@ -128,7 +129,7 @@ const triggerClass = computed(() => {
   if (variant.value === 'text') {
     return 'header-nav-link'
   }
-  return 'flex items-center gap-1.5 rounded-control px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-60 dark:text-gray-300 dark:hover:bg-dark-700'
+  return 'flex items-center gap-1.5 rounded-control px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60 dark:text-gray-300'
 })
 
 /**

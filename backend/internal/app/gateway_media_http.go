@@ -8,14 +8,15 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/mediaentry"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/openaiattempt"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
+	upstreamgrok "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
 
 // gateway_media_http.go constructs media and auxiliary HTTP runtimes from
@@ -35,10 +36,10 @@ func provideMediaRuntime(
 	funding *admission.FundingAdmission,
 	systemOne *gatewayhttp.SystemOneExecutor,
 	deepSeekTools *gatewayhttp.DeepSeekToolsExecutor,
-	common openaiattempt.Bindings,
+	common attemptsupport.Bindings,
 	resources *gatewayhttp.OpenAIHTTPResources,
 	prober *provider.GrokQuotaService,
-	cfg *config.Config, grok *gatewayhttp.GrokExecutor, video *media.VideoTasks, auxiliary *gatewayhttp.OpenAIAuxiliary, images *gatewayhttp.OpenAIImagesExecutor, planner *gatewayadapter.RoutePlanner, cache session.GatewayCache,
+	cfg *config.Config, grok *gatewayhttp.GrokExecutor, video *gatewayvideo.VideoTasks, auxiliary *gatewayhttp.OpenAIAuxiliary, images *gatewayhttp.OpenAIImagesExecutor, planner *gatewayadapter.RoutePlanner, cache session.GatewayCache,
 ) *mediaentry.Runtime {
 	return mediaentry.New(mediaBindings(source, credentials, keys, funding, common, resources, prober, cfg, grok, video, auxiliary, images, planner, cache, systemOne, deepSeekTools))
 }
@@ -70,10 +71,10 @@ func mediaBindings(
 	source *gatewayhttp.OpenAIResponsesExecutor, credentials *gatewayhttp.RequestCredentialExecutor,
 	keys *apikey.APIKeyService,
 	funding *admission.FundingAdmission,
-	common openaiattempt.Bindings,
+	common attemptsupport.Bindings,
 	resources *gatewayhttp.OpenAIHTTPResources,
 	prober *provider.GrokQuotaService,
-	cfg *config.Config, grok *gatewayhttp.GrokExecutor, video *media.VideoTasks, auxiliary *gatewayhttp.OpenAIAuxiliary, images *gatewayhttp.OpenAIImagesExecutor, planner *gatewayadapter.RoutePlanner, cache session.GatewayCache,
+	cfg *config.Config, grok *gatewayhttp.GrokExecutor, video *gatewayvideo.VideoTasks, auxiliary *gatewayhttp.OpenAIAuxiliary, images *gatewayhttp.OpenAIImagesExecutor, planner *gatewayadapter.RoutePlanner, cache session.GatewayCache,
 	systemOne *gatewayhttp.SystemOneExecutor,
 	deepSeekTools *gatewayhttp.DeepSeekToolsExecutor,
 ) mediaentry.Bindings {
@@ -111,10 +112,11 @@ func mediaBindings(
 		b.PlanRoute = func(ctx context.Context, key *apikey.APIKey, model string) routing.RoutePlan {
 			return planner.PlanKey(ctx, key, model)
 		}
-		b.VideoTasks = func() *media.VideoTasks { return video }
+		b.VideoTasks = func() *gatewayvideo.VideoTasks { return video }
 		b.Platform.SelectImages = common.Selection.SelectImages
 		b.Platform.Images = images.ForwardImages
 		b.Platform.GrokMedia = grok.ForwardGrokMedia
+		b.Platform.VideoContent = grok.ForwardVideoContent
 		b.Platform.Embeddings = auxiliary.ForwardEmbeddings
 		b.Platform.SystemOne = systemOne.Forward
 		b.Platform.DeepSeekTools = deepSeekTools.Forward
@@ -126,7 +128,6 @@ func mediaBindings(
 		b.Platform.RealtimeError = grok.HandleGrokRealtimeUpstreamError
 		b.Platform.RelayRealtime = grok.RelayGrokRealtimeFrames
 		b.Platform.Credential = credentials.Resolve
-		b.Platform.Stop429 = stopOpenAI429
 		b.Platform.ReportSwitch = common.Selection.RecordSwitch
 	}
 	return b
@@ -135,12 +136,12 @@ func mediaBindings(
 // provideGrokVideoTasks binds video state with the cache's optional billing
 // capability. Configured sticky seconds are passed as a duration to VideoTasks;
 // absent cfg leaves the options for the media constructor to normalize.
-func provideGrokVideoTasks(cache session.GatewayCache, cfg *config.Config) *media.VideoTasks {
+func provideGrokVideoTasks(cache session.GatewayCache, cfg *config.Config) *gatewayvideo.VideoTasks {
 	billing, _ := cache.(session.GrokVideoBillingCache)
-	var options media.VideoOptions
+	options := gatewayvideo.VideoOptions{DefaultModel: upstreamgrok.DefaultImagineVideoModel}
 	if cfg != nil {
 		// Video affinity receives the WebSocket sticky lifetime in configured seconds.
 		options.StickyTTL = time.Duration(cfg.Scheduling.SessionAffinity.TTLSeconds) * time.Second
 	}
-	return media.NewVideoTasks(cache, billing, options)
+	return gatewayvideo.NewVideoTasks(cache, billing, options)
 }

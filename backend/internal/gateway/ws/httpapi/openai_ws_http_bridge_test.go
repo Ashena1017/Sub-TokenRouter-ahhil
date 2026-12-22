@@ -19,9 +19,10 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	sessiontestkit "github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
@@ -31,9 +32,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/requestcontext"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/grok"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	xai "github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -115,7 +119,7 @@ func TestGrokContentPolicySSEErrorDoesNotMutateOrFailover(t *testing.T) {
 
 	require.Error(t, err)
 	require.NotNil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.Len(t, writes, 1)
 	require.Contains(t, string(writes[0]), "new_sensitive")
@@ -128,7 +132,7 @@ func TestGrokContentPolicySSEErrorDoesNotMutateOrFailover(t *testing.T) {
 // wsFixtureRuntimeOptions returns the fixture's WS settings pointer or nil
 // when options are absent. The pointer aliases the original WS field, so
 // subsequent fixture writes are visible through the returned configuration.
-func wsFixtureRuntimeOptions(options *wsFixtureOptions) *OpenAIWSOptions {
+func wsFixtureRuntimeOptions(options *wsFixtureOptions) *ws.Parameters {
 	if options == nil {
 		return nil
 	}
@@ -767,7 +771,7 @@ func TestOpenAIWSHTTPBridgeObjectToolOutputWithoutPreviousResponseIDReplaysMatch
 // case bridges for ordinary providers; Grok selects HTTP even for a small
 // anchored payload.
 func TestOpenAIWSHTTPBridgeDecisionKeepsSmallFramesOnWS(t *testing.T) {
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: OpenAIWSOptions{HTTPBridgeThresholdBytes: 100}}})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: ws.Parameters{HTTPBridgeThresholdBytes: 100}}})
 
 	require.False(t, svc.shouldBridgeOpenAIWSHTTP(nil, 99, ""))
 	require.True(t, svc.shouldBridgeOpenAIWSHTTP(nil, 100, ""))
@@ -784,7 +788,7 @@ func TestOpenAIWSHTTPBridgeDecisionKeepsSmallFramesOnWS(t *testing.T) {
 func TestOpenAIWSPassthroughFirstMessageBridgeDecision(t *testing.T) {
 	// Build an exact-size frame to exercise the inclusive bridge threshold.
 	const threshold = 100
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: OpenAIWSOptions{HTTPBridgeThresholdBytes: threshold}}})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: ws.Parameters{HTTPBridgeThresholdBytes: threshold}}})
 	exactThresholdPayload := `{"type":"response.create","input":"` +
 		strings.Repeat("x", threshold-len(`{"type":"response.create","input":""}`)) + `"}`
 
@@ -856,7 +860,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnTransportErrorFailoverSafety(t *testing.T) {
 			}})
 
 			require.Nil(t, result)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			if tt.wantFailover {
 				require.ErrorAs(t, err, &failoverErr)
 				require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
@@ -915,7 +919,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnHTTPStatusFailoverSafety(t *testing.T) {
 			}})
 
 			require.Nil(t, result)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			if tt.wantFailover {
 				require.ErrorAs(t, err, &failoverErr)
 				require.Equal(t, tt.status, failoverErr.StatusCode)
@@ -998,7 +1002,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnSSEErrorFailoverSafety(t *testing.T) {
 				return nil
 			}})
 
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.Nil(t, result)
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
@@ -1068,7 +1072,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnLaterTurn429FailsOverBeforeClientWrite(t *te
 	}})
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 	require.Zero(t, writes)
@@ -1091,8 +1095,8 @@ func TestOpenAIWSHTTPBridgeLaterTurn429CarriesCurrentTurnReplayPayload(t *testin
 		{
 			StatusCode: http.StatusOK,
 			Header: http.Header{
-				"Content-Type":          []string{"text/event-stream"},
-				openAIWSTurnStateHeader: []string{"old-provider-state"},
+				"Content-Type":                      []string{"text/event-stream"},
+				protocolopenai.CodexTurnStateHeader: []string{"old-provider-state"},
 			},
 			Body: io.NopCloser(strings.NewReader(
 				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_first\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"first-ok\"}]},{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"inspect\",\"arguments\":\"{}\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
@@ -1145,8 +1149,9 @@ func TestOpenAIWSHTTPBridgeLaterTurn429CarriesCurrentTurnReplayPayload(t *testin
 			serverErrCh <- readErr
 			return
 		}
-		proxyErr := svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, provider, "access-token-a", firstMessage, nil)
-		if _, ok := errors.AsType[*forwardcore.UpstreamFailoverError](proxyErr); !ok {
+		hooks := &ws.OpenAIIngressHooks{EffortPolicy: routing.ReasoningEffortPolicy{Mappings: []accessview.ReasoningEffortMapping{{From: "high", To: "medium"}, {From: "medium", To: "low"}}}}
+		proxyErr := svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, provider, "access-token-a", firstMessage, hooks)
+		if _, ok := errors.AsType[*failover.UpstreamFailoverError](proxyErr); !ok {
 			serverErrCh <- proxyErr
 			return
 		}
@@ -1159,7 +1164,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429CarriesCurrentTurnReplayPayload(t *testin
 		// assertions inspect the same full-input request that produces the second response.
 		retryPayloadCh <- retryPayload
 		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(
-			r.Context(), ginCtx, conn, &nextProvider, "access-token-b", retryPayload, nil,
+			r.Context(), ginCtx, conn, &nextProvider, "access-token-b", retryPayload, hooks,
 		)
 	}))
 	defer wsServer.Close()
@@ -1182,7 +1187,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429CarriesCurrentTurnReplayPayload(t *testin
 	require.Equal(t, "response.completed", gjson.GetBytes(completed, "type").String())
 
 	writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","input":[{"type":"function_call_output","call_id":"call_1","output":"second"}]}`))
+	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","reasoning":{"effort":"high"},"input":[{"type":"function_call_output","call_id":"call_1","output":"second"}]}`))
 	cancelWrite()
 	require.NoError(t, err)
 
@@ -1220,6 +1225,9 @@ func TestOpenAIWSHTTPBridgeLaterTurn429CarriesCurrentTurnReplayPayload(t *testin
 	require.Contains(t, string(upstream.bodies[0]), "first")
 	require.NotContains(t, string(upstream.bodies[2]), "previous_response_id")
 	require.Contains(t, string(upstream.bodies[2]), "second")
+	for _, body := range upstream.bodies[1:] {
+		require.Equal(t, "medium", gjson.GetBytes(body, "reasoning.effort").String(), "replacement must not map the admitted effort again")
+	}
 }
 
 // TestProxyOpenAIWSHTTPBridgeTurnRewritesCapacityShedCodeForClient compares
@@ -1385,15 +1393,60 @@ func TestProxyOpenAIWSHTTPBridgeTurnBareErrorFollowedByCompletedUsesCompleted(t 
 	require.Equal(t, "response.completed", gjson.GetBytes(writes[1], "type").String())
 }
 
+// TestProxyOpenAIWSHTTPBridgeTurnLargePreamble stages more than eight MiB as
+// one or two frames. The writer must receive each full message before the
+// first text delta, and the completed response must still supply usage.
+func TestProxyOpenAIWSHTTPBridgeTurnLargePreamble(t *testing.T) {
+	for _, eventCount := range []int{1, 2} {
+		t.Run(fmt.Sprintf("events=%d", eventCount), func(t *testing.T) {
+			payloadSize := (8 << 20) / eventCount
+			metadata := `{"type":"response.in_progress","response":{"id":"resp_large","metadata":{"text":"` +
+				strings.Repeat("x", payloadSize) + `"}}}`
+			delta := `{"type":"response.output_text.delta","delta":"ready"}`
+			terminal := `{"type":"response.completed","response":{"id":"resp_large","usage":{"input_tokens":4,"output_tokens":1}}}`
+			body := strings.Repeat("data: "+metadata+"\n\n", eventCount) + "data: " + delta + "\n\ndata: " + terminal + "\n\n"
+			upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)),
+			}}
+			options := &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: payloadSize + 1024}}
+			svc := newWSFixture(wsFixtureInputs{options: options, transport: upstream})
+			provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
+				LoadLocation: time.LoadLocation, ID: 12, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Concurrency: 1,
+			}}
+			client, _ := gin.CreateTestContext(httptest.NewRecorder())
+			client.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			payload := []byte(`{"type":"response.create","model":"gpt-5","input":"hi"}`)
+			var writes []string
+			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), client, wsHTTPBridgeTurnInput{
+				Provider: provider, Token: "sk-test", Payload: payload, PayloadBytes: len(payload), OriginalModel: "gpt-5", Turn: 1,
+				WriteClient: func(message []byte) error {
+					writes = append(writes, string(message))
+					return nil
+				},
+			})
+
+			require.NoError(t, err)
+			require.Equal(t, eventCount+2, len(writes))
+			for _, message := range writes[:eventCount] {
+				require.True(t, message == metadata, "bridge must preserve frame boundaries and metadata")
+			}
+			require.Equal(t, delta, writes[eventCount])
+			require.Equal(t, terminal, writes[eventCount+1])
+			require.Equal(t, 4, result.Usage.InputTokens)
+			require.Equal(t, 1, result.Usage.OutputTokens)
+		})
+	}
+}
+
 // TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataBeforeCapacityFailover supplies
-// created and in-progress metadata before an overload terminal. The first
-// attempt returns request-scoped retryable failover with nil result and leaves
-// every staged event outside client delivery.
+// more than eight MiB of metadata before an overload terminal. The first
+// attempt must reach the retryable capacity decision, expose no partial frames
+// and return the shared reservation for the next attempt.
 func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataBeforeCapacityFailover(t *testing.T) {
 	body := strings.Join([]string{
 		`data: {"type":"response.created","response":{"id":"resp_shed"}}`,
 		"",
-		`data: {"type":"response.in_progress","response":{"id":"resp_shed"}}`,
+		`data: {"type":"response.in_progress","response":{"id":"resp_shed","metadata":{"text":"` + strings.Repeat("x", 8<<20) + `"}}}`,
 		"",
 		`data: {"type":"response.failed","response":{"id":"resp_shed","status":"failed","error":{"message":"Our servers are currently overloaded. Please try again later."}}}`,
 		"",
@@ -1417,11 +1470,14 @@ func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataBeforeCapacityFailover(t *test
 	}})
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.True(t, failoverErr.RetryableOnSameProvider)
 	require.True(t, failoverErr.RequestScopedTransient)
 	require.Empty(t, writes)
+	var nextAttempt openai.FirstOutputReservation
+	defer nextAttempt.Release()
+	require.True(t, nextAttempt.Reserve(openai.OpenAIFirstOutputStageProcessBytes/2))
 }
 
 // TestProxyOpenAIWSHTTPBridgeTurnDoesNotReplayCapacityAfterSemanticOutput
@@ -1460,7 +1516,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnDoesNotReplayCapacityAfterSemanticOutput(t *
 	require.NotNil(t, result)
 	require.NoError(t, err)
 	require.Len(t, writes, 3)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.Contains(t, string(writes[2]), `"code":"server_error"`)
 	require.NotContains(t, string(writes[2]), "server_is_overloaded")
@@ -1510,7 +1566,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnRequiresTerminalEvent(t *testing.T) {
 				return nil
 			}})
 
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			if tt.wantFailover {
 				require.Nil(t, result)
 				require.ErrorAs(t, err, &failoverErr)
@@ -1546,7 +1602,7 @@ func TestOpenAIWSHTTPBridgeRelaysSSEFramesAsWebSocketMessages(t *testing.T) {
 		},
 		Body: io.NopCloser(strings.NewReader(sseBody)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: OpenAIWSOptions{HTTPBridgeThresholdBytes: 1}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream, corrector: openai.NewCodexToolCorrector()})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: ws.Parameters{HTTPBridgeThresholdBytes: 1}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream, corrector: openai.NewCodexToolCorrector()})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 7,
@@ -1564,8 +1620,8 @@ func TestOpenAIWSHTTPBridgeRelaysSSEFramesAsWebSocketMessages(t *testing.T) {
 		// result and err are the outcome of the same bridge invocation. The buffered
 		// send lets the handler publish its outcome while client reads events before inspecting
 		// these values; a nonnil result can coexist with an error.
-		result *forwardcore.OpenAIResult // observed bridge result metadata
-		err    error                     // final bridge invocation error
+		result *gatewayexecution.Observation // observed bridge result metadata
+		err    error                         // final bridge invocation error
 	}
 	// Buffer the one bridge outcome while the main test reads three socket events;
 	// reporting the result therefore does not depend on the main test selecting it first.
@@ -1631,7 +1687,7 @@ func TestOpenAIWSHTTPBridgeRelaysSSEFramesAsWebSocketMessages(t *testing.T) {
 
 	require.NotNil(t, upstream.lastReq)
 	require.Equal(t, http.MethodPost, upstream.lastReq.Method)
-	require.Equal(t, "true", upstream.lastReq.Header.Get(media.ResponsesLiteHeader))
+	require.Equal(t, "true", upstream.lastReq.Header.Get(gatewayimage.ResponsesLiteHeader))
 	require.False(t, gjson.GetBytes(upstream.lastBody, "type").Exists())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "generate").Exists())
 	require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
@@ -1712,7 +1768,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnForGrokDefaultModelErrorUsesCanonicalKey(t *
 	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, wsHTTPBridgeTurnInput{Provider: provider, Token: "access-token", Payload: payload, PayloadBytes: len(payload), OriginalModel: "", Turn: 1, WriteClient: func([]byte) error { return nil }})
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Len(t, repo.modelRateLimitCalls, 1)
 	require.Equal(t, xai.DefaultResponsesModel, repo.modelRateLimitCalls[0].scope)
@@ -1839,7 +1895,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnPromotesCodexAdditionalToolsForMixedCache(t 
 	require.False(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="custom")`).Exists())
 	require.False(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="namespace")`).Exists())
 	require.Equal(t, "isolated-ws-cache-id", gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
-	require.Equal(t, "isolated-ws-cache-id", upstream.lastReq.Header.Get(gatewayhttp.GrokConversationIDHeader))
+	require.Equal(t, "isolated-ws-cache-id", upstream.lastReq.Header.Get(grok.ConversationIDHeader))
 	require.Empty(t, upstream.lastReq.Header.Get("X-TokenRouter-Grok-Client-Tool-Cache"))
 }
 
@@ -2014,7 +2070,7 @@ func TestProxyResponsesWebSocketFromClientForGrokUsesXAIHTTPBridge(t *testing.T)
 	require.Equal(t, "grok", gjson.GetBytes(upstream.bodies[1], "model").String())
 	require.Equal(t, "grok-4.3", gjson.GetBytes(upstream.bodies[2], "model").String())
 	require.NotEmpty(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
-	require.Equal(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String(), upstream.lastReq.Header.Get(gatewayhttp.GrokConversationIDHeader))
+	require.Equal(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String(), upstream.lastReq.Header.Get(grok.ConversationIDHeader))
 	require.Equal(t, "web_search", gjson.GetBytes(upstream.lastBody, "tools.0.type").String())
 	require.Equal(t, "x_search", gjson.GetBytes(upstream.lastBody, "tools.1.type").String())
 	require.Equal(t, "none", gjson.GetBytes(upstream.lastBody, "tool_choice").String())
@@ -2025,9 +2081,9 @@ func TestProxyResponsesWebSocketFromClientForGrokUsesXAIHTTPBridge(t *testing.T)
 	require.Equal(t, firstIdentity, secondIdentity)
 	require.NotEmpty(t, thirdIdentity)
 	require.NotEqual(t, firstIdentity, thirdIdentity)
-	require.Equal(t, firstIdentity, upstream.requests[0].Header.Get(gatewayhttp.GrokConversationIDHeader))
-	require.Equal(t, secondIdentity, upstream.requests[1].Header.Get(gatewayhttp.GrokConversationIDHeader))
-	require.Equal(t, thirdIdentity, upstream.requests[2].Header.Get(gatewayhttp.GrokConversationIDHeader))
+	require.Equal(t, firstIdentity, upstream.requests[0].Header.Get(grok.ConversationIDHeader))
+	require.Equal(t, secondIdentity, upstream.requests[1].Header.Get(grok.ConversationIDHeader))
+	require.Equal(t, thirdIdentity, upstream.requests[2].Header.Get(grok.ConversationIDHeader))
 	require.False(t, gjson.GetBytes(upstream.lastBody, "type").Exists())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "generate").Exists())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_retention").Exists())
@@ -2053,7 +2109,7 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 		},
 		Body: io.NopCloser(strings.NewReader(sseBody)),
 	}}
-	options := &wsFixtureOptions{WS: OpenAIWSOptions{ClientReadLimitBytes: 64 * 1024 * 1024, HTTPBridgeThresholdBytes: 17*1024*1024 + 512}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
+	options := &wsFixtureOptions{WS: ws.Parameters{ClientReadLimitBytes: 64 * 1024 * 1024, HTTPBridgeThresholdBytes: 17*1024*1024 + 512}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
 	svc := newWSFixture(wsFixtureInputs{options: options, transport: upstream, corrector: openai.NewCodexToolCorrector()})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
@@ -2088,15 +2144,15 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 		// turn, result and err are captured together by AfterTurn before channel
 		// publication. The main test receives this outcome after the client terminal
 		// and server exit, keeping the result associated with its local turn.
-		turn   int                       // local bridge execution turn number
-		result *forwardcore.OpenAIResult // observed bridge result metadata
-		err    error                     // final bridge invocation error
+		turn   int                           // local bridge execution turn number
+		result *gatewayexecution.Observation // observed bridge result metadata
+		err    error                         // final bridge invocation error
 	}
 	// Keep AfterTurn nonblocking until the large client frame has completed and
 	// the main test can inspect the captured turn ID, usage and terminal outcome.
 	turnOutcomeCh := make(chan turnOutcome, 1)
 	hooks := &ws.OpenAIIngressHooks{
-		AfterTurn: func(capture ws.OpenAITurnCapture) {
+		AfterTurn: func(capture ws.TurnCapture) {
 			turnOutcomeCh <- turnOutcome{turn: capture.Turn, result: capture.Result, err: capture.Err}
 		},
 	}
@@ -2493,7 +2549,7 @@ func TestHTTPBridgeWarmupContinuation(t *testing.T) {
 			}}
 			// Buffer both turn captures and final session return so warmup and generating
 			// callbacks can complete while the client reads their corresponding terminal events.
-			captures := make(chan ws.OpenAITurnCapture, 2)
+			captures := make(chan ws.TurnCapture, 2)
 			finished := make(chan error, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := coderws.Accept(w, r, nil)
@@ -2511,7 +2567,7 @@ func TestHTTPBridgeWarmupContinuation(t *testing.T) {
 				}
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = r
-				finished <- svc.ProxyResponsesWebSocketFromClient(ctx, c, conn, provider, "test", first, &ws.OpenAIIngressHooks{AfterTurn: func(capture ws.OpenAITurnCapture) { captures <- capture }})
+				finished <- svc.ProxyResponsesWebSocketFromClient(ctx, c, conn, provider, "test", first, &ws.OpenAIIngressHooks{AfterTurn: func(capture ws.TurnCapture) { captures <- capture }})
 			}))
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2638,7 +2694,7 @@ func TestOpenAIWSHTTPBridgeSSEErrorSideEffectsRunOncePerPlatform(t *testing.T) {
 			}})
 
 			require.Nil(t, result)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 			require.Zero(t, writes)
@@ -2700,7 +2756,7 @@ func TestOpenAIWSHTTPBridgeTerminalSideEffectsWithOptionalRequest(t *testing.T) 
 				}})
 
 				require.Nil(t, result)
-				var failure *forwardcore.UpstreamFailoverError
+				var failure *failover.UpstreamFailoverError
 				require.ErrorAs(t, err, &failure)
 				require.Equal(t, http.StatusUnauthorized, failure.StatusCode)
 				require.Zero(t, writes)
@@ -3247,7 +3303,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 			Provider: openAIProv, Token: "sk-a", Payload: turn1Payload, PayloadBytes: len(turn1Payload),
 			OriginalModel: "gpt-5.4", Turn: 1, WriteClient: func([]byte) error { return nil },
 		})
-		var failoverA *forwardcore.UpstreamFailoverError
+		var failoverA *failover.UpstreamFailoverError
 		require.ErrorAs(t, errA, &failoverA)
 		_, hasPrematureMap := gatewayhttp.OpenAIWSHTTPBridgeToolMapFromContext(c)
 		require.False(t, hasPrematureMap, "failed Turn 1 attempt must not publish session ToolMap onto shared Gin context")
@@ -3316,7 +3372,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 			Provider: openAIProv, Token: "sk-a", Payload: turn2ResetWithHistory, PayloadBytes: len(turn2ResetWithHistory),
 			OriginalModel: "gpt-5.4", Turn: 2, WriteClient: func([]byte) error { return nil },
 		})
-		var failover2A *forwardcore.UpstreamFailoverError
+		var failover2A *failover.UpstreamFailoverError
 		require.ErrorAs(t, err2A, &failover2A)
 		savedAfter429, presentAfter429 := gatewayhttp.OpenAIWSHTTPBridgeToolMapFromContext(c)
 		require.True(t, presentAfter429)
@@ -3434,4 +3490,17 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 		require.Contains(t, joined, `"namespace":"db"`)
 		require.Contains(t, joined, `"name":"query"`)
 	})
+}
+
+// TestAstraBridgeReplay retains no-ID clock pairs across terminal snapshots.
+// The two sides use one call ID and must survive deduplication in both
+// continuation and replacement-provider histories.
+func TestAstraBridgeReplay(t *testing.T) {
+	var collector openAIWSToolCallReplayCollector
+	payload := []byte(`{"response":{"output":[{"type":"reasoning_deadline","deadline":"2026-12-15T00:00:00Z"},{"type":"clock_call","call_id":"call_1"},{"type":"clock_call_output","call_id":"call_1","output":"now"},{"type":"video_read_call","call_id":"call_2","compression":0.05}]}}`)
+	collector.AddEvent("response.incomplete", payload)
+	collector.AddEvent("response.incomplete", payload)
+	require.Len(t, collector.Items(), 4)
+	require.Equal(t, collector.Items(), collector.AllItems())
+	require.Contains(t, string(collector.Items()[3]), "0.05")
 }

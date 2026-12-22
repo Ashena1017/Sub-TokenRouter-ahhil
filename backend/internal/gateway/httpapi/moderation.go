@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -39,10 +40,22 @@ import (
 // These Gin keys retain Cyber recording state, current-turn content and an
 // explicit prompt excerpt for warning attribution across event and completion observations.
 const (
-	CyberWarningRecordedKey      = "openai_cyber_warning_recorded"
-	CyberWarningSnapshotKey      = "openai_cyber_warning_snapshot"
-	CyberWarningPromptExcerptKey = "openai_cyber_warning_prompt_excerpt"
+	CyberWarningRecordedKey        = "openai_cyber_warning_recorded"
+	CyberWarningSnapshotKey        = "openai_cyber_warning_snapshot"
+	CyberWarningPromptExcerptKey   = "openai_cyber_warning_prompt_excerpt"
+	cyberWarningSnapshotBindingKey = "openai_cyber_warning_snapshot_binding"
 )
+
+// cyberWarningSnapshotBinding ties a retained current-turn moderation snapshot
+// to the exact protocol and body slice header from which it was extracted.
+type cyberWarningSnapshotBinding struct {
+	// protocol, bodyData, and bodyLen must all match before BuildContentModerationInput
+	// reuses snapshot, ensuring any intermediate body rewrite forces fresh extraction.
+	protocol string                            // extraction protocol identifier
+	bodyData *byte                             // original body backing pointer
+	bodyLen  int                               // original body byte length
+	snapshot moderation.ContentModerationInput // extracted current-turn content
+}
 
 // ModerationEndpoints reads normalized endpoint and forced-platform evidence
 // for HTTP input.
@@ -83,10 +96,6 @@ type ModerationPort interface {
 	// returned error separately from scope eligibility.
 	CyberSessionBlockGroupInScope(context.Context, *int64) (bool, error)
 }
-
-// ContentModerationIdentity carries separately resolved risk actor, billing
-// owner and team attribution.
-type ContentModerationIdentity = moderationflow.Identity
 
 // GatewayModerationEndpoints reads the request route and forced platform.
 type GatewayModerationEndpoints struct{}
@@ -292,6 +301,12 @@ func SetOpenAICyberWarningRequestSnapshot(c *gin.Context, protocol string, body 
 		timing.ObserveSubstage(c.Request.Context(), "moderation_extract_ms", time.Since(extractStart))
 	}
 	c.Set(CyberWarningSnapshotKey, snapshot)
+	c.Set(cyberWarningSnapshotBindingKey, cyberWarningSnapshotBinding{
+		protocol: protocol,
+		bodyData: unsafe.SliceData(body),
+		bodyLen:  len(body),
+		snapshot: snapshot,
+	})
 	excerpt := moderation.ExtractContentModerationPromptExcerptFromInput(snapshot)
 	SetOpenAICyberWarningPromptExcerpt(c, excerpt)
 }
@@ -380,7 +395,6 @@ func BuildContentModerationInput(endpoints ModerationEndpoints, c *gin.Context, 
 		BillingUserID: identity.BillingUserID,
 		TeamID:        identity.TeamID,
 		Endpoint:      endpoints.Inbound(c),
-		Provider:      ContentModerationProvider(apiKey),
 		Model:         strings.TrimSpace(model),
 		Protocol:      protocol,
 		Body:          body,
@@ -404,6 +418,19 @@ func BuildContentModerationInput(endpoints ModerationEndpoints, c *gin.Context, 
 	if input.Endpoint == "" && c.Request != nil && c.Request.URL != nil {
 		input.Endpoint = c.Request.URL.Path
 	}
+	if c != nil && len(body) > 0 {
+		if raw, ok := c.Get(cyberWarningSnapshotBindingKey); ok {
+			// Reuse the request snapshot only when protocol and backing slice match, so any
+			// intervening prompt or bootstrap rewrite triggers fresh extraction on the new bytes.
+			if binding, ok := raw.(cyberWarningSnapshotBinding); ok &&
+				binding.protocol == protocol &&
+				binding.bodyLen == len(body) &&
+				binding.bodyData == unsafe.SliceData(body) {
+				copied := moderationflow.SnapshotContent(binding.snapshot)
+				input.PreExtracted = &copied
+			}
+		}
+	}
 	return input
 }
 
@@ -411,7 +438,7 @@ func BuildContentModerationInput(endpoints ModerationEndpoints, c *gin.Context, 
 // billing-owner resolution from Key and subject evidence. Missing keys retain
 // subject identity; the shared resolver owns precedence and copied team ID
 // storage for the returned value.
-func ResolveContentModerationIdentity(key *apikey.APIKey, subject authctx.AuthSubject) ContentModerationIdentity {
+func ResolveContentModerationIdentity(key *apikey.APIKey, subject authctx.AuthSubject) moderationflow.Identity {
 	return moderationflow.ResolveIdentity(key, subject.UserID)
 }
 
@@ -425,15 +452,6 @@ func CloneContentModerationID(value *int64) *int64 {
 	}
 	cloned := *value
 	return &cloned
-}
-
-// ContentModerationProvider returns an unspecified provider for ordinary API
-// Key metadata.
-func ContentModerationProvider(apiKey *apikey.APIKey) string {
-	if apiKey == nil || apiKey.Group == nil {
-		return ""
-	}
-	return ""
 }
 
 // ContentModerationRequestID returns the trimmed telemetry request correlation

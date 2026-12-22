@@ -12,7 +12,7 @@ import (
 	"github.com/lib/pq"
 
 	dbent "github.com/TokenFlux/TokenRouter/ent"
-	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/promotion"
 )
 
@@ -160,7 +160,7 @@ func NewAffiliateRepository(client *dbent.Client, balances TransferBalanceFactor
 // controls participation and completion.
 func (r *affiliateRepository) EnsureUserAffiliate(ctx context.Context, userID int64) (*promotion.AffiliateSummary, error) {
 	if userID <= 0 {
-		return nil, identity.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 	client := clientFromContext(ctx, r.client)
 	return ensureUserAffiliateWithClient(ctx, client, userID)
@@ -697,12 +697,10 @@ func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, fi
 	})
 	baseJoin := `
 FROM user_affiliate_ledger ual
-JOIN payment_orders po ON po.id = ual.source_order_id
-LEFT JOIN subscription_plans sp ON sp.id = po.plan_id
+LEFT JOIN payment_orders po ON po.id = ual.source_order_id
 JOIN users invitee ON invitee.id = ual.source_user_id
 JOIN users inviter ON inviter.id = ual.user_id
-WHERE ual.action = 'accrue'
-  AND ual.source_order_id IS NOT NULL`
+WHERE ual.action = 'accrue'`
 	// The base query already restricts accrual actions, so append optional
 	// predicates with AND while retaining their numbered arguments and their
 	// original values.
@@ -731,30 +729,36 @@ WHERE ual.action = 'accrue'
 	// whitespace-only text remains selected. Order fields supply monetary
 	// observations independently of the ledger's granted quota.
 	rows, err := client.QueryContext(ctx, `
-SELECT po.id,
-       po.out_trade_no,
+SELECT COALESCE(po.id, 0),
+       COALESCE(po.out_trade_no, ''),
        ual.user_id,
        COALESCE(inviter.email, ''),
        COALESCE(inviter.username, ''),
        ual.source_user_id,
        COALESCE(invitee.email, ''),
        COALESCE(invitee.username, ''),
-       po.amount::double precision,
-       po.pay_amount::double precision,
-       COALESCE(NULLIF(po.order_type, ''), 'balance'),
+       COALESCE(po.amount, 0)::double precision,
+       COALESCE(po.pay_amount, 0)::double precision,
+       CASE
+           WHEN po.id IS NULL THEN ''
+           ELSE COALESCE(NULLIF(po.order_type, ''), 'balance')
+       END,
        CASE
            WHEN COALESCE(NULLIF(po.order_type, ''), 'balance') = 'subscription'
            THEN COALESCE(
                NULLIF(UPPER(po.plan_snapshot->>'currency'), ''),
-               NULLIF(UPPER(sp.currency), ''),
-               'USD'
+               NULLIF(UPPER(po.provider_snapshot->>'currency'), ''),
+               'CNY'
            )
            ELSE ''
        END,
-       COALESCE(NULLIF(UPPER(po.provider_snapshot->>'currency'), ''), 'CNY'),
+       CASE
+           WHEN po.id IS NULL THEN ''
+           ELSE COALESCE(NULLIF(UPPER(po.provider_snapshot->>'currency'), ''), 'CNY')
+       END,
        ual.amount::double precision,
-       po.payment_type,
-       po.status,
+       COALESCE(po.payment_type, ''),
+       COALESCE(po.status, ''),
        ual.created_at
 `+baseJoin+where+`
 `+orderBy+`
@@ -913,7 +917,7 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 // selected client supplies the read's transaction visibility.
 func (r *affiliateRepository) GetAffiliateUserOverview(ctx context.Context, userID int64) (*promotion.AffiliateUserOverview, error) {
 	if userID <= 0 {
-		return nil, identity.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 	client := clientFromContext(ctx, r.client)
 	rows, err := client.QueryContext(ctx, affiliateUserOverviewSQL, userID)
@@ -929,7 +933,7 @@ func (r *affiliateRepository) GetAffiliateUserOverview(ctx context.Context, user
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		return nil, identity.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 
 	var overview promotion.AffiliateUserOverview
@@ -1231,7 +1235,7 @@ func queryUserBalance(ctx context.Context, client affiliateQueryExecer, userID i
 		if err := rows.Err(); err != nil {
 			return 0, err
 		}
-		return 0, identity.ErrUserNotFound
+		return 0, billing.ErrUserNotFound
 	}
 	var balance float64
 	if err := rows.Scan(&balance); err != nil {
@@ -1267,7 +1271,7 @@ LIMIT 1`, userID)
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		return nil, identity.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 
 	var snapshot affiliateTransferSnapshot
@@ -1332,7 +1336,7 @@ func isAffiliateUniqueViolation(err error) bool {
 // code-format rules before persistence.
 func (r *affiliateRepository) UpdateUserAffCode(ctx context.Context, userID int64, newCode string) error {
 	if userID <= 0 {
-		return identity.ErrUserNotFound
+		return billing.ErrUserNotFound
 	}
 	code := strings.ToUpper(strings.TrimSpace(newCode))
 	if code == "" {
@@ -1362,7 +1366,7 @@ WHERE user_id = $2`, code, userID)
 		// custom-code success is reported.
 		affected, _ := res.RowsAffected()
 		if affected == 0 {
-			return identity.ErrUserNotFound
+			return billing.ErrUserNotFound
 		}
 		return nil
 	})
@@ -1379,7 +1383,7 @@ WHERE user_id = $2`, code, userID)
 // generateAffiliateCode's toolchain behavior.
 func (r *affiliateRepository) ResetUserAffCode(ctx context.Context, userID int64) (string, error) {
 	if userID <= 0 {
-		return "", identity.ErrUserNotFound
+		return "", billing.ErrUserNotFound
 	}
 	var newCode string
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
@@ -1411,7 +1415,7 @@ WHERE user_id = $2`, candidate, userID)
 			// candidate as its saved code.
 			affected, _ := res.RowsAffected()
 			if affected == 0 {
-				return identity.ErrUserNotFound
+				return billing.ErrUserNotFound
 			}
 			newCode = candidate
 			return nil
@@ -1435,7 +1439,7 @@ WHERE user_id = $2`, candidate, userID)
 // transaction.
 func (r *affiliateRepository) SetUserRebateRate(ctx context.Context, userID int64, ratePercent *float64) error {
 	if userID <= 0 {
-		return identity.ErrUserNotFound
+		return billing.ErrUserNotFound
 	}
 	return r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		if _, err := ensureUserAffiliateWithClient(txCtx, txClient, userID); err != nil {
@@ -1456,7 +1460,7 @@ WHERE user_id = $2`, nullableArg(ratePercent), userID)
 		// attempt.
 		affected, _ := res.RowsAffected()
 		if affected == 0 {
-			return identity.ErrUserNotFound
+			return billing.ErrUserNotFound
 		}
 		return nil
 	})

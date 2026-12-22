@@ -9,6 +9,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // marketplace.go converts routing marketplace results into JSON response
@@ -17,8 +18,6 @@ import (
 // may carry a numeric zero before HTTP conversion. ImagePriceSizes retains
 // which sizes were quoted; the mapper emits a pointer for a known free size
 // and leaves an unavailable size absent from JSON.
-// Per-request amounts and video defaults retain optional pointers so explicit
-// zero prices stay distinguishable from unavailable quotes.
 //
 // Marketplace groups also carry optional observations and route display
 // attributes supplied by routing. Conversion allocates the group, model,
@@ -34,13 +33,11 @@ type ModelMarketplaceStats struct {
 	TotalUsers  int64 `json:"total_users"`  // public total user count
 }
 
-// ModelMarketplacePricing exposes token, request, and media amounts with optional
+// ModelMarketplacePricing exposes token and media unit amounts with optional
 // pricing modifiers for a public group quote.
 type ModelMarketplacePricing struct {
-	IndependentPricing bool `json:"independent_pricing,omitempty"`
-	// PerRequestPrice carries the resolved USD charge for one request.
-	// A nil pointer omits unavailable pricing; a pointer to zero encodes free use.
-	PerRequestPrice *float64 `json:"per_request_price,omitempty"`
+	IndependentPricing bool     `json:"independent_pricing,omitempty"`
+	PerRequestPrice    *float64 `json:"per_request_price,omitempty"`
 	// VideoPrices carries the available per-resolution amounts, including zero.
 	// The billing quote already applies the group multiplier to each value.
 	VideoPrices map[string]float64 `json:"video_prices,omitempty"`
@@ -88,12 +85,26 @@ type ModelMarketplacePricing struct {
 	// TimePricing carries configured card periods separately from token amounts
 	// so the marketplace can show the applicable time-dependent multiplier.
 	TimePricing *ModelMarketplaceTimePricing `json:"time_pricing,omitempty"` // optional daily token schedule
-	// ImagePrice1K, ImagePrice2K, and ImagePrice4K retain the quote's size
-	// availability. A nil pointer omits an unavailable size; a nonnil zero
-	// encodes a known free image.
-	ImagePrice1K *float64 `json:"image_price_1k,omitempty"` // USD per 1K output image
-	ImagePrice2K *float64 `json:"image_price_2k,omitempty"` // USD per 2K output image
-	ImagePrice4K *float64 `json:"image_price_4k,omitempty"` // USD per 4K output image
+	// ImagePrice1K, ImagePrice2K, ImagePrice4K, and ImagePrice8K retain the
+	// quote's size availability. A nil pointer omits an unavailable size; a
+	// nonnil zero encodes a known free image.
+	ImagePricesByQuality map[string]pricing.MediaPrices `json:"image_prices_by_quality,omitempty"` // Per-output prices.
+	InputPricePerImage   *float64                       `json:"input_price_per_image,omitempty"`   // Per-source price.
+	ImagePrice1K         *float64                       `json:"image_price_1k,omitempty"`          // USD per 1K output image
+	ImagePrice2K         *float64                       `json:"image_price_2k,omitempty"`          // USD per 2K output image
+	ImagePrice4K         *float64                       `json:"image_price_4k,omitempty"`          // USD per 4K output image
+	ImagePrice8K         *float64                       `json:"image_price_8k,omitempty"`          // USD per 8K output image
+	// RequestUnits exposes per-request and standalone-tool unit prices in card
+	// order, preserving zero values as explicitly free units.
+	RequestUnits []ModelMarketplaceRequestUnit `json:"request_units,omitempty"` // quoted per-request or operation unit rates
+}
+
+// ModelMarketplaceRequestUnit exposes one quoted per-request or standalone-tool
+// unit price with its optional tier label and canonical unit code.
+type ModelMarketplaceRequestUnit struct {
+	Label      string  `json:"label,omitempty"` // configured tier label when non-empty
+	Unit       string  `json:"unit,omitempty"`  // canonical unit code ("request", "1k_calls", "1k_pages", "10k_chars", "hour")
+	USDPerUnit float64 `json:"usd_per_unit"`    // USD per unit including group rate multiplier
 }
 
 // ModelMarketplacePricingInterval exposes quoted token amounts within one
@@ -154,18 +165,20 @@ type ModelMarketplaceTimePricingPeriod struct {
 // ModelMarketplaceModel combines a requestable ID with display attributes and
 // a public quote.
 type ModelMarketplaceModel struct {
+	VideoReadProtocols []protocol.ProtocolID `json:"video_read_protocols,omitempty"` // client video tool entries
 	// ProtocolAttributes exposes display ranges keyed by requestable client protocol.
 	// Missing data leaves protocol labels available while their attributes remain unknown.
 	ProtocolAttributes map[protocol.ProtocolID]modelcatalog.Presentation `json:"protocol_attributes,omitempty"`
 	// Attributes contains route-aware display information when the attribute
 	// query succeeds; nil leaves capability details unknown while the model and
 	// quote remain available.
-	Attributes       *routing.EffectiveModelAttributes `json:"attributes,omitempty"`        // optional effective display attributes
-	ID               string                            `json:"id"`                          // client request model ID
-	DisplayName      string                            `json:"display_name"`                // resolved model display name
-	Pricing          ModelMarketplacePricing           `json:"pricing"`                     // public group model quote
-	InputModalities  []string                          `json:"input_modalities,omitempty"`  // legacy input modality labels
-	OutputModalities []string                          `json:"output_modalities,omitempty"` // legacy output modality labels
+	Attributes       *modelcatalog.Presentation `json:"attributes,omitempty"`        // optional effective display attributes
+	ID               string                     `json:"id"`                          // client request model ID
+	Author           string                     `json:"author,omitempty"`            // optional verified canonical author ID
+	DisplayName      string                     `json:"display_name"`                // resolved model display name
+	Pricing          ModelMarketplacePricing    `json:"pricing"`                     // public group model quote
+	InputModalities  []string                   `json:"input_modalities,omitempty"`  // legacy input modality labels
+	OutputModalities []string                   `json:"output_modalities,omitempty"` // legacy output modality labels
 	// Protocols and NativeProtocols come from the same requestable model
 	// resolution. For each client entry, NativeProtocols requires every provider
 	// contributing that entry to route it directly; Protocols also contains
@@ -268,20 +281,18 @@ type ModelMarketplaceOption struct {
 // ModelMarketplaceRuntimeMetricsSummary contains masked weighted averages for
 // one group-model metrics window.
 type ModelMarketplaceRuntimeMetricsSummary struct {
-	AvgTTFTMs       *float64 `json:"avg_ttft_ms,omitempty"`        // weighted TTFT average in ms
-	AvgTPS          *float64 `json:"avg_tps,omitempty"`            // weighted TPS average
-	AvgCacheHitRate *float64 `json:"avg_cache_hit_rate,omitempty"` // weighted cache hit percentage
-	AvgDurationMs   *float64 `json:"avg_duration_ms,omitempty"`    // weighted total duration in ms
+	LowSampleMetrics []string `json:"low_sample_metrics,omitempty"` // only enabled, observed metrics
+	AvgTTFTMs        *float64 `json:"avg_ttft_ms,omitempty"`        // weighted TTFT average in ms
+	AvgTPS           *float64 `json:"avg_tps,omitempty"`            // weighted TPS average
+	AvgCacheHitRate  *float64 `json:"avg_cache_hit_rate,omitempty"` // weighted cache hit percentage
+	AvgDurationMs    *float64 `json:"avg_duration_ms,omitempty"`    // weighted total duration in ms
 }
 
 // ModelMarketplaceRuntimeMetricsPoint contains one local-timezone bucket's
 // masked weighted averages.
 type ModelMarketplaceRuntimeMetricsPoint struct {
-	Bucket          string   `json:"bucket"`                       // formatted local bucket timestamp
-	AvgTTFTMs       *float64 `json:"avg_ttft_ms,omitempty"`        // bucket TTFT average in ms
-	AvgTPS          *float64 `json:"avg_tps,omitempty"`            // bucket TPS average
-	AvgCacheHitRate *float64 `json:"avg_cache_hit_rate,omitempty"` // bucket cache hit percentage
-	AvgDurationMs   *float64 `json:"avg_duration_ms,omitempty"`    // bucket total duration in ms
+	Bucket                                string `json:"bucket"` // formatted local bucket timestamp
+	ModelMarketplaceRuntimeMetricsSummary        // weighted values and low-sample hints
 }
 
 // ModelMarketplaceRuntimeMetrics carries on-demand runtime metric trends for
@@ -294,7 +305,7 @@ type ModelMarketplaceRuntimeMetrics struct {
 	Granularity    string                                `json:"granularity"`     // applied bucket precision
 	Timezone       string                                `json:"timezone"`        // applied IANA timezone
 	EnabledMetrics []string                              `json:"enabled_metrics"` // enabled metric keys for group
-	LowSample      bool                                  `json:"low_sample"`      // true when 0 < samples < 10
+	LowSample      bool                                  `json:"low_sample"`      // nonempty window below the site request minimum
 	Summary        ModelMarketplaceRuntimeMetricsSummary `json:"summary"`         // period weighted averages
 	Points         []ModelMarketplaceRuntimeMetricsPoint `json:"points"`          // ordered bucket averages
 }
@@ -312,10 +323,12 @@ func ModelMarketplaceGroupsFromRouting(groups []routing.ModelMarketplaceGroup) [
 		for _, model := range group.Models {
 			models = append(models, ModelMarketplaceModel{
 				ID:                 model.ID,
+				Author:             model.Author,
 				DisplayName:        model.DisplayName,
 				Pricing:            modelMarketplacePricingFromRouting(model.Pricing),
 				InputModalities:    model.InputModalities,
 				Attributes:         model.Attributes,
+				VideoReadProtocols: model.VideoReadProtocols,
 				ProtocolAttributes: model.ProtocolAttributes,
 				OutputModalities:   model.OutputModalities,
 				Protocols:          model.Protocols,
@@ -380,7 +393,7 @@ func modelMarketplaceAvailabilityFromRouting(availability *routing.GroupAvailabi
 // modelMarketplaceCapacityFromRouting copies current capacity observations
 // into a new DTO. A nil summary remains nil so unavailable capacity can be
 // omitted, while a present summary retains zero observations.
-func modelMarketplaceCapacityFromRouting(capacity *routing.GroupCapacitySummary) *ModelMarketplaceCapacity {
+func modelMarketplaceCapacityFromRouting(capacity *accessview.GroupCapacitySummary) *ModelMarketplaceCapacity {
 	if capacity == nil {
 		return nil
 	}
@@ -398,10 +411,9 @@ func modelMarketplaceCapacityFromRouting(capacity *routing.GroupCapacitySummary)
 // without recalculating its amounts. It allocates interval records and daily
 // schedule records, retains video maps and optional scalar pointers as read-only
 // quote data, and derives optional image prices from size-presence metadata so
-// declared free sizes remain encoded. Free per-request amounts and video
-// defaults retain their nonnil pointers, while unavailable amounts remain
-// absent. Video dimension keys pass through using the canonical labels supplied
-// by the billing quote.
+// declared free sizes remain encoded. A free video default retains its nonnil
+// pointer, while an unavailable default remains absent. Video dimension keys
+// pass through using the canonical labels supplied by the billing quote.
 func modelMarketplacePricingFromRouting(pricing pricing.ModelDisplayPricing) ModelMarketplacePricing {
 	intervals := make([]ModelMarketplacePricingInterval, 0, len(pricing.ContextIntervals))
 	for _, interval := range pricing.ContextIntervals {
@@ -430,6 +442,18 @@ func modelMarketplacePricingFromRouting(pricing pricing.ModelDisplayPricing) Mod
 			FastCacheReadPricePerToken:     interval.FastCacheReadPricePerToken,
 			FastImageOutputPricePerToken:   interval.FastImageOutputPricePerToken,
 		})
+	}
+
+	var requestUnits []ModelMarketplaceRequestUnit
+	if len(pricing.RequestUnits) > 0 {
+		requestUnits = make([]ModelMarketplaceRequestUnit, len(pricing.RequestUnits))
+		for i, u := range pricing.RequestUnits {
+			requestUnits[i] = ModelMarketplaceRequestUnit{
+				Label:      u.Label,
+				Unit:       u.Unit,
+				USDPerUnit: u.USDPerUnit,
+			}
+		}
 	}
 
 	return ModelMarketplacePricing{
@@ -463,9 +487,12 @@ func modelMarketplacePricingFromRouting(pricing pricing.ModelDisplayPricing) Mod
 		ContextIntervals:               intervals,
 		MaxReasoningEffortMultiplier:   pricing.MaxReasoningEffortMultiplier,
 		TimePricing:                    modelMarketplaceTimePricingFromRouting(pricing.TimePricing),
-		ImagePrice1K:                   imagePriceValue(pricing, "1K", pricing.ImagePrice1K),
-		ImagePrice2K:                   imagePriceValue(pricing, "2K", pricing.ImagePrice2K),
-		ImagePrice4K:                   imagePriceValue(pricing, "4K", pricing.ImagePrice4K),
+		ImagePricesByQuality:           pricing.ImagePricesByQuality, InputPricePerImage: pricing.InputPricePerImage,
+		ImagePrice1K: imagePriceValue(pricing, "1K", pricing.ImagePrice1K),
+		ImagePrice2K: imagePriceValue(pricing, "2K", pricing.ImagePrice2K),
+		ImagePrice4K: imagePriceValue(pricing, "4K", pricing.ImagePrice4K),
+		ImagePrice8K: imagePriceValue(pricing, "8K", pricing.ImagePrice8K),
+		RequestUnits: requestUnits,
 	}
 }
 
@@ -526,11 +553,8 @@ func ModelMarketplaceRuntimeMetricsFromRouting(result *routing.MarketplaceRuntim
 	points := make([]ModelMarketplaceRuntimeMetricsPoint, 0, len(result.Points))
 	for _, point := range result.Points {
 		points = append(points, ModelMarketplaceRuntimeMetricsPoint{
-			Bucket:          point.Bucket,
-			AvgTTFTMs:       point.AvgTTFTMs,
-			AvgTPS:          point.AvgTPS,
-			AvgCacheHitRate: point.AvgCacheHitRate,
-			AvgDurationMs:   point.AvgDurationMs,
+			Bucket:                                point.Bucket,
+			ModelMarketplaceRuntimeMetricsSummary: runtimeMetricsSummary(point.MarketplaceRuntimeMetricsSummary),
 		})
 	}
 	return &ModelMarketplaceRuntimeMetrics{
@@ -542,13 +566,19 @@ func ModelMarketplaceRuntimeMetricsFromRouting(result *routing.MarketplaceRuntim
 		Timezone:       result.Timezone,
 		EnabledMetrics: enabled,
 		LowSample:      result.LowSample,
-		Summary: ModelMarketplaceRuntimeMetricsSummary{
-			AvgTTFTMs:       result.Summary.AvgTTFTMs,
-			AvgTPS:          result.Summary.AvgTPS,
-			AvgCacheHitRate: result.Summary.AvgCacheHitRate,
-			AvgDurationMs:   result.Summary.AvgDurationMs,
-		},
-		Points: points,
+		Summary:        runtimeMetricsSummary(result.Summary),
+		Points:         points,
+	}
+}
+
+// runtimeMetricsSummary explicitly allowlists display fields for both time scales.
+func runtimeMetricsSummary(v routing.MarketplaceRuntimeMetricsSummary) ModelMarketplaceRuntimeMetricsSummary {
+	return ModelMarketplaceRuntimeMetricsSummary{
+		LowSampleMetrics: marketplaceRuntimeMetricNames(v.LowSampleMetrics),
+		AvgTTFTMs:        v.AvgTTFTMs,
+		AvgTPS:           v.AvgTPS,
+		AvgCacheHitRate:  v.AvgCacheHitRate,
+		AvgDurationMs:    v.AvgDurationMs,
 	}
 }
 

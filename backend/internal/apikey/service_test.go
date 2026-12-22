@@ -3,7 +3,6 @@ package apikey
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,8 +11,9 @@ import (
 	redis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
-	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
@@ -93,14 +93,6 @@ type touchSingleflightRepo struct {
 	blockCh chan struct{} // test-owned touch completion barrier
 }
 
-// dailyUsageCalendarCache retains the date-based counter identity and requested
-// expiry observation.
-type dailyUsageCalendarCache struct {
-	APIKeyCache               // unused cache methods require setup
-	key         string        // captured date-based counter identity
-	ttl         time.Duration // captured daily-counter expiry duration
-}
-
 // authPreparationGroupRepo records target reads for authentication preparation
 // and supplies the configured group or read failure.
 type authPreparationGroupRepo struct {
@@ -120,6 +112,12 @@ type authPreparationCache struct {
 	// published retains the pointers supplied to shared publication so tests can
 	// check for request preparation mutations after GetByKey finishes.
 	published []*APIKeyAuthCacheEntry // captured shared cache entries
+}
+
+type fallbackChainGroupRepo struct {
+	routing.GroupRepository
+	groups map[int64]*routing.Group
+	reads  []int64
 }
 
 // TestAPIKeyService_GetByKey_PreparationAcrossLoadPaths exercises ordinary and
@@ -160,7 +158,7 @@ func TestAPIKeyService_GetByKey_PreparationAcrossLoadPaths(t *testing.T) {
 						ID:                           21,
 						UserID:                       3,
 						Key:                          "preparation-key",
-						Status:                       StatusActive,
+						Status:                       StatusAPIKeyActive,
 						GroupID:                      new(int64(1)),
 						FallbackWhenGroupUnavailable: true,
 						CreatedAt:                    createdAt,
@@ -172,9 +170,9 @@ func TestAPIKeyService_GetByKey_PreparationAcrossLoadPaths(t *testing.T) {
 							Status:                     routing.StatusActive,
 							UnavailableFallbackGroupID: new(int64(2)),
 						},
-						User: &User{
+						User: &identity.User{
 							ID:                      3,
-							Status:                  StatusActive,
+							Status:                  identity.StatusActive,
 							GroupRestrictionsLoaded: true,
 						},
 						IPWhitelist: []string{"192.0.2.0/24", "invalid"},
@@ -351,10 +349,10 @@ func TestAPIKeyService_GetByKey_UsesL1Cache(t *testing.T) {
 			return &APIKey{
 				ID:     21,
 				UserID: 3,
-				Status: StatusActive,
-				User: &User{
+				Status: StatusAPIKeyActive,
+				User: &identity.User{
 					ID:          3,
-					Status:      StatusActive,
+					Status:      identity.StatusActive,
 					Role:        "user",
 					Balance:     5,
 					Concurrency: 2,
@@ -395,7 +393,7 @@ func TestAPIKeyService_GetByKey_CachesNegativeOnRepoMiss(t *testing.T) {
 	repo := &authRepoStub{
 		getByKeyForAuth: func(ctx context.Context, key string) (*APIKey, error) {
 			repoCalls.Add(1)
-			return nil, ErrAPIKeyNotFound
+			return nil, billing.ErrAPIKeyNotFound
 		},
 	}
 	cfg := &Options{
@@ -413,13 +411,13 @@ func TestAPIKeyService_GetByKey_CachesNegativeOnRepoMiss(t *testing.T) {
 	}
 
 	_, err := svc.GetByKey(context.Background(), "missing")
-	require.ErrorIs(t, err, ErrAPIKeyNotFound)
+	require.ErrorIs(t, err, billing.ErrAPIKeyNotFound)
 	require.Empty(t, cache.setAuthKeys, "attacker-controlled misses must not be written to Redis")
 	// Flush the retained negative entry before the second lookup so its
 	// avoided storage read demonstrates a local hit rather than overlap or timing.
 	svc.authNegativeCacheL1.Load().Wait()
 	_, err = svc.GetByKey(context.Background(), "missing")
-	require.ErrorIs(t, err, ErrAPIKeyNotFound)
+	require.ErrorIs(t, err, billing.ErrAPIKeyNotFound)
 	require.Equal(t, int32(1), repoCalls.Load())
 }
 
@@ -603,27 +601,6 @@ func TestAPIKeyService_TouchLastUsed_ConcurrentFirstTouchDeduplicated(t *testing
 	repo.mu.Lock()
 	defer repo.mu.Unlock()
 	require.Equal(t, 1, repo.calls, "并发首次 touch 只应写库一次")
-}
-
-// TestDailyUsageCacheUsesInjectedCalendar uses east and west fixed-zone
-// calendars to increment one daily Key observation. It checks the recorded date
-// name matches a before-or-after local sample and the expiry request remains
-// twenty-four hours.
-func TestDailyUsageCacheUsesInjectedCalendar(t *testing.T) {
-	// Fixed-zone offsets use seconds; distant dates distinguish captured service
-	// calendar naming from the machine's local date.
-	for _, location := range []*time.Location{time.FixedZone("east", 14*3600), time.FixedZone("west", -12*3600)} {
-		t.Run(location.String(), func(t *testing.T) {
-			calendar := timezone.NewCalendar(location)
-			cache := &dailyUsageCalendarCache{}
-			service := NewAPIKeyService(nil, nil, nil, nil, nil, cache, &Options{Calendar: calendar})
-			before := calendar.Now().Format("2006-01-02")
-			require.NoError(t, service.IncrementUsage(context.Background(), 17))
-			after := calendar.Now().Format("2006-01-02")
-			require.Contains(t, []string{"apikey:usage:17:" + before, "apikey:usage:17:" + after}, cache.key)
-			require.Equal(t, 24*time.Hour, cache.ttl)
-		})
-	}
 }
 
 // Create panics when the service repository fixture receives an unsupported
@@ -864,7 +841,7 @@ func (s *apiKeyRepoStub) GetKeyAndOwnerID(ctx context.Context, id int64) (string
 	if s.apiKey != nil {
 		return s.apiKey.Key, s.apiKey.UserID, nil
 	}
-	return "", 0, ErrAPIKeyNotFound
+	return "", 0, billing.ErrAPIKeyNotFound
 }
 
 // GetByKey panics when the service repository fixture receives an unsupported
@@ -1085,22 +1062,252 @@ func (r *touchSingleflightRepo) UpdateLastUsed(ctx context.Context, id int64, us
 	return nil
 }
 
-// IncrementDailyUsage records the exact service-generated counter name for
-// calendar assertions.
-func (c *dailyUsageCalendarCache) IncrementDailyUsage(_ context.Context, key string) error {
-	c.key = key
-	return nil
+func (r *fallbackChainGroupRepo) GetByIDLite(_ context.Context, id int64) (*routing.Group, error) {
+	r.reads = append(r.reads, id)
+	g, ok := r.groups[id]
+	if !ok {
+		return nil, routing.ErrGroupNotFound
+	}
+	return g, nil
 }
 
-// SetDailyUsageExpiry captures ttl when key matches the prior increment
-// identity. A different name returns an error; the fixture retains only this
-// observation and implements no actual expiry.
-func (c *dailyUsageCalendarCache) SetDailyUsageExpiry(_ context.Context, key string, ttl time.Duration) error {
-	if c.key != key {
-		return fmt.Errorf("expiry key differs from counter key")
-	}
-	c.ttl = ttl
-	return nil
+// TestKeyApplyExplicitGroupFallback_ChainAndCycleDetection verifies ordinary
+// single-hop fallback, multi-hop unavailable chains, cycle termination, hop
+// bounds, and guards that stop chaining through deleted, unauthorized, active,
+// or unbound composite groups.
+func TestKeyApplyExplicitGroupFallback_ChainAndCycleDetection(t *testing.T) {
+	t.Run("ordinary single hop reads target once", func(t *testing.T) {
+		repo := &fallbackChainGroupRepo{
+			groups: map[int64]*routing.Group{
+				2: {ID: 2, Name: "active-backup", Status: routing.StatusActive},
+			},
+		}
+		oldRPM := 15
+		key := &APIKey{
+			ID:                           1,
+			UserID:                       7,
+			GroupID:                      new(int64(1)),
+			FallbackWhenGroupUnavailable: true,
+			Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+			User:                         &identity.User{ID: 7, Status: identity.StatusActive, UserGroupRPMOverride: &oldRPM},
+		}
+		svc := &APIKeyService{groupRepo: repo}
+		resolved := svc.KeyApplyExplicitGroupFallback(context.Background(), key)
+		require.NotSame(t, key, resolved)
+		require.Equal(t, int64(2), *resolved.GroupID)
+		require.Equal(t, "active-backup", resolved.Group.Name)
+		require.Nil(t, resolved.User.UserGroupRPMOverride)
+		require.Equal(t, []int64{2}, repo.reads)
+		require.Equal(t, int64(1), *key.GroupID)
+		require.Equal(t, oldRPM, *key.User.UserGroupRPMOverride)
+	})
+
+	t.Run("multi hop across disabled groups reaches active terminal", func(t *testing.T) {
+		repo := &fallbackChainGroupRepo{
+			groups: map[int64]*routing.Group{
+				2: {ID: 2, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(3))},
+				3: {ID: 3, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(4))},
+				4: {ID: 4, Name: "final", Status: routing.StatusActive},
+			},
+		}
+		key := &APIKey{
+			ID:                           1,
+			UserID:                       7,
+			GroupID:                      new(int64(1)),
+			FallbackWhenGroupUnavailable: true,
+			Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+			User:                         &identity.User{ID: 7, Status: identity.StatusActive},
+		}
+		svc := &APIKeyService{groupRepo: repo}
+		resolved := svc.KeyApplyExplicitGroupFallback(context.Background(), key)
+		require.Equal(t, int64(4), *resolved.GroupID)
+		require.Equal(t, "final", resolved.Group.Name)
+		require.Equal(t, []int64{2, 3, 4}, repo.reads)
+	})
+
+	t.Run("stops on two-node and three-node cycles", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			groups    map[int64]*routing.Group
+			wantReads []int64
+		}{
+			{
+				name:      "self loop",
+				groups:    map[int64]*routing.Group{},
+				wantReads: nil,
+			},
+			{
+				name: "two node cycle",
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(1))},
+				},
+				wantReads: []int64{2},
+			},
+			{
+				name: "three node cycle returning to intermediate",
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(3))},
+					3: {ID: 3, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+				},
+				wantReads: []int64{2, 3},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				nextID := int64(2)
+				if tc.name == "self loop" {
+					nextID = 1
+				}
+				repo := &fallbackChainGroupRepo{groups: tc.groups}
+				key := &APIKey{
+					ID:                           1,
+					UserID:                       7,
+					GroupID:                      new(int64(1)),
+					FallbackWhenGroupUnavailable: true,
+					Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: &nextID},
+					User:                         &identity.User{ID: 7, Status: identity.StatusActive},
+				}
+				svc := &APIKeyService{groupRepo: repo}
+				resolved := svc.KeyApplyExplicitGroupFallback(context.Background(), key)
+				require.Same(t, key, resolved)
+				require.Equal(t, tc.wantReads, repo.reads)
+			})
+		}
+	})
+
+	t.Run("stops after maxUnavailableFallbackHops", func(t *testing.T) {
+		groups := make(map[int64]*routing.Group)
+		for i := int64(2); i <= int64(maxUnavailableFallbackHops+1); i++ {
+			next := i + 1
+			groups[i] = &routing.Group{ID: i, Status: routing.StatusDisabled, UnavailableFallbackGroupID: &next}
+		}
+		groups[int64(maxUnavailableFallbackHops+2)] = &routing.Group{ID: int64(maxUnavailableFallbackHops + 2), Status: routing.StatusActive}
+
+		repo := &fallbackChainGroupRepo{groups: groups}
+		key := &APIKey{
+			ID:                           1,
+			UserID:                       7,
+			GroupID:                      new(int64(1)),
+			FallbackWhenGroupUnavailable: true,
+			Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+			User:                         &identity.User{ID: 7, Status: identity.StatusActive},
+		}
+		svc := &APIKeyService{groupRepo: repo}
+		resolved := svc.KeyApplyExplicitGroupFallback(context.Background(), key)
+		require.Same(t, key, resolved)
+		require.Len(t, repo.reads, maxUnavailableFallbackHops)
+	})
+
+	t.Run("does not traverse past deleted forbidden active client-only or unbound composite groups", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			composite bool
+			groups    map[int64]*routing.Group
+			wantReads []int64
+		}{
+			{
+				name: "deleted intermediate",
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: "deleted", UnavailableFallbackGroupID: new(int64(3))},
+					3: {ID: 3, Status: routing.StatusActive},
+				},
+				wantReads: []int64{2},
+			},
+			{
+				name: "forbidden exclusive intermediate",
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: routing.StatusDisabled, IsExclusive: true, UnavailableFallbackGroupID: new(int64(3))},
+					3: {ID: 3, Status: routing.StatusActive},
+				},
+				wantReads: []int64{2},
+			},
+			{
+				name: "forbidden active intermediate",
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: routing.StatusActive, IsExclusive: true, UnavailableFallbackGroupID: new(int64(3))},
+					3: {ID: 3, Status: routing.StatusActive},
+				},
+				wantReads: []int64{2},
+			},
+			{
+				name: "does not follow client restriction FallbackGroupID",
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: routing.StatusDisabled, FallbackGroupID: new(int64(3))},
+					3: {ID: 3, Status: routing.StatusActive},
+				},
+				wantReads: []int64{2},
+			},
+			{
+				name:      "composite key skips unbound intermediate",
+				composite: true,
+				groups: map[int64]*routing.Group{
+					2: {ID: 2, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(3))},
+					3: {ID: 3, Status: routing.StatusActive},
+				},
+				wantReads: nil,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := &fallbackChainGroupRepo{groups: tc.groups}
+				key := &APIKey{
+					ID:                           1,
+					UserID:                       7,
+					GroupID:                      new(int64(1)),
+					IsComposite:                  tc.composite,
+					FallbackWhenGroupUnavailable: true,
+					Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+					User:                         &identity.User{ID: 7, Status: identity.StatusActive},
+				}
+				if tc.composite {
+					key.CompositeGroups = []APIKeyCompositeGroup{{GroupID: 1}, {GroupID: 3}}
+				}
+				svc := &APIKeyService{groupRepo: repo}
+				resolved := svc.KeyApplyExplicitGroupFallback(context.Background(), key)
+				require.Same(t, key, resolved)
+				require.Equal(t, tc.wantReads, repo.reads)
+			})
+		}
+	})
+
+	t.Run("composite key multi hop within bindings succeeds", func(t *testing.T) {
+		repo := &fallbackChainGroupRepo{
+			groups: map[int64]*routing.Group{
+				2: {ID: 2, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(3))},
+				3: {ID: 3, Status: routing.StatusActive},
+			},
+		}
+		key := &APIKey{
+			ID:                           1,
+			UserID:                       7,
+			GroupID:                      new(int64(1)),
+			IsComposite:                  true,
+			FallbackWhenGroupUnavailable: true,
+			Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+			CompositeGroups:              []APIKeyCompositeGroup{{GroupID: 1}, {GroupID: 2}, {GroupID: 3}},
+			User:                         &identity.User{ID: 7, Status: identity.StatusActive},
+		}
+		svc := &APIKeyService{groupRepo: repo}
+		resolved := svc.KeyApplyExplicitGroupFallback(context.Background(), key)
+		require.Equal(t, int64(3), *resolved.GroupID)
+		require.Equal(t, []int64{2, 3}, repo.reads)
+	})
+
+	t.Run("stops immediately on canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		repo := &fallbackChainGroupRepo{}
+		key := &APIKey{
+			ID:                           1,
+			UserID:                       7,
+			GroupID:                      new(int64(1)),
+			FallbackWhenGroupUnavailable: true,
+			Group:                        &routing.Group{ID: 1, Status: routing.StatusDisabled, UnavailableFallbackGroupID: new(int64(2))},
+			User:                         &identity.User{ID: 7, Status: identity.StatusActive},
+		}
+		svc := &APIKeyService{groupRepo: repo}
+		resolved := svc.KeyApplyExplicitGroupFallback(ctx, key)
+		require.Same(t, key, resolved)
+		require.Empty(t, repo.reads)
+	})
 }
 
 // HasBatchImageKey rejects unexpected capability reads in this unrelated service fixture.

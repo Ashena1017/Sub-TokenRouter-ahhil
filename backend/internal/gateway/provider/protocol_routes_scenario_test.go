@@ -7,8 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/TokenFlux/TokenRouter/internal/creative"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -17,29 +16,23 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// TestProtocolImagePolicyAndBatchBinding normalizes a group's image policy and
-// resolves API Key and service-account batch protocols. Independent Responses
-// image policy remains effective, and batch routing chooses the credential
-// type's upstream protocol.
-func TestProtocolImagePolicyAndBatchBinding(t *testing.T) {
+// protocol_routes_scenario_test.go checks group Responses image policy
+// normalization alongside relay base URL normalization and independent
+// WebSocket or Compact transport capabilities across execution providers.
+
+// TestProtocolImagePolicyNormalization normalizes a group's image policy with
+// empty allowed protocols. Independent Responses image policy remains effective
+// for Codex tool filtering while standalone image generation permission stays
+// disabled.
+func TestProtocolImagePolicyNormalization(t *testing.T) {
 	group := &routing.Group{AllowedProtocols: []protocolcore.ProtocolID{}, ResponsesImagePolicy: "enabled"}
 	require.NoError(t, routing.NormalizeGroupProtocolPolicy(group, nil))
 	*group = *routing.CloneGroup(group)
-	require.False(t, gatewaymedia.GroupImagePermission(group != nil, group.AllowImageGeneration))
+	require.False(t, group.AllowImageGeneration)
 	require.True(t, routing.GroupAllowsResponsesImages(group))
 	require.Equal(t, providercore.CodexImagePolicyAllow, GroupResponsesExplicitToolPolicy(group, providercore.CodexImagePolicyStrip))
 	group.ResponsesImagePolicy = "block"
 	require.Equal(t, providercore.CodexImagePolicyStrip, GroupResponsesExplicitToolPolicy(group, providercore.CodexImagePolicyAllow))
-	for _, tc := range []struct {
-		kind string // provider authentication type
-		// expected upstream batch protocol
-		target protocolcore.ProtocolID
-	}{{capability.ProviderTypeAPIKey, protocolcore.ProtocolGeminiBatch}, {capability.ProviderTypeServiceAccount, protocolcore.ProtocolVertexBatch}} {
-		a := &ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformGemini, Type: tc.kind, Credentials: map[string]any{providercore.UpstreamProtocolsKey: []protocolcore.ProtocolID{tc.target}}}}
-		target, ok := ExecutionModelPolicy(a).ProtocolRoute(nil, protocolcore.ProtocolImageBatches)
-		require.True(t, ok)
-		require.Equal(t, tc.target, target)
-	}
 }
 
 // TestProtocolAuxiliaryModelURLAndIndependentTransports normalizes a relay
@@ -48,7 +41,7 @@ func TestProtocolImagePolicyAndBatchBinding(t *testing.T) {
 // edits retain creative operations despite a Responses image block.
 func TestProtocolAuxiliaryModelURLAndIndependentTransports(t *testing.T) {
 	provider := &ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformKimi, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"api_protocol": "anthropic", "base_url": "https://relay.example/custom/anthropic", "api_key": "test"}}}
-	require.NoError(t, NormalizeExecutionProtocols(provider))
+	require.NoError(t, providercore.NormalizeProviderProtocols(&provider.Record))
 	require.Equal(t, "https://relay.example/custom", ExecutionProtocolTarget(provider).GetOpenAIFormatBaseURL())
 	for _, protocol := range []protocolcore.ProtocolID{protocolcore.ProtocolResponsesWebSocket, protocolcore.ProtocolResponsesCompact} {
 		a := &ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{providercore.UpstreamProtocolsKey: []protocolcore.ProtocolID{protocol}}}}
@@ -57,6 +50,6 @@ func TestProtocolAuxiliaryModelURLAndIndependentTransports(t *testing.T) {
 		require.False(t, provideradapter.SupportsOpenAIEndpoint(ExecutionProtocolRecord(a), providercore.OpenAIEndpointCapabilityTextGeneration))
 	}
 	group := &routing.Group{AllowedProtocols: []protocolcore.ProtocolID{protocolcore.ProtocolImagesEdits}, ResponsesImagePolicy: "block"}
-	require.Equal(t, []string{creative.CreativeOperationEdit, creative.CreativeOperationInpaint}, creative.OperationsForGroup(group.ResponsesImagePolicy != "" || group.ProtocolFallbacks != nil, group.AllowsClientProtocol)[creative.PlatformOpenAI])
+	require.Equal(t, []string{gatewayimage.OperationEdit, gatewayimage.OperationInpaint}, gatewayimage.OperationsForGroup(group.ResponsesImagePolicy != "" || group.ProtocolFallbacks != nil, group.AllowsClientProtocol)[capability.PlatformOpenAI])
 	require.Nil(t, ResponsesPolicyGroup(requeststate.WithClientProtocol(context.Background(), protocolcore.ProtocolImagesEdits), group))
 }

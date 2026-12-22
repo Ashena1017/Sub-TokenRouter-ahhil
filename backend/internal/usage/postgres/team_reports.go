@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 
+	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/team"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 	"github.com/TokenFlux/TokenRouter/internal/usage/postgres/query"
 )
 
@@ -37,35 +39,22 @@ func (r *Store) teamReportSource(ctx context.Context, teamID int64, request team
 	if r.preAggregation == nil || !r.preAggregation.UsageEnabled(ctx) {
 		return query.TeamReportSource{}, false, nil
 	}
-	filters := UsageLogFilters{TeamID: teamID}
+	filters := usage.UsageLogFilters{TeamID: teamID}
 	if request.ActorUserID != nil {
 		filters.UserID = *request.ActorUserID
 	}
 	if request.APIKeyID != nil {
 		filters.APIKeyID = *request.APIKeyID
 	}
-	// Check every offset period, including transitions within the range. A
-	// fractional-hour offset puts local midnight inside a UTC bucket, requiring
-	// raw timestamps for daily attribution.
-	for cursor := request.From; cursor.Before(request.To); {
-		local := cursor.In(r.calendar.Location())
-		_, offset := local.Zone()
-		// Zone offsets use seconds; 3600 seconds form one hour.
-		if offset%3600 != 0 {
-			return query.TeamReportSource{}, false, nil
-		}
-		_, next := local.ZoneBounds()
-		if next.IsZero() || !next.Before(request.To) {
-			break
-		}
-		cursor = next
+	if !supportsHourlyRebucketing(request.From, request.To, r.calendar.Location()) {
+		return query.TeamReportSource{}, false, nil
 	}
 
 	// Rollup retention can outlast raw retention. Find the earliest raw record
 	// under these same filters so report history begins with data still retained.
 	where, args := query.TeamUsageWhere(teamID, request)
 	var oldest sql.NullTime
-	if err := scanSingleRow(ctx, r.sql, "SELECT MIN(ul.created_at) FROM usage_logs ul WHERE "+where, args, &oldest); err != nil {
+	if err := infrapostgres.ScanSingleRow(ctx, r.sql, "SELECT MIN(ul.created_at) FROM usage_logs ul WHERE "+where, args, &oldest); err != nil {
 		return query.TeamReportSource{}, false, err
 	}
 	if !oldest.Valid {

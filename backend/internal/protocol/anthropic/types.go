@@ -1,16 +1,13 @@
 package anthropic
 
-import (
-	"encoding/json"
-)
+import "encoding/json"
 
 // types.go defines Anthropic Messages wire types and Claude Code system-prompt
-// markers used by prompt-cache hashing, client attribution, and compatible
-// usage normalization.
-// Request fields whose wire representation can be either strings or structured
-// JSON objects retain json.RawMessage so digest chaining, ephemeral anchor
-// scanning, and metadata.user_id rewriting can inspect selected fields without
-// reserializing polymorphic values.
+// markers used by client attribution, response decoding, and compatible usage
+// normalization.
+// Content block fields whose wire representation can be either strings or
+// structured JSON objects retain json.RawMessage so conversion and replay
+// inspection avoid reserializing polymorphic values.
 //
 // AnthropicUsage, AnthropicCacheCreation, and AnthropicPromptTokensDetails
 // capture canonical Messages token counters alongside compatible-provider
@@ -20,57 +17,13 @@ import (
 // message_start envelopes, message_delta updates, and unfinished null stop
 // reasons.
 
-// These markers identify Claude Code billing attribution and entrypoint text
-// when request fingerprints and client-validation policies inspect system prompts.
+// These markers identify Claude Code billing attribution and entrypoint fields
+// when request fingerprints and client-validation policies inspect Messages
+// headers and system prompts.
 const (
 	ClaudeCodeBillingHeaderPrefix = "x-anthropic-billing-header" // billing-attribution system prompt prefix
 	ClaudeCodeEntrypointMarker    = "cc_entrypoint="             // Claude Code entrypoint field marker
 )
-
-// AnthropicRequest is the request body sent to the Messages endpoint.
-type AnthropicRequest struct {
-	Model     string             `json:"model"`            // forwarded model identifier
-	MaxTokens int                `json:"max_tokens"`       // maximum generated tokens
-	System    json.RawMessage    `json:"system,omitempty"` // JSON string or block array
-	Messages  []AnthropicMessage `json:"messages"`         // ordered conversation turns
-	Tools     []AnthropicTool    `json:"tools,omitempty"`  // advertised tool declarations
-	Stream    bool               `json:"stream,omitempty"` // streaming response selection
-	// Speed requests fast processing with "fast". An empty value is omitted,
-	// leaving speed selection to the downstream request policy and upstream.
-	Speed string `json:"speed,omitempty"`
-	// Temperature and TopP distinguish supplied zero settings from omitted
-	// settings. Nil pointers omit their JSON fields, allowing the downstream
-	// adapter or upstream to choose those sampling values.
-	Temperature *float64           `json:"temperature,omitempty"`    // optional sampling temperature
-	TopP        *float64           `json:"top_p,omitempty"`          // optional nucleus probability
-	StopSeqs    []string           `json:"stop_sequences,omitempty"` // requested stopping strings
-	Thinking    *AnthropicThinking `json:"thinking,omitempty"`       // optional reasoning configuration
-	ToolChoice  json.RawMessage    `json:"tool_choice,omitempty"`    // JSON tool-selection policy
-	// Metadata survives request reserialization so the OAuth/Claude Code path can
-	// rewrite metadata.user_id before forwarding. Upstream client attribution
-	// depends on that value; dropping metadata here removes the input needed by
-	// ensureClaudeOAuthMetadataUserID and RewriteUserIDWithMasking.
-	// Keep the raw object, including fields this type does not interpret.
-	Metadata     json.RawMessage        `json:"metadata,omitempty"`
-	OutputConfig *AnthropicOutputConfig `json:"output_config,omitempty"` // optional output configuration
-}
-
-// AnthropicOutputConfig holds output-generation settings attached to a Messages request.
-type AnthropicOutputConfig struct {
-	Effort string `json:"effort,omitempty"` // "low", "medium", "high", "xhigh", or "max"
-}
-
-// AnthropicThinking configures extended thinking in the Anthropic API.
-type AnthropicThinking struct {
-	Type         string `json:"type"`                    // "enabled", "adaptive", or "disabled"
-	BudgetTokens int    `json:"budget_tokens,omitempty"` // maximum reasoning tokens
-}
-
-// AnthropicMessage is a single message in the Anthropic conversation.
-type AnthropicMessage struct {
-	Role    string          `json:"role"`    // "user" or "assistant"
-	Content json.RawMessage `json:"content"` // JSON string or block array
-}
 
 // AnthropicContentBlock is one block inside a message's content array.
 type AnthropicContentBlock struct {
@@ -109,15 +62,6 @@ type AnthropicImageSource struct {
 	Type      string `json:"type"`       // base64 source encoding
 	MediaType string `json:"media_type"` // image MIME type
 	Data      string `json:"data"`       // base64
-}
-
-// AnthropicTool describes a tool available to the model.
-type AnthropicTool struct {
-	Type         string                 `json:"type,omitempty"`          // e.g. "web_search_20250305" for server tools
-	Name         string                 `json:"name"`                    // advertised tool name
-	Description  string                 `json:"description,omitempty"`   // advertised tool description
-	InputSchema  json.RawMessage        `json:"input_schema,omitempty"`  // JSON Schema object
-	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"` // optional cache directive
 }
 
 // AnthropicCacheControl represents the Messages API cache_control directive

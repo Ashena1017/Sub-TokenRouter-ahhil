@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/oauthpkce"
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -44,13 +45,6 @@ const (
 	WechatOAuthModeCookieName     = "wechat_oauth_mode"         // selected WeChat channel mode
 	WechatOAuthBindUserCookieName = "wechat_oauth_bind_user"    // signed target account cookie
 	WechatOAuthDefaultRedirectTo  = "/dashboard"                // default local login destination
-	WechatOAuthDefaultFrontendCB  = "/auth/wechat/callback"     // default WeChat browser callback
-	WechatOAuthProviderKey        = "wechat-main"               // canonical WeChat identity namespace
-	WechatOAuthLegacyProviderKey  = "wechat"                    // historical WeChat identity namespace
-
-	WechatOAuthIntentLogin      = "login"                        // external account login intent
-	WechatOAuthIntentBind       = "bind_current_user"            // authenticated account binding intent
-	WechatOAuthIntentAdoptEmail = "adopt_existing_user_by_email" // existing-email account adoption intent
 )
 
 // WeChatHTTPOptions supplies mode configuration and the frontend callback
@@ -71,19 +65,6 @@ type WeChatHandler struct {
 	wechatOptions   WeChatHTTPOptions          // retained WeChat HTTP configuration
 }
 
-// CompleteWeChatOAuthRequest supplies invitation and profile choices for
-// legacy WeChat signup completion.
-type CompleteWeChatOAuthRequest struct {
-	InvitationCode string `json:"invitation_code" binding:"required"` // required registration invitation code
-	AffCode        string `json:"aff_code,omitempty"`                 // optional signup affiliate code
-	// AdoptDisplayName and AdoptAvatar keep omitted choices as nil and supplied
-	// false values as refusals. The helper retains saved values for omitted
-	// flags and otherwise defaults those flags to false before applying supplied
-	// choices.
-	AdoptDisplayName *bool `json:"adopt_display_name,omitempty"` // optional provider-name adoption choice
-	AdoptAvatar      *bool `json:"adopt_avatar,omitempty"`       // optional provider-avatar adoption choice
-}
-
 // NewWeChatHandler retains shared pending and binding handlers, provider
 // client, and HTTP options. Configure the client and mode reader for exposed
 // routes; absent frontend callback reader selects the default callback.
@@ -98,7 +79,7 @@ func (h *WeChatHandler) FrontendCallback(ctx context.Context) string {
 	if h.wechatOptions.FrontendCallback != nil {
 		return h.wechatOptions.FrontendCallback(ctx)
 	}
-	return WechatOAuthDefaultFrontendCB
+	return authconfig.DefaultWeChatConnectFrontendRedirect
 }
 
 // GetConfig validates and loads the selected open or mp mode, rejecting a
@@ -133,7 +114,7 @@ func (h *WeChatHandler) GetConfig(ctx context.Context, raw string, c *gin.Contex
 		strings.TrimSpace(cfg.RedirectURI),
 		ResolveWeChatOAuthAbsoluteURL(c, "/api/v1/auth/oauth/wechat/callback"),
 	)
-	cfg.FrontendCallback = identity.OAuthFirstNonEmpty(strings.TrimSpace(cfg.FrontendCallback), WechatOAuthDefaultFrontendCB)
+	cfg.FrontendCallback = identity.OAuthFirstNonEmpty(strings.TrimSpace(cfg.FrontendCallback), authconfig.DefaultWeChatConnectFrontendRedirect)
 	if mode == "mp" {
 		cfg.AuthorizeURL = "https://open.weixin.qq.com/connect/oauth2/authorize"
 	} else {
@@ -176,14 +157,14 @@ func (h *WeChatHandler) WeChatOAuthStart(c *gin.Context) {
 		redirectTo = WechatOAuthDefaultRedirectTo
 	}
 
-	browserSessionKey, err := GenerateOAuthPendingBrowserSession()
+	browserSessionKey, err := oauthpkce.Verifier()
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
 		return
 	}
 
 	intent := NormalizeWeChatOAuthIntent(c.Query("intent"))
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// Retain WeChat mode and intent beside fresh browser proof before target and
 	// URL preparation. Later failure leaves these emitted headers after the
 	// earlier pending token cookie has been expired.
@@ -194,7 +175,7 @@ func (h *WeChatHandler) WeChatOAuthStart(c *gin.Context) {
 	CaptureOAuthPromoCode(c, secureCookie)
 	SetOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	ClearOAuthPendingSessionCookie(c, secureCookie)
-	if intent == OauthIntentBindCurrentUser {
+	if intent == identity.OAuthIntentBindCurrentUser {
 		bindCookieValue, err := h.binding.BuildOAuthBindUserCookieFromContext(c)
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -241,7 +222,7 @@ func (h *WeChatHandler) WeChatOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	secureCookie := IsRequestHTTPS(c)
+	secureCookie := response.IsRequestHTTPS(c)
 	// After code/state presence is established, expire WeChat state, return,
 	// mode, intent, target, and promotion cookies on later exits. Shared pending
 	// browser proof remains for the selected continuation.
@@ -333,12 +314,12 @@ func (h *WeChatHandler) WeChatOAuthCallback(c *gin.Context) {
 	}
 	identityRef := identity.PendingAuthIdentityKey{
 		ProviderType:    "wechat",
-		ProviderKey:     WechatOAuthProviderKey,
+		ProviderKey:     identity.WeChatOAuthProviderKey,
 		ProviderSubject: providerSubject,
 	}
 
 	normalizedIntent := NormalizeWeChatOAuthIntent(intent)
-	if normalizedIntent == WechatOAuthIntentBind {
+	if normalizedIntent == identity.OAuthIntentBindCurrentUser {
 		if err := h.CreateWeChatBindSession(c, cfg, providerSubject, openid, redirectTo, browserSessionKey, upstreamClaims); err != nil {
 			switch response.ErrorCode(err) {
 			case http.StatusConflict:
@@ -420,111 +401,10 @@ func (h *WeChatHandler) WeChatOAuthCallback(c *gin.Context) {
 	RedirectToFrontendCallback(c, frontendCallback)
 }
 
-// CompleteWeChatOAuthRegistration reevaluates legacy pending email
-// requirements and backend policy before invitation-based authentication.
-// Account-choice progression can return before credentials are issued.
-//
-// For accepted context, authentication creates or resolves the account and its
-// pair before saving profile choice and applying adoption. Login recording
-// follows adoption, then browser consumption runs separately. Those later
-// errors can follow issued credentials or saved identity changes. Successful
-// completion expires both pending cookies and returns the legacy top-level
-// token shape.
+// CompleteWeChatOAuthRegistration completes legacy browser WeChat signup by
+// delegating to the shared transactional PendingHandler use case.
 func (h *WeChatHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
-	var req CompleteWeChatOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := IsRequestHTTPS(c)
-	sessionToken, err := ReadOAuthPendingSessionCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := ReadOAuthPendingBrowserCookie(c)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, identity.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := EnsurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	updatedSession, handled, err := h.flow.LegacyRegistrationStatus(c.Request.Context(), session, h.authService != nil && h.authService.IsEmailVerifyEnabled(c.Request.Context()), h.isForceEmailOnThirdPartySignup(c.Request.Context()))
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, BuildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	}
-	session = updatedSession
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := PendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(c.Request.Context(), email, username, req.InvitationCode, req.AffCode, PendingOAuthPromoCode(session), "wechat")
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, OauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
-	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// Authentication already issued credentials. Adoption and browser consumption
-	// run separately afterward, so a failed claim can leave the adopted identity
-	// or profile saved before the response is withheld.
-	if err := h.flow.Database.ApplyAdoption(c.Request.Context(), session, decision, &user.ID); err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))
-		return
-	}
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	if _, err := pendingSvc.ConsumeBrowserSession(c.Request.Context(), sessionToken, browserSessionKey); err != nil {
-		ClearOAuthPendingSessionCookie(c, secureCookie)
-		ClearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	ClearOAuthPendingSessionCookie(c, secureCookie)
-	ClearOAuthPendingBrowserCookie(c, secureCookie)
-
-	c.JSON(http.StatusOK, gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
-	})
+	h.CompleteLegacyOAuthRegistration(c, LegacyOAuthRegistrationOptions{Provider: "wechat"})
 }
 
 // CreateWeChatBindSession verifies the signed current-account target and
@@ -549,7 +429,7 @@ func (h *WeChatHandler) CreateWeChatBindSession(
 	}
 	return h.CreateWeChatSession(
 		c,
-		WechatOAuthIntentBind,
+		identity.OAuthIntentBindCurrentUser,
 		providerSubject,
 		currentUser.Email,
 		redirectTo,
@@ -595,13 +475,13 @@ func IsWeChatBrowserRequest(c *gin.Context) bool {
 func NormalizeWeChatOAuthIntent(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "login":
-		return WechatOAuthIntentLogin
+		return identity.OAuthIntentLogin
 	case "bind", "bind_current_user":
-		return WechatOAuthIntentBind
+		return identity.OAuthIntentBindCurrentUser
 	case "adopt", "adopt_existing_user_by_email":
-		return WechatOAuthIntentAdoptEmail
+		return identity.OAuthIntentAdoptExistingEmail
 	default:
-		return WechatOAuthIntentLogin
+		return identity.OAuthIntentLogin
 	}
 }
 
@@ -625,36 +505,25 @@ func BuildWeChatAuthorizeURL(cfg identity.WeChatOAuthOptions, state string) (str
 	return u.String(), nil
 }
 
-// ResolveWeChatOAuthAbsoluteURL joins a canonical callback path to the public
-// request origin. A missing request, path, or host returns empty text. Site and
+// ResolveWeChatOAuthAbsoluteURL joins a canonical callback path to the
+// validated public request origin captured by middleware.RequestOrigin. A
+// missing request, path, or usable origin returns empty text. Site and
 // model-client base URLs cannot replace this origin because start cookies are
 // host-only and scoped to the canonical OAuth API paths.
 //
-// X-Forwarded-Host overrides request Host, and IsRequestHTTPS selects the scheme.
-// The deployment must sanitize these forwarding headers at its trusted edge;
-// this helper retains the existing request-origin reconstruction policy. Explicit
-// login callback settings are selected by GetConfig before this generated value.
+// Forwarded host and scheme headers are honored only when RequestOrigin
+// accepted them from an explicitly configured trusted proxy. Explicit login
+// callback settings are selected by GetConfig before this generated value.
 func ResolveWeChatOAuthAbsoluteURL(c *gin.Context, callbackPath string) string {
 	callbackPath = strings.TrimSpace(callbackPath)
 	if callbackPath == "" {
 		return ""
 	}
-
-	if c == nil || c.Request == nil {
+	origin := response.GetRequestOrigin(c)
+	if origin == "" {
 		return ""
 	}
-	scheme := "http"
-	if IsRequestHTTPS(c) {
-		scheme = "https"
-	}
-	host := strings.TrimSpace(c.Request.Host)
-	if forwardedHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); forwardedHost != "" {
-		host = forwardedHost
-	}
-	if host == "" {
-		return ""
-	}
-	return scheme + "://" + host + callbackPath
+	return origin + callbackPath
 }
 
 // WeChatSetCookie emits the supplied encoded value at the WeChat browser path

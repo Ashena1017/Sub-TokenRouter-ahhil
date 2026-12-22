@@ -1,7 +1,7 @@
 <template>
-  <div class="card p-4">
+  <div class="card p-4" :aria-busy="loading">
     <div class="mb-4 flex flex-wrap items-end justify-between gap-2">
-      <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+      <h3 class="text-sm font-semibold text-ink">
         {{ t('payment.admin.purchaseDistribution') }}
       </h3>
       <Select
@@ -13,10 +13,11 @@
       />
     </div>
     <div
-      v-if="!items?.length"
-      class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+      v-if="!loading && !items?.length"
+      class="flex h-48 flex-col items-center justify-center gap-2 text-sm text-gray-500 dark:text-dark-400"
     >
-      {{ t('payment.admin.noData') }}
+      <Icon name="chart" size="lg" class="text-gray-300 dark:text-dark-600" />
+      <span>{{ t('payment.admin.noData') }}</span>
     </div>
     <div v-else class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(260px,0.9fr)]">
       <div class="min-w-0">
@@ -24,7 +25,8 @@
           {{ t('payment.admin.amountShare') }}
         </p>
         <div class="mx-auto h-52 max-w-52">
-          <Doughnut :data="amountChartData" :options="amountChartOptions" />
+          <Skeleton v-if="loading" variant="circle" :height="208" />
+          <Doughnut v-else :data="amountChartData" :options="amountChartOptions" />
         </div>
       </div>
       <div class="min-w-0">
@@ -32,23 +34,25 @@
           {{ t('payment.admin.countShare') }}
         </p>
         <div class="mx-auto h-52 max-w-52">
-          <Doughnut :data="countChartData" :options="countChartOptions" />
+          <Skeleton v-if="loading" variant="circle" :height="208" />
+          <Doughnut v-else :data="countChartData" :options="countChartOptions" />
         </div>
       </div>
       <div class="max-h-64 min-w-0 overflow-y-auto">
         <table class="w-full text-xs">
-          <thead>
+          <thead class="bg-surface">
             <tr class="text-gray-500 dark:text-gray-400">
               <th class="pb-2 text-left">{{ t('payment.admin.purchaseItem') }}</th>
               <th class="pb-2 text-right">{{ t('payment.admin.revenue') }}</th>
               <th class="pb-2 text-right">{{ t('payment.admin.orderCount') }}</th>
             </tr>
           </thead>
-          <tbody>
+          <TableSkeletonBody v-if="loading" :columns="3" cell-class="py-2" />
+          <tbody v-else class="bg-surface">
             <tr
               v-for="(item, index) in sortedItems"
               :key="distributionKey(item, index)"
-              class="border-t border-gray-100 dark:border-dark-600"
+              class="border-t border-black/6 dark:border-dark-700"
             >
               <td class="py-2">
                 <div class="flex min-w-0 items-center gap-2">
@@ -79,6 +83,9 @@
 </template>
 
 <script setup lang="ts">
+import Skeleton from '@/components/common/Skeleton.vue'
+import TableSkeletonBody from '@/components/common/TableSkeletonBody.vue'
+
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend, type TooltipItem } from 'chart.js'
@@ -87,6 +94,7 @@ import { externalTooltipHandler, hideExternalTooltip } from '@/utils/chartExtern
 import { CHART_PALETTE } from '@/composables/useChartTheme'
 import type { DashboardStats } from '@/api/payment.types'
 import Select from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
 
 // PurchaseDistributionChart.vue displays payment purchase distribution as amount and count
 // doughnuts alongside detail rows. Both charts derive labels, colors, and dataset
@@ -116,6 +124,7 @@ type PurchaseDistributionItem = DashboardStats['purchase_distribution'][number]
 // props supplies parent-owned records and presentation state consumed by this component
 // and its event handlers.
 const props = defineProps<{
+  loading?: boolean // Initial distribution request pending.
   items: PurchaseDistributionItem[] /* ordered display item collection */
 }>()
 

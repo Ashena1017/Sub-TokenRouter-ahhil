@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/provider/qodermodel"
@@ -167,7 +168,7 @@ func TestBuildQoderTestPayload(t *testing.T) {
 		t.Run(string(site), func(t *testing.T) {
 			resolution := modelrules.View{}.Resolve(modelrules.Target{
 				Model:          "ultimate",
-				ClientProtocol: string(capability.ProtocolOpenAIChatCompletions),
+				ClientProtocol: string(protocol.ProtocolOpenAIChatCompletions),
 				ProviderModels: catalog,
 			}, modelcatalog.Attributes{})
 
@@ -217,7 +218,7 @@ func TestQoderProviderTest_Execute(t *testing.T) {
 			name:           "cn site skips userinfo probe and accepts EOF after parsed usage or text event without DONE",
 			site:           "cn",
 			pat:            "",
-			modelID:        "",
+			modelID:        "ultimate",
 			sseBody:        "data: {\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"ok\\\"}}]}\"}\n\ndata: {\"body\":\"{\\\"usage\\\":{\\\"prompt_tokens\\\":5,\\\"completion_tokens\\\":1}}\"}\n\n",
 			wantErr:        false,
 			wantUserInfo:   0,

@@ -2,21 +2,19 @@ package openai
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	coderws "github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	proxyurl "github.com/TokenFlux/TokenRouter/internal/infra/httpclient/proxy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
@@ -48,11 +46,9 @@ const (
 
 	openAIWSFrameBufferSize                   = 8
 	openAIWSCloseHandshakeTimeout             = time.Second
+	openAIWSTLSHandshakeTimeout               = 10 * time.Second
 	openAIWSProxyTransportMaxIdleConns        = 128
 	openAIWSProxyTransportMaxIdleConnsPerHost = 64
-	openAIWSProxyTransportIdleConnTimeout     = 90 * time.Second
-	openAIWSProxyClientCacheMaxEntries        = 256
-	openAIWSProxyClientCacheIdleTTL           = 15 * time.Minute
 )
 
 // Interface assertions check relay and peer-close compatibility, and the closed
@@ -64,19 +60,6 @@ var (
 	// ErrWSConnClosed is the closed-connection sentinel shared with the pool.
 	ErrWSConnClosed = errors.New("openai ws connection closed")
 )
-
-// WSTransportMetricsSnapshot reports cached-client reuse observations from a
-// WebSocket dialer.
-type WSTransportMetricsSnapshot struct {
-	// ProxyClientCacheHits and ProxyClientCacheMisses count cached reuse and client
-	// creation. TransportReuseRatio uses those observed counts, which the coder
-	// snapshot reads independently while other callers can still update them.
-	ProxyClientCacheHits   int64 `json:"proxy_client_cache_hits"`   // successful cached-client reuse count
-	ProxyClientCacheMisses int64 `json:"proxy_client_cache_misses"` // successful handshake-client creation count
-	// TransportReuseRatio uses observed hits divided by hits plus creations; the
-	// coder snapshot returns zero when neither count has observed an event.
-	TransportReuseRatio float64 `json:"transport_reuse_ratio"`
-}
 
 // WSClientConn provides contextual message operations and cleanup used by
 // connection pooling.
@@ -131,40 +114,15 @@ type WSClientDialer interface {
 	Dial(ctx context.Context, wsURL string, headers http.Header, proxyURL string, profile *tlsfingerprint.Profile) (WSClientConn, int, http.Header, error)
 }
 
-// WSTransportMetricsDialer exposes optional cached-transport observations for
-// pool diagnostics.
-type WSTransportMetricsDialer interface {
-	// SnapshotTransportMetrics returns cached-client hits, creations, and reuse
-	// ratio for diagnostics. Concurrent traffic can progress during observation;
-	// the concrete dialer determines whether all returned counters belong to one
-	// synchronized snapshot.
-	SnapshotTransportMetrics() WSTransportMetricsSnapshot
-}
-
-// CoderWSClientDialer owns synchronized proxy/TLS client caching for coder
-// WebSocket handshakes.
-type CoderWSClientDialer struct {
-	// proxyMu protects proxyClients and each entry last-use timestamp. proxyHits
-	// and proxyMisses use atomic counters and are read independently by snapshots;
-	// callers initialize the cache before concurrent client lookup begins.
-	proxyMu      sync.Mutex                           // proxy client state mutex
-	proxyClients map[string]*openAIWSProxyClientEntry // shared proxy/TLS client cache
-	proxyHits    atomic.Int64                         // cached-client reuse atomic counter
-	proxyMisses  atomic.Int64                         // created-client miss atomic counter
-}
+// CoderWSClientDialer delegates HTTP/1.1 WebSocket handshake clients to the
+// shared httpclient pool.
+type CoderWSClientDialer struct{}
 
 // WSHandshakeError retains bounded handshake bytes and a cause while Error
 // omits the body.
 type WSHandshakeError struct {
 	Body []byte // captured bounded handshake bytes
 	Err  error  // retained handshake dial cause
-}
-
-// openAIWSProxyClientEntry holds one shared handshake client and its cache-use
-// timestamp.
-type openAIWSProxyClientEntry struct {
-	client           *http.Client // shared handshake HTTP client
-	lastUsedUnixNano int64        // Unix nanoseconds
 }
 
 // wsReadFrame carries one application frame from the background reader pump to
@@ -195,14 +153,10 @@ type coderOpenAIWSClientConn struct {
 	peerCloseErr     error              // terminal read error published before peerClosedCh
 }
 
-// NewDefaultWSClientDialer creates the coder dialer with an initialized client
-// cache. Callers share it through their connection resources and use
-// request-local settings; direct zero-value dialers require cache
-// initialization before cache insertion.
+// NewDefaultWSClientDialer creates the coder dialer backed by the shared
+// httpclient pool (HTTP/1.1-only transport configuration).
 func NewDefaultWSClientDialer() WSClientDialer {
-	return &CoderWSClientDialer{
-		proxyClients: make(map[string]*openAIWSProxyClientEntry),
-	}
+	return &CoderWSClientDialer{}
 }
 
 // Error returns the retained handshake cause message or the fixed failure
@@ -252,6 +206,12 @@ func (d *CoderWSClientDialer) Dial(
 			return nil, 0, nil, err
 		}
 		opts.HTTPClient = proxyClient
+	} else {
+		directClient, err := httpclient.GetClient(openAIWSClientOptions("", nil))
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		opts.HTTPClient = directClient
 	}
 
 	opts.HTTPClient = requestcapture.Client(ctx, opts.HTTPClient, 0)
@@ -304,199 +264,34 @@ func newCoderOpenAIWSClientConn(conn *coderws.Conn) *coderOpenAIWSClientConn {
 	return adapter
 }
 
-// ProxyHTTPClient returns the shared handshake client for normalized proxy and
-// effective TLS profile. Construct the dialer with an initialized cache; nil
+// ProxyHTTPClient returns the shared HTTP/1.1 handshake client for normalized
+// proxy and effective TLS profile from the global httpclient pool. Nil
 // receivers, invalid proxies, and an empty proxy without a profile return
 // errors. Callers leave returned client configuration unchanged.
-//
-// HTTP/2 is removed from the profile before computing its cache key because
-// Upgrade needs HTTP/1.1. Under proxyMu a hit updates last use and reuse
-// metrics; a miss first retires idle clients, constructs the selected
-// transport, and enforces cache capacity before recording creation. Those
-// operations publish one client per key while preventing incompatible
-// fingerprint identities from sharing a cached transport.
 func (d *CoderWSClientDialer) ProxyHTTPClient(proxy string, profile *tlsfingerprint.Profile) (*http.Client, error) {
 	if d == nil {
 		return nil, errors.New("openai ws dialer is nil")
 	}
-	normalizedProxy, parsedProxyURL, err := proxyurl.Parse(proxy)
+	normalizedProxy, _, err := proxyurl.Parse(proxy)
 	if err != nil {
 		return nil, err
 	}
 	if normalizedProxy == "" && profile == nil {
 		return nil, errors.New("proxy url is empty")
 	}
-	// Upgrade needs HTTP/1.1, so strip HTTP/2 before deriving the cache key;
-	// the effective fingerprint identifies the transport that will actually perform this handshake.
-	profile = tlsfingerprint.HTTP1OnlyProfile(profile)
-	profileKey := tlsfingerprint.CacheKey(profile)
-	cacheKey := normalizedProxy + "|tls:" + profileKey
-	now := time.Now().UnixNano()
-
-	d.proxyMu.Lock()
-	defer d.proxyMu.Unlock()
-	if entry, ok := d.proxyClients[cacheKey]; ok && entry != nil && entry.client != nil {
-		entry.lastUsedUnixNano = now
-		d.proxyHits.Add(1)
-		return entry.client, nil
-	}
-	d.cleanupProxyClientsLocked(now)
-	transport, err := buildOpenAIWSHTTPTransport(normalizedProxy, parsedProxyURL, profile)
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Transport: transport}
-	d.proxyClients[cacheKey] = &openAIWSProxyClientEntry{
-		client:           client,
-		lastUsedUnixNano: now,
-	}
-	d.ensureProxyClientCapacityLocked()
-	d.proxyMisses.Add(1)
-	return client, nil
+	return httpclient.GetClient(openAIWSClientOptions(normalizedProxy, profile))
 }
 
-// buildOpenAIWSHTTPTransport creates an HTTP/1-only Upgrade transport for the
-// supplied parsed proxy and profile. A nil profile uses ordinary proxy
-// configuration; fingerprint paths choose direct, SOCKS, or HTTP-proxy dialers,
-// and unsupported schemes return an error.
-func buildOpenAIWSHTTPTransport(normalizedProxy string, parsedProxyURL *url.URL, profile *tlsfingerprint.Profile) (*http.Transport, error) {
-	transport := &http.Transport{
+// openAIWSClientOptions builds the shared httpclient.Options used for HTTP/1.1
+// WebSocket Upgrade handshakes.
+func openAIWSClientOptions(normalizedProxy string, profile *tlsfingerprint.Profile) httpclient.Options {
+	return httpclient.Options{
+		ProxyURL:            normalizedProxy,
+		HTTP1Only:           true,
+		TLSHandshakeTimeout: openAIWSTLSHandshakeTimeout,
+		TLSProfile:          profile,
 		MaxIdleConns:        openAIWSProxyTransportMaxIdleConns,
 		MaxIdleConnsPerHost: openAIWSProxyTransportMaxIdleConnsPerHost,
-		IdleConnTimeout:     openAIWSProxyTransportIdleConnTimeout,
-		// Bound TLS establishment before the HTTP Upgrade headers can arrive.
-		TLSHandshakeTimeout: 10 * time.Second,
-		ForceAttemptHTTP2:   false,
-		// Disable automatic HTTP/2 negotiation for the HTTP/1.1 Upgrade handshake.
-		TLSNextProto: make(map[string]func(string, *tls.Conn) http.RoundTripper),
-	}
-	profile = tlsfingerprint.HTTP1OnlyProfile(profile)
-	if profile == nil {
-		if parsedProxyURL != nil {
-			transport.Proxy = http.ProxyURL(parsedProxyURL)
-		}
-		return transport, nil
-	}
-
-	// Use the TLS fingerprint dialer for the wss handshake, including proxy connections.
-	switch {
-	case parsedProxyURL == nil:
-		dialer := tlsfingerprint.NewDialer(profile, nil)
-		transport.DialTLSContext = dialer.DialTLSContext
-	case parsedProxyURL.Scheme == "socks5" || parsedProxyURL.Scheme == "socks5h":
-		dialer := tlsfingerprint.NewSOCKS5ProxyDialer(profile, parsedProxyURL)
-		transport.DialTLSContext = dialer.DialTLSContext
-	case parsedProxyURL.Scheme == "http" || parsedProxyURL.Scheme == "https":
-		dialer := tlsfingerprint.NewHTTPProxyDialer(profile, parsedProxyURL)
-		transport.DialTLSContext = dialer.DialTLSContext
-	default:
-		return nil, fmt.Errorf("unsupported proxy URL for OpenAI WS TLS fingerprint: %s", normalizedProxy)
-	}
-	return transport, nil
-}
-
-// cleanupProxyClientsLocked removes missing or idle-expired cache entries using
-// a Unix-nanosecond clock. Callers hold proxyMu; evicted clients close their
-// idle HTTP transport connections, while active upgraded WebSockets retain
-// their separate connection ownership.
-func (d *CoderWSClientDialer) cleanupProxyClientsLocked(nowUnixNano int64) {
-	if d == nil || len(d.proxyClients) == 0 {
-		return
-	}
-	idleTTL := openAIWSProxyClientCacheIdleTTL
-	if idleTTL <= 0 {
-		return
-	}
-	now := time.Unix(0, nowUnixNano)
-	for key, entry := range d.proxyClients {
-		if entry == nil || entry.client == nil {
-			delete(d.proxyClients, key)
-			continue
-		}
-		lastUsed := time.Unix(0, entry.lastUsedUnixNano)
-		if now.Sub(lastUsed) > idleTTL {
-			closeOpenAIWSProxyClient(entry.client)
-			delete(d.proxyClients, key)
-		}
-	}
-}
-
-// ensureProxyClientCapacityLocked evicts cached clients until the fixed
-// capacity is satisfied. Callers hold proxyMu and leave active WebSocket
-// ownership with the returned adapters. Nil receivers and disabled capacity
-// settings do no work.
-//
-// Each iteration selects the smallest last-use timestamp, treating a nil entry
-// as zero. Equal timestamps follow map iteration and need no stable winner
-// because both are equally old cache candidates. Idle transport connections
-// close before the cache reference is removed, while repeated selection brings
-// the map within its entry limit without closing upgraded sockets owned by
-// sessions.
-func (d *CoderWSClientDialer) ensureProxyClientCapacityLocked() {
-	if d == nil {
-		return
-	}
-	maxEntries := openAIWSProxyClientCacheMaxEntries
-	if maxEntries <= 0 {
-		return
-	}
-	for len(d.proxyClients) > maxEntries {
-		var oldestKey string
-		var oldestLastUsed int64
-		hasOldest := false
-		for key, entry := range d.proxyClients {
-			lastUsed := int64(0)
-			if entry != nil {
-				lastUsed = entry.lastUsedUnixNano
-			}
-			if !hasOldest || lastUsed < oldestLastUsed {
-				hasOldest = true
-				oldestKey = key
-				oldestLastUsed = lastUsed
-			}
-		}
-		if !hasOldest {
-			return
-		}
-		if entry := d.proxyClients[oldestKey]; entry != nil {
-			closeOpenAIWSProxyClient(entry.client)
-		}
-		delete(d.proxyClients, oldestKey)
-	}
-}
-
-// closeOpenAIWSProxyClient closes idle connections on a nonnil standard HTTP
-// transport. Nil clients, absent transports, and other transport
-// implementations are ignored; upgraded WebSocket connections remain owned by
-// their connection adapters.
-func closeOpenAIWSProxyClient(client *http.Client) {
-	if client == nil || client.Transport == nil {
-		return
-	}
-	if transport, ok := client.Transport.(*http.Transport); ok && transport != nil {
-		transport.CloseIdleConnections()
-	}
-}
-
-// SnapshotTransportMetrics reads hit and created-client counters independently
-// and derives their observed reuse ratio. Nil dialers return zeros, no
-// observations give ratio zero, and concurrent traffic can progress between the
-// two atomic reads.
-func (d *CoderWSClientDialer) SnapshotTransportMetrics() WSTransportMetricsSnapshot {
-	if d == nil {
-		return WSTransportMetricsSnapshot{}
-	}
-	hits := d.proxyHits.Load()
-	misses := d.proxyMisses.Load()
-	total := hits + misses
-	reuseRatio := 0.0
-	if total > 0 {
-		reuseRatio = float64(hits) / float64(total)
-	}
-	return WSTransportMetricsSnapshot{
-		ProxyClientCacheHits:   hits,
-		ProxyClientCacheMisses: misses,
-		TransportReuseRatio:    reuseRatio,
 	}
 }
 

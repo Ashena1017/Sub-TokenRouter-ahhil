@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
@@ -42,14 +44,6 @@ type availableGroupsUsers struct{}
 // group filtering tests.
 type availableGroupsRepository struct {
 	apikey.GroupRepository // unused group methods require setup
-}
-
-// capabilitiesRepository records the authenticated capability owner and returns configured
-// eligibility.
-type capabilitiesRepository struct {
-	apikey.APIKeyRepository
-	owner   int64
-	allowed bool
 }
 
 // forceClaudeCacheHTTPRepository captures Key creation and update records for
@@ -264,7 +258,7 @@ func (r *rotationHTTPRepository) RotateCredential(_ context.Context, key *apikey
 func (s *apiKeyHandlerSecurityRepoStub) GetByID(ctx context.Context, id int64) (*apikey.APIKey, error) {
 	key, ok := s.keys[id]
 	if !ok {
-		return nil, apikey.ErrAPIKeyNotFound
+		return nil, billing.ErrAPIKeyNotFound
 	}
 	clone := *key
 	return &clone, nil
@@ -293,8 +287,8 @@ func newAPIKeyHandlerSecurityRouter(t *testing.T, repo *apiKeyHandlerSecurityRep
 }
 
 // GetByID returns one fresh ordinary user view for any requested identifier.
-func (availableGroupsUsers) GetByID(context.Context, int64) (*apikey.User, error) {
-	return &apikey.User{ID: 1}, nil
+func (availableGroupsUsers) GetByID(context.Context, int64) (*identity.User, error) {
+	return &identity.User{ID: 1}, nil
 }
 
 // ListActive returns fresh public and exclusive group candidates for access
@@ -330,7 +324,7 @@ func (r *forceClaudeCacheHTTPRepository) ExistsByKey(context.Context, string) (b
 // Mismatched or absent records return ErrAPIKeyNotFound.
 func (r *forceClaudeCacheHTTPRepository) GetByID(_ context.Context, id int64) (*apikey.APIKey, error) {
 	if r.stored == nil || r.stored.ID != id {
-		return nil, apikey.ErrAPIKeyNotFound
+		return nil, billing.ErrAPIKeyNotFound
 	}
 	clone := *r.stored
 	return &clone, nil
@@ -452,46 +446,10 @@ func TestAvailableGroupsOptionalModels(t *testing.T) {
 	}
 }
 
-// TestCapabilitiesUsesAuthenticatedOwner supplies authenticated and guest requests with a
-// misleading query owner. It verifies status and eligibility come from the authenticated
-// subject rather than the query parameter.
-func TestCapabilitiesUsesAuthenticatedOwner(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		userID  int64
-		allowed bool
-		status  int
-	}{
-		{name: "allowed", userID: 3, allowed: true, status: http.StatusOK},
-		{name: "no_key", userID: 4, status: http.StatusOK},
-		{name: "guest", status: http.StatusUnauthorized},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			repo := &capabilitiesRepository{allowed: test.allowed}
-			service := apikey.NewAPIKeyService(repo, nil, nil, nil, nil, nil, &apikey.Options{})
-			router := gin.New()
-			group := router.Group("/api/v1")
-			if test.userID != 0 {
-				group.Use(func(c *gin.Context) { c.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: test.userID}) })
-			}
-			RegisterUserRoutes(group, NewAPIKeyHandler(service, func(*routing.Group, *accessview.GroupCapacitySummary) *struct{} { return nil }))
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/keys/capabilities?user_id=999", nil))
-			require.Equal(t, test.status, rec.Code, rec.Body.String())
-			require.Equal(t, test.userID, repo.owner)
-			if test.status == http.StatusOK {
-				var envelope struct {
-					Data map[string]bool `json:"data"`
-				}
-				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
-				require.Equal(t, map[string]bool{"batch_images": test.allowed}, envelope.Data)
-			}
-		})
+func TestRetiredKeyCapabilitiesRoute(t *testing.T) {
+	router := gin.New()
+	RegisterUserRoutes(router.Group("/api/v1"), NewAPIKeyHandler(nil, func(*routing.Group, *accessview.GroupCapacitySummary) *struct{} { return nil }))
+	for _, route := range router.Routes() {
+		require.NotEqual(t, "/api/v1/keys/capabilities", route.Path)
 	}
-}
-
-// HasBatchImageKey records the requested owner and returns fixture eligibility.
-func (r *capabilitiesRepository) HasBatchImageKey(_ context.Context, userID int64) (bool, error) {
-	r.owner = userID
-	return r.allowed, nil
 }

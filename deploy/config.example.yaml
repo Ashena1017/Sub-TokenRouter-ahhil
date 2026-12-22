@@ -1,5 +1,5 @@
-config_version: 2
-# config.example.yaml documents version 2 startup configuration. Copy it to the
+config_version: 4
+# config.example.yaml documents startup configuration. Copy it to the
 # selected CONFIG_FILE or data directory and supply the referenced password.
 # File values override code defaults; environment variables have no implicit
 # override role after installation. Changes to process settings require restart.
@@ -8,7 +8,7 @@ config_version: 2
 # unset or empty. $${ escapes a literal ${. Only values are expanded, and secrets
 # retain their string spelling. Keep referenced variables available after upgrades.
 
-# Environment label for logs and managed batch-image object prefixes.
+# Environment label for logs and telemetry metadata.
 environment: production
 # Application calendar zone; TZ does not implicitly override an installed file.
 timezone: Asia/Shanghai
@@ -358,9 +358,8 @@ gateway:
     max_concurrent: 3750
     max_per_tenant: 3000
     working_set_bytes: 1073741824
-    large_concurrent: 32
+    # Additional concurrent request limit only for decoded bodies over 32 MiB.
     huge_concurrent: 8
-    parse_concurrent: 4
   # The local Grok free-tier soft gate filters scheduling only. Admin quota
   # queries and import probes bypass it.
   # Enabled by default; a provider is classified as free only when
@@ -455,10 +454,10 @@ gateway:
       # than VS Code and Codex CLI.
       force_cli: false
     # Native OpenAI HTTP Responses first semantic output timeout (seconds, 0=disabled)
-    # Includes response-header wait; does not apply to passthrough or WebSocket transports.
+    # Standard and passthrough HTTP streams include the response-header wait.
     # A timed-out request may already have incurred upstream usage; provider failover can therefore duplicate upstream billing.
-    # Each attempt buffers at most 8 MiB before the first output. Exceeding this
-    # limit switches providers without exposing incomplete SSE data.
+    # Standard, passthrough and WebSocket HTTP bridge streams use gateway.max_sse_line_bytes
+    # from the first line and share the process staging budget.
     first_output_timeout_seconds: 0
     # OpenAI/Codex upstream response header timeout (seconds, 0=disabled)
     response_header_timeout_seconds: 0
@@ -481,10 +480,11 @@ gateway:
       fallback_error_threshold: 2
       fallback_window_seconds: 60
       fallback_ttl_seconds: 600
-    # Hard duration limit for each ChatGPT Frameless Live session (seconds).
-    live:
-      max_session_duration_seconds: 3600
   images:
+    # Per decoded image (264 MiB) and shared JSON/SSE response budget (356 MiB).
+    # The latter must accommodate one Base64 file plus 4 MiB of metadata.
+    max_output_bytes: 276824064
+    response_max_bytes: 373293056
     # Keepalive interval for non-streaming image JSON responses (seconds); zero
     # disables it. The first heartbeat commits HTTP status 200.
     nonstream_keepalive_interval_seconds: 0
@@ -513,7 +513,7 @@ gateway:
     max_bytes: 2048
     # Log upstream error response body summary (safe/truncated; does not log request content)
     enabled: true
-  # Max bytes to read for non-stream upstream responses (default: 8MB)
+  # Non-Images buffered responses (8 MiB example override, 128 MiB built-in default)
   upstream_response_max_bytes: 8388608
   gemini:
     # Enable Gemini upstream response header debug logs (default: false)
@@ -575,9 +575,11 @@ gateway:
   failover:
     # Allow failover on selected 400 errors (default: off)
     messages_on_400: false
+    # Maximum provider switches for a request, shared by all text protocols.
+    max_provider_switches: 10
   # Max request body size in bytes (default: 256MB)
   max_request_body_bytes: 268435456
-  # SSE max line size in bytes (default: 40MB)
+  # SSE max line size in bytes (40 MiB example override, 500 MiB built-in default)
   max_sse_line_bytes: 41943040
 scheduling:
   session_affinity:
@@ -585,10 +587,6 @@ scheduling:
     response_id_ttl_seconds: 3600
     # Provider session record lifetime (seconds).
     ttl_seconds: 3600
-    # Read the older Redis session-hash format while legacy entries remain live.
-    read_legacy_hash: true
-    # Write both Redis session-hash formats during the data-compatibility window.
-    dual_write_legacy_hash: true
   sticky_provider_wait:
     # Sticky session wait timeout (duration)
     timeout_seconds: 120
@@ -874,8 +872,6 @@ usage:
     backfill_enabled: false
     # Backfill max range (days)
     backfill_max_days: 31
-    # Recompute recent N days on startup
-    recompute_days: 2
   # =============================================================================
   # Dashboard Cache Configuration
   # =============================================================================
@@ -962,19 +958,6 @@ ops:
     hourly_metrics_retention_days: 30
     # Maximum records deleted in one cleanup batch.
     batch_size: 1000
-  websocket:
-    # Trust forwarded host and client-IP headers only from the trusted direct peers below.
-    trust_proxy: true
-    # Trusted direct-peer IP addresses or CIDR ranges for Ops WebSocket handshakes.
-    trusted_proxies:
-      - 127.0.0.0/8
-      - ::1/128
-    # Missing-Origin policy: strict rejects, permissive accepts. Present origins must match.
-    origin_policy: permissive
-    # Maximum concurrent Ops WebSocket connections; must be positive and fit int32.
-    max_conns: 100
-    # Maximum concurrent connections per client address; zero disables this limit.
-    max_conns_per_ip: 20
 # =============================================================================
 # Idempotency for HTTP write operations.
 # Idempotency Configuration
@@ -1000,16 +983,6 @@ idempotency:
   cleanup_batch_size: 500
   # Maximum persisted response body size (bytes).
   max_stored_response_bytes: 65536
-batch_image:
-  vertex:
-    # Vertex project used for managed batch-image input and output.
-    project_id: ""
-    # Vertex batch processing region.
-    location: global
-    # Server-owned GCS bucket; empty excludes Vertex from new batch jobs.
-    managed_gcs_bucket: ""
-    # Managed object prefix; {env} uses environment and {batch_id} separates jobs.
-    managed_gcs_prefix: batch-image/{env}/{batch_id}
 # =============================================================================
 # Creative Studio Configuration
 # Asynchronous image generation, editing, and inpainting tasks. The server
@@ -1059,7 +1032,7 @@ team:
 # Plugins run as trusted code in this single backend instance.
 plugins:
   enabled: true
-  # Empty derives DATA_DIR/plugins, otherwise pricing.data_dir/plugins.
+  # Empty derives DATA_DIR/plugins, otherwise storage.dir/plugins (or ./data/plugins).
   dir: ""
   official_index_url: "https://raw.githubusercontent.com/TokenFlux/tokenrouter-plugins/dist/v1/index.json"
   download_proxy: ""

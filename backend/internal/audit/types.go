@@ -15,10 +15,8 @@ import (
 // the metadata supplied by the request handler.
 
 const (
-	// Authentication labels match the middleware's auth_method values and distinguish
-	// session-based administrators from API-key callers in stored records and filters.
-	AuditAuthMethodJWT         = "jwt"           // authenticated JWT session
-	AuditAuthMethodAdminAPIKey = "admin_api_key" // administrator API key
+	// AuditAuthMethodJWT identifies an authenticated panel session.
+	AuditAuthMethodJWT = "jwt"
 
 	// Body limits bound the raw data inspected by the redactor and the encoded text
 	// retained in the database. Middleware reads one extra byte to detect overflow.
@@ -130,10 +128,6 @@ type AuditLogRepository interface {
 	// retained trace describes the history removed by this operation. A failed
 	// insertion leaves the prior records available for later administrative inspection.
 	ClearWithTrace(context.Context, *AuditLog) (int64, error)
-	// TruncateAll clears the audit table for repository compatibility and tests.
-	// Administrative callers use ClearWithTrace, which retains the authenticated
-	// actor and deleted count together in its clearing transaction.
-	TruncateAll(ctx context.Context) error
 	// DeleteBefore removes up to batchSize records older than cutoff and returns
 	// their count. A nonpositive batch size selects the repository default; callers repeat until empty.
 	DeleteBefore(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)

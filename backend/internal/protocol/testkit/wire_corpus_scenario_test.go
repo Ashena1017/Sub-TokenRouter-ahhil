@@ -108,9 +108,10 @@ var (
 		"stream_error_event",
 	}
 
-	// allSection55Scenarios enumerates all 33 canonical wire scenario slugs
-	// defined in section 5.5 of protocol-conversion-ir-refactor.md.
-	allSection55Scenarios = []string{
+	// wireScenarioNames lists the expected baseline and Responses fixtures under testdata/wire/.
+	wireScenarioNames = []string{
+		"astra_audio",
+		"astra_replay",
 		"text_basic",
 		"text_unicode_split",
 		"system_roles",
@@ -133,6 +134,7 @@ var (
 		"tools_namespace",
 		"tools_search",
 		"tools_hosted_search",
+		"tools_mixed_search",
 		"image_input",
 		"document_input",
 		"structured_output",
@@ -147,7 +149,7 @@ var (
 	}
 
 	// validCarrierSchemes enumerates the six continuity schemes permitted inside
-	// trc1:<scheme>:<payload> envelopes under section 3.10.
+	// trc1:<scheme>:<payload> envelopes.
 	validCarrierSchemes = []string{
 		ir.SchemeAnthropic,
 		ir.SchemeAntigravityClaude,
@@ -784,17 +786,16 @@ func TestWireBatch05eScenarioCoverageAndReplay(t *testing.T) {
 	assertBatch05eEmptyResponseContracts(t, corpus)
 }
 
-// TestWireSection55ScenarioCatalogComplete asserts that all 33 canonical
-// scenarios from section 5.5 of protocol-conversion-ir-refactor.md are present
-// on disk under testdata/wire/ with no missing or unrecognized scenario slugs.
+// TestWireScenarioCatalogComplete verifies that testdata/wire/ contains
+// exactly the expected baseline and additional Responses scenarios.
 // Every scenario must supply both client request and SSE stream fixtures, and
 // all non-fault scenarios must also supply buffered response fixtures.
-func TestWireSection55ScenarioCatalogComplete(t *testing.T) {
-	require.Len(t, allSection55Scenarios, 33, "section 5.5 defines exactly 33 canonical scenario slugs")
+func TestWireScenarioCatalogComplete(t *testing.T) {
+	require.Len(t, wireScenarioNames, 36, "33 baseline scenarios and three Responses extensions")
 
-	wantSet := make(map[string]bool, len(allSection55Scenarios))
-	for _, slug := range allSection55Scenarios {
-		require.False(t, wantSet[slug], "duplicate scenario slug %q in allSection55Scenarios", slug)
+	wantSet := make(map[string]bool, len(wireScenarioNames))
+	for _, slug := range wireScenarioNames {
+		require.False(t, wantSet[slug], "duplicate scenario slug %q in wireScenarioNames", slug)
 		wantSet[slug] = true
 	}
 
@@ -803,9 +804,9 @@ func TestWireSection55ScenarioCatalogComplete(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, allWire)
 
-	seenScenarios := make(map[string]bool, len(allSection55Scenarios))
+	seenScenarios := make(map[string]bool, len(wireScenarioNames))
 	seenProtocols := make(map[protocol.ProtocolID]bool, len(allWireProtocols))
-	byScenarioKind := make(map[string]map[FixtureKind]int, len(allSection55Scenarios))
+	byScenarioKind := make(map[string]map[FixtureKind]int, len(wireScenarioNames))
 
 	for _, fix := range allWire {
 		require.True(t, wantSet[fix.Scenario], "unrecognized scenario %q in %s", fix.Scenario, fix.Path)
@@ -831,11 +832,11 @@ func TestWireSection55ScenarioCatalogComplete(t *testing.T) {
 	}
 	slices.Sort(gotSorted)
 
-	wantSorted := slices.Clone(allSection55Scenarios)
+	wantSorted := slices.Clone(wireScenarioNames)
 	slices.Sort(wantSorted)
-	require.Equal(t, wantSorted, gotSorted, "on-disk testdata/wire/ scenario set must match all 33 section 5.5 scenarios")
+	require.Equal(t, wantSorted, gotSorted, "on-disk testdata/wire/ scenario set must match all registered scenarios")
 
-	for _, slug := range allSection55Scenarios {
+	for _, slug := range wireScenarioNames {
 		kinds := byScenarioKind[slug]
 		require.Positive(t, kinds[FixtureRequest], "scenario %q must populate at least one request fixture", slug)
 		require.Positive(t, kinds[FixtureStream], "scenario %q must populate at least one stream fixture", slug)
@@ -943,7 +944,7 @@ func assertWireNextTurnReplay(t *testing.T, corpus *Corpus, proto protocol.Proto
 }
 
 // assertBatch05cCarrierEnvelopes validates every trc1:<scheme>:<payload> token
-// across Batch 0.5c client request fixtures against section 3.10 scheme,
+// in client request fixtures against the replay scheme,
 // unpadded base64url, and payload field rules. Upstream stream and buffered
 // response fixtures must emit native bare tokens rather than gateway envelopes.
 func assertBatch05cCarrierEnvelopes(t *testing.T, corpus *Corpus) {
@@ -1898,7 +1899,7 @@ func collectWireTokenStrings(t *testing.T, proto protocol.ProtocolID, body []byt
 
 // parseTestCarrierEnvelope parses one trc1:<scheme>:<payload> carrier string
 // using unpadded base64url JSON decoding without duplicate object keys.
-// Scheme-specific rules from section 3.10 govern required issuer tokens,
+// Scheme-specific rules govern required issuer tokens,
 // verbatim reasoning text, redaction flags, and positive provider IDs.
 func parseTestCarrierEnvelope(t *testing.T, fixturePath, raw string) decodedTestCarrier {
 	t.Helper()

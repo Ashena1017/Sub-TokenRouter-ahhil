@@ -299,34 +299,87 @@ export function shiftCalendarDate(dateStr: string, deltaDays: number): string {
   return `${pad4(shifted.getUTCFullYear())}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`
 }
 
-// dateRangeToHalfOpenLocalRange converts inclusive page dates [startDate, endDate] into
-// half-open local timestamps [startDateT00:00:00, (endDate + 1 day)T00:00:00). Reversed
-// dates are ordered automatically, and malformed dates return null.
+// formatLocalDateTimeParts formats validated wall-clock fields as second-precision
+// YYYY-MM-DDTHH:mm:ss text.
+function formatLocalDateTimeParts(parts: LocalDateTimeParts): string {
+  return `${pad4(parts.year)}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(parts.minute)}:${pad2(parts.second)}`
+}
+
+// isDateOnlyLocalText reports whether trimmed text matches YYYY-MM-DD with no clock part.
+function isDateOnlyLocalText(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+}
+
+// dateRangeToHalfOpenLocalRange converts inclusive page dates or local timestamp ranges
+// into half-open local bounds [startLocal, endLocal) normalized to second precision.
+//
+// When both inputs are YYYY-MM-DD dates, reversed endpoints are ordered automatically and
+// the end advances to the following calendar day at 00:00:00. When either endpoint carries
+// a clock time, both sides are normalized via parseLocalDateTimeParts (expanding a
+// date-only start to 00:00:00 and a date-only end to the next day's 00:00:00) and equal
+// or reversed intervals return null alongside malformed inputs.
 export function dateRangeToHalfOpenLocalRange(
   startDate: string,
   endDate: string,
 ): {
-  startLocal: string // Inclusive local start bound at 00:00:00.
-  endLocal: string // Exclusive local end bound at the next calendar day's 00:00:00.
+  startLocal: string // Inclusive local start bound as YYYY-MM-DDTHH:mm:ss.
+  endLocal: string // Exclusive local end bound as YYYY-MM-DDTHH:mm:ss.
 } | null {
   const cleanStart = startDate.trim()
   const cleanEnd = endDate.trim()
-  if (!parseLocalDateTimeParts(`${cleanStart}T00:00:00`)) {
+  const startIsDateOnly = isDateOnlyLocalText(cleanStart)
+  const endIsDateOnly = isDateOnlyLocalText(cleanEnd)
+
+  if (startIsDateOnly && endIsDateOnly) {
+    if (!parseLocalDateTimeParts(`${cleanStart}T00:00:00`)) {
+      return null
+    }
+    if (!parseLocalDateTimeParts(`${cleanEnd}T00:00:00`)) {
+      return null
+    }
+    const [orderedStart, orderedEnd] =
+      cleanStart <= cleanEnd ? [cleanStart, cleanEnd] : [cleanEnd, cleanStart]
+    const nextDay = shiftCalendarDate(orderedEnd, 1)
+    if (!nextDay) {
+      return null
+    }
+    return {
+      startLocal: `${orderedStart}T00:00:00`,
+      endLocal: `${nextDay}T00:00:00`,
+    }
+  }
+
+  const startParts = parseLocalDateTimeParts(
+    startIsDateOnly ? `${cleanStart}T00:00:00` : cleanStart,
+  )
+  if (!startParts) {
     return null
   }
-  if (!parseLocalDateTimeParts(`${cleanEnd}T00:00:00`)) {
+  const startLocal = formatLocalDateTimeParts(startParts)
+
+  let endLocal: string
+  if (endIsDateOnly) {
+    if (!parseLocalDateTimeParts(`${cleanEnd}T00:00:00`)) {
+      return null
+    }
+    const nextDay = shiftCalendarDate(cleanEnd, 1)
+    if (!nextDay) {
+      return null
+    }
+    endLocal = `${nextDay}T00:00:00`
+  } else {
+    const endParts = parseLocalDateTimeParts(cleanEnd)
+    if (!endParts) {
+      return null
+    }
+    endLocal = formatLocalDateTimeParts(endParts)
+  }
+
+  // Canonical zero-padded strings compare chronologically; reject empty or reversed spans.
+  if (startLocal >= endLocal) {
     return null
   }
-  const [orderedStart, orderedEnd] =
-    cleanStart <= cleanEnd ? [cleanStart, cleanEnd] : [cleanEnd, cleanStart]
-  const nextDay = shiftCalendarDate(orderedEnd, 1)
-  if (!nextDay) {
-    return null
-  }
-  return {
-    startLocal: `${orderedStart}T00:00:00`,
-    endLocal: `${nextDay}T00:00:00`,
-  }
+  return { startLocal, endLocal }
 }
 
 // zonedDateTimeToInstant resolves a YYYY-MM-DDTHH:mm[:ss] wall-clock string in timeZone
@@ -386,17 +439,6 @@ export function formatInstantRFC3339InTimezone(instant: Date, timeZone: string):
   }
   const offset = formatUtcOffset(getTimezoneOffsetMinutes(cleanZone, instant))
   return `${resolvedLocal}${offset}`
-}
-
-// formatZonedRFC3339 converts a local picker timestamp and IANA timezone into an
-// explicit-offset RFC3339 string suitable for usage export task creation payloads.
-// Invalid timestamps or timezone names return null.
-export function formatZonedRFC3339(localValue: string, timeZone: string): string | null {
-  const instant = zonedDateTimeToInstant(localValue, timeZone)
-  if (!instant) {
-    return null
-  }
-  return formatInstantRFC3339InTimezone(instant, timeZone)
 }
 
 // formatInstantInTimezoneDisplay formats an ISO timestamp or Date as YYYY-MM-DD HH:mm:ss
@@ -487,14 +529,4 @@ export function parseFlexibleTimestamp(
     return null
   }
   return { localValue, instant }
-}
-
-// parseFlexibleTimestampInput parses pasted Unix seconds, Unix milliseconds, offset ISO
-// timestamps, or wall-clock date-time strings into YYYY-MM-DDTHH:mm:ss in targetTimezone.
-// Unrecognized or out-of-range strings return null so callers can surface validation feedback.
-export function parseFlexibleTimestampInput(
-  rawInput: string,
-  targetTimezone: string,
-): string | null {
-  return parseFlexibleTimestamp(rawInput, targetTimezone)?.localValue ?? null
 }

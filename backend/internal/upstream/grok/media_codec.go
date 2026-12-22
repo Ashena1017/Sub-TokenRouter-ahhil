@@ -86,19 +86,9 @@ type MediaNormalization struct {
 	// MaxUploadPartSize caps retained bytes per multipart part; nonpositive values
 	// retain no part payload. Parsing does not report overflow when the retained
 	// prefix is shorter than the source.
-	MaxUploadPartSize int64  // multipart read bytes
-	ImageTier1K       string // 1k billing tier label
-	// MarshalJSON encodes reconstructed multipart edits; configure it before
-	// PrepareGrokMediaForwardBody receives a multipart image-edit body so its
-	// reconstructed fields can become one JSON request.
-	MarshalJSON func(any) ([]byte, error)
-	// NormalizeImageBillingTierOrDefault and
-	// NormalizeVideoBillingResolutionOrDefault supply normalized image and video
-	// billing fields during every ParseGrokMediaRequest call, including missing or
-	// invalid supplied values. NormalizeImageBillingTierOrDefault: image billing
-	// tier callback; NormalizeVideoBillingResolutionOrDefault: video billing
-	// resolution callback
-	NormalizeImageBillingTierOrDefault, NormalizeVideoBillingResolutionOrDefault func(string) string
+	MaxUploadPartSize                        int64               // multipart read bytes
+	ImageTier1K                              string              // 1k billing tier label
+	NormalizeVideoBillingResolutionOrDefault func(string) string // video billing resolution
 	// NormalizeVideoBillingDurationSecondsOrDefault supplies the duration kept by
 	// ParseGrokMediaRequest after either decoder, including image requests with no
 	// supplied video duration. Configure it before parsing.
@@ -129,17 +119,14 @@ type GrokMediaRequestInfo struct {
 	Prompt string // requested media prompt
 	// N starts at one in ParseGrokMediaRequest; nonpositive parsed values select
 	// one before moderation or forwarding uses the request view.
-	N int // requested output count
-	// Size and SizeTier retain supplied geometry input beside normalized image
-	// billing classification. ParseGrokMediaRequest derives SizeTier through the
-	// configured callback, including when Size is absent.
+	N           int    // requested output count
 	Size        string // supplied image size
-	SizeTier    string // normalized image billing tier
 	AspectRatio string // supplied aspect ratio
-	// ImageResolution retains canonical 1k/2k image values;
+	// ImageResolution retains canonical 1k/1.5k/2k image values;
 	// AssignGrokMediaResolution also retains the supplied label for video billing
 	// because the same label can be used by either media endpoint.
 	ImageResolution string // recognized image resolution
+	Quality         string // requested quality, including auto
 	// Resolution is normalized through the injected video callback even when image
 	// requests provide no separate video resolution value.
 	Resolution string // normalized video billing resolution
@@ -233,14 +220,6 @@ func (e GrokMediaEndpoint) HTTPMethod() string {
 	return http.MethodPost
 }
 
-// ExtractGrokMediaModel returns the model from ParseGrokMediaRequest's
-// normalized view. It uses the same configured callbacks as full parsing,
-// including billing defaults; malformed multipart input can still yield values
-// collected before parsing stops.
-func (m MediaCodec) ExtractGrokMediaModel(contentType string, body []byte) string {
-	return m.ParseGrokMediaRequest(contentType, body).Model
-}
-
 // ValidateGrokMediaRequest checks JSON or multipart Grok media payloads for
 // malformed framing, duplicate object or scalar control fields, and case-variant
 // protocol field names. Multipart requests require a nonblank boundary and
@@ -307,7 +286,7 @@ func validateGrokMediaMultipart(body []byte, boundary string) error {
 		}
 		switch folded {
 		case "model", "prompt", "size", "aspect_ratio", "resolution",
-			"duration", "n", "response_format", "quality", "frame_count",
+			"duration", "n", "response_format", "quality", "complexity", "frame_count",
 			"frame_duration_ms", "moderation", "style", "output_format",
 			"background", "mask", "image":
 			if name != folded {
@@ -338,7 +317,6 @@ func (m MediaCodec) ParseGrokMediaRequest(contentType string, body []byte) GrokM
 	info.Model = strings.TrimSpace(info.Model)
 	info.Prompt = strings.TrimSpace(info.Prompt)
 	info.Size = strings.TrimSpace(info.Size)
-	info.SizeTier = m.Options.NormalizeImageBillingTierOrDefault(info.Size)
 	info.AspectRatio = strings.TrimSpace(info.AspectRatio)
 	info.ImageResolution = m.GrokImagineImageResolution(info.ImageResolution)
 	info.Resolution = m.Options.NormalizeVideoBillingResolutionOrDefault(info.Resolution)
@@ -359,6 +337,7 @@ func (m MediaCodec) ParseGrokMediaJSONRequest(body []byte, info *GrokMediaReques
 	}
 	info.Model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	info.Prompt = strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
+	info.Quality = strings.TrimSpace(gjson.GetBytes(body, "quality").String())
 	info.Size = strings.TrimSpace(gjson.GetBytes(body, "size").String())
 	info.AspectRatio = strings.TrimSpace(gjson.GetBytes(body, "aspect_ratio").String())
 	m.AssignGrokMediaResolution(strings.TrimSpace(gjson.GetBytes(body, "resolution").String()), info)
@@ -493,6 +472,8 @@ func (m MediaCodec) ParseGrokMediaMultipartRequest(contentType string, body []by
 			info.Model = value
 		case "prompt":
 			info.Prompt = value
+		case "quality":
+			info.Quality = value
 		case "size":
 			info.Size = value
 		case "aspect_ratio":
@@ -517,14 +498,6 @@ func (m MediaCodec) ParseGrokMediaMultipartRequest(contentType string, body []by
 			info.MaskImageURL = value
 		}
 	}
-}
-
-// RewriteGrokMediaRequestModel delegates JSON or multipart model replacement to
-// the shared image rewriter. The returned content type carries any rebuilt
-// multipart boundary; callers pass it with the rewritten bytes to the request
-// builder.
-func (m MediaCodec) RewriteGrokMediaRequestModel(body []byte, contentType, model string) ([]byte, string, error) {
-	return upstream.RewriteImageModel(body, contentType, model)
 }
 
 // GrokMediaSignedVideoContentURL selects video.url for signed download or
@@ -555,96 +528,6 @@ func (m MediaCodec) GrokMediaSignedVideoContentURL(body []byte, requestID string
 func (m MediaCodec) IsGrokCLIProxyTarget(rawURL string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	return err == nil && strings.EqualFold(parsed.Hostname(), "cli-chat-proxy.grok.com")
-}
-
-// PrepareGrokMediaForwardBody converts image-edit input to the supported JSON
-// reference form. Other endpoints return supplied body and content type. JSON
-// edits use image-reference rewriting; multipart edits need configured parsing
-// and MarshalJSON callbacks.
-//
-// Collected URLs precede uploaded data URLs in one source-image list, whose
-// combined count is checked against the edit limit. The first image also
-// occupies image, and multiple sources occupy images. An uploaded mask
-// supersedes a mask URL. The reconstructed JSON includes selected parsed fields;
-// caller-supplied multipart metadata outside that view does not reach this body.
-func (m MediaCodec) PrepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
-	if endpoint != GrokMediaEndpointImagesEdits {
-		return body, contentType, nil
-	}
-	if gjson.ValidBytes(body) {
-		out, err := m.NormalizeGrokMediaJSONImageRefs(body)
-		return out, contentType, err
-	}
-	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
-	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") {
-		return body, contentType, nil
-	}
-
-	info := m.ParseGrokMediaRequest(contentType, body)
-	payload := make(map[string]any)
-	if info.Model != "" {
-		payload["model"] = info.Model
-	}
-	if info.Prompt != "" {
-		payload["prompt"] = info.Prompt
-	}
-	if info.N > 1 {
-		payload["n"] = info.N
-	}
-	if info.Size != "" {
-		payload["size"] = info.Size
-	}
-	if info.ImageResolution != "" {
-		payload["resolution"] = info.ImageResolution
-	}
-	if info.AspectRatio != "" {
-		payload["aspect_ratio"] = info.AspectRatio
-	}
-
-	// Combine URL sources and encoded uploads before enforcing the edit-image
-	// count; both formats consume entries in the same forwarded request.
-	images := make([]map[string]string, 0, len(info.InputImageURLs)+len(info.Uploads))
-	for _, imageURL := range info.InputImageURLs {
-		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
-			images = append(images, m.GrokMediaImageObject(imageURL))
-		}
-	}
-	for _, upload := range info.Uploads {
-		dataURL, err := upstream.ImageUploadToDataURL(upload)
-		if err != nil {
-			return nil, "", err
-		}
-		images = append(images, m.GrokMediaImageObject(dataURL))
-	}
-	if len(images) > GrokMediaMaxEditSourceImages {
-		return nil, "", fmt.Errorf("a maximum of %d source images is supported for image edits", GrokMediaMaxEditSourceImages)
-	}
-	if len(images) > 0 {
-		payload["image"] = images[0]
-		if len(images) > 1 {
-			payload["images"] = images
-		}
-	}
-
-	maskImageURL := strings.TrimSpace(info.MaskImageURL)
-	// An uploaded mask supplies concrete bytes for this edit and replaces a
-	// separately provided mask URL in the reconstructed JSON body.
-	if info.MaskUpload != nil {
-		dataURL, err := upstream.ImageUploadToDataURL(*info.MaskUpload)
-		if err != nil {
-			return nil, "", err
-		}
-		maskImageURL = dataURL
-	}
-	if maskImageURL != "" {
-		payload["mask"] = m.GrokMediaImageObject(maskImageURL)
-	}
-
-	out, err := m.Options.MarshalJSON(payload)
-	if err != nil {
-		return nil, "", err
-	}
-	return out, "application/json", nil
 }
 
 // NormalizeGrokMediaJSONImageRefs checks the parsed edit source count, then
@@ -721,7 +604,8 @@ func (m MediaCodec) NormalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, bo
 	var imageFields []string
 	switch endpoint {
 	case GrokMediaEndpointImagesEdits:
-		imageFields = []string{"image", "images", "mask"}
+		normalized, err := m.NormalizeGrokMediaJSONImageRefs(body)
+		return normalized, contentType, err
 	case GrokMediaEndpointVideosGenerations:
 		imageFields = []string{"image", "images", "reference_images"}
 	}
@@ -930,7 +814,7 @@ func (m MediaCodec) AssignGrokMediaResolution(value string, info *GrokMediaReque
 	}
 }
 
-// GrokImagineImageResolution canonicalizes trimmed case-insensitive 1k or 2k
+// GrokImagineImageResolution canonicalizes trimmed case-insensitive 1k, 1.5k or 2k
 // image resolution. Other values return empty, allowing callers to derive
 // geometry from size or retain the value for separate video-resolution
 // normalization.
@@ -938,11 +822,22 @@ func (m MediaCodec) GrokImagineImageResolution(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1k":
 		return "1k"
+	case "1.5k":
+		return "1.5k"
 	case "2k":
 		return "2k"
 	default:
 		return ""
 	}
+}
+
+// ImageBillingResolution returns the xAI rate label for the final wire
+// resolution. An omitted resolution uses the platform's default 1K rate.
+func ImageBillingResolution(resolution string) string {
+	if label := strings.ToUpper(strings.TrimSpace(resolution)); label != "" {
+		return label
+	}
+	return "1K"
 }
 
 // GrokImagineImageResolutionFromSize accepts an explicit image tier or delegates
@@ -1039,4 +934,23 @@ func NormalizeImagineAspectRatio(aspectRatio string) string {
 		}
 	}
 	return ""
+}
+
+// ServedImageQuality reads an explicit receipt. Mixed or incomplete item
+// evidence cannot be used to reprice the entire batch.
+func ServedImageQuality(body []byte) string {
+	for _, field := range []string{"quality", "usage.quality"} {
+		if quality := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, field).String())); quality == "low" || quality == "medium" {
+			return quality
+		}
+	}
+	var selected string
+	for _, item := range gjson.GetBytes(body, "data").Array() {
+		quality := strings.ToLower(strings.TrimSpace(item.Get("quality").String()))
+		if quality != "low" && quality != "medium" || selected != "" && quality != selected {
+			return ""
+		}
+		selected = quality
+	}
+	return selected
 }

@@ -7,9 +7,11 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // entry_rules.go selects retry payloads and billing models and classifies local
@@ -18,12 +20,12 @@ import (
 // identifier.
 //
 // A recognized later-turn failure needs its own nonempty retry payload, and
-// selected payloads are copied for the next provider attempt. Billing first
-// chooses an observed result model, then upstream and requested fallbacks,
-// before applying the group's requested or group-mapped override. Local routing
-// rejection, reasoning policy, and session preemption are excluded from
-// provider health reporting because those failures do not establish a failed
-// upstream exchange.
+// selected payloads are copied for the next provider attempt. Billing delegates
+// configured requested, group-mapped, and upstream source selection to the
+// shared completion selector after preferring observed result, upstream, and
+// requested fallbacks. Local routing rejection, reasoning policy, and session
+// preemption are excluded from provider health reporting because those failures
+// do not establish a failed upstream exchange.
 
 // ErrEntryLocalRoutingRejected identifies gateway model eligibility or pricing
 // rejection so entry health reporting can exclude these local decisions from
@@ -39,13 +41,6 @@ func EntryFallbackSeed(userID, keyID int64, groupID *int64) string {
 		group = *groupID
 	}
 	return fmt.Sprintf("openai_ws_ingress:%d:%d:%d", group, userID, keyID)
-}
-
-// entrySeedHash derives the scheduler hash used to isolate a previous response
-// identifier.
-func entrySeedHash(seed string) string {
-	value, _ := scheduler.DeriveSessionHashes(seed)
-	return value
 }
 
 // EntryNextAttemptMessage selects copied request bytes for a replacement
@@ -66,50 +61,48 @@ func EntryNextAttemptMessage(current, retry []byte, currentTurn bool) ([]byte, b
 	return append([]byte(nil), retry...), true
 }
 
-// EntryBillingModel selects the model used to bill a completed WebSocket turn.
-// It starts with a trimmed result BillingModel, then upstream, then requested,
-// allowing callers to supply a nil result.
+// EntryBillingModel selects the model used to bill a completed WebSocket turn
+// or preflight a pending turn before forwarding. It starts with a trimmed
+// result BillingModel, then upstream, then requested, allowing callers to
+// supply a nil result during admission checks.
 //
-// The group's requested source overrides that candidate when requested is
-// nonblank. The group-mapped source overrides it when the mapped name is
-// nonblank and differs from requested; an identity mapping leaves the earlier
-// result or upstream choice available. Each comparison uses trimmed strings, so
-// blank metadata cannot erase a usable candidate.
-func EntryBillingModel(result *ForwardResult, mapping routing.GroupMappingResult, requested, upstream string) string {
-	model := ""
-	if result != nil {
-		model = strings.TrimSpace(result.BillingModel)
-	}
-	// Fill an absent result billing model from upstream and then requested
-	// metadata, so missing observations retain a usable pricing identity.
-	if model == "" {
-		model = strings.TrimSpace(upstream)
-	}
-	if model == "" {
-		model = strings.TrimSpace(requested)
-	}
+// Configured requested, group-mapped, and upstream sources are evaluated
+// through completion.OpenAIUsageBillingModel so WebSocket preflight and turn
+// settlement follow the same billing-source and image-tool rules as HTTP text
+// execution. When mapping provides a nonblank MappedModel without setting
+// Mapped, that group-stage model still feeds GroupMappedModel so identity
+// group mappings stay authoritative over provider-mapped upstream names.
+func EntryBillingModel(result *gatewayexecution.Observation, mapping routing.GroupMappingResult, requested, upstream string) string {
 	requested = strings.TrimSpace(requested)
-	// Apply the configured billing source after selecting observed metadata,
-	// retaining that selection when the configured source supplies no distinct
-	// usable model.
-	switch mapping.BillingModelSource {
-	case routing.BillingModelSourceRequested:
-		if requested != "" {
-			model = requested
-		}
-	case routing.BillingModelSourceGroupMapped:
-		if mapped := strings.TrimSpace(mapping.MappedModel); mapped != "" && mapped != requested {
-			model = mapped
-		}
+	upstream = strings.TrimSpace(upstream)
+	initialBilling := ""
+	imageCount := 0
+	if result != nil {
+		initialBilling = strings.TrimSpace(result.BillingModel)
+		imageCount = result.ImageCount
 	}
-	return model
+	// Fill an absent result billing model from upstream before delegating so
+	// unconfigured WebSocket groups keep their upstream fallback when result is nil.
+	if initialBilling == "" {
+		initialBilling = upstream
+	}
+	fields := mapping.ToUsageFields(requested, upstream)
+	if mapped := strings.TrimSpace(mapping.MappedModel); mapped != "" {
+		fields.GroupMappedModel = mapped
+	}
+	return completion.OpenAIUsageBillingModel(&completion.Result{
+		Model:         requested,
+		BillingModel:  initialBilling,
+		UpstreamModel: upstream,
+		ImageCount:    imageCount,
+	}, fields)
 }
 
 // entrySucceeded reports success for scheduling feedback from the available
 // result metadata. Nil, non-WS, and missing-terminal results default to
 // success; a declared WS terminal succeeds only for response.completed or
 // response.done.
-func entrySucceeded(r *ForwardResult) bool {
+func entrySucceeded(r *gatewayexecution.Observation) bool {
 	if r == nil || !r.OpenAIWSMode || r.UpstreamTerminalEvent == "" {
 		return true
 	}
@@ -123,11 +116,20 @@ func EntryLocalRoutingReason(model string) string {
 }
 
 // EntryLocalRoutingErrorReason chooses the missing-price message when err wraps
-// the pricing sentinel. Other failures use the model eligibility message; the
+// the pricing sentinel or a compact cost reason after a full error event. The
 // caller separately wraps the cause to suppress provider health penalties.
 func EntryLocalRoutingErrorReason(model string, err error) string {
 	if errors.Is(err, pricing.ErrModelPricingUnavailable) {
 		return admission.ModelPricingUnavailableMessage
+	}
+	if admission.IsChatCostRejected(err) {
+		if denial, ok := errors.AsType[*admission.ChatCostRejection](err); ok {
+			return denial.CloseReason()
+		}
+		if msg := apperror.Message(err); msg != "" {
+			return msg
+		}
+		return "request rejected by cost guard"
 	}
 	return EntryLocalRoutingReason(model)
 }
@@ -139,15 +141,13 @@ func EntryLocalRoutingCause(err error) error {
 }
 
 // EntryShouldReportFailure excludes nil, local routing, session preemption, and
-// reasoning-cap or model-attribute failures from provider feedback. Other errors return true;
-// RunEntry combines this classification with its separate clean-client-close
-// handling.
+// non-provider faults from provider feedback. RunEntry combines this
+// classification with its separate clean-client-close handling.
 func EntryShouldReportFailure(err error) bool {
-	if err == nil || routing.IsModelAttributeError(err) || errors.Is(err, ErrEntryLocalRoutingRejected) || IsSessionPreemptedError(err) {
+	if err == nil || errors.Is(err, ErrEntryLocalRoutingRejected) || IsSessionPreemptedError(err) {
 		return false
 	}
-	var policy *routing.ReasoningEffortOverLimitError
-	return !errors.As(err, &policy)
+	return failover.IsProviderFault(err, 0)
 }
 
 // EntryModelAttributeClose translates local attribute errors into a client close.

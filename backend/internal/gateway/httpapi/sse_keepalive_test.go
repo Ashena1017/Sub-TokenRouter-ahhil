@@ -17,9 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -27,6 +25,7 @@ import (
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 )
 
 // keepaliveTestTransport supplies deterministic HTTP header waits inside synctest.
@@ -187,7 +186,7 @@ func TestDownstreamSSEKeepaliveInitialOutputPreservesWait(t *testing.T) {
 			require.True(t, ok)
 			w.openHeaderWait(c.Request.Context())
 			var out *upstream.OutputContext
-			sink := &gateway.OutputTracker{Sink: NewResponseSink(c)}
+			sink := NewResponseSink(c)
 			if deferred {
 				out = upstream.NewDeferredOutputContext(sink)
 			} else {
@@ -309,7 +308,7 @@ func TestDownstreamSSEKeepaliveThinkingWait(t *testing.T) {
 					require.NoError(t, exErr)
 					fixture := newResponsesFixture(responsesFixtureInputs{})
 					targetProv := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Platform: capability.PlatformAnthropic}}
-					_, err = openaiforward.ReadConvertedAnthropicStreaming(
+					_, err = anthropic.ReadConvertedStreaming(
 						req.Context(),
 						resp,
 						upstream.NewDeferredOutputContext(NewResponseSink(c)),
@@ -317,8 +316,6 @@ func TestDownstreamSSEKeepaliveThinkingWait(t *testing.T) {
 						fixture.Output.ConvertedAnthropicOptions(c, targetProv, resp, protocol.ProtocolOpenAIResponses, "model", "model", "model", 0),
 						"model",
 						"model",
-						"model",
-						nil,
 						time.Now(),
 					)
 				} else {
@@ -1012,7 +1009,7 @@ func TestTerminalSSEDeliveredWithoutKeepaliveMiddlewareSuppressesDuplicateFallba
 
 		require.True(t, TerminalSSEDelivered(c))
 		require.False(t, DefaultOpenAIErrorOutput().EnsureFallback(c, true))
-		require.False(t, (MessagesErrorOutput{}).EnsureResponse(c, true))
+		require.False(t, EnsureAnthropicErrorResponse(c, true))
 		require.Equal(t, 1, strings.Count(rec.Body.String(), "event: error\n"))
 		assertKeepaliveSSEBodyValid(t, rec.Body.String())
 	})

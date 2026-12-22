@@ -8,9 +8,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
-	"github.com/TokenFlux/TokenRouter/internal/settings"
-	"github.com/TokenFlux/TokenRouter/internal/site"
+	"github.com/TokenFlux/TokenRouter/internal/site/content"
 )
 
 // snapshot.go defines the combined settings value used for administrator reads
@@ -67,7 +67,7 @@ type Snapshot struct {
 	// LoginAgreementDocuments can retain nested Localization pointers during
 	// value conversion and unchanged site preparation. Callers keep those editor
 	// objects stable while the update or response mapper reads them.
-	LoginAgreementDocuments []site.LoginAgreementDocument // editable login agreement document records
+	LoginAgreementDocuments []content.LoginAgreementDocument // editable login agreement document records
 
 	SMTPHost     string // outgoing mail server hostname
 	SMTPPort     int    // SMTP connection port number
@@ -187,8 +187,8 @@ type Snapshot struct {
 	GoogleOAuthRedirectURL            string // Google registered backend callback URL
 	GoogleOAuthFrontendRedirectURL    string // Google frontend authorization completion destination
 
-	LocalizedSettings           settings.LocalizedTexts         `json:"localized_settings"` // localized operational text editor updates
-	SiteTexts                   site.LocalizedTexts             `json:"site_texts"`         // localized site text editor updates
+	LocalizedSettings           locale.TextUpdates              `json:"localized_settings"` // localized operational text editor updates
+	SiteTexts                   locale.TextUpdates              `json:"site_texts"`         // localized site text editor updates
 	DefaultLocale               string                          `json:"default_locale"`     // default user-facing language code
 	SiteName                    string                          // source site display name
 	SiteLogo                    string                          // site logo reference text
@@ -248,12 +248,8 @@ type Snapshot struct {
 	USDExchangeRate                      float64                              // RMB amount per USD conversion
 	MarketplaceAvailabilityWindowDays    int                                  // days
 	MarketplaceAvailabilityBucketMinutes int                                  // minutes
-
-	EnableModelFallback      bool   `json:"enable_model_fallback"`      // global fallback model selection switch
-	FallbackModelAnthropic   string `json:"fallback_model_anthropic"`   // Anthropic fallback model identifier
-	FallbackModelOpenAI      string `json:"fallback_model_openai"`      // OpenAI fallback model identifier
-	FallbackModelGemini      string `json:"fallback_model_gemini"`      // Gemini fallback model identifier
-	FallbackModelAntigravity string `json:"fallback_model_antigravity"` // Antigravity fallback model identifier
+	MarketplaceMetricsMinSamples         int                                  // minimum eligible samples
+	MarketplaceMetricsMinInputTokens     int                                  // minimum cache denominator
 
 	EnableIdentityPatch bool   `json:"enable_identity_patch"` // Claude-to-Gemini identity patch switch
 	IdentityPatchPrompt string `json:"identity_patch_prompt"` // configured identity replacement prompt
@@ -275,8 +271,8 @@ type Snapshot struct {
 	TTFTMode string // global upstream latency selection
 	// EnableFingerprintUnification, EnableClaudeOAuthSystemPromptInjection, and
 	// EnableClientDatelineNormalization use true after missing or empty stored values
-	// in the gateway reader. EnableMetadataPassthrough, EnableAnthropicCacheTTL1hInjection,
-	// RewriteMessageCacheControl, and OpenAIAllowClaudeCodeCodexPlugin default false there.
+	// in the gateway reader. EnableMetadataPassthrough and
+	// OpenAIAllowClaudeCodeCodexPlugin default false there.
 	EnableFingerprintUnification bool // OAuth fingerprint header normalization switch
 	EnableMetadataPassthrough    bool // client metadata forwarding switch
 	// EnableCCHSigning retains a deprecated setting in administrator readback.
@@ -288,11 +284,9 @@ type Snapshot struct {
 	ClaudeOAuthSystemPrompt string // source Claude OAuth extension prompt
 	// ClaudeOAuthSystemPromptBlocks retains configured system-block JSON for the
 	// Claude OAuth mimic path. Empty text lets its execution reader select built-in blocks.
-	ClaudeOAuthSystemPromptBlocks      string // configured Claude OAuth system-block JSON
-	EnableAnthropicCacheTTL1hInjection bool   // Anthropic one-hour cache TTL switch
-	RequestCaptureEnabled              bool
-	EnableClientDatelineNormalization  bool // Anthropic dateline normalization switch
-	RewriteMessageCacheControl         bool // message cache-control rewriting switch
+	RequestCaptureEnabled             bool
+	ClaudeOAuthSystemPromptBlocks     string // configured Claude OAuth system-block JSON
+	EnableClientDatelineNormalization bool   // Anthropic dateline normalization switch
 	// AntigravityUserAgentVersion is normalized by the platform version reader.
 	// Empty overrides allow that consumer to use its deployment/default version choice.
 	AntigravityUserAgentVersion string // configured Antigravity user-agent version
@@ -362,6 +356,14 @@ type Snapshot struct {
 	BalanceLowNotifyRechargeURL string  // source low-balance recharge destination
 
 	SubscriptionExpiryNotifyEnabled bool // subscription expiry mail notification switch
+
+	// ChatCostGuardEnabled, ChatCostGuardMaxRequestCost,
+	// ChatCostGuardOverdraftTolerance, and ChatCostGuardEstimateMultiplier configure
+	// global chat request cost estimation and concurrent in-flight holds.
+	ChatCostGuardEnabled            bool    // enables chat cost precheck and holds
+	ChatCostGuardMaxRequestCost     float64 // global single-request cap, 0 disables
+	ChatCostGuardOverdraftTolerance float64 // allowed overdraft buffer for positive accounts
+	ChatCostGuardEstimateMultiplier float64 // safety multiplier applied to base estimate
 
 	ProviderQuotaNotifyEnabled bool            // provider quota mail notification switch
 	ProviderQuotaNotifyEmails  []contact.Entry // provider quota mail recipient records

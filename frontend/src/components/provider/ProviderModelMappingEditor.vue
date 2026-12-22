@@ -39,7 +39,7 @@
           class="btn btn-secondary shrink-0"
           :class="
             batchPanelOpen &&
-            'border-primary-500/60 bg-primary-50 text-primary-700 hover:bg-primary-50 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500 dark:hover:bg-primary-500/8'
+            'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
           "
           :aria-expanded="batchPanelOpen"
           :data-testid="testId ? `${testId}-batch-toggle` : 'effort-mapping-batch-toggle'"
@@ -96,13 +96,13 @@
                     {{
                       t('admin.providers.batchAddEffortSelectedCount', {
                         count: batchSelectedEfforts.length,
-                        total: REASONING_EFFORT_VALUES.length,
+                        total: defaultReasoningEfforts.length,
                       })
                     }}
                   </span>
                   <button
                     type="button"
-                    class="font-medium text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-500 dark:hover:text-primary-400"
+                    class="font-medium text-gray-600 transition-colors hover:text-gray-900 hover:underline dark:text-dark-300 dark:hover:text-white"
                     :data-testid="
                       testId
                         ? `${testId}-batch-preset-common`
@@ -114,7 +114,7 @@
                   </button>
                   <button
                     type="button"
-                    class="font-medium text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-500 dark:hover:text-primary-400"
+                    class="font-medium text-gray-600 transition-colors hover:text-gray-900 hover:underline dark:text-dark-300 dark:hover:text-white"
                     :data-testid="
                       testId ? `${testId}-batch-preset-all` : 'effort-mapping-batch-preset-all'
                     "
@@ -126,15 +126,15 @@
               </div>
               <div class="flex flex-wrap gap-1.5">
                 <button
-                  v-for="level in REASONING_EFFORT_VALUES"
+                  v-for="level in defaultReasoningEfforts"
                   :key="level"
                   type="button"
                   :aria-pressed="batchSelectedEfforts.includes(level)"
                   :class="[
                     'inline-flex h-8 items-center gap-1.5 rounded-compact border px-2.5 font-mono text-xs font-medium transition-colors',
                     batchSelectedEfforts.includes(level)
-                      ? 'border-primary-500/60 bg-primary-50 text-primary-700 dark:border-primary-500/15 dark:bg-primary-500/8 dark:text-primary-500'
-                      : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-950 dark:text-dark-300 dark:hover:border-dark-500 dark:hover:bg-dark-800 dark:hover:text-primary-500',
+                      ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
+                      : 'control-surface text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white',
                   ]"
                   :data-testid="
                     testId ? `${testId}-batch-effort-${level}` : `effort-mapping-batch-${level}`
@@ -170,7 +170,7 @@
                     })
                   }}
                   <code
-                    class="ml-1 rounded-compact border border-gray-200 bg-white px-1.5 py-0.5 font-mono text-gray-700 dark:border-dark-600 dark:bg-dark-950 dark:text-dark-200"
+                    class="ml-1 rounded-compact border border-gray-200 bg-surface px-1.5 py-0.5 font-mono text-gray-700 dark:border-dark-600 dark:text-dark-200"
                     >{{ batchPendingRows[0]?.to }}</code
                   >
                 </template>
@@ -291,13 +291,12 @@ import Select from '@/components/common/Select.vue'
 import SettingToggleRow from '@/components/common/settings/SettingToggleRow.vue'
 import SettingsSubpanel from '@/components/common/settings/SettingsSubpanel.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { defaultReasoningEfforts, type ReasoningEffortValue } from '@/api/modelAttributes.types'
 import {
-  REASONING_EFFORT_VALUES,
   WILDCARD_ONLY_RULES,
   normalizeReasoningEffortValue,
   validateModelMappingRows,
   type ModelMappingRow,
-  type ReasoningEffortValue,
 } from '@/utils/modelMappingRules'
 
 // ProviderModelMappingEditor.vue connects provider model mapping labels, wildcard
@@ -357,7 +356,7 @@ const batchSelectedEfforts = ref<ReasoningEffortValue[]>([...DEFAULT_BATCH_EFFOR
 // the empty default first followed by all canonical reasoning effort wire labels.
 const effortOptions = computed(() => [
   { value: '', label: t('admin.providers.effortScopeAny') },
-  ...REASONING_EFFORT_VALUES.map((level) => ({ value: level, label: level })),
+  ...defaultReasoningEfforts.map((level) => ({ value: level, label: level })),
 ])
 
 // hasEffortMappings reports whether any row currently scopes a recognized reasoning
@@ -484,14 +483,14 @@ const removeEffortRow = (index: number) => {
 }
 
 // toggleBatchEffort adds or removes one reasoning effort level in the batch generator
-// draft. Newly enabled levels are reordered to match REASONING_EFFORT_VALUES so generated
+// draft. Newly enabled levels are reordered to match defaultReasoningEfforts so generated
 // rows always follow canonical effort order.
 const toggleBatchEffort = (level: ReasoningEffortValue) => {
   if (batchSelectedEfforts.value.includes(level)) {
     batchSelectedEfforts.value = batchSelectedEfforts.value.filter((item) => item !== level)
     return
   }
-  batchSelectedEfforts.value = REASONING_EFFORT_VALUES.filter(
+  batchSelectedEfforts.value = defaultReasoningEfforts.filter(
     (item) => item === level || batchSelectedEfforts.value.includes(item),
   )
 }
@@ -503,7 +502,7 @@ const selectCommonBatchEfforts = () => {
 
 // selectAllBatchEfforts selects every canonical reasoning effort level.
 const selectAllBatchEfforts = () => {
-  batchSelectedEfforts.value = [...REASONING_EFFORT_VALUES]
+  batchSelectedEfforts.value = [...defaultReasoningEfforts]
 }
 
 // applyBatchEffortRules appends cloned batchPendingRows to modelValue and emits add for

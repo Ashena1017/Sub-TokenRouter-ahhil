@@ -20,6 +20,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -39,16 +40,9 @@ import (
 // platform input to these requests, and repository spies expose successful
 // call flow rather than database transaction behavior.
 
-// groupRepoStub records cascade deletion attempts and returns supplied
-// affected-user results.
+// groupRepoStub records cascade deletion attempts.
 type groupRepoStub struct {
-	// affectedUserIDs is returned directly by DeleteCascade, including with an
-	// error. DeleteGroup ignores that result and the deletion tests inspect its
-	// recorded group call.
-	affectedUserIDs []int64 // supplied cascade-affected user IDs
-	// deleteErr is returned after DeleteCascade records its group request. The
-	// affectedUserIDs slice remains supplied alongside that error so the fixture
-	// can represent both results.
+	// deleteErr is returned after DeleteCascade records its group request.
 	deleteErr   error   // injected cascade deletion error
 	deleteCalls []int64 // recorded cascade group requests
 }
@@ -94,9 +88,9 @@ type groupRepoStubForFallbackCycle struct {
 	groups map[int64]*routing.Group // configured fallback chain groups
 }
 
-// groupRepoStubForInvalidRequestFallback supplies target reads, captured
+// groupAdminRepoStub supplies target reads, captured
 // writes, and automatic sort-tail rows.
-type groupRepoStubForInvalidRequestFallback struct {
+type groupAdminRepoStub struct {
 	// groups supplies retained read pointers and the automatic sort tail.
 	// created and updated record the write pointers passed through the shared
 	// test constructor's cloning adapter.
@@ -135,7 +129,7 @@ type pricingConfigCacheInvalidatorSpy struct {
 // with affected user IDs. The call returns no error and records the requested
 // group ID once.
 func TestAdminService_DeleteGroup_Success(t *testing.T) {
-	repo := &groupRepoStub{affectedUserIDs: []int64{11, 12}}
+	repo := &groupRepoStub{}
 	svc := newGroupAdminForTest(repo, nil, nil)
 
 	err := svc.DeleteGroup(context.Background(), 5)
@@ -190,14 +184,14 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 	t.Run("create deep copies sparse overrides", func(t *testing.T) {
 		repo := &groupRepoStubForAdmin{}
 		svc := newGroupAdminForTest(repo, nil, nil)
-		overrides := routing.GroupAdvancedSchedulerOverrides{
+		overrides := policy.GroupAdvancedSchedulerOverrides{
 			StickyWeightedEnabled: groupAdvancedSchedulerOverrideTestPointer(false),
 			LBTopK:                groupAdvancedSchedulerOverrideTestPointer(3),
 		}
 
 		group, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
 			Name: "advanced-overrides", RateMultiplier: 1,
-			SchedulerType: string(routing.GroupSchedulerTypeAdvanced), AdvancedSchedulerOverrides: overrides,
+			SchedulerType: string(accessview.GroupSchedulerTypeAdvanced), AdvancedSchedulerOverrides: overrides,
 		})
 
 		require.NoError(t, err)
@@ -210,8 +204,8 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 	t.Run("update retains omission and clears explicit empty object", func(t *testing.T) {
 		existing := &routing.Group{
 			ID: 7, Name: "advanced", Status: billing.StatusActive,
-			SchedulerType: routing.GroupSchedulerTypeAdvanced,
-			AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+			SchedulerType: accessview.GroupSchedulerTypeAdvanced,
+			AdvancedSchedulerOverrides: policy.GroupAdvancedSchedulerOverrides{
 				LBTopK: groupAdvancedSchedulerOverrideTestPointer(3),
 			},
 		}
@@ -222,7 +216,7 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 3, *unchanged.AdvancedSchedulerOverrides.LBTopK)
 
-		empty := routing.GroupAdvancedSchedulerOverrides{}
+		empty := policy.GroupAdvancedSchedulerOverrides{}
 		cleared, err := svc.UpdateGroup(context.Background(), existing.ID, &routing.UpdateGroupInput{AdvancedSchedulerOverrides: &empty})
 		require.NoError(t, err)
 		require.Zero(t, cleared.AdvancedSchedulerOverrides)
@@ -233,7 +227,7 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 		svc := newGroupAdminForTest(&groupRepoStubForAdmin{}, nil, nil)
 		_, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
 			Name: "invalid-advanced-overrides", RateMultiplier: 1,
-			AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+			AdvancedSchedulerOverrides: policy.GroupAdvancedSchedulerOverrides{
 				LBTopK: groupAdvancedSchedulerOverrideTestPointer(0),
 			},
 		})
@@ -252,7 +246,7 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 
 		_, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
 			Name: "overflowing-advanced-overrides", RateMultiplier: 1,
-			AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+			AdvancedSchedulerOverrides: policy.GroupAdvancedSchedulerOverrides{
 				WeightLoad: groupAdvancedSchedulerOverrideTestPointer(math.MaxFloat64 * 0.75),
 			},
 		})
@@ -265,7 +259,7 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 	t.Run("update rejects merged weight overflow", func(t *testing.T) {
 		existing := &routing.Group{
 			ID: 8, Name: "existing-advanced-overrides",
-			Status: billing.StatusActive, SchedulerType: routing.GroupSchedulerTypeAdvanced,
+			Status: billing.StatusActive, SchedulerType: accessview.GroupSchedulerTypeAdvanced,
 		}
 		repo := &groupRepoStubForAdmin{getByID: existing}
 		// Choose individually finite weights whose sum overflows float64 so
@@ -273,7 +267,7 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 		// write can be recorded.
 		weights := policy.ConfigScoreWeights{Priority: math.MaxFloat64 * 0.75}
 		svc := newGroupAdminPortsForTest(repo, nil, nil, nil, nil, nil, &weights)
-		overrides := routing.GroupAdvancedSchedulerOverrides{
+		overrides := policy.GroupAdvancedSchedulerOverrides{
 			WeightLoad: groupAdvancedSchedulerOverrideTestPointer(math.MaxFloat64 * 0.75),
 		}
 
@@ -293,7 +287,7 @@ func TestAdminServiceGroupAdvancedSchedulerOverrides(t *testing.T) {
 
 		_, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
 			Name: "zero-base-advanced-overrides", RateMultiplier: 1,
-			AdvancedSchedulerOverrides: routing.GroupAdvancedSchedulerOverrides{
+			AdvancedSchedulerOverrides: policy.GroupAdvancedSchedulerOverrides{
 				WeightPriority:      &zero,
 				WeightLoad:          &zero,
 				WeightQueue:         &zero,
@@ -352,7 +346,7 @@ func TestAdminService_GetGroupModelsListCandidates_UsesConfiguredRequestModels(t
 func TestGroupModelsListCandidatesApplyGroupMappingAndRestrictions(t *testing.T) {
 	for _, stage := range []string{routing.BillingModelSourceRequested, routing.BillingModelSourceGroupMapped, routing.BillingModelSourceUpstream} {
 		t.Run(stage, func(t *testing.T) {
-			group := &routing.Group{ID: 59, RoutingPolicy: routing.GroupRoutingPolicy{
+			group := &routing.Group{ID: 59, RoutingPolicy: accessview.GroupRoutingPolicy{
 				Enabled: true, RestrictModels: true, RestrictionModelSource: stage,
 				ModelMapping: map[string]string{
 					"gemini-3.8-flash":  "gemini-3.8-flash-tiered",
@@ -383,7 +377,7 @@ func TestGroupModelsListCandidatesApplyGroupMappingAndRestrictions(t *testing.T)
 			// Select one supported request name and an alias whose target has no
 			// provider route, so custom-list filtering must retain the supported
 			// entry alone.
-			group.ModelsListConfig = routing.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-3.8-flash", "unavailable-alias"}}
+			group.ModelsListConfig = accessview.GroupModelsListConfig{Enabled: true, Models: []string{"gemini-3.8-flash", "unavailable-alias"}}
 			models, err = svc.GetGroupModelsListCandidates(context.Background(), group.ID, "")
 			require.NoError(t, err)
 			require.Equal(t, []string{"gemini-3.8-flash"}, models)
@@ -401,7 +395,7 @@ func TestAdminServiceCustomModelsCannotInventUnsupportedModels(t *testing.T) {
 		getByID: &routing.Group{
 			ID: groupID,
 
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"deepseek-v4-flash", "deepseek-v4-pro"},
 			},
@@ -435,7 +429,7 @@ func TestAdminService_GetGroupModelsListCandidates_FiltersCustomModelsList(t *te
 		getByID: &routing.Group{
 			ID: groupID,
 
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"deepseek-v4-pro", "gpt-5.5", "deepseek-v4-flash"},
 			},
@@ -469,7 +463,7 @@ func TestAdminServiceGetGroupModelsListCandidatesKeepsEmptyIntersection(t *testi
 		getByID: &routing.Group{
 			ID: groupID,
 
-			ModelsListConfig: routing.GroupModelsListConfig{
+			ModelsListConfig: accessview.GroupModelsListConfig{
 				Enabled: true,
 				Models:  []string{"deepseek-v4-flash"},
 			},
@@ -731,7 +725,7 @@ func TestAdminGroupOpenAIFastAllowedTiers(t *testing.T) {
 
 // TestAdminServiceCreateGroupUsesUnifiedClientProtocolDefaults creates a
 // group with no protocol selection. It checks the three default text entries,
-// empty conversion choices, and disabled image, batch-image, and Live flags.
+// empty conversion choices, and disabled image and Live flags.
 func TestAdminServiceCreateGroupUsesUnifiedClientProtocolDefaults(t *testing.T) {
 	repo := &groupRepoStubForAdmin{}
 	group, err := newGroupAdminForTest(repo, nil, nil).CreateGroup(context.Background(), &routing.CreateGroupInput{Name: "mixed", RateMultiplier: 1})
@@ -739,8 +733,6 @@ func TestAdminServiceCreateGroupUsesUnifiedClientProtocolDefaults(t *testing.T) 
 	require.Equal(t, []protocol.ProtocolID{protocol.ProtocolAnthropicMessages, protocol.ProtocolOpenAIResponses, protocol.ProtocolOpenAIChatCompletions}, group.AllowedProtocols)
 	require.Empty(t, group.ProtocolFallbacks)
 	require.False(t, group.AllowImageGeneration)
-	require.False(t, group.AllowBatchImageGeneration)
-	require.False(t, group.AllowLive)
 }
 
 // TestAdminServiceGroupAvailabilityProbeConfigReturnsBadRequest supplies more
@@ -749,7 +741,7 @@ func TestAdminServiceCreateGroupUsesUnifiedClientProtocolDefaults(t *testing.T) 
 // write.
 func TestAdminServiceGroupAvailabilityProbeConfigReturnsBadRequest(t *testing.T) {
 	invalidRetries := routing.MaxGroupAvailabilityProbeMaxRetries + 1
-	invalidConfig := routing.GroupAvailabilityProbeConfig{
+	invalidConfig := accessview.GroupAvailabilityProbeConfig{
 		Enabled:    true,
 		ModelID:    "gpt-5.4",
 		Prompt:     "hi",
@@ -799,8 +791,8 @@ func TestAdminServiceGroupSchedulerTypeDefaultsValidatesAndUpdates(t *testing.T)
 		})
 
 		require.NoError(t, err)
-		require.Equal(t, routing.GroupSchedulerTypeBasic, group.SchedulerType)
-		require.Equal(t, routing.GroupSchedulerTypeBasic, repo.created.SchedulerType)
+		require.Equal(t, accessview.GroupSchedulerTypeBasic, group.SchedulerType)
+		require.Equal(t, accessview.GroupSchedulerTypeBasic, repo.created.SchedulerType)
 	})
 
 	t.Run("create accepts advanced", func(t *testing.T) {
@@ -808,11 +800,11 @@ func TestAdminServiceGroupSchedulerTypeDefaultsValidatesAndUpdates(t *testing.T)
 		svc := newGroupAdminForTest(repo, nil, nil)
 
 		group, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-			Name: "advanced-scheduler", RateMultiplier: 1, SchedulerType: string(routing.GroupSchedulerTypeAdvanced),
+			Name: "advanced-scheduler", RateMultiplier: 1, SchedulerType: string(accessview.GroupSchedulerTypeAdvanced),
 		})
 
 		require.NoError(t, err)
-		require.Equal(t, routing.GroupSchedulerTypeAdvanced, group.SchedulerType)
+		require.Equal(t, accessview.GroupSchedulerTypeAdvanced, group.SchedulerType)
 	})
 
 	t.Run("invalid value is rejected", func(t *testing.T) {
@@ -827,16 +819,16 @@ func TestAdminServiceGroupSchedulerTypeDefaultsValidatesAndUpdates(t *testing.T)
 	})
 
 	t.Run("update preserves explicit advanced choice", func(t *testing.T) {
-		existing := &routing.Group{ID: 7, Name: "basic", Status: billing.StatusActive, SchedulerType: routing.GroupSchedulerTypeBasic}
+		existing := &routing.Group{ID: 7, Name: "basic", Status: billing.StatusActive, SchedulerType: accessview.GroupSchedulerTypeBasic}
 		repo := &groupRepoStubForAdmin{getByID: existing}
 		svc := newGroupAdminForTest(repo, nil, nil)
-		advanced := string(routing.GroupSchedulerTypeAdvanced)
+		advanced := string(accessview.GroupSchedulerTypeAdvanced)
 
 		group, err := svc.UpdateGroup(context.Background(), existing.ID, &routing.UpdateGroupInput{SchedulerType: &advanced})
 
 		require.NoError(t, err)
-		require.Equal(t, routing.GroupSchedulerTypeAdvanced, group.SchedulerType)
-		require.Equal(t, routing.GroupSchedulerTypeAdvanced, repo.updated.SchedulerType)
+		require.Equal(t, accessview.GroupSchedulerTypeAdvanced, group.SchedulerType)
+		require.Equal(t, accessview.GroupSchedulerTypeAdvanced, repo.updated.SchedulerType)
 	})
 }
 
@@ -859,7 +851,7 @@ func TestAdminServiceCreateGroupClientProtocolCompatibilityPrecedence(t *testing
 			protocol.ProtocolOpenAIResponses,
 			protocol.ProtocolOpenAIChatCompletions,
 		}, group.AllowedProtocols)
-		require.True(t, group.AllowMessagesDispatch)
+		require.True(t, group.AllowsClientProtocol(protocol.ProtocolAnthropicMessages))
 	})
 
 	t.Run("new field wins over legacy OpenAI switch", func(t *testing.T) {
@@ -882,7 +874,7 @@ func TestAdminServiceCreateGroupClientProtocolCompatibilityPrecedence(t *testing
 			protocol.ProtocolOpenAIResponses,
 			protocol.ProtocolOpenAIChatCompletions,
 		}, group.AllowedProtocols)
-		require.False(t, group.AllowMessagesDispatch)
+		require.False(t, group.AllowsClientProtocol(protocol.ProtocolAnthropicMessages))
 	})
 }
 
@@ -957,15 +949,15 @@ func TestAdminServiceUpdateGroupPreservesExplicitEmptyClientProtocols(t *testing
 }
 
 // TestAdminServiceUpdateGroupPreservesAllConfiguredProtocols renames a group
-// with text and batch entries already configured. The entire protocol
-// selection remains equal and the batch compatibility flag stays enabled.
+// with text and image entries already configured. The entire protocol
+// selection remains equal and the image compatibility flag stays enabled.
 func TestAdminServiceUpdateGroupPreservesAllConfiguredProtocols(t *testing.T) {
-	protocols := []protocol.ProtocolID{protocol.ProtocolAnthropicMessages, protocol.ProtocolOpenAIResponses, protocol.ProtocolGeminiGenerateContent, protocol.ProtocolImageBatches}
+	protocols := []protocol.ProtocolID{protocol.ProtocolAnthropicMessages, protocol.ProtocolOpenAIResponses, protocol.ProtocolGeminiGenerateContent, protocol.ProtocolImagesGenerations}
 	repo := &groupRepoStubForAdmin{getByID: &routing.Group{ID: 1, Name: "before", Status: billing.StatusActive, AllowedProtocols: protocols}}
 	group, err := newGroupAdminForTest(repo, nil, nil).UpdateGroup(context.Background(), 1, &routing.UpdateGroupInput{Name: "after"})
 	require.NoError(t, err)
 	require.Equal(t, protocols, group.AllowedProtocols)
-	require.True(t, group.AllowBatchImageGeneration)
+	require.True(t, group.AllowImageGeneration)
 }
 
 // TestAdminServiceUpdateGroupNewClientProtocolsOverrideLegacySwitch supplies
@@ -991,7 +983,6 @@ func TestAdminServiceUpdateGroupNewClientProtocolsOverrideLegacySwitch(t *testin
 	})
 
 	require.NoError(t, err)
-	require.True(t, group.AllowMessagesDispatch)
 	require.True(t, group.AllowsClientProtocol(protocol.ProtocolAnthropicMessages))
 }
 
@@ -1075,64 +1066,6 @@ func TestAdminService_CreateGroup_WithSessionIsolation(t *testing.T) {
 	require.True(t, group.SessionIsolationEnabled)
 }
 
-// TestAdminService_OriginalPriceLifecycle creates a group with original pricing,
-// edits an unrelated field, then restores discounts. Omitted updates must retain
-// the saved policy, while an explicit false must reach persistence.
-func TestAdminService_OriginalPriceLifecycle(t *testing.T) {
-	repo := &groupRepoStubForAdmin{}
-	svc := newGroupAdminForTest(repo, nil, nil)
-	group, err := svc.CreateGroup(t.Context(), &routing.CreateGroupInput{
-		Name: "original-price", RateMultiplier: 2, IdentityDiscountExempt: true,
-	})
-	require.NoError(t, err)
-	require.True(t, group.IdentityDiscountExempt)
-	require.True(t, repo.created.IdentityDiscountExempt)
-	group.ID = 1
-	repo.getByID = group
-	group, err = svc.UpdateGroup(t.Context(), group.ID, &routing.UpdateGroupInput{Name: "renamed"})
-	require.NoError(t, err)
-	require.True(t, group.IdentityDiscountExempt)
-	disabled := false
-	group, err = svc.UpdateGroup(t.Context(), group.ID, &routing.UpdateGroupInput{IdentityDiscountExempt: &disabled})
-	require.NoError(t, err)
-	require.False(t, group.IdentityDiscountExempt)
-	require.False(t, repo.updated.IdentityDiscountExempt)
-}
-
-// TestAdminService_CreateGroup_DisablesBatchImageWhenImageGenerationDisabled
-// requests the legacy batch flag while image generation is false. Captured
-// and returned values keep image and batch generation disabled.
-func TestAdminService_CreateGroup_DisablesBatchImageWhenImageGenerationDisabled(t *testing.T) {
-	repo := &groupRepoStubForAdmin{}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	group, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-		Name:        "gemini-no-image",
-		Description: "Gemini group without image generation",
-
-		RateMultiplier:            1.0,
-		AllowImageGeneration:      false,
-		AllowBatchImageGeneration: true,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.created)
-
-	require.False(t, repo.created.AllowImageGeneration)
-	require.False(t, repo.created.AllowBatchImageGeneration)
-	require.False(t, group.AllowBatchImageGeneration)
-}
-
-// TestAdminServiceCreateGroupAllowsExplicitBatchProtocol creates a group with
-// the image-batches client protocol selected directly. The returned group's
-// batch compatibility flag is enabled independently of legacy media inputs.
-func TestAdminServiceCreateGroupAllowsExplicitBatchProtocol(t *testing.T) {
-	repo := &groupRepoStubForAdmin{}
-	group, err := newGroupAdminForTest(repo, nil, nil).CreateGroup(context.Background(), &routing.CreateGroupInput{Name: "batch", RateMultiplier: 1, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolImageBatches}})
-	require.NoError(t, err)
-	require.True(t, group.AllowBatchImageGeneration)
-}
-
 // TestAdminServiceCreateGroupPreservesFastPolicies creates a group with the
 // legacy ForceOpenAIFast switch enabled. The returned group retains an
 // enabled Fast boolean after administrative normalization.
@@ -1213,33 +1146,6 @@ func TestAdminService_UpdateGroup_WithSessionIsolation(t *testing.T) {
 	require.True(t, group.SessionIsolationEnabled)
 }
 
-// TestAdminService_UpdateGroup_DisablesBatchImageWhenImageGenerationDisabled
-// turns off legacy image generation on a group with batch generation enabled.
-// The captured update and returned group also disable batching.
-func TestAdminService_UpdateGroup_DisablesBatchImageWhenImageGenerationDisabled(t *testing.T) {
-	existingGroup := &routing.Group{
-		ID:   1,
-		Name: "existing-gemini",
-
-		Status:                    billing.StatusActive,
-		AllowImageGeneration:      true,
-		AllowBatchImageGeneration: true,
-	}
-	repo := &groupRepoStubForAdmin{getByID: existingGroup}
-	svc := newGroupAdminForTest(repo, nil, nil)
-	disabled := false
-
-	group, err := svc.UpdateGroup(context.Background(), 1, &routing.UpdateGroupInput{
-		AllowImageGeneration: &disabled,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.updated)
-	require.False(t, repo.updated.AllowImageGeneration)
-	require.False(t, repo.updated.AllowBatchImageGeneration)
-	require.False(t, group.AllowBatchImageGeneration)
-}
-
 // TestAdminService_UpdateGroup_ClearsDescriptionWhenEmptyString supplies a
 // pointer to an empty description for a saved nonempty value. The captured
 // repository update contains the empty string.
@@ -1291,41 +1197,41 @@ func TestAdminService_UpdateGroup_PreservesDescriptionWhenNil(t *testing.T) {
 // and match-type spelling.
 func TestAdminService_UpdateGroup_ReasoningEffortMappingsTriState(t *testing.T) {
 	tests := []struct {
-		name  string                           // effort update case label
-		input *routing.UpdateGroupInput        // supplied group update fields
-		want  []routing.ReasoningEffortMapping // expected normalized effort mappings
+		name  string                              // effort update case label
+		input *routing.UpdateGroupInput           // supplied group update fields
+		want  []accessview.ReasoningEffortMapping // expected normalized effort mappings
 	}{
 		{
 			name:  "nil preserves existing mappings",
 			input: &routing.UpdateGroupInput{},
-			want:  []routing.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
+			want:  []accessview.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
 		},
 		{
 			name: "empty array clears mappings",
 			input: func() *routing.UpdateGroupInput {
-				empty := []routing.ReasoningEffortMapping{}
+				empty := []accessview.ReasoningEffortMapping{}
 				return &routing.UpdateGroupInput{ReasoningEffortMappings: &empty}
 			}(),
-			want: []routing.ReasoningEffortMapping{},
+			want: []accessview.ReasoningEffortMapping{},
 		},
 		{
 			name: "non empty array replaces and canonicalizes mappings",
 			input: func() *routing.UpdateGroupInput {
-				replacement := []routing.ReasoningEffortMapping{{From: " X-HIGH ", To: " high "}}
+				replacement := []accessview.ReasoningEffortMapping{{From: " X-HIGH ", To: " high "}}
 				return &routing.UpdateGroupInput{ReasoningEffortMappings: &replacement}
 			}(),
-			want: []routing.ReasoningEffortMapping{{From: "xhigh", To: "high"}},
+			want: []accessview.ReasoningEffortMapping{{From: "xhigh", To: "high"}},
 		},
 		{
 			name: "model scoped mappings are canonicalized independently",
 			input: func() *routing.UpdateGroupInput {
-				replacement := []routing.ReasoningEffortMapping{
+				replacement := []accessview.ReasoningEffortMapping{
 					{From: " MAX ", To: " low ", MatchType: "PREFIX", Model: " gpt "},
 					{From: "max", To: "medium", Model: "gpt-5.4"},
 				}
 				return &routing.UpdateGroupInput{ReasoningEffortMappings: &replacement}
 			}(),
-			want: []routing.ReasoningEffortMapping{
+			want: []accessview.ReasoningEffortMapping{
 				{From: "max", To: "low", MatchType: "prefix", Model: "gpt"},
 				{From: "max", To: "medium", MatchType: "exact", Model: "gpt-5.4"},
 			},
@@ -1339,7 +1245,7 @@ func TestAdminService_UpdateGroup_ReasoningEffortMappingsTriState(t *testing.T) 
 				Name: "openai-group",
 
 				Status:                  billing.StatusActive,
-				ReasoningEffortMappings: []routing.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
+				ReasoningEffortMappings: []accessview.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
 			}
 			repo := &groupRepoStubForAdmin{getByID: existing}
 			svc := newGroupAdminForTest(repo, nil, nil)
@@ -1363,9 +1269,9 @@ func TestAdminService_UpdateGroup_RejectsInvalidReasoningEffortMappings(t *testi
 		RateMultiplier: 1,
 		Status:         billing.StatusActive,
 	}
-	repo := &groupRepoStubForInvalidRequestFallback{groups: map[int64]*routing.Group{existing.ID: existing}}
+	repo := &groupAdminRepoStub{groups: map[int64]*routing.Group{existing.ID: existing}}
 	svc := newGroupAdminForTest(repo, nil, nil)
-	invalid := []routing.ReasoningEffortMapping{
+	invalid := []accessview.ReasoningEffortMapping{
 		{From: "max", To: "xhigh"},
 		{From: " MAX ", To: "high"},
 	}
@@ -1390,7 +1296,7 @@ func TestAdminServiceUpdateGroupPreservesReasoningPolicy(t *testing.T) {
 		Status:                      billing.StatusActive,
 		MaxReasoningEffort:          "medium",
 		MaxReasoningEffortOverLimit: routing.ReasoningEffortOverLimitDeny,
-		ReasoningEffortMappings:     []routing.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
+		ReasoningEffortMappings:     []accessview.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
 	}
 	repo := &groupRepoStubForAdmin{getByID: existing}
 	svc := newGroupAdminForTest(repo, nil, nil)
@@ -1404,15 +1310,14 @@ func TestAdminServiceUpdateGroupPreservesReasoningPolicy(t *testing.T) {
 }
 
 // TestAdminServiceUpdateGroupPreservesMessagesDispatchPolicy renames a group
-// already admitting Messages and Live with a default mapped model. The
-// returned group retains both derived flags and that model.
+// already admitting Messages with a default mapped model. The returned group
+// retains the derived flag and that model.
 func TestAdminServiceUpdateGroupPreservesMessagesDispatchPolicy(t *testing.T) {
-	existing := &routing.Group{ID: 1, Name: "mixed", Status: billing.StatusActive, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages, protocol.ProtocolLive}, DefaultMappedModel: "gpt-test"}
+	existing := &routing.Group{ID: 1, Name: "mixed", Status: billing.StatusActive, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages}, DefaultMappedModel: "gpt-test"}
 	repo := &groupRepoStubForAdmin{getByID: existing}
 	group, err := newGroupAdminForTest(repo, nil, nil).UpdateGroup(context.Background(), 1, &routing.UpdateGroupInput{Name: "renamed"})
 	require.NoError(t, err)
-	require.True(t, group.AllowMessagesDispatch)
-	require.True(t, group.AllowLive)
+	require.True(t, group.AllowsClientProtocol(protocol.ProtocolAnthropicMessages))
 	require.Equal(t, "gpt-test", group.DefaultMappedModel)
 }
 
@@ -1505,142 +1410,12 @@ func TestAdminService_ValidateFallbackGroup_DetectsCycle(t *testing.T) {
 	require.Contains(t, err.Error(), "fallback group cycle")
 }
 
-// TestAdminService_CreateGroup_InvalidRequestFallbackRejectsFallbackGroup
-// supplies a target that already has an invalid-request fallback. Creation
-// returns the nesting error and records no group write.
-func TestAdminService_CreateGroup_InvalidRequestFallbackRejectsFallbackGroup(t *testing.T) {
-	tests := []struct {
-		name        string         // invalid target case label
-		fallback    *routing.Group // configured fallback target group
-		wantMessage string         // expected validation message fragment
-	}{
-		{
-			name: "nested_fallback",
-			fallback: &routing.Group{
-				ID: 10,
-
-				FallbackGroupIDOnInvalidRequest: func() *int64 { v := int64(99); return &v }(),
-			},
-			wantMessage: "fallback group cannot have invalid request fallback configured",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			fallbackID := tc.fallback.ID
-			repo := &groupRepoStubForInvalidRequestFallback{
-				groups: map[int64]*routing.Group{
-					fallbackID: tc.fallback,
-				},
-			}
-			svc := newGroupAdminForTest(repo, nil, nil)
-
-			_, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-				Name: "g1",
-
-				RateMultiplier:                  1.0,
-				FallbackGroupIDOnInvalidRequest: &fallbackID,
-			})
-			require.Error(t, err)
-			require.Contains(t, err.Error(), tc.wantMessage)
-			require.Nil(t, repo.created)
-		})
-	}
-}
-
-// TestAdminService_CreateGroup_InvalidRequestFallbackNotFound supplies a
-// positive target ID absent from the fixture. Creation reports the missing
-// fallback group and records no group write.
-func TestAdminService_CreateGroup_InvalidRequestFallbackNotFound(t *testing.T) {
-	fallbackID := int64(10)
-	repo := &groupRepoStubForInvalidRequestFallback{}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	_, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-		Name: "g1",
-
-		RateMultiplier:                  1.0,
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "fallback group not found")
-	require.Nil(t, repo.created)
-}
-
-// TestAdminService_CreateGroup_InvalidRequestFallbackAllowsAnthropic creates
-// an invalid-request fallback using a bare target record. The captured
-// creation retains its ID; the request supplies no platform field.
-func TestAdminService_CreateGroup_InvalidRequestFallbackAllowsAnthropic(t *testing.T) {
-	fallbackID := int64(10)
-	repo := &groupRepoStubForInvalidRequestFallback{
-		groups: map[int64]*routing.Group{
-			fallbackID: {ID: fallbackID},
-		},
-	}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	group, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-		Name: "g1",
-
-		RateMultiplier:                  1.0,
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.created)
-	require.Equal(t, fallbackID, *repo.created.FallbackGroupIDOnInvalidRequest)
-}
-
-// TestAdminService_CreateGroup_InvalidRequestFallbackAllowsAntigravity
-// creates an invalid-request fallback using a bare target record. The
-// captured creation retains its ID; the request supplies no platform field.
-func TestAdminService_CreateGroup_InvalidRequestFallbackAllowsAntigravity(t *testing.T) {
-	fallbackID := int64(10)
-	repo := &groupRepoStubForInvalidRequestFallback{
-		groups: map[int64]*routing.Group{
-			fallbackID: {ID: fallbackID},
-		},
-	}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	group, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-		Name: "g1",
-
-		RateMultiplier:                  1.0,
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.created)
-	require.Equal(t, fallbackID, *repo.created.FallbackGroupIDOnInvalidRequest)
-}
-
-// TestAdminService_CreateGroup_InvalidRequestFallbackClearsOnZero supplies a
-// zero target pointer during creation. The operation succeeds and the
-// captured group stores a nil invalid-request fallback.
-func TestAdminService_CreateGroup_InvalidRequestFallbackClearsOnZero(t *testing.T) {
-	zero := int64(0)
-	repo := &groupRepoStubForInvalidRequestFallback{}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	group, err := svc.CreateGroup(context.Background(), &routing.CreateGroupInput{
-		Name: "g1",
-
-		RateMultiplier:                  1.0,
-		FallbackGroupIDOnInvalidRequest: &zero,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.created)
-	require.Nil(t, repo.created.FallbackGroupIDOnInvalidRequest)
-}
-
 // TestAdminService_CreateGroup_UnavailableFallbackAllowsSamePlatformActiveGroup
 // supplies an active target for unavailable-group fallback. Creation retains
 // its ID in the captured value; the request supplies no platform field.
 func TestAdminService_CreateGroup_UnavailableFallbackAllowsSamePlatformActiveGroup(t *testing.T) {
 	fallbackID := int64(10)
-	repo := &groupRepoStubForInvalidRequestFallback{
+	repo := &groupAdminRepoStub{
 		groups: map[int64]*routing.Group{
 			fallbackID: {ID: fallbackID, Status: billing.StatusActive},
 		},
@@ -1670,7 +1445,7 @@ func TestAdminService_CreateGroup_UnavailableFallbackRejectsInvalidGroup(t *test
 	}{
 		{
 			name:        "inactive_target",
-			fallback:    &routing.Group{ID: 10, Status: billing.StatusDisabled},
+			fallback:    &routing.Group{ID: 10, Status: routing.StatusDisabled},
 			wantMessage: "unavailable fallback group must be active",
 		},
 	}
@@ -1678,7 +1453,7 @@ func TestAdminService_CreateGroup_UnavailableFallbackRejectsInvalidGroup(t *test
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fallbackID := tc.fallback.ID
-			repo := &groupRepoStubForInvalidRequestFallback{
+			repo := &groupAdminRepoStub{
 				groups: map[int64]*routing.Group{
 					fallbackID: tc.fallback,
 				},
@@ -1708,7 +1483,7 @@ func TestAdminService_UpdateGroup_UnavailableFallbackRejectsSelf(t *testing.T) {
 
 		Status: billing.StatusActive,
 	}
-	repo := &groupRepoStubForInvalidRequestFallback{
+	repo := &groupAdminRepoStub{
 		groups: map[int64]*routing.Group{existing.ID: existing},
 	}
 	svc := newGroupAdminForTest(repo, nil, nil)
@@ -1733,7 +1508,7 @@ func TestAdminService_UpdateGroup_UnavailableFallbackClearsOnZero(t *testing.T) 
 		Status:                     billing.StatusActive,
 		UnavailableFallbackGroupID: &fallbackID,
 	}
-	repo := &groupRepoStubForInvalidRequestFallback{
+	repo := &groupAdminRepoStub{
 		groups: map[int64]*routing.Group{
 			existing.ID: existing,
 			fallbackID:  {ID: fallbackID, Status: billing.StatusActive},
@@ -1749,118 +1524,6 @@ func TestAdminService_UpdateGroup_UnavailableFallbackClearsOnZero(t *testing.T) 
 	require.NotNil(t, group)
 	require.NotNil(t, repo.updated)
 	require.Nil(t, repo.updated.UnavailableFallbackGroupID)
-}
-
-// TestAdminService_UpdateGroup_InvalidRequestFallbackClearsOnZero replaces a
-// saved invalid-request target with a zero pointer. The update succeeds and
-// its captured repository argument clears that target.
-func TestAdminService_UpdateGroup_InvalidRequestFallbackClearsOnZero(t *testing.T) {
-	fallbackID := int64(10)
-	existing := &routing.Group{
-		ID:   1,
-		Name: "g1",
-
-		Status:                          billing.StatusActive,
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	}
-	repo := &groupRepoStubForInvalidRequestFallback{
-		groups: map[int64]*routing.Group{
-			existing.ID: existing,
-			fallbackID:  {ID: fallbackID},
-		},
-	}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	clear := int64(0)
-	group, err := svc.UpdateGroup(context.Background(), existing.ID, &routing.UpdateGroupInput{
-		FallbackGroupIDOnInvalidRequest: &clear,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.updated)
-	require.Nil(t, repo.updated.FallbackGroupIDOnInvalidRequest)
-}
-
-// TestAdminServiceUpdateGroupAllowsConfiguredFallback supplies an existing
-// bare target as an invalid-request fallback during update. The operation
-// succeeds and the captured update stores its ID.
-func TestAdminServiceUpdateGroupAllowsConfiguredFallback(t *testing.T) {
-	fallbackID := int64(10)
-	existing := &routing.Group{
-		ID:   1,
-		Name: "g1",
-
-		Status: billing.StatusActive,
-	}
-	repo := &groupRepoStubForInvalidRequestFallback{
-		groups: map[int64]*routing.Group{
-			existing.ID: existing,
-			fallbackID:  {ID: fallbackID},
-		},
-	}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	_, err := svc.UpdateGroup(context.Background(), existing.ID, &routing.UpdateGroupInput{
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	})
-	require.NoError(t, err)
-	require.Equal(t, fallbackID, *repo.updated.FallbackGroupIDOnInvalidRequest)
-}
-
-// TestAdminService_UpdateGroup_InvalidRequestFallbackSetSuccess supplies a
-// target with no nested invalid-request fallback. The service returns a group
-// and the captured update retains that target ID.
-func TestAdminService_UpdateGroup_InvalidRequestFallbackSetSuccess(t *testing.T) {
-	fallbackID := int64(10)
-	existing := &routing.Group{
-		ID:   1,
-		Name: "g1",
-
-		Status: billing.StatusActive,
-	}
-	repo := &groupRepoStubForInvalidRequestFallback{
-		groups: map[int64]*routing.Group{
-			existing.ID: existing,
-			fallbackID:  {ID: fallbackID},
-		},
-	}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	group, err := svc.UpdateGroup(context.Background(), existing.ID, &routing.UpdateGroupInput{
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.updated)
-	require.Equal(t, fallbackID, *repo.updated.FallbackGroupIDOnInvalidRequest)
-}
-
-// TestAdminService_UpdateGroup_InvalidRequestFallbackAllowsAntigravity
-// supplies an existing bare target during update. The captured value retains
-// the invalid-request fallback ID; the request supplies no platform field.
-func TestAdminService_UpdateGroup_InvalidRequestFallbackAllowsAntigravity(t *testing.T) {
-	fallbackID := int64(10)
-	existing := &routing.Group{
-		ID:   1,
-		Name: "g1",
-
-		Status: billing.StatusActive,
-	}
-	repo := &groupRepoStubForInvalidRequestFallback{
-		groups: map[int64]*routing.Group{
-			existing.ID: existing,
-			fallbackID:  {ID: fallbackID},
-		},
-	}
-	svc := newGroupAdminForTest(repo, nil, nil)
-
-	group, err := svc.UpdateGroup(context.Background(), existing.ID, &routing.UpdateGroupInput{
-		FallbackGroupIDOnInvalidRequest: &fallbackID,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, group)
-	require.NotNil(t, repo.updated)
-	require.Equal(t, fallbackID, *repo.updated.FallbackGroupIDOnInvalidRequest)
 }
 
 // TestUpdateGroupDoesNotInvalidateIndependentPricingCache renames a group
@@ -2010,12 +1673,11 @@ func (s *groupRepoStub) Delete(ctx context.Context, id int64) error {
 	panic("unexpected Delete call")
 }
 
-// DeleteCascade records the requested group ID before returning its
-// configured user-ID slice and error. The result slice remains shared with
-// the fixture, including on an injected failure.
-func (s *groupRepoStub) DeleteCascade(ctx context.Context, id int64) ([]int64, error) {
+// DeleteCascade records the requested group ID before returning its configured
+// error.
+func (s *groupRepoStub) DeleteCascade(ctx context.Context, id int64) error {
 	s.deleteCalls = append(s.deleteCalls, id)
-	return s.affectedUserIDs, s.deleteErr
+	return s.deleteErr
 }
 
 // List panics when deletion tests request an unfiltered group page. The
@@ -2189,7 +1851,7 @@ func (s *groupRepoStubForFallbackCycle) Delete(_ context.Context, _ int64) error
 // DeleteCascade panics when fallback-cycle tests request cascade group
 // deletion. The fixture has no implementation for this repository path, so
 // invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForFallbackCycle) DeleteCascade(_ context.Context, _ int64) ([]int64, error) {
+func (s *groupRepoStubForFallbackCycle) DeleteCascade(_ context.Context, _ int64) error {
 	panic("unexpected DeleteCascade call")
 }
 
@@ -2276,7 +1938,7 @@ func (s *groupRepoStubForFallbackCycle) UpdateSortOrders(_ context.Context, _ []
 // Create retains the supplied group pointer for later assertions and succeeds.
 // It stores the caller's working object directly, so callers keep its fields
 // stable while inspecting the captured creation argument.
-func (s *groupRepoStubForInvalidRequestFallback) Create(_ context.Context, g *routing.Group) error {
+func (s *groupAdminRepoStub) Create(_ context.Context, g *routing.Group) error {
 	s.created = g
 	return nil
 }
@@ -2284,7 +1946,7 @@ func (s *groupRepoStubForInvalidRequestFallback) Create(_ context.Context, g *ro
 // Update retains the supplied group pointer for later assertions and succeeds.
 // It stores the caller's working object directly, so callers keep its fields
 // stable while inspecting the captured update argument.
-func (s *groupRepoStubForInvalidRequestFallback) Update(_ context.Context, g *routing.Group) error {
+func (s *groupAdminRepoStub) Update(_ context.Context, g *routing.Group) error {
 	s.updated = g
 	return nil
 }
@@ -2292,38 +1954,38 @@ func (s *groupRepoStubForInvalidRequestFallback) Update(_ context.Context, g *ro
 // GetByID delegates to GetByIDLite with the supplied context and ID. The
 // shared configured group pointer or missing-ID error supports the fallback
 // tests' destination and target reads.
-func (s *groupRepoStubForInvalidRequestFallback) GetByID(ctx context.Context, id int64) (*routing.Group, error) {
+func (s *groupAdminRepoStub) GetByID(ctx context.Context, id int64) (*routing.Group, error) {
 	return s.GetByIDLite(ctx, id)
 }
 
 // GetByIDLite returns the retained group pointer for an existing map key. An
 // absent key returns ErrGroupNotFound, allowing a missing fallback target to
 // fail validation before any write.
-func (s *groupRepoStubForInvalidRequestFallback) GetByIDLite(_ context.Context, id int64) (*routing.Group, error) {
+func (s *groupAdminRepoStub) GetByIDLite(_ context.Context, id int64) (*routing.Group, error) {
 	if g, ok := s.groups[id]; ok {
 		return g, nil
 	}
 	return nil, routing.ErrGroupNotFound
 }
 
-// Delete panics when invalid-request fallback tests request direct group
+// Delete panics when group policy tests request direct group
 // deletion. The fixture has no implementation for this repository path, so
 // invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForInvalidRequestFallback) Delete(_ context.Context, _ int64) error {
+func (s *groupAdminRepoStub) Delete(_ context.Context, _ int64) error {
 	panic("unexpected Delete call")
 }
 
-// DeleteCascade panics when invalid-request fallback tests request cascade
+// DeleteCascade panics when group policy tests request cascade
 // group deletion. The fixture has no implementation for this repository path,
 // so invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForInvalidRequestFallback) DeleteCascade(_ context.Context, _ int64) ([]int64, error) {
+func (s *groupAdminRepoStub) DeleteCascade(_ context.Context, _ int64) error {
 	panic("unexpected DeleteCascade call")
 }
 
-// List panics when invalid-request fallback tests request an unfiltered group
+// List panics when group policy tests request an unfiltered group
 // page. The fixture has no implementation for this repository path, so
 // invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForInvalidRequestFallback) List(_ context.Context, _ pagination.PaginationParams) ([]routing.Group, *pagination.PaginationResult, error) {
+func (s *groupAdminRepoStub) List(_ context.Context, _ pagination.PaginationParams) ([]routing.Group, *pagination.PaginationResult, error) {
 	panic("unexpected List call")
 }
 
@@ -2336,7 +1998,7 @@ func (s *groupRepoStubForInvalidRequestFallback) List(_ context.Context, _ pagin
 // Equal sort positions keep whichever group map traversal encounters first.
 // Nested references remain shared in the returned group value, and the
 // fixture supplies no ordering lock.
-func (s *groupRepoStubForInvalidRequestFallback) ListWithFilters(_ context.Context, params pagination.PaginationParams, platform, status, search string, isExclusive *bool) ([]routing.Group, *pagination.PaginationResult, error) {
+func (s *groupAdminRepoStub) ListWithFilters(_ context.Context, params pagination.PaginationParams, platform, status, search string, isExclusive *bool) ([]routing.Group, *pagination.PaginationResult, error) {
 	if params.Page != 1 || params.PageSize != 1 || params.SortBy != "sort_order" || params.SortOrder != "desc" || platform != "" || status != "" || search != "" || isExclusive != nil {
 		panic("unexpected ListWithFilters call")
 	}
@@ -2355,72 +2017,72 @@ func (s *groupRepoStubForInvalidRequestFallback) ListWithFilters(_ context.Conte
 	return []routing.Group{*last}, &pagination.PaginationResult{Total: int64(len(s.groups)), Page: 1, PageSize: 1}, nil
 }
 
-// ListActive panics when invalid-request fallback tests request all active
+// ListActive panics when group policy tests request all active
 // groups. The fixture has no implementation for this repository path, so
 // invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForInvalidRequestFallback) ListActive(_ context.Context) ([]routing.Group, error) {
+func (s *groupAdminRepoStub) ListActive(_ context.Context) ([]routing.Group, error) {
 	panic("unexpected ListActive call")
 }
 
-// ListActiveByPlatform panics when invalid-request fallback tests request
+// ListActiveByPlatform panics when group policy tests request
 // platform-filtered active groups. The fixture has no implementation for this
 // repository path, so invoking it exposes an unexpected dependency call
 // immediately.
-func (s *groupRepoStubForInvalidRequestFallback) ListActiveByPlatform(_ context.Context, _ string) ([]routing.Group, error) {
+func (s *groupAdminRepoStub) ListActiveByPlatform(_ context.Context, _ string) ([]routing.Group, error) {
 	panic("unexpected ListActiveByPlatform call")
 }
 
-// ListActiveByPlatformLite panics when invalid-request fallback tests request
+// ListActiveByPlatformLite panics when group policy tests request
 // lightweight platform-filtered active groups. The fixture has no
 // implementation for this repository path, so invoking it exposes an
 // unexpected dependency call immediately.
-func (s *groupRepoStubForInvalidRequestFallback) ListActiveByPlatformLite(_ context.Context, _ string) ([]routing.Group, error) {
+func (s *groupAdminRepoStub) ListActiveByPlatformLite(_ context.Context, _ string) ([]routing.Group, error) {
 	panic("unexpected ListActiveByPlatformLite call")
 }
 
-// ExistsByName panics when invalid-request fallback tests request a
+// ExistsByName panics when group policy tests request a
 // group-name existence check. The fixture has no implementation for this
 // repository path, so invoking it exposes an unexpected dependency call
 // immediately.
-func (s *groupRepoStubForInvalidRequestFallback) ExistsByName(_ context.Context, _ string) (bool, error) {
+func (s *groupAdminRepoStub) ExistsByName(_ context.Context, _ string) (bool, error) {
 	panic("unexpected ExistsByName call")
 }
 
-// GetProviderCount panics when invalid-request fallback tests request
+// GetProviderCount panics when group policy tests request
 // separate provider count hydration. The fixture has no implementation for
 // this repository path, so invoking it exposes an unexpected dependency call
 // immediately.
-func (s *groupRepoStubForInvalidRequestFallback) GetProviderCount(_ context.Context, _ int64) (int64, int64, error) {
+func (s *groupAdminRepoStub) GetProviderCount(_ context.Context, _ int64) (int64, int64, error) {
 	panic("unexpected GetProviderCount call")
 }
 
-// DeleteProviderGroupsByGroupID panics when invalid-request fallback tests
+// DeleteProviderGroupsByGroupID panics when group policy tests
 // request provider-membership cleanup. The fixture has no implementation for
 // this repository path, so invoking it exposes an unexpected dependency call
 // immediately.
-func (s *groupRepoStubForInvalidRequestFallback) DeleteProviderGroupsByGroupID(_ context.Context, _ int64) (int64, error) {
+func (s *groupAdminRepoStub) DeleteProviderGroupsByGroupID(_ context.Context, _ int64) (int64, error) {
 	panic("unexpected DeleteProviderGroupsByGroupID call")
 }
 
-// GetProviderIDsByGroupIDs panics when invalid-request fallback tests request
+// GetProviderIDsByGroupIDs panics when group policy tests request
 // source provider memberships. The fixture has no implementation for this
 // repository path, so invoking it exposes an unexpected dependency call
 // immediately.
-func (s *groupRepoStubForInvalidRequestFallback) GetProviderIDsByGroupIDs(_ context.Context, _ []int64) ([]int64, error) {
+func (s *groupAdminRepoStub) GetProviderIDsByGroupIDs(_ context.Context, _ []int64) ([]int64, error) {
 	panic("unexpected GetProviderIDsByGroupIDs call")
 }
 
-// BindProvidersToGroup panics when invalid-request fallback tests request
+// BindProvidersToGroup panics when group policy tests request
 // provider-membership binding. The fixture has no implementation for this
 // repository path, so invoking it exposes an unexpected dependency call
 // immediately.
-func (s *groupRepoStubForInvalidRequestFallback) BindProvidersToGroup(_ context.Context, _ int64, _ []int64) error {
+func (s *groupAdminRepoStub) BindProvidersToGroup(_ context.Context, _ int64, _ []int64) error {
 	panic("unexpected BindProvidersToGroup call")
 }
 
 // UpdateSortOrders accepts sort requests successfully and stores no updated
 // positions.
-func (s *groupRepoStubForInvalidRequestFallback) UpdateSortOrders(_ context.Context, _ []routing.GroupSortOrderUpdate) error {
+func (s *groupAdminRepoStub) UpdateSortOrders(_ context.Context, _ []routing.GroupSortOrderUpdate) error {
 	return nil
 }
 
@@ -2454,12 +2116,12 @@ func TestAdminServiceProbeProtocolValidatesMergedGroup(t *testing.T) {
 		existing := &routing.Group{
 			ID: 7, Name: "probe", Status: billing.StatusActive,
 			AllowedProtocols:        []protocol.ProtocolID{protocol.ProtocolOpenAIResponses},
-			AvailabilityProbeConfig: routing.GroupAvailabilityProbeConfig{Enabled: true, ModelID: "alias", Prompt: "hi", Protocol: protocol.ProtocolOpenAIResponses},
+			AvailabilityProbeConfig: accessview.GroupAvailabilityProbeConfig{Enabled: true, ModelID: "alias", Prompt: "hi", Protocol: protocol.ProtocolOpenAIResponses},
 		}
 		repo := &groupRepoStubForAdmin{getByID: existing}
 		input := &routing.UpdateGroupInput{AllowedProtocols: ptrGroupClientProtocols([]protocol.ProtocolID{protocol.ProtocolAnthropicMessages})}
 		if disable {
-			input.AvailabilityProbeConfig = &routing.GroupAvailabilityProbeConfig{Enabled: false}
+			input.AvailabilityProbeConfig = &accessview.GroupAvailabilityProbeConfig{Enabled: false}
 		}
 		_, err := newGroupAdminForTest(repo, nil, nil).UpdateGroup(t.Context(), existing.ID, input)
 		if disable {
@@ -2469,4 +2131,65 @@ func TestAdminServiceProbeProtocolValidatesMergedGroup(t *testing.T) {
 			require.Nil(t, repo.updated)
 		}
 	}
+}
+
+// TestAdminService_ClaudeCodeAllowedClientsValidationAndChainedFallback
+// exercises surface allowlist normalization, empty-allowlist rejection when
+// claude_code_only is enabled, and multi-hop fallback chains across restricted
+// groups with distinct surface selections. Valid configurations must normalize
+// and chain without error while empty restricted allowlists fail with 400.
+func TestAdminService_ClaudeCodeAllowedClientsValidationAndChainedFallback(t *testing.T) {
+	unrestrictedID := int64(30)
+	desktopGroupID := int64(20)
+	fallbackRepo := &groupRepoStubForFallbackCycle{
+		groups: map[int64]*routing.Group{
+			desktopGroupID: {
+				ID:                       desktopGroupID,
+				ClaudeCodeOnly:           true,
+				ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientDesktop},
+				FallbackGroupID:          &unrestrictedID,
+			},
+			unrestrictedID: {
+				ID:             unrestrictedID,
+				ClaudeCodeOnly: false,
+			},
+		},
+	}
+	fallbackAdmin := newGroupAdminForTest(fallbackRepo, nil, nil)
+	require.NoError(t, fallbackAdmin.ValidateFallbackGroup(t.Context(), 10, desktopGroupID))
+
+	createRepo := &groupRepoStubForAdmin{}
+	adminSvc := newGroupAdminForTest(createRepo, nil, nil)
+
+	_, err := adminSvc.CreateGroup(t.Context(), &routing.CreateGroupInput{
+		Name:                     "empty-restricted",
+		RateMultiplier:           1.0,
+		ClaudeCodeOnly:           true,
+		ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{},
+	})
+	require.Equal(t, "INVALID_CLAUDE_CODE_ALLOWED_CLIENTS", apperror.Reason(err))
+
+	created, err := adminSvc.CreateGroup(t.Context(), &routing.CreateGroupInput{
+		Name:           "cli-desktop-restricted",
+		RateMultiplier: 1.0,
+		ClaudeCodeOnly: true,
+		ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{
+			protocol.ClaudeCodeClientDesktop,
+			protocol.ClaudeCodeClientCLI,
+			protocol.ClaudeCodeClientDesktop,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []protocol.ClaudeCodeClientType{
+		protocol.ClaudeCodeClientCLI,
+		protocol.ClaudeCodeClientDesktop,
+	}, created.ClaudeCodeAllowedClients)
+
+	updateRepo := &groupRepoStubForAdmin{getByID: routing.CloneGroup(created)}
+	updateSvc := newGroupAdminForTest(updateRepo, nil, nil)
+	emptySlice := []protocol.ClaudeCodeClientType{}
+	_, err = updateSvc.UpdateGroup(t.Context(), 1, &routing.UpdateGroupInput{
+		ClaudeCodeAllowedClients: &emptySlice,
+	})
+	require.Equal(t, "INVALID_CLAUDE_CODE_ALLOWED_CLIENTS", apperror.Reason(err))
 }

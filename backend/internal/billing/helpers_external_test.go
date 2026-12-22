@@ -11,7 +11,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
-	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
 // External billing tests program lookup values and capture attempted
@@ -64,7 +63,7 @@ type settingsPrices struct {
 	// cards retains the supplied slice header and underlying entries.
 	// Mutating those entries affects this fixture; MatchPriceCard returns
 	// a cloned matching card for the resolver's selected-price reads.
-	cards []routing.ModelPricingEntry // shared configured price-card slice
+	cards []pricing.ModelPricingEntry // shared configured price-card slice
 }
 
 // catalogFixture supplies model-price records for a retained catalog service snapshot.
@@ -264,18 +263,23 @@ func (s *settingsPrices) GetEffectiveBillingSettings(context.Context, int64) pri
 }
 
 // GetEffectiveConfigModelPricing selects a matching fixture card
-// for model using MatchPriceCard and returns its clone. Context
+// for model using FindEffectivePricingForModel and returns its clone. Context
 // and group ID do not change the search; absence of an effective
 // exact or wildcard match returns nil.
 func (s *settingsPrices) GetEffectiveConfigModelPricing(_ context.Context, _ int64, model string) *pricing.ModelPricingEntry {
-	return pricing.MatchPriceCard(s.cards, model)
+	card := pricing.FindEffectivePricingForModel(s.cards, pricing.NormalizePriceModelName(model))
+	if card == nil {
+		return nil
+	}
+	cp := card.Clone()
+	return &cp
 }
 
 // settingsResolver constructs a resolver and returns its retained
 // settings/card fixture for test control. The source keeps supplied
 // card slices and optional settings pointers, while its read
 // methods apply their own cloning before returning selected values.
-func settingsResolver(calculator *billing.Calculator, settings pricing.BillingSettings, cards []routing.ModelPricingEntry) (*billing.PriceResolver, *settingsPrices) {
+func settingsResolver(calculator *billing.Calculator, settings pricing.BillingSettings, cards []pricing.ModelPricingEntry) (*billing.PriceResolver, *settingsPrices) {
 	source := &settingsPrices{settings: settings, cards: cards}
 	return billing.NewPriceResolver(source, calculator, nil, nil), source
 }

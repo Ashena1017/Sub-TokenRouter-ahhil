@@ -6,63 +6,60 @@
         t('common.selectedCount', { count: modelValue.length })
       }}</span>
     </label>
+    <!-- The search row and its results share one border. A plain list keeps
+         the individual checkbox focus indicators without an input frame. -->
     <div
-      v-if="isSearchable"
-      class="flex items-center gap-2 rounded-t-control border border-b-0 border-gray-200 bg-gray-50 px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
+      class="overflow-hidden rounded-control bg-surface-subtle"
+      :class="isSearchable ? 'input-frame' : 'border border-black/8 dark:border-dark-600'"
     >
-      <Icon name="search" size="sm" class="shrink-0 text-gray-400" />
-      <input
-        v-model="searchText"
-        type="text"
-        :placeholder="t('common.searchPlaceholder')"
-        class="flex-1 bg-transparent text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400"
-      />
-    </div>
-    <div
-      :class="[
-        'grid max-h-32 grid-cols-2 gap-1 overflow-y-auto p-2',
-        isSearchable
-          ? 'rounded-b-control border border-t-0 border-gray-200 bg-gray-50 dark:border-dark-600 dark:bg-dark-800'
-          : 'rounded-control border border-gray-200 bg-gray-50 dark:border-dark-600 dark:bg-dark-800',
-      ]"
-    >
-      <label
-        v-for="group in filteredGroups"
-        :key="group.id"
-        class="flex cursor-pointer items-center gap-2 rounded-compact px-2 py-1.5 transition-colors hover:bg-white dark:hover:bg-dark-700"
-        :title="
-          t('admin.groups.rateAndProviders', {
-            rate: group.rate_multiplier,
-            count: group.provider_count || 0,
-          })
-        "
-      >
+      <div v-if="isSearchable" class="flex items-center gap-2 px-3 py-2">
+        <Icon name="search" size="sm" class="shrink-0 text-gray-400" />
         <input
-          type="checkbox"
-          :value="group.id"
-          :checked="modelValue.includes(group.id)"
-          @change="handleChange(group.id, ($event.target as HTMLInputElement).checked)"
-          class="h-3.5 w-3.5 shrink-0 rounded-compact border-gray-300 text-primary-500 focus:ring-primary-500 dark:border-dark-500"
+          v-model="searchText"
+          type="text"
+          :placeholder="t('common.searchPlaceholder')"
+          class="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-muted focus:outline-none"
         />
-        <GroupBadge
-          :name="group.name"
-          :display-brand="group.display_brand"
-          :rate-multiplier="group.rate_multiplier"
-          class="min-w-0 flex-1"
-        />
-        <span
-          v-if="group.status !== 'active'"
-          class="shrink-0 rounded-compact bg-gray-200 px-1.5 py-0.5 text-xs font-medium text-gray-600 dark:bg-dark-600 dark:text-dark-200"
+      </div>
+      <div class="grid max-h-32 grid-cols-2 gap-1 overflow-y-auto p-2">
+        <label
+          v-for="group in filteredGroups"
+          :key="group.id"
+          class="flex cursor-pointer items-center gap-2 rounded-compact px-2 py-1.5 transition-colors hover:bg-surface-hover"
+          :title="
+            t('admin.groups.rateAndProviders', {
+              rate: group.rate_multiplier,
+              count: group.provider_count || 0,
+            })
+          "
         >
-          {{ t('common.inactive') }}
-        </span>
-        <span class="shrink-0 text-xs text-gray-400">{{ group.provider_count || 0 }}</span>
-      </label>
-      <div
-        v-if="filteredGroups.length === 0"
-        class="col-span-2 py-2 text-center text-sm text-gray-500 dark:text-gray-400"
-      >
-        {{ t('common.noGroupsAvailable') }}
+          <input
+            type="checkbox"
+            :value="group.id"
+            :checked="modelValue.includes(group.id)"
+            @change="handleChange(group.id, ($event.target as HTMLInputElement).checked)"
+            class="h-3.5 w-3.5 shrink-0 rounded-compact border-black/8 dark:border-dark-600"
+          />
+          <GroupBadge
+            :name="group.name"
+            :display-brand="group.display_brand"
+            :rate-multiplier="group.rate_multiplier"
+            class="min-w-0 flex-1"
+          />
+          <span
+            v-if="group.status !== 'active'"
+            class="shrink-0 rounded-compact bg-surface-badge px-1.5 py-0.5 text-xs font-medium text-gray-600 dark:text-dark-200"
+          >
+            {{ t('common.inactive') }}
+          </span>
+          <span class="shrink-0 text-xs text-gray-400">{{ group.provider_count || 0 }}</span>
+        </label>
+        <div
+          v-if="filteredGroups.length === 0"
+          class="col-span-2 py-2 text-center text-sm text-gray-500 dark:text-gray-400"
+        >
+          {{ t('common.noGroupsAvailable') }}
+        </div>
       </div>
     </div>
   </div>

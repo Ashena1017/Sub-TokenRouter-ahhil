@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol/google"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/internal/googleauth"
 )
 
@@ -22,10 +23,7 @@ import (
 // date syntax, and body version requirements.
 
 const (
-	// DefaultLocation selects blank locations, DefaultTokenURL pins token
-	// exchange, and AnthropicVersion chooses the Claude request body dialect.
-	DefaultLocation  = "us-central1"
-	DefaultTokenURL  = "https://oauth2.googleapis.com/token"
+	// AnthropicVersion chooses the Claude request body dialect on Vertex.
 	AnthropicVersion = "vertex-2023-10-16"
 )
 
@@ -57,7 +55,7 @@ func ParseVertexServiceAccountJSON(raw []byte) (*google.ServiceAccountKey, error
 	}
 	// Use the fixed token endpoint for every parsed credential so a supplied
 	// token_uri cannot redirect the signed assertion to another service.
-	key.TokenURI = DefaultTokenURL
+	key.TokenURI = google.OAuthTokenURL
 	return &key, nil
 }
 
@@ -85,7 +83,7 @@ func BuildVertexGeminiURL(projectID, location, model, action string, stream bool
 		return "", errors.New("vertex project_id is required")
 	}
 	if location == "" {
-		location = DefaultLocation
+		location = google.VertexDefaultLocation
 	}
 	if !vertexLocationPattern.MatchString(location) {
 		return "", fmt.Errorf("invalid vertex location: %s", location)
@@ -130,7 +128,7 @@ func BuildVertexAnthropicURL(projectID, location, model string, stream bool) (st
 		return "", errors.New("vertex project_id is required")
 	}
 	if location == "" {
-		location = DefaultLocation
+		location = google.VertexDefaultLocation
 	}
 	if !vertexLocationPattern.MatchString(location) {
 		return "", fmt.Errorf("invalid vertex location: %s", location)
@@ -179,19 +177,19 @@ func NormalizeVertexAnthropicModelID(model string) string {
 }
 
 // BuildVertexAnthropicRequestBody reencodes an Anthropic object for Vertex by
-// removing model and setting AnthropicVersion. Callers supply a nonnull JSON
-// object; ordinary map decoding gives numeric values float64 representation,
-// and decoding or encoding errors return to the caller.
+// removing model and setting AnthropicVersion while preserving original key
+// ordering, unescaped HTML characters, and exact 64-bit numeric literals.
+// Non-object roots, duplicate keys, malformed JSON, or encoding errors return
+// an error to the caller.
 func BuildVertexAnthropicRequestBody(body []byte) ([]byte, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	payload, err := wirejson.ParseOrderedObject(body)
+	if err != nil {
 		return nil, fmt.Errorf("parse anthropic vertex request body: %w", err)
 	}
 	// The model is already carried by the Vertex resource URL. Remove the
 	// duplicate body field and select its required Anthropic version together.
-	delete(payload, "model")
-	payload["anthropic_version"] = AnthropicVersion
-	return json.Marshal(payload)
+	updated := payload.Delete("model").SetString("anthropic_version", AnthropicVersion)
+	return updated.Encode()
 }
 
 // ExchangeServiceAccountToken delegates RSA assertion signing and exchange to
