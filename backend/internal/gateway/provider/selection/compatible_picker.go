@@ -476,6 +476,11 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	if derefGroupID(groupID) != originalGroupID {
 		routingModel = s.resolveGroupRoutingModel(ctx, groupID, requestedModel)
 	}
+	if result, protectedDecision, protectedErr, handled := s.protectedPrioritySelection(ctx, groupID, platform, excludedIDs, func(fenced context.Context, excluded map[int64]struct{}) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
+		return s.selectProviderWithSchedulerForRouting(fenced, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excluded, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
+	}); handled {
+		return result, protectedDecision, protectedErr
+	}
 	// Group model routing supplies a preferred subset. Its unsuccessful pass
 	// leaves the same admitted group available for selection from the full candidate pool.
 	if _, configured := ctx.Value(preferredProvidersKey{}).(map[int64]struct{}); !configured && previousResponseID == "" {

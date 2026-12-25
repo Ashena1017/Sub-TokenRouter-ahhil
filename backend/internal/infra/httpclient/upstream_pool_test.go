@@ -38,6 +38,47 @@ type poolRoundTripFunc func(*http.Request) (*http.Response, error)
 // blockingHeaderRoundTripper delays response return until request cancellation is observed.
 type blockingHeaderRoundTripper struct{}
 
+// refusedRequestBody records cleanup when local admission rejects before transport starts.
+type refusedRequestBody struct {
+	io.Reader      // synthetic immutable request payload reader
+	closed    bool // request body closure observed
+}
+
+// Close records request cleanup without releasing shared fixtures or network resources.
+func (body *refusedRequestBody) Close() error {
+	body.closed = true
+	return nil
+}
+
+// TestUpstreamPoolDispatchRefusalPreservesPreviousAttempt rejects a new physical dispatch locally.
+// The body closes before return, no transport or failure observer runs, and previous
+// exchange timings remain unchanged for usage capture after the rejected retry.
+func TestUpstreamPoolDispatchRefusalPreservesPreviousAttempt(t *testing.T) {
+	ctx, stages := timing.WithStages(t.Context(), time.Now(), nil)
+	stages.Admit()
+	stages.BeginAttempt()
+	before := stages.Snapshot()
+	rejected := errors.New("provider disabled")
+	ctx = timing.WithUpstreamObserver(ctx, timing.UpstreamObserver{BeforeDispatch: func(context.Context) error {
+		return rejected
+	}})
+	body := &refusedRequestBody{Reader: strings.NewReader("request")}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://upstream.invalid", body)
+	require.NoError(t, err)
+	options := poolTestOptions(1, nil)
+	options.PrepareClient = func(client *http.Client) *http.Client {
+		t.Error("rejected dispatch acquired a transport")
+		return client
+	}
+	options.ObserveResult = func(error) { t.Error("local refusal reported as upstream failure") }
+	response, err := NewUpstreamPool().Do(req, options)
+	require.Nil(t, response)
+	require.ErrorIs(t, err, rejected)
+	require.True(t, timing.IsDispatchRefusal(err))
+	require.True(t, body.closed)
+	require.Equal(t, before, stages.Snapshot())
+}
+
 // TestUpstreamPoolActiveLimitAndCloseOnce holds a response in a one-entry
 // pool before another provider tries admission. It requires capacity
 // rejection, harmless repeated body close, and later admission after release.

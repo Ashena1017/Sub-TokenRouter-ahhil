@@ -134,7 +134,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 				return nil, patchErr
 			}
 			body = patchedBody
-			requestView = requeststate.NewOpenAIRequestView(body)
+			requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 			reqBody = nil
 			bodyModified = false
 		}
@@ -565,7 +565,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 		if requestView.HasPatches() {
 			if patchedBody, patchErr := requestView.ApplyPatches(); patchErr == nil {
 				body = patchedBody
-				requestView = requeststate.NewOpenAIRequestView(body)
+				requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 				reqBody = nil
 				bodyModified = false
 			}
@@ -580,7 +580,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 			if marshalErr != nil {
 				return nil, fmt.Errorf("serialize request body: %w", marshalErr)
 			}
-			requestView = requeststate.NewOpenAIRequestView(body)
+			requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 		}
 	}
 	// Place the compaction trigger after historical input only after all body
@@ -590,7 +590,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 		return nil, fmt.Errorf("normalize compaction trigger order: %w", normalizeErr)
 	} else if changed {
 		body = normalizedBody
-		requestView = requeststate.NewOpenAIRequestView(body)
+		requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 		reqBody = nil
 	}
 

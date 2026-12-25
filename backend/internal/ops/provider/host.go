@@ -39,6 +39,7 @@ const bytesPerMB = 1024 * 1024
 // HostObserver reads process resources and borrowed pools while retaining a
 // cgroup CPU baseline.
 type HostObserver struct {
+	runtime *runtimeObserver
 	// db is retained for pool statistics and SELECT 1 probes. The caller owns its
 	// lifetime and closes the pool after observations have stopped.
 	db *sql.DB // borrowed database connection pool

@@ -75,10 +75,12 @@ func ReadImagesNonStreaming(resp *http.Response, sink upstream.OutputSink, optio
 		body = options.Backfill(doc)
 	}
 	if len(body) != len(doc.Body) {
-		if _, err := options.inspect(body); err != nil {
+		doc, err = options.inspect(body)
+		if err != nil {
 			return usage, imageCount, imageSizes, err
 		}
 	}
+	options.observeImages(doc.Items)
 	c := upstream.NewOutputContext(sink)
 	options.ResponseHeaders(c.Writer.Header(), resp.Header)
 	contentType := "application/json"
@@ -196,6 +198,16 @@ func ReadImagesSSEToJSON(ctx context.Context, resp *http.Response, sink upstream
 		c.Data(http.StatusOK, "application/json", body)
 	}
 	return result.Usage, result.Counter.Count(), imageSizes, err
+}
+
+// observeImages passes the entire buffered result to the observer before the
+// first write can block or fail on a disconnected client.
+func (o ImageResponseOptions) observeImages(items []images.Item) {
+	if o.ObserveImage != nil {
+		for index, item := range items {
+			o.ObserveImage(index+1, item)
+		}
+	}
 }
 
 // response binds the shared transport budget to adapters with custom fixture readers.

@@ -4,11 +4,36 @@ import (
 	"context"
 	"errors"
 	"net/http/httptrace"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+// TestUpstreamObserverConcurrentRetirement overlaps transport callback lookups with attempt cleanup.
+// Clearing the live slot preserves descendant context values, while already copied
+// callbacks can finish and future lookups no longer retain the dispatch closure.
+func TestUpstreamObserverConcurrentRetirement(t *testing.T) {
+	var calls atomic.Int64
+	ctx := WithUpstreamObserver(t.Context(), UpstreamObserver{Observe: func(string, time.Time) { calls.Add(1) }})
+	descendant := context.WithValue(ctx, modeReaderKey{}, "protocol evidence")
+	var workers sync.WaitGroup
+	for range 4 {
+		workers.Go(func() {
+			for range 100 {
+				if observer := UpstreamObserverFromContext(descendant); observer.Observe != nil {
+					observer.Observe("output", time.Now())
+				}
+			}
+		})
+	}
+	ClearUpstreamObserver(ctx)
+	workers.Wait()
+	require.Nil(t, UpstreamObserverFromContext(descendant).Observe)
+	require.Equal(t, "protocol evidence", descendant.Value(modeReaderKey{}))
+}
 
 // TestHTTPTraceRecordsIntoUsageCollector invokes transport hooks for one exchange.
 // The shared snapshot must retain real zero values and successful write milestones.

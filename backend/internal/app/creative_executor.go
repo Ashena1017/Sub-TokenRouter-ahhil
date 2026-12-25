@@ -272,10 +272,10 @@ func provideImageDependencies(
 }
 
 // provideImageConversion binds the client-facing codec and heartbeat settings.
-func provideImageConversion(cfg *config.Config, targets *images.Dependencies, attributes *routing.ModelAttributeService) *gatewayhttp.ImageConversion {
+func provideImageConversion(cfg *config.Config, targets *images.Dependencies, attributes *routing.ModelAttributeService, saveImage gatewayhttp.UsageImageWriter) *gatewayhttp.ImageConversion {
 	deps := *targets
 	deps.Attributes = attributes
-	out := &gatewayhttp.ImageConversion{Dependencies: deps}
+	out := &gatewayhttp.ImageConversion{Dependencies: deps, SaveImage: saveImage}
 	if cfg != nil {
 		out.Keepalive = time.Duration(cfg.Gateway.Images.StreamKeepaliveIntervalSeconds) * time.Second
 	}

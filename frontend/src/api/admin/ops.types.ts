@@ -551,6 +551,14 @@ export type MetricType =
   | 'error_rate'
   | 'upstream_error_rate'
   | 'cpu_usage_percent'
+  | 'gc_cpu_percent'
+  | 'gc_assist_percent'
+  | 'allocation_mib_per_second'
+  | 'live_heap_limit_percent'
+  | 'upstream_first_output_wait_ms'
+  | 'upstream_network_idle_ms'
+  | 'upstream_content_stall_ms'
+  | 'upstream_downstream_write_ms'
   | 'memory_usage_percent'
   | 'disk_usage_percent'
   | 'concurrency_queue_depth'
@@ -750,6 +758,8 @@ export interface OpsDataRetentionSettings {
  * dashboard refresh settings for operations.
  */
 export interface OpsAdvancedSettings {
+  runtime_performance_disabled?: boolean // Independent runtime collection disable switch.
+  runtime_metrics_retention_days?: number // Runtime field upper retention days.
   data_retention: OpsDataRetentionSettings // Configured data retention.
   openai_provider_quota_auto_pause: OpsOpenAIProviderQuotaAutoPauseSettings // Openai provider quota auto pause.
   ignore_count_tokens_errors: boolean // Ignore count tokens errors.

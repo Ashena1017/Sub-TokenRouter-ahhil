@@ -210,7 +210,7 @@ func (p openAIForwardPreludeAdapter) Flatten(ctx context.Context, body []byte) (
 		return rewritten, err
 	}
 	reqCtx := p.resolveContext(ctx)
-	model := requeststate.NewOpenAIRequestView(body).Model
+	model := requeststate.NewOpenAIRequestViewWithContext(ctx, body).Model
 	if mapped := p.MappedModel(model); mapped != "" {
 		model = mapped
 	}

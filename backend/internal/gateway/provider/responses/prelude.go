@@ -265,7 +265,7 @@ func PreparePrelude(ctx context.Context, body []byte, profile gatewayprovider.Pr
 	// preparation, allowing the response adapter to restore those tools for the
 	// caller.
 	if profile.EncodeResponsesClientTools && profile.APIKey && !value.Compact {
-		rawModel := requeststate.NewOpenAIRequestView(body).Model
+		rawModel := requeststate.NewOpenAIRequestViewWithContext(ctx, body).Model
 		adaptModel := p.MappedModel(rawModel)
 		if adaptModel == "" {
 			adaptModel = rawModel
@@ -279,7 +279,7 @@ func PreparePrelude(ctx context.Context, body []byte, profile gatewayprovider.Pr
 	}
 	value.Body = body
 	value.OriginalBody = body
-	value.View = requeststate.NewOpenAIRequestView(body)
+	value.View = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 	value.Upstream = profile.Upstream
 	if profile.Grok {
 		return value, nil
@@ -301,7 +301,7 @@ func PreparePrelude(ctx context.Context, body []byte, profile gatewayprovider.Pr
 			body = updated
 			value.Body = body
 			value.OriginalBody = body
-			value.View = requeststate.NewOpenAIRequestView(body)
+			value.View = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 		}
 
 		if updated, changed, err := gatewayprovider.SanitizeOpenAIResponsesInputItemIDs(body); err != nil {
@@ -310,7 +310,7 @@ func PreparePrelude(ctx context.Context, body []byte, profile gatewayprovider.Pr
 			body = updated
 			value.Body = body
 			value.OriginalBody = body
-			value.View = requeststate.NewOpenAIRequestView(body)
+			value.View = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 		}
 	}
 	value.MessagesBridge = gatewayprovider.IsOpenAICompatMessagesBridgeBody(body)

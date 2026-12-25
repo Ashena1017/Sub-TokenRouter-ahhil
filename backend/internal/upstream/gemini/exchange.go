@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
@@ -126,6 +127,11 @@ func exchange(ctx context.Context, options ExchangeOptions) (ExchangeResult, err
 			}
 			if errors.Is(err, context.Canceled) {
 				return ExchangeResult{}, context.Canceled
+			}
+			// A local gate rejected dispatch before execution. Keep its identity for
+			// the gateway instead of recording a transport fault or estimating fallback usage.
+			if timing.IsDispatchRefusal(err) {
+				return ExchangeResult{}, err
 			}
 			safeErr := options.Sanitize(err.Error())
 			options.Observe(ExchangeNotice{

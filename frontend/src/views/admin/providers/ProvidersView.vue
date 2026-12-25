@@ -2,6 +2,7 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
+        <SlowProtectionControls />
         <div class="flex flex-col-reverse gap-2 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0 flex-1">
             <ProviderTableFilters
@@ -753,6 +754,7 @@
 </template>
 
 <script setup lang="ts">
+import SlowProtectionControls from './SlowProtectionControls.vue'
 import { useProviderList } from './useProviderList'
 
 import { useProviderUpstreamUsage } from './useProviderUpstreamUsage'

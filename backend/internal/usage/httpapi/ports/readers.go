@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -36,6 +37,14 @@ type UserReference struct {
 type UserListFilters struct {
 	Search         string // account suggestion search text
 	IncludeDeleted bool   // deleted account visibility flag
+}
+
+// ImageReader looks up temporary outputs by recorded actor and local request.
+type ImageReader interface {
+	// ImageExpirations maps available one-based output indexes to their deadlines.
+	ImageExpirations(userID int64, requestID string) map[int]time.Time
+	// OpenImage checks expiry again and transfers the reader to the caller.
+	OpenImage(userID int64, requestID string, index int) (io.ReadSeekCloser, error)
 }
 
 // KeyReader supplies key lookup, ownership selection and administrator

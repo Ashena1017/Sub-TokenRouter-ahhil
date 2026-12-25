@@ -92,6 +92,13 @@ type bodyValidationEntry struct {
 // BodyValidationMemo caches wirejson.ValidateRequestObject outcomes for exact
 // immutable byte subslices observed within a single gateway request.
 type BodyValidationMemo struct {
+	// viewEntry and reasoningEntry identify immutable bytes weakly so cached small
+	// results cannot extend the source body's lifetime. mu guards publication and reads.
+	viewEntry      bodyValidationEntry // weak scalar cache body identity
+	view           OpenAIRequestView   // detached bounded scalar request metadata
+	viewRuns       int                 // scalar view cache miss count
+	viewBytes      int64               // submitted scan input byte count
+	reasoningEntry bodyValidationEntry // weak reasoning validation body identity
 	// mu serializes reads, ring insertions, clearing, and diagnostic run counts
 	// across entries, count, next, and runs so request-scoped validation state
 	// stays race-free across sub-operations.
@@ -220,6 +227,9 @@ func ClearBodyValidationMemo(ctx context.Context) {
 	clear(memo.entries[:])
 	memo.count = 0
 	memo.next = 0
+	memo.viewEntry = bodyValidationEntry{}
+	memo.view = OpenAIRequestView{}
+	memo.reasoningEntry = bodyValidationEntry{}
 	memo.mu.Unlock()
 }
 

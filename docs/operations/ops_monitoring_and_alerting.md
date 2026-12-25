@@ -88,4 +88,18 @@
 - 强制刷新与更新日志：`force=true` 跳过缓存查远端，失败时回退有效缓存并返回 `cached=true` 与 `warning`（不续期）；无缓存时回落当前版本、`has_update=false` 并省略 `release_info`。管理端查阅更新日志直接复用该响应缓存净化展示，不额外请求 GitHub，也不触发升级或回退。
 - 维护命令与替换：下载校验、二进制替换与系统操作锁归 `ops/maintenance`，进程退出由 `app/lifecycle` 执行。`cleanup-ingress-reject-logs` 清理 `ingress-reject-v1` 事件，默认 dry-run，支持 `--before`、`--batch-size`、`--execute`。
 
+## 运行时性能
+
+`/admin/ops` 的“运行时性能”选项卡展示进程级指标。采集器每 10 秒读取 Go `runtime/metrics`、进程 CPU 和主机 CPU；现有系统指标任务消费分钟聚合，在 `ops_system_metrics.runtime_metrics` 保存 14 个可空数值。新增迁移为 `358_ops_runtime_metrics.sql`，不回填旧记录。
+
+四张图依次展示主机与进程 CPU、GC 与 Assist、内存、分配与 GC 频率。进程 CPU 使用逻辑核数；GC 和 Assist 的分母为 Go 可用 CPU 时间，Assist 已包含在 GC 总量中。GC 暂停分位数由桶增量合并后计算；长窗口取分钟分位数最大值，不平均分位数。首次采样、计数器回退、无 GC、采样间隔超过 30 秒和写入失败保留缺口。实时数据过期后返回空值。
+
+管理员接口 `GET /api/v1/admin/ops/runtime-performance` 支持 `time_range=1h|6h|24h|7d|30d` 和 `history=true`。实时调用不读取历史表；历史查询最多 1,440 点、3 秒超时。选项卡打开时实时值每 10 秒、历史每 60 秒刷新，离开时取消请求并停止定时器。
+
+运维高级设置增加 `runtime_performance_disabled` 和 `runtime_metrics_retention_days`。关闭开关同时隐藏入口、停止新增采样并清空基线；不影响原有监控。运行时字段保留上限默认 90 天，复用已有清理任务；**实际历史还受原分钟记录清理策略限制**。例如系统指标保留 30 天时，运行时历史也最多 30 天。本功能不延长其他运维数据的保留时间，也不自动启用清理任务。
+
+原告警规则增加 `gc_cpu_percent`、`gc_assist_percent`、`allocation_mib_per_second`、`live_heap_limit_percent`。阈值、持续时间与恢复条件由管理员基于观测基线设置，不自动创建规则或调整 `GOMEMLIMIT`。运行时页面复用告警事件列表。RPM、在途正文与本地耗时关联图仍属于规划二期。
+
+每月新增原始数值容量为 `14 × 8 × 43,200 = 4,838,400` 字节（约 4.61 MiB），不含数组头、行、索引和 WAL。采集与查询开销必须在目标构建中实测，不能用这一字段容量代替常驻内存。
+
 相关文档：[可观测性与数据生命周期](observability_and_data_lifecycle.md)、[使用记录与运维预聚合](pre_aggregation.md)、[提供商维护](provider_maintenance.md)。

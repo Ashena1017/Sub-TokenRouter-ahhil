@@ -5,15 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/config"
+	"github.com/TokenFlux/TokenRouter/internal/infra/timingwheel"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
 
-// usage_test.go verifies usage export provider assembly, directory resolution,
+// usage_test.go verifies usage image and export provider assembly, directory resolution,
 // and confined artifact-store lifecycle hooks. Disabled export configurations
 // must leave disk untouched, while enabled stores must initialize confined scope
 // directories and close their root descriptor during manager shutdown.
@@ -47,6 +49,34 @@ func TestProvideUsageOptionsCopiesExportTaskSettings(t *testing.T) {
 	require.Equal(t, 4, opts.UsageExport.WorkerConcurrency)
 	require.Equal(t, 10, opts.UsageExport.WorkerIntervalSeconds)
 	require.Equal(t, 900, opts.UsageExport.TaskTimeoutSeconds)
+}
+
+// TestProvideUsageImageStoreLifecycle checks that the gateway writer and
+// download reader share a data volume. Starting the manager sweeps stale files
+// and stopping it releases the root used by both consumers.
+func TestProvideUsageImageStoreLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+	manager := lifecycle.New()
+	wheel := timingwheel.New()
+	require.NoError(t, wheel.Start())
+	t.Cleanup(wheel.Stop)
+	store := provideUsageImageStore(&config.Config{}, manager, wheel)
+	require.NotNil(t, store)
+	save := provideUsageImageWriter(store)
+	require.NoError(t, save(7, "request", 1, []byte("old")))
+	files, err := filepath.Glob(filepath.Join(dir, "usage-images", "*", "1"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	old := time.Now().Add(-13 * time.Hour)
+	require.NoError(t, os.Chtimes(files[0], old, old))
+	require.NoError(t, manager.Start(t.Context()))
+	require.NoFileExists(t, files[0])
+	require.NoError(t, save(7, "request", 2, []byte("new")))
+	require.Contains(t, store.ImageExpirations(7, "request"), 2)
+	require.NoError(t, manager.Stop(t.Context()))
+	require.Error(t, save(7, "request", 3, []byte("closed")))
+	require.Nil(t, provideUsageImageWriter(nil))
 }
 
 // TestProvideUsageExportArtifactStoreSkipsDisabledAndClosesOnShutdown exercises

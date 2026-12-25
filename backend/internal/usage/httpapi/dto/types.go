@@ -103,7 +103,9 @@ type UsageLog struct {
 	// mappers retain the source map, so callers leave it unchanged during JSON
 	// encoding.
 	ImageSizeBreakdown map[string]int `json:"image_size_breakdown"` // size tier image count map
-	MediaType          *string        `json:"media_type"`           // optional recorded media category
+	// ImageDownloads maps one-based output indexes to their expiration times for the actor.
+	ImageDownloads map[int]time.Time `json:"image_downloads,omitempty"`
+	MediaType      *string           `json:"media_type"` // optional recorded media category
 
 	UserAgent *string `json:"user_agent"`           // optional client user agent
 	IPAddress *string `json:"ip_address,omitempty"` // optional client request address

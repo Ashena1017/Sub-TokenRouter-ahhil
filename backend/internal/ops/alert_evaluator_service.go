@@ -52,6 +52,9 @@ const (
 // OpsAlertEvaluatorService applies alert rules, stores event transitions, and
 // attempts configured email delivery.
 type OpsAlertEvaluatorService struct {
+	// upstreamStallMetric reads process-local active waits after assembly binds the
+	// source. A missing callback leaves these optional alert observations unavailable.
+	upstreamStallMetric func(string) (float64, bool)
 	// opsService supplies monitoring, runtime preferences, and availability
 	// reads when present. Without it, request metrics use a
 	// repository-backed OpsService and email delivery is skipped.
@@ -160,6 +163,13 @@ func NewOpsAlertEvaluatorService(
 		ruleStates:   map[int64]*opsAlertRuleState{},
 		emailLimiter: newSlidingWindowLimiter(0, time.Hour),
 	}
+}
+
+// SetUpstreamStallMetric binds global active-wait observations before evaluation starts.
+// The reader returns unavailable for missing traffic or disabled observation; callers
+// configure alert thresholds and sustained duration through the existing rule editor.
+func (s *OpsAlertEvaluatorService) SetUpstreamStallMetric(reader func(string) (float64, bool)) {
+	s.upstreamStallMetric = reader
 }
 
 // Start registers one evaluator loop once unless Stop has permanently sealed
@@ -692,6 +702,13 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 	// evaluateOnce then resets continuity instead of treating that absence
 	// as a measured zero.
 	switch metricType := strings.TrimSpace(rule.MetricType); metricType {
+	case "upstream_first_output_wait_ms", "upstream_network_idle_ms", "upstream_content_stall_ms", "upstream_downstream_write_ms":
+		if s.upstreamStallMetric == nil || platform != "" || groupID != nil {
+			return 0, false
+		}
+		return s.upstreamStallMetric(metricType)
+	case "gc_cpu_percent", "gc_assist_percent", "allocation_mib_per_second", "live_heap_limit_percent":
+		return s.opsService.RuntimeAlertMetric(ctx, metricType)
 	case "cpu_usage_percent":
 		if systemMetrics != nil && systemMetrics.CPUUsagePercent != nil {
 			return *systemMetrics.CPUUsagePercent, true

@@ -21,7 +21,26 @@ import (
 )
 
 // selection.go selects against the current group and retires abandoned providers.
+// Request routing identity, reasoning level, and body size accompany each selection
+// so comparable health observations can apply inside the admitted group. Selection
+// may return a provider reservation or a bounded wait plan; the session owns that
+// result until it is forwarded or abandoned during recovery.
+//
+// A pinned retry can use only its required provider, even if another candidate is
+// otherwise available. When selection returns a different provider, its reservation
+// is released before returning exhaustion. Session tracking, scheduling diagnostics,
+// and model-dependent preparation use the accepted provider, retaining the original
+// client model for billing and response handling across subsequent attempts.
 
+// Select resolves one provider from the current admitted group's eligible candidates.
+// Callers serialize session changes and pass exclusions accumulated by the conversation
+// coordinator. A nonzero pin requires that exact provider; a different returned
+// reservation is released immediately and reported as unavailable.
+//
+// Selection carries request comparison labels into the existing scheduler while
+// preserving image intent and count-token admission rules. Only an accepted result
+// becomes session state. Its capacity remains owned by the session until forwarding
+// or recovery invokes the existing release path.
 func (b *textSession) Select(excluded map[int64]struct{}, pin int64) (failover.Selection, error) {
 	b.reqLog.Debug("openai.provider_selecting", zap.Int("excluded_provider_count", len(excluded)))
 	selectStart := time.Now()
@@ -38,6 +57,7 @@ func (b *textSession) Select(excluded map[int64]struct{}, pin int64) (failover.S
 		}
 	}
 	selectionResult, scheduleDecision, err := b.bindings.Selection.SelectText(ctx, selection.TextRequest{
+		Reasoning: requeststate.NewOpenAIRequestViewWithContext(ctx, b.forwardBody).ReasoningEffort, BodyBytes: len(b.forwardBody),
 		RetryProviderID: pin, GroupID: b.apiKey.GroupID, RequestedModel: b.reqModel, RoutingModel: b.forwardModel,
 		SessionHash: b.sessionHash, PreviousResponseID: b.previousResponseID, ForcedPlatform: b.requestPlatform,
 		RequiredCapability: b.requiredCapability, RequireCompact: b.requireCompact, Excluded: excluded,

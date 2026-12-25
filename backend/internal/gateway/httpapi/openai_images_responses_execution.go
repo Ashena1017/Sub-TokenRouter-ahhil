@@ -270,6 +270,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 	}
 
 	options := s.Output.ImageOptions(c)
+	options.ObserveImage = s.Output.imageObserver(upstreamCtx, c, openai.ImageBackfillOptions{})
 	options.ExpectedGIF = parsed.Image.OutputFormat == "gif"
 	if openai.ShouldPassOpenAIImagesNForMedia(upstreamModel, parsed.Image.N, resolvedMedia) {
 		options.ExpectedImages = parsed.Image.N

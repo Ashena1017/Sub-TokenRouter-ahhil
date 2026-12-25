@@ -71,8 +71,9 @@ type RuntimeOptions struct {
 // CleanupOptions describes deployment cleanup scheduling, batch pacing, and
 // observation retention days.
 type CleanupOptions struct {
-	Enabled  bool   // deployment cleanup scheduling preference
-	Schedule string // five-field cleanup cron expression
+	RuntimeMetricsRetentionDays int    // runtime numeric field retention days
+	Enabled                     bool   // deployment cleanup scheduling preference
+	Schedule                    string // five-field cleanup cron expression
 	// BatchSize limits rows per delete, and BatchPauseMS sets the pause between
 	// full batches in milliseconds. ErrorLogRetentionDays covers errors, ingress
 	// counts, alerts, and cleanup audits; SystemLogRetentionDays covers system

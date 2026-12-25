@@ -15,6 +15,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -62,7 +63,10 @@ type CyberObservation struct {
 // StreamOptions selects attempt timing, staging, restoration, and caller-owned
 // output/failure observation policies.
 type StreamOptions struct {
-	ProviderID int64 // selected provider diagnostic identity
+	// OnOutputDelivered runs on the response goroutine after semantic output has
+	// flushed successfully. It may run again after later flushes for delayed cleanup.
+	OnOutputDelivered func()
+	ProviderID        int64 // selected provider diagnostic identity
 	// NativeOpenAI selects native empty-completion rejection and capacity diagnostics
 	// after client output. StageFirstOutput retains initial SSE bytes and selects
 	// deferred provider-header application during progress completion before HTTP
@@ -241,12 +245,21 @@ type StreamingResult struct {
 	SearchCount      int // observed deduplicated search calls
 }
 
+// observeStreamTimeout records an existing reader deadline for separate timeout-rate diagnostics.
+// The stream reader still owns cancellation and retry eligibility. This observation
+// carries no response content and cannot itself initiate another upstream request.
+func observeStreamTimeout(ctx context.Context, kind string) {
+	if observer := timing.UpstreamObserverFromContext(ctx); observer.Observe != nil {
+		observer.Observe(kind, time.Now())
+	}
+}
+
 // ReadStreamingResponse observes and delivers Responses SSE using one attempt's
 // selected staging and failure policies. Supply usable response/output objects
 // and callbacks used by those policies. Pair a positive FirstOutputTimeout with
 // StageFirstOutput, as the gateway does, because deadline progress is completed
-// through staged events. The ctx argument is unused; response-body and callback
-// contexts govern cancellation.
+// through staged events. The ctx argument supplies optional timeout observations;
+// response-body and callback contexts govern cancellation.
 //
 // Visible content, completed staging progress, HTTP commitment, and retry
 // commitment remain separate observations. Visible payload can set Served
@@ -488,6 +501,9 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 		if completedFirstFlushEvent && !firstOutputFlushed {
 			// Semantic progress ends the initial flush guard for subsequent stream events.
 			firstOutputFlushed = true
+		}
+		if firstOutputFlushed && clientOutputStarted && !clientDisconnected && options.OnOutputDelivered != nil {
+			options.OnOutputDelivered()
 		}
 		eventStartsClientOutput = false
 		eventStartsFirstFlush = false
@@ -1091,6 +1107,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete after timeout")
 			}
 			options.Logf("Stream data interval timeout: provider=%d model=%s interval=%s", options.ProviderID, originalModel, streamInterval)
+			observeStreamTimeout(ctx, "network_timeout")
 			// Record timeout policy before optional Grok recovery, keeping its
 			// provider observation present whether the attempt fails over or emits a client error.
 			options.StreamTimeout(originalModel)
@@ -1130,6 +1147,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			for ev := range events {
 				markEventProcessed(ev)
 			}
+			observeStreamTimeout(ctx, "first_output_timeout")
 			return resultWithUsage(), options.FirstOutputError(startTime, originalModel, reasoningEffort,
 				firstOutputTimeout, "semantic_output", resp.Header,
 			)

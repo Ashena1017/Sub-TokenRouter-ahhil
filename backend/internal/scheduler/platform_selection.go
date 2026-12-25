@@ -1088,6 +1088,7 @@ func (s *PlatformSelector) BuildPlan(
 		s.now(),
 	)
 
+	applySlowWeights(ctx, plan.candidates)
 	activeCount := countActivePlatformCandidates(plan.candidates)
 	if activeCount <= 0 {
 		activeCount = len(plan.candidates)

@@ -6,6 +6,57 @@
 export default {
   // Ops Monitoring
   ops: {
+    runtimePerformance: {
+      disable: 'Disable runtime sampling and its page entry',
+      retention: 'Runtime metric retention limit (days)',
+      retentionHint:
+        'Default upper bound: 90 days. Existing minute-metric row cleanup may shorten retention; other operational data retention is unchanged.',
+      alertHint:
+        'Calibrate thresholds, duration, and recovery against a baseline. These process metrics have no provider or model scope.',
+      alerts: {
+        gc_cpu_percent: 'GC CPU percentage',
+        gc_assist_percent: 'GC Assist percentage',
+        allocation_mib_per_second: 'Allocation rate (MiB/s)',
+        live_heap_limit_percent: 'Live heap / Go soft limit (%)',
+      },
+      title: 'Runtime performance',
+      description: 'TokenRouter process metrics, independent of model, user and provider filters.',
+      range: 'History range',
+      error: 'Runtime metrics could not be loaded. Please retry.',
+      ranges: {
+        '1h': 'Last hour',
+        '6h': 'Last 6 hours',
+        '24h': 'Last 24 hours',
+        '7d': 'Last 7 days',
+        '30d': 'Last 30 days',
+      },
+      cores: 'Application CPU cores',
+      gc: 'GC CPU (%)',
+      assist: 'GC Assist (%)',
+      managed: 'Go managed memory',
+      heap: 'Current heap',
+      live: 'Live heap (MiB)',
+      limit: 'Go soft limit',
+      allocation: 'Allocation (MiB/s)',
+      cycles: 'GC cycles/s',
+      pause95: 'Pause P95',
+      pause99: 'Pause P99',
+      cpus: 'Host logical CPUs',
+      host: 'Host CPU (%)',
+      container: 'Container memory',
+      process: 'Application share of host CPU (%)',
+      cpuChart: 'Host and application CPU',
+      gcChart: 'GC CPU and GC Assist',
+      memoryChart: 'Heap and runtime memory',
+      allocationChart: 'Allocation and GC frequency',
+      denominator:
+        'GC percentages use available Go runtime CPU time. Assist is included in total GC CPU. Missing observations remain gaps.',
+      pauseDetails: 'GC pause details',
+      gcPerMinute: 'GC cycles/minute',
+      maxPercentiles:
+        'Long history buckets use the maximum minute percentile, not a percentile of the whole window.',
+      minutePercentiles: 'Historical pause percentiles use the minute histogram delta.',
+    },
     title: 'Ops Monitoring',
     description: 'Operational monitoring and troubleshooting',
     // Dashboard

@@ -73,7 +73,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 		return nil, routeErr
 	}
 	if requeststate.ResponsesFeatures(ctx).Native() {
-		if err := gatewayprovider.CheckResponsesFeatures(ctx, provider, requeststate.NewOpenAIRequestView(body).Model); err != nil {
+		if err := gatewayprovider.CheckResponsesFeatures(ctx, provider, requeststate.NewOpenAIRequestViewWithContext(ctx, body).Model); err != nil {
 			WriteOpenAIModelAttributeError(c, err, c.Writer.Written())
 			return nil, err
 		}
@@ -143,7 +143,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 		}
 		if !bytes.Equal(rewritten, body) {
 			body = rewritten
-			requestView = requeststate.NewOpenAIRequestView(body)
+			requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 			reqBody = nil
 		}
 	}
@@ -158,7 +158,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 				return nil, err
 			}
 			body = patched
-			requestView = requeststate.NewOpenAIRequestView(body)
+			requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 			reqBody = nil
 		}
 		if reqBody != nil {
@@ -187,7 +187,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 			// body validation or recovery must inspect the current stripped byte view.
 			if strippedCount > 0 {
 				body = strippedBody
-				requestView = requeststate.NewOpenAIRequestView(body)
+				requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 				reqBody = nil
 			}
 		}
@@ -279,7 +279,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 				// both view and map before trimming so the repair uses that current request.
 				if !bytes.Equal(body, current) {
 					body = current
-					requestView = requeststate.NewOpenAIRequestView(body)
+					requestView = requeststate.NewOpenAIRequestViewWithContext(ctx, body)
 					reqBody = nil
 				}
 				return ensureReqBody()
@@ -300,7 +300,24 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	)
 	// The HTTP runner clears this explicit map reference after a successful
 	// response and before reading output; byte/view state remains available for later recovery decoding.
-	options.ReleaseDecodedRequest = func() { reqBody = nil }
+	options.ReleaseDecodedRequest = func() {
+		reqBody = nil
+		if requeststate.EarlyReleaseEnabled() && transformed != nil {
+			transformed.Decoded = nil
+		}
+	}
+	if requeststate.EarlyReleaseEnabled() {
+		// Preparation's aggregates duplicate references owned by the current attempt.
+		// Clear them after their scalar settings have been captured by output callbacks.
+		prepared = nil
+		transformed = nil
+		options.ReleaseRequestBody = func() {
+			body, lineageEntryBody = nil, nil
+			reqBody = nil
+			requestView = requeststate.OpenAIRequestView{}
+			input.Body, input.LineageEntryBody = nil, nil
+		}
+	}
 	result, err := gatewayresponses.RunHTTP(ctx, input, options)
 	return result.DetachUsage(), err
 }

@@ -107,7 +107,8 @@ INSERT INTO ops_system_metrics (
   db_conn_waiting,
 
   goroutine_count,
-  concurrency_queue_depth
+  concurrency_queue_depth,
+  runtime_metrics
 ) VALUES (
   $1,$2,$3,$4,
   $5,$6,$7,$8,
@@ -119,7 +120,7 @@ INSERT INTO ops_system_metrics (
   $35,$36,
   $37,$38,
   $39,$40,$41,
-  $42,$43
+  $42,$43,$44
 )`
 
 	// Insert each accepted input as its own row; the SQL has no conflict clause,
@@ -186,6 +187,7 @@ INSERT INTO ops_system_metrics (
 
 		opsNullMetricInt(input.GoroutineCount),
 		opsNullMetricInt(input.ConcurrencyQueueDepth),
+		runtimeArray(input.Runtime),
 	)
 	return err
 }

@@ -54,7 +54,7 @@ func provideProviderDeferred(store *providerpostgres.ProviderStore, wheel *timin
 // diagnostics. reader remains available for later single and batch publication
 // callbacks, while event persistence uses the executor passed into each Write
 // call.
-func newProviderEvents(reader providerRecordsReader, cache scheduler.SnapshotCache) providerpostgres.ProviderEvents {
+func newProviderEvents(reader providerRecordsReader, cache scheduler.SnapshotCache, protections ...*scheduler.SlowProtection) providerpostgres.ProviderEvents {
 	return providerSchedulerEvents{publisher: scheduler.SnapshotPublisher{
 		Cache: cache, Diagnostics: scheduler.Diagnostics{
 			Logf: logging.LegacyPrintf, Event: logging.Event,
@@ -62,10 +62,24 @@ func newProviderEvents(reader providerRecordsReader, cache scheduler.SnapshotCac
 
 		Read: func(ctx context.Context, id int64) (scheduler.SnapshotProvider, error) {
 			value, err := reader.GetByID(ctx, id)
+			if err == nil && (value == nil || !value.Schedulable) {
+				for _, protection := range protections {
+					protection.Forget(id)
+				}
+			}
 			return codec.WrapRecord(value), err
 		},
 		ReadMany: func(ctx context.Context, ids []int64) ([]scheduler.SnapshotProvider, error) {
 			value, err := reader.GetByIDs(ctx, ids)
+			if err == nil {
+				for _, record := range value {
+					if record != nil && !record.Schedulable {
+						for _, protection := range protections {
+							protection.Forget(record.ID)
+						}
+					}
+				}
+			}
 			return wrapSchedulerRecordPointers(value), err
 		},
 	}}
@@ -147,7 +161,7 @@ func wrapSchedulerRecordPointers(values []*acctcore.Record) []scheduler.Snapshot
 // provideProviderStore constructs shared storage with group, proxy, identity,
 // and clock adapters. It installs scheduler events before returning, so later
 // mutation calls have outbox and snapshot publication capabilities attached.
-func provideProviderStore(client *dbent.Client, db *sql.DB, cache scheduler.SnapshotCache) *providerpostgres.ProviderStore {
+func provideProviderStore(client *dbent.Client, db *sql.DB, cache scheduler.SnapshotCache, shared *schedulerSharedState) *providerpostgres.ProviderStore {
 	store := providerpostgres.NewProviderStore(client, db, providerpostgres.ProviderStoreOptions{
 		Group: func(g *dbent.Group) *accessview.GroupConfig {
 			return (*accessview.GroupConfig)(routingpostgres.GroupFromEnt(g))
@@ -156,7 +170,7 @@ func provideProviderStore(client *dbent.Client, db *sql.DB, cache scheduler.Snap
 		Proxy:          egresspostgres.ProxyEntity, Now: time.Now, LoadLocation: time.LoadLocation,
 		Observe: func(format string, args ...any) { logging.LegacyPrintf("repository.provider", format, args...) },
 	})
-	store.SetEvents(newProviderEvents(store, cache))
+	store.SetEvents(newProviderEvents(store, cache, shared.Feedback.SlowProtection))
 	return store
 }
 

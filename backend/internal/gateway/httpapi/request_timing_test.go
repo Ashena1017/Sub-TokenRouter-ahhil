@@ -45,6 +45,84 @@ type timingUploadBody struct {
 // identifierFailureReader terminates an upstream stream after its observable metadata.
 type identifierFailureReader struct{}
 
+// timingBlockedWriter delays the final HTTP operation to reproduce downstream backpressure.
+type timingBlockedWriter struct {
+	gin.ResponseWriter        // original synthetic HTTP response writer
+	during             func() // optional callback during blocked delivery
+}
+
+// Write delays byte delivery and preserves the underlying count and error.
+func (w *timingBlockedWriter) Write(p []byte) (int, error) {
+	time.Sleep(2 * time.Second)
+	if w.during != nil {
+		w.during()
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// WriteString delays string delivery without changing the emitted response payload.
+func (w *timingBlockedWriter) WriteString(value string) (int, error) {
+	time.Sleep(2 * time.Second)
+	return w.ResponseWriter.WriteString(value)
+}
+
+// Flush delays the existing flush while leaving response commitment unchanged.
+func (w *timingBlockedWriter) Flush() {
+	time.Sleep(2 * time.Second)
+	w.ResponseWriter.Flush()
+}
+
+// TestTextRequestTimingDeliveryWait observes downstream blocking at the final HTTP writer.
+// Byte writes, string writes, and flushes report paired durations without requiring
+// useful output, so heartbeat delivery can suppress overlapping upstream stall alarms.
+func TestTextRequestTimingDeliveryWait(t *testing.T) {
+	for _, operation := range []string{"write", "string", "flush", "attempt_changed"} {
+		t.Run(operation, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, stages := timing.WithStages(t.Context(), time.Now(), nil)
+				attempt := stages.BeginAttempt()
+				var events []string
+				var at []time.Time
+				stages.BindUpstreamObserver(attempt, timing.UpstreamObserver{Observe: func(kind string, now time.Time) {
+					// Reading the collector here protects the callback's lock independence;
+					// health instrumentation may inspect timing while the writer is blocked.
+					_ = stages.Snapshot()
+					events = append(events, kind)
+					at = append(at, now)
+				}})
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				blocked := &timingBlockedWriter{ResponseWriter: c.Writer}
+				writer := &timingWriter{ResponseWriter: blocked, stages: stages}
+				if operation == "attempt_changed" {
+					blocked.during = func() {
+						next := stages.BeginAttempt()
+						stages.BindUpstreamObserver(next, timing.UpstreamObserver{Observe: func(string, time.Time) {
+							t.Error("previous delivery reached the next attempt")
+						}})
+					}
+				}
+				switch operation {
+				case "flush":
+					writer.Flush()
+				case "string":
+					_, err := writer.WriteString(": heartbeat\n\n")
+					require.NoError(t, err)
+				default:
+					_, err := writer.Write([]byte(": heartbeat\n\n"))
+					require.NoError(t, err)
+				}
+				require.Equal(t, []string{"delivery_start", "delivery_end"}, events)
+				require.Equal(t, 2*time.Second, at[1].Sub(at[0]))
+				require.NotContains(t, stages.Snapshot(), "first_visible_output_ms")
+				if operation != "flush" {
+					require.Equal(t, ": heartbeat\n\n", recorder.Body.String())
+				}
+			})
+		})
+	}
+}
+
 // TestTextRequestTimingWireMatrix exercises common wire shapes used by every
 // HTTP text platform. Metadata and heartbeats precede useful content, and final
 // output bytes and flush behavior remain those supplied by the handler.

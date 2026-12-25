@@ -336,6 +336,10 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 <a id="usage_export_tasks_api"></a>
 ### 使用记录后台导出与统计筛选
 
+用户通过 `GET /api/v1/usage` 和 `GET /api/v1/usage/:id` 查看自己的图片下载信息。可用时 `image_downloads` 以从 1 起的图片序号为键，值为 RFC 3339 到期时间。团队所有者可见的其他成员记录和管理员报表均不附带此字段。
+
+`GET /api/v1/usage/:id/images/:index` 核对登录用户与记录中的实际调用人，按本地请求 ID 读取图片。下载支持 `Range`，返回附件并设置 `Cache-Control: private, no-store`。非本人访问返回 403，文件缺失或[超过 12 小时](../operations/observability_and_data_lifecycle.md#data_cleanup)返回 404。下载不重新生图，也不扣费。
+
 用户和管理员的使用记录导出统一通过后台任务生成带 UTF-8 BOM 的 `.csv` 文件：
 
 - 用户路由：`/api/v1/usage/export-tasks` 提供 `GET` 列表、`POST` 创建、`POST /:id/cancel`、`POST /:id/download-ticket` 与 `GET /:id/download`；创建、轮询和换票不占重查询限流配额。
@@ -549,4 +553,19 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 7. 涉及 `/api/v1/admin/*`、自定义 JSON 解码、动态配置 map 或管理响应 DTO 时，同步登记管理操作目录、`JSONSchemaDefinition()`、MCP 脱敏分类与模块译名，并通过 `TestMCPCatalog*` 与 `TestMCPResponseDTOSensitiveKeysClassified`。
 
 - 相关接口文档：[上游提供商能力矩阵](upstream_provider_matrix.md)、[网关错误响应策略](gateway_error_policy.md)、[接口目录](index.md)。
+
+## 运行时性能与慢响应保护
+
+这些接口均挂载在原管理员路由与操作目录下，普通用户不能读取或修改。
+
+| 方法与路径 | 行为 |
+|---|---|
+| `GET /api/v1/admin/ops/runtime-performance` | 当前进程采样；`history=true` 加载历史，`time_range` 只接受 `1h/6h/24h/7d/30d`，默认 `6h` |
+| `GET /api/v1/admin/providers/slow-protection` | 全局配置；`health=true` 附带有界健康窗口及事件，过滤已停调提供商 |
+| `PUT /api/v1/admin/providers/slow-protection` | 保存全局 `off/observe/automatic` 模式、基础/高级开关、校准阈值、重试预算与显式供应商故障组 |
+
+运行时响应包含 `enabled`、`current`、`points`、`bucket_seconds`；每点的 14 个可空数值依次为进程逻辑核数、GC CPU%、Assist%、Go 管理内存 MiB、当前堆 MiB、存活堆 MiB、软限制 MiB、分配 MiB/s、GC/s、暂停 P95 ms、暂停 P99 ms、主机逻辑核数、主机 CPU%、容器内存 MiB。无基线或缺测为 `null`，长窗口暂停统计为分钟分位数最大值。
+
+管理员保存的慢响应保护配置 JSON 最多 64 KiB，只接受一个已知字段对象；业务请求正文大小限制独立于此配置上限。自动保护必须显式 `calibrated=true` 并填写正的阈值和预算；非法配置返回 400，保存失败保留原内存状态。供应商故障组要求唯一名称，每组 2 至 128 个正提供商 ID，不允许重复归属。近期事件在内存中有界保留，持久事件使用原系统日志链路。
+
 - 相关架构与领域文档：[身份与租户](../domains/identity_and_tenancy.md)、[网关请求生命周期](../architecture/gateway_request_lifecycle.md)、[支付与权益](../domains/payments_and_entitlements.md)。

@@ -214,6 +214,8 @@ type OpsAlertRuntimeSettings struct {
 // OpsAdvancedSettings holds capture policy, dashboard preferences, quota
 // thresholds, and cleanup settings.
 type OpsAdvancedSettings struct {
+	RuntimePerformanceDisabled  bool `json:"runtime_performance_disabled"`   // independent runtime sampling disable switch
+	RuntimeMetricsRetentionDays int  `json:"runtime_metrics_retention_days"` // runtime numeric field retention days
 	// operational data cleanup settings
 	DataRetention OpsDataRetentionSettings `json:"data_retention"`
 	// provider quota threshold defaults

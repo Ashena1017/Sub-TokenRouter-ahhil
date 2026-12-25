@@ -367,7 +367,16 @@
           default-sort-key="created_at"
           default-sort-order="desc"
           @sort="handleSort"
-        />
+        >
+          <template #image-downloads="{ row }">
+            <UsageImageDownloads
+              :key="row.id"
+              :usage-id="row.id"
+              :image-count="row.image_count"
+              :downloads="row.image_downloads"
+            />
+          </template>
+        </UsageTable>
 
         <Pagination
           v-if="pagination.total > 0"
@@ -473,6 +482,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import TeamMemberUsageCharts from '@/components/charts/TeamMemberUsageCharts.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
+import UsageImageDownloads from '@/components/usage/UsageImageDownloads.vue'
 import UsageDetailTabs from '@/components/usage/UsageDetailTabs.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'

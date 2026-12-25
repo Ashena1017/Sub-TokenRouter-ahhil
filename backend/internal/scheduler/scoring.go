@@ -97,6 +97,9 @@ type RuntimeFeedbackStore interface {
 // Atomic fields permit concurrent provider reports while modelTTFTMu guards the
 // bounded model-specific latency map.
 type RuntimeStats struct {
+	// SlowProtection is installed during assembly before the feedback object is
+	// shared; its internal locks protect independent observation and administrative updates.
+	SlowProtection *SlowProtection // optional shared slow upstream protection
 	// now is called directly when Report records observation times. Callers
 	// supply a clock safe for concurrent use because provider reports can
 	// sample this shared callback simultaneously.

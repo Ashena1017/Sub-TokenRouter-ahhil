@@ -13,6 +13,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // upstream_transport_failure.go records sanitized transport failures and
@@ -46,6 +47,11 @@ type UpstreamTransportFailure struct {
 func (p *UpstreamTransportFailure) Handle(ctx context.Context, c *gin.Context, target *gatewayadapter.ExecutionProvider, err error, passthrough bool) error {
 	if err == nil {
 		return nil
+	}
+	// Local dispatch refusal occurs before network execution. Preserve its identity
+	// for retry presentation and never penalize provider transport health for that refusal.
+	if errors.Is(err, scheduler.ErrSlowProtectionBusy) || errors.Is(err, scheduler.ErrNoAvailableProviders) {
+		return err
 	}
 	// Return client cancellation before recording Ops upstream errors or provider
 	// penalties so disconnected requests never emit spurious upstream fault logs

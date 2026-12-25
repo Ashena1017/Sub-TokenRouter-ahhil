@@ -175,6 +175,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 	options.ExpectedGIF = parsed.Image.OutputFormat == "gif"
 	options.ExpectedImages = parsed.Image.N
 	download := s.imageBackfillOptions(provider, parsed.Request)
+	options.ObserveImage = s.Output.imageObserver(upstreamCtx, c, download)
 	options.FetchImage = func(rawURL string) (string, error) {
 		// URL expansion can outlast an ingress idle timeout. This download owns
 		// output waiting exclusively; stop its heartbeat before event delivery resumes.

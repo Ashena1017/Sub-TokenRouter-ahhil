@@ -131,6 +131,7 @@ func imageCompletions(doc *images.Document, options ImageResponseOptions, eventN
 			if _, err := budget.CheckEncoded(encoded); err != nil {
 				return nil, err
 			}
+			doc.Items[index].Encoded = encoded
 		}
 		header, err := json.Marshal(meta)
 		if err != nil {
@@ -166,6 +167,7 @@ func imageCompletions(doc *images.Document, options ImageResponseOptions, eventN
 		}
 		payloads = append(payloads, payload)
 	}
+	options.observeImages(doc.Items)
 	return payloads, nil
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
 // reasoning_effort.go extracts requested and recorded reasoning effort from
@@ -152,23 +153,64 @@ func ExtractOpenAIServiceTierFromBody(body []byte) *string {
 // effort paths. Other values pass this narrow check, requestedModel is unused,
 // and general JSON/type/capability validation belongs to callers.
 func ValidateOpenAIReasoningEffort(body []byte, requestedModel string) error {
-	efforts := []string{
-		gjson.GetBytes(body, "reasoning.effort").String(),
-		gjson.GetBytes(body, "reasoning_effort").String(),
-		gjson.GetBytes(body, "output_config.effort").String(),
-		gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").String(),
-		gjson.GetBytes(body, "generation_config.thinking_config.thinking_level").String(),
-		gjson.GetBytes(body, "response.reasoning.effort").String(),
-		gjson.GetBytes(body, "response.reasoning_effort").String(),
-		gjson.GetBytes(body, "session.reasoning.effort").String(),
-		gjson.GetBytes(body, "session.reasoning_effort").String(),
+	if !jsonReuseEnabled {
+		return validateReasoningPaths(body)
 	}
-	for _, effort := range efforts {
-		if strings.EqualFold(strings.TrimSpace(effort), "ultra") {
+	var seen uint16
+	var validationErr error
+	duplicate := false
+	wirejson.ParseView(body).ForEach(func(key, value gjson.Result) bool {
+		var field uint16
+		var first, second string
+		switch key.Str {
+		case "reasoning":
+			field, first = 1, "effort"
+		case "reasoning_effort":
+			field = 2
+		case "output_config":
+			field, first = 4, "effort"
+		case "generationConfig":
+			field, first = 8, "thinkingConfig.thinkingLevel"
+		case "generation_config":
+			field, first = 16, "thinking_config.thinking_level"
+		case "response":
+			field, first, second = 32, "reasoning.effort", "reasoning_effort"
+		case "session":
+			field, first, second = 64, "reasoning.effort", "reasoning_effort"
+		default:
+			return true
+		}
+		if seen&field != 0 {
+			duplicate = true
+			return false
+		}
+		seen |= field
+		effort := value.String()
+		if first != "" {
+			effort = value.Get(first).String()
+		}
+		if strings.EqualFold(strings.TrimSpace(effort), "ultra") ||
+			(second != "" && strings.EqualFold(strings.TrimSpace(value.Get(second).String()), "ultra")) {
+			validationErr = errors.New(`reasoning effort "ultra" is not supported; use "max"`)
+			return false
+		}
+		return true
+	})
+	if duplicate {
+		return validateReasoningPaths(body)
+	}
+	return validationErr
+}
+
+// validateReasoningPaths preserves the original independent path-query rejection behavior.
+// Duplicate object roots can continue lookup after a missing nested value. Use this
+// fallback whenever the grouped scan cannot establish identical field selection.
+func validateReasoningPaths(body []byte) error {
+	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort", "generationConfig.thinkingConfig.thinkingLevel", "generation_config.thinking_config.thinking_level", "response.reasoning.effort", "response.reasoning_effort", "session.reasoning.effort", "session.reasoning_effort"} {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, path).String()), "ultra") {
 			return errors.New(`reasoning effort "ultra" is not supported; use "max"`)
 		}
 	}
-
 	return nil
 }
 

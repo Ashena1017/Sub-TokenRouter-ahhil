@@ -3231,7 +3231,7 @@ func newOpenAIExecutionAndSelectionFixture(
 	}}
 	connections := openaiws.NewOpenAIWSConnections(openAIWSPoolOptions(cfg), nil)
 	identity := gatewayprovider.NewExecutionAgentIdentity(&providercore.OpenAITaskCoordinator{}, providerRepo, nil, connections.InvalidateProvider)
-	output := provideOpenAIResponseOutput(cfg, provideOpenAIResponseHealth(healthObserver, blocks, modelTransient, deferredService), grokHealth, healthObserver, headerFilter, turnHeaders, proxyCircuit, stateStore, choices, identity)
+	output := provideOpenAIResponseOutput(cfg, provideOpenAIResponseHealth(healthObserver, blocks, modelTransient, deferredService), grokHealth, healthObserver, headerFilter, turnHeaders, proxyCircuit, stateStore, choices, identity, nil)
 	activity := &gatewayRequestActivity{Operations: lifecycle.NewOperations("GatewayRequestsAndAttempts")}
 	grokExecutor := provideGrokExecutor(cfg, credentials, httpUpstream, output, grokHealth, tlsFPProfileService, settingService, blocks, deferredService, providerRepo, activity, resolver, connections)
 	var routers *egress.TLSFingerprintRouterService
@@ -5613,6 +5613,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 		stateStore,
 		compatChoices,
 		agentIdentity,
+		nil,
 	)
 	grokExecutor := provideGrokExecutor(cfg, credRuntime, transport, output, grokHealth, nil, readers, blocks, deferred, providerStore, activity, prices, connections)
 	text := openAITextExecution(cfg, providerStore, agentIdentity, credRuntime.Source, transport, nil, nil, readers, grokExecutor, output, provideAnthropicPromptCache(), compatChoices.OpenAIHTTPResponseStickyTTL, provideCompactExecutor(cfg))
@@ -5726,7 +5727,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	imageTargets.GrokProber = nil
 	unified := provideUnifiedTextExecutor(
 		source.Responses, messagesExec, geminiExec, antigravityExec,
-		qoderRuntime, nil, nil, nil, cfg, prices, nil, provideImageConversion(cfg, imageTargets, readers.Attributes),
+		qoderRuntime, nil, nil, nil, cfg, prices, nil, provideImageConversion(cfg, imageTargets, readers.Attributes, nil),
 	)
 	lab.unified = unified
 	lab.wsExecutor = sockets

@@ -122,12 +122,15 @@ type HTTPOptions struct {
 	// headers and before response reading; repair callbacks retain their own
 	// required state.
 	ReleaseDecodedRequest func()
-	BindResponseOwner     func(context.Context, string)      // response ownership and affinity binder
-	UpdateUsageSnapshot   func(context.Context, http.Header) // OAuth rate-limit snapshot observer
-	ObserveUpstreamModel  func(string)                       // adopted recovery model observer
-	ObservedServiceTier   func() string                      // vendor declared tier reader
-	ResolvedServiceTier   func(*string) *string              // effective charge tier resolver
-	Log                   func(string, ...any)               // optional provider recovery diagnostic writer override
+	// ReleaseRequestBody retires attempt-only references after semantic delivery and
+	// transport reader closure. The caller keeps independently required audit bytes alive.
+	ReleaseRequestBody   func()
+	BindResponseOwner    func(context.Context, string)      // response ownership and affinity binder
+	UpdateUsageSnapshot  func(context.Context, http.Header) // OAuth rate-limit snapshot observer
+	ObserveUpstreamModel func(string)                       // adopted recovery model observer
+	ObservedServiceTier  func() string                      // vendor declared tier reader
+	ResolvedServiceTier  func(*string) *string              // effective charge tier resolver
+	Log                  func(string, ...any)               // optional provider recovery diagnostic writer override
 }
 
 // httpAttemptReadOutcome captures one 2xx response-reading attempt so body
@@ -145,7 +148,7 @@ type httpAttemptReadOutcome struct {
 // body within a single exchange iteration. Both streaming and buffered Compact
 // reader failures share the same recovery, diagnostic, failover, and terminal
 // error classification sequence before closing the iteration body on return.
-func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []byte, upstreamModel string, compactRetried bool, input HTTPInput, o HTTPOptions) httpAttemptReadOutcome {
+func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []byte, upstreamModel string, compactRetried bool, input HTTPInput, o HTTPOptions, lease *upstream.BodyLease) httpAttemptReadOutcome {
 	defer func() {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
@@ -160,15 +163,16 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 	}
 
 	var (
-		usageState          protocol.UsageState
-		usage               *wire.ForwardUsage
-		responseID          string
-		imageCount          int
-		imageFrameCount     int
-		imageSizes          []string
-		readErr             error
-		performance         *timing.Performance
-		streamOutputExposed bool
+		usageState           protocol.UsageState
+		usage                *wire.ForwardUsage
+		responseID           string
+		imageCount           int
+		imageFrameCount      int
+		imageSizes           []string
+		readErr              error
+		performance          *timing.Performance
+		streamOutputExposed  bool
+		streamRetryCommitted bool
 	)
 	boundResponseID := ""
 	bindResponseOnce := func(id string) {
@@ -181,6 +185,22 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 	}
 	if input.Stream {
 		streamOpts := o.StreamOptions()
+		previousDelivered := streamOpts.OnOutputDelivered
+		streamOpts.OnOutputDelivered = func() {
+			if previousDelivered != nil {
+				previousDelivered()
+			}
+			// Delivery closes transparent replay, but a transport may still be reading
+			// the upload. Retry retirement only when every original and replay reader closes.
+			if lease != nil && lease.Release() {
+				body = nil
+				input.Body, input.LineageEntryBody = nil, nil
+				if o.ReleaseRequestBody != nil {
+					o.ReleaseRequestBody()
+					o.ReleaseRequestBody = nil
+				}
+			}
+		}
 		priorOnResponseID := streamOpts.OnResponseID
 		streamOpts.OnResponseID = func(id string) {
 			if priorOnResponseID != nil {
@@ -199,6 +219,7 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 			imageFrameCount = streamResult.ImageFrameCount
 			imageSizes = streamResult.ImageOutputSizes
 			streamOutputExposed = streamResult.HttpCommitted || streamResult.ClientDisconnected
+			streamRetryCommitted = streamResult.RetryCommitted || streamResult.ClientDisconnected
 		}
 	} else {
 		nonStreamOpts := o.NonStreamOptions()
@@ -224,7 +245,7 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 		// Streaming and buffered Compact failures carry the same structured signal.
 		// Close the failed reader body immediately before model replay or synthetic
 		// HTTP failover classification so open bodies cannot outlive this attempt.
-		if signal, ok := extractCompactFailure(readErr, o.CompactSignal); ok {
+		if signal, ok := extractCompactFailure(readErr, o.CompactSignal); ok && !streamRetryCommitted {
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
@@ -352,6 +373,29 @@ func logHTTPRecovery(custom func(string, ...any), format string, args ...any) {
 // Compact signal selects a recovery exchange.
 func RunHTTP(ctx context.Context, input HTTPInput, o HTTPOptions) (*gatewayexecution.Observation, error) {
 	body := input.Body
+	if requeststate.EarlyReleaseEnabled() {
+		lineage := input.LineageEntryBody
+		input = input.WithoutBodies()
+		input.Body, input.LineageEntryBody = body, lineage
+	}
+	var lease *upstream.BodyLease
+	if o.ReleaseRequestBody != nil && requeststate.EarlyReleaseEnabled() {
+		lease = new(upstream.BodyLease)
+		build := o.Exchange.Build
+		o.Exchange.Build = func(ctx context.Context, bytes []byte) (*http.Request, error) {
+			request, err := build(ctx, bytes)
+			if err == nil {
+				lease.Track(request)
+			}
+			return request, err
+		}
+		release := o.ReleaseRequestBody
+		o.ReleaseRequestBody = func() {
+			body = nil
+			input.Body, input.LineageEntryBody = nil, nil
+			release()
+		}
+	}
 	upstreamModel := input.UpstreamModel
 	defaultInstructions := input.DefaultInstructions
 	encryptedRetried, compactRetried, agentRetried := false, false, false
@@ -449,7 +493,7 @@ func RunHTTP(ctx context.Context, input HTTPInput, o HTTPOptions) (*gatewayexecu
 			}
 			return nil, o.ErrorResponse(resp, body, input.BillingModel)
 		}
-		outcome := readHTTPAttemptResponse(ctx, resp, body, upstreamModel, compactRetried, input, o)
+		outcome := readHTTPAttemptResponse(ctx, resp, body, upstreamModel, compactRetried, input, o, lease)
 		if outcome.retryCompactOnce {
 			body = outcome.retryBody
 			upstreamModel = outcome.retryModel

@@ -13,7 +13,6 @@ import (
 	idemhttp "github.com/TokenFlux/TokenRouter/internal/idempotency/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
-	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -145,6 +144,7 @@ type UsageHandler struct {
 	// tickets. Nil makes export routes return service unavailable while
 	// leaving usage list and report routes operational.
 	exportService *usage.UsageExportService // optional background export service
+	images        ports.ImageReader
 }
 
 // BatchAPIKeysUsageRequest carries key identifiers submitted for the
@@ -473,7 +473,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 
 	out := make([]dto.UsageLog, 0, len(records))
 	for i := range records {
-		out = append(out, *dto.FromUsage(&records[i], locale.FromContext(c.Request.Context())))
+		out = append(out, *h.userUsageDTO(c, &records[i], parsed.Filters.UserID))
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -607,32 +607,38 @@ func (h *UsageHandler) GetErrorDetail(c *gin.Context) {
 // the requester. Lookup errors propagate through HTTP mapping; other actors
 // receive forbidden even when broader reports include owned-team records.
 func (h *UsageHandler) GetByID(c *gin.Context) {
+	record := h.ownedUsage(c)
+	if record != nil {
+		response.Success(c, h.userUsageDTO(c, record, record.UserID))
+	}
+}
+
+// ownedUsage requires the acting user even for records visible in team reports.
+// It writes the HTTP error and returns nil when lookup or authorization fails.
+func (h *UsageHandler) ownedUsage(c *gin.Context) *usage.UsageLog {
 	subject, ok := authctx.GetAuthSubjectFromContext(c)
-	if !ok {
+	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
-		return
+		return nil
 	}
 
 	usageID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
+	if err != nil || usageID <= 0 {
 		response.BadRequest(c, "Invalid usage ID")
-		return
+		return nil
 	}
 
 	record, err := h.usageService.GetByID(c.Request.Context(), usageID)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return
+		return nil
 	}
 
-	// Detail exposes request metadata. Require its recorded actor even when broader
-	// actor-plus-owned-team reporting scope can include this row for another authenticated requester.
 	if record.UserID != subject.UserID {
 		response.Forbidden(c, "Not authorized to access this record")
-		return
+		return nil
 	}
-
-	response.Success(c, dto.FromUsage(record, locale.FromContext(c.Request.Context())))
+	return record
 }
 
 // Ranking returns payer rows using configured enablement, limit, order and

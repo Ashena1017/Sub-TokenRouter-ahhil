@@ -33,6 +33,8 @@ import (
 // before a later flush. Every platform shares the same request collector and
 // first-event rules, including protocol conversion at the HTTP boundary. Slow
 // ingress and failed body reads emit numeric diagnostics for request correlation.
+// Write and Flush intervals also identify downstream blocking across HTTP text
+// protocols, so concurrent upstream reads do not attribute that time to a provider.
 
 // The request-local writer binding lets upstream sinks identify delivery through
 // intervening model-restoration and capture writers without bypassing those writers.
@@ -200,7 +202,14 @@ func (r *timingResponseBody) Close() error {
 // The parser can span several successful writes, while only the existing Flush
 // call records delivery of pending response data.
 func (w *timingWriter) Write(p []byte) (int, error) {
+	observe := w.stages.DeliveryObserver()
+	if observe != nil {
+		observe("delivery_start", time.Now())
+	}
 	n, err := w.ResponseWriter.Write(p)
+	if observe != nil {
+		observe("delivery_end", time.Now())
+	}
 	if err != nil || n != len(p) {
 		w.disconnected()
 	}
@@ -215,8 +224,17 @@ func (w *timingWriter) Write(p []byte) (int, error) {
 // WriteString preserves the underlying string-write path and observes successful bytes.
 // Partial and failed writes discard incomplete frames just like Write. The
 // original byte count and error return unchanged to the response adapter.
+// Delivery observations bracket the underlying call on the attempt captured before
+// it starts; a subsequently selected attempt cannot inherit this write's completion.
 func (w *timingWriter) WriteString(s string) (int, error) {
+	observe := w.stages.DeliveryObserver()
+	if observe != nil {
+		observe("delivery_start", time.Now())
+	}
 	n, err := w.ResponseWriter.WriteString(s)
+	if observe != nil {
+		observe("delivery_end", time.Now())
+	}
 	if err != nil || n != len(s) {
 		w.disconnected()
 	}
@@ -256,7 +274,14 @@ func (w *timingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // Queue heartbeats, comments and empty flushes do not establish this milestone;
 // no additional flush is introduced and ordinary writer ownership remains unchanged.
 func (w *timingWriter) Flush() {
+	observe := w.stages.DeliveryObserver()
+	if observe != nil {
+		observe("delivery_start", time.Now())
+	}
 	w.ResponseWriter.Flush()
+	if observe != nil {
+		observe("delivery_end", time.Now())
+	}
 	if w.pending {
 		w.stages.Mark("first_downstream_flush_ms")
 		w.pending = false

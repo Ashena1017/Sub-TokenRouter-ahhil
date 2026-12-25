@@ -14,12 +14,34 @@ import (
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // forward.go manages a single exchange and separates HTTP commitment from actual output.
+// A selected provider owns capacity until its synchronous executor returns. Local
+// admission can refuse a physical request before transport runs, while later failures
+// retain the existing commitment checks that decide whether provider switching is safe.
+// Provider feedback, observed usage, and client response state remain separate inputs
+// to the conversation outcome, including responses interrupted after partial delivery.
+//
+// The attempt observer is attached to the request context during execution and retired
+// afterward. Execution can add protocol and pricing evidence to descendant contexts;
+// keeping those descendants preserves completion accounting while clearing callbacks
+// releases the live dispatch closure. Capacity is released before recovery selection,
+// and copied failure evidence cannot change when the next provider starts.
 
 // Forward retires provider capacity before recovery, feedback and capture.
+// Call after selection and preparation on the request's execution goroutine. Admission
+// rejection releases the selected capacity before returning an existing failover
+// classification, and ordinary forwarding releases it after the executor returns.
+//
+// Health completion uses the original error before local dispatch refusals are mapped
+// to client busy responses. Request context descendants remain available to usage
+// capture, while callback retirement prevents future transport lookups from retaining
+// this session. HTTP heartbeat commitment alone does not establish useful output;
+// the conversation coordinator still decides replay eligibility from the returned state.
 func (b *textSession) Forward() conversation.Outcome {
 	b.result = nil
 	b.nativeClientDisconnect = false
@@ -36,6 +58,20 @@ func (b *textSession) Forward() conversation.Outcome {
 	if b.repairs != nil {
 		ctx = b.repairs.Bind(ctx, b.provider.Record.ID)
 	}
+	observedContext, slowAttempt, admissionErr := b.observeSlowAttempt(ctx)
+	if admissionErr != nil {
+		b.Release()
+		failure := slowDispatchError(admissionErr)
+		if retry, ok := errors.AsType[*failover.UpstreamFailoverError](failure); ok {
+			return conversation.Outcome{Err: failure, Failure: &failover.AttemptFailure{Cause: retry, Policy: retry.RetryFailure()}}
+		}
+		return conversation.Outcome{Err: failure, Stop: true}
+	}
+	ctx = observedContext
+	b.c.Request = b.c.Request.WithContext(ctx)
+	// Retire the live gate while preserving execution-added protocol and pricing
+	// context values needed by completion; restoring the old request would discard them.
+	defer timing.ClearUpstreamObserver(observedContext)
 	out := func() conversation.Outcome {
 		defer b.Release()
 		if b.source == protocol.ProtocolGeminiGenerateContent {
@@ -43,6 +79,8 @@ func (b *textSession) Forward() conversation.Outcome {
 		}
 		return b.forwardConversation(ctx)
 	}()
+	slowAttempt.Finish(slowUpstreamFailure(ctx, out.Err), ctx.Err() != nil || errors.Is(out.Err, scheduler.ErrSlowProtectionBusy) || errors.Is(out.Err, scheduler.ErrNoAvailableProviders))
+	out.Err = slowDispatchError(out.Err)
 	if prepErr, local := errors.AsType[*gatewayhttp.TextPreparationError](out.Err); local {
 		// Preserve a rejection already written by pricing or a capability gate.
 		// The HTTP adapter alone presents unhandled preparation errors.

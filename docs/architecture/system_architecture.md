@@ -133,6 +133,7 @@ SIGINT、SIGTERM、监听失败和 Linux 手动重启共用同一关闭流程。
 | PostgreSQL | 用户、身份、团队、Key、分组、价格配置、提供商、设置、订单、订阅、持久任务、用量和审计的主数据 | 连接、迁移或密钥初始化失败时完整应用无法启动；写入失败如实返回错误 |
 | Redis | 缓存、限流、并发槽、会话和粘性、任务锁、调度快照、队列、缓存失效通知，以及少数带 TTL 的短期任务 | 按功能决定：安全入口 fail-close 拒请求，调度按设计回源，缓存可重建，在途短期任务可能丢失 |
 | 本地数据目录 | 定价快照、日志、短期用量导出 CSV、前端覆盖文件和部分部署配置 | 归属当前部署，升级需保留；容器部署须挂载持久卷并纳入备份 |
+| 网关图片暂存 | 本地数据目录下的 `usage-images/`，按实际调用人和本地请求 ID 隔离 | [图片保留 12 小时](../operations/observability_and_data_lifecycle.md#data_cleanup)。目录不可写时仍照常返回生成结果；文件系统备份应排除此目录 |
 | S3 兼容存储 | 备份等可选大对象 | 备份客户端按运行时设置构造，改凭据立即生效；对象可用性需与数据库元数据同步管理 |
 | 创作台临时数据 | Redis 键 `creative:payload:`、`creative:input:`、`creative:mask:`、`creative:output:`（默认 TTL 30 分钟）和 `creative:queue:*`；PostgreSQL 表 `creative_runs`、`creative_run_outputs`、`creative_run_outbox` | 素材和 prompt 明文只存 Redis，不在数据库备份中；临时输出过期无法恢复并标 `result_lost`；客户端确认先写元数据再删输出键，删除失败由 reconciler 补做 |
 | 上游供应商 | 模型推理、OAuth、配额和供应商侧任务 | 由平台适配器、提供商状态和故障转移处理，瞬时错误记为瞬时状态 |

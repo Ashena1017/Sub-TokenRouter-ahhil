@@ -15,6 +15,9 @@ import (
 )
 
 // gateway_text_attempts.go composes one HTTP generation runtime for all client protocols.
+// Selection, session tracking, current scheduling checks, and slow-upstream observation
+// use application-owned service instances. The bindings expose those capabilities to
+// each text session while keeping process initialization in the application assembly.
 
 // provideTextAttemptBindings adds continuation, session and group recovery
 // to the same service instances used by media and WebSocket connections.
@@ -42,6 +45,8 @@ func provideTextAttemptBindings(
 		b.ResolvedDiagnoser = availability.Resolved
 	}
 	if choices != nil {
+		b.Selection.SlowProtection = choices.SlowProtection()
+		b.Selection.CheckDispatchScheduling = choices.CheckDispatchScheduling
 		b.Selection.SelectText = choices.SelectText
 		b.Sessions.StickyProviderID = choices.StickyProviderID
 		b.Selection.ObserveOpenAIProviderHealthFailure = common.Selection.ObserveOpenAIProviderHealthFailure

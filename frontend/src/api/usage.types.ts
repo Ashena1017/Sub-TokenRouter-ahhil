@@ -112,6 +112,8 @@ export interface UsageLog {
   image_frame_count?: number // Observed animation frame units.
   image_cache_read_tokens?: number // Explicit cached image tokens.
   image_count: number // Generated image count.
+  /** One-based output indexes and their download deadlines for the generating user. */
+  image_downloads?: Record<string, string>
   image_size: string | null // Billed image resolution.
   image_input_size: string | null // Input image resolution.
   image_output_size: string | null // Output image resolution.

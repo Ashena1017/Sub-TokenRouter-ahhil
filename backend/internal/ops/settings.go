@@ -521,6 +521,7 @@ func (s *OpsService) UpdateOpsAlertRuntimeSettings(ctx context.Context, cfg *Ops
 // initialization overlays saved JSON on this baseline.
 func defaultOpsAdvancedSettings() *OpsAdvancedSettings {
 	return &OpsAdvancedSettings{
+		RuntimeMetricsRetentionDays: 90,
 		DataRetention: OpsDataRetentionSettings{
 			CleanupEnabled:   false,
 			CleanupSchedule:  opsCleanupDefaultSchedule,
@@ -558,6 +559,9 @@ func defaultOpsAdvancedSettings() *OpsAdvancedSettings {
 func normalizeOpsAdvancedSettings(cfg *OpsAdvancedSettings) {
 	if cfg == nil {
 		return
+	}
+	if cfg.RuntimeMetricsRetentionDays <= 0 {
+		cfg.RuntimeMetricsRetentionDays = 90
 	}
 	// Admission rejects use dedicated ingress aggregates. Normalize this retained
 	// compatibility flag to true while the gateway legacy body-marker filter still
@@ -617,6 +621,9 @@ func clampOpsQuotaAutoPauseThreshold(value float64) float64 {
 func validateOpsAdvancedSettings(cfg *OpsAdvancedSettings) error {
 	if cfg == nil {
 		return errors.New("invalid config")
+	}
+	if cfg.RuntimeMetricsRetentionDays < 0 || cfg.RuntimeMetricsRetentionDays > 365 {
+		return errors.New("runtime_metrics_retention_days must be between 1 and 365, or zero for the default")
 	}
 	// Retention zero selects clearing; positive settings retain up to 365 calendar
 	// days.

@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -182,5 +184,9 @@ func provideSchedulerSharedState(cfg *config.Config, source settings.Repository)
 	},
 	)}
 	state.Parameters = scheduler.NewParameters(state.Settings, source, schedulerParameterDefaults(cfg))
+	state.Feedback.SlowProtection = scheduler.NewSlowProtection(source, time.Now)
+	if err := state.Feedback.SlowProtection.Load(context.Background()); err != nil && !errors.Is(err, settings.ErrSettingNotFound) {
+		slog.Warn("scheduler slow protection starts in observation mode", "error", err)
+	}
 	return state
 }

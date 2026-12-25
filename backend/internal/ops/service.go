@@ -75,6 +75,7 @@ type opsRuntimeSettingsSnapshot struct {
 // publication synchronization, while dependency assignment itself is not
 // synchronized.
 type OpsService struct {
+	runtimeMonitor *RuntimeMonitor
 	// snapshotOnce initializes snapshotCache once for GetDashboardSnapshot. Cached
 	// results follow that method's copy and lifetime rules, while initialization
 	// is independent of runtimeSettings preference publication.

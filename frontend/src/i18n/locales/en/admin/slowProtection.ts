@@ -1,0 +1,78 @@
+// slowProtection.ts supplies administrator labels for the global upstream policy.
+// Provider controls and read-only health diagnostics share these messages so mode,
+// calibration, fault-domain membership, and recovery terminology remain consistent across
+// the two administrator pages.
+
+export default {
+  title: 'Slow upstream protection',
+  health: 'Upstream health',
+  mode: 'Mode',
+  off: 'Off',
+  observe: 'Observe',
+  automatic: 'Automatic',
+  basic: 'Basic scheduling',
+  advanced: 'Advanced scheduling',
+  calibration: 'Thresholds and fault groups',
+  boundary:
+    'Group priority always applies; manually disabled providers are excluded. Observation only records suggestions.',
+  calibrationHint:
+    'Collect a baseline in observation mode before setting thresholds and budgets. Ratios use 0–1; automatic protection requires positive thresholds and budgets.',
+  domains: 'Supplier fault groups (one per line: name: provider ID, provider ID)',
+  domainExample: 'Supplier A: 12, 15',
+  domainError: 'Each group needs a name and at least two valid provider IDs separated by commas.',
+  calibrated: 'I calibrated these thresholds and retry budgets against observations',
+  saved: 'Configuration saved',
+  loadError: 'Unable to load protection settings or health observations',
+  saveError: 'Unable to save configuration',
+  manage: 'Manage providers',
+  healthHint:
+    'Grouped by model, reasoning level, and body size. Weights are relative protection multipliers; existing advanced scores still apply. Content gaps are observations and do not trigger switching.',
+  cohort: 'Provider / model / reasoning / body',
+  waiting: 'Waiting / generating',
+  overdue: 'Over threshold',
+  errors: 'Upstream error rate',
+  timeouts: 'Timeout rate',
+  weight: 'Original / current multiplier',
+  suggested: 'Suggested',
+  reason: 'Reason',
+  gap: 'Maximum content gap',
+  networkIdle: 'Maximum network read wait',
+  downstreamWrite: 'Maximum downstream write time',
+  stallAlertHint:
+    'Longest current wait across active requests, in milliseconds. Calibrate for model and tool behavior. Alerts do not switch providers; upstream clocks pause during downstream blocking.',
+  alerts: {
+    upstream_first_output_wait_ms: 'Waiting for first useful output',
+    upstream_network_idle_ms: 'Upstream network read idle',
+    upstream_content_stall_ms: 'Upstream useful content stall',
+    upstream_downstream_write_ms: 'Downstream write blocking',
+  },
+  empty: 'No observations available',
+  events: 'Protection and recovery events',
+  fields: {
+    window_seconds: 'Observation window (seconds)',
+    min_samples: 'Minimum samples',
+    slow_ms: 'Slow first output (milliseconds)',
+    slow_ratio: 'Slow request fraction',
+    error_ratio: 'Error fraction',
+    max_waiting: 'Abnormal waiting concurrency',
+    sustain_seconds: 'Sustained failure (seconds)',
+    cooldown_seconds: 'Cooldown (seconds)',
+    recovery_seconds: 'Healthy interval per recovery step (seconds)',
+    max_attempts: 'Total attempts per request',
+    wait_budget_seconds: 'Elapsed retry budget (seconds)',
+    supplier_attempts: 'Attempts per supplier',
+    extra_retries_per_minute: 'Global additional retries per minute',
+  },
+  reasons: {
+    upstream_failures: 'Sustained upstream failures',
+    slow_first_output: 'Sustained slow first output',
+    waiting_backlog: 'First output waiting backlog',
+    supplier_failure: 'Correlated configured supplier failure',
+  },
+  actions: {
+    configuration: 'Global policy updated',
+    retry_budget: 'Retry budget exhausted',
+    restrict: 'Temporary restriction',
+    recovery: 'Gradual recovery',
+  },
+}

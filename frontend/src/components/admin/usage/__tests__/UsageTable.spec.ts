@@ -194,6 +194,35 @@ const baseImageRow = {
   image_size_breakdown: null,
 }
 
+// The user page supplies download controls for saved images under either billing mode.
+it.each(['token', 'image'])('图片下载入口不依赖计费模式 %s', (billingMode) => {
+  const wrapper = mount(UsageTable, {
+    props: {
+      data: [
+        { ...baseImageRow, id: 1, billing_mode: billingMode, image_downloads: { 1: 'deadline' } },
+        { ...baseImageRow, id: 2, request_id: 'no-download' },
+      ],
+      columns: [{ key: 'tokens', label: 'Tokens' }],
+    },
+    slots: {
+      'image-downloads':
+        '<template #image-downloads="{ row }"><span class="download">{{ row.id }}</span></template>',
+    },
+    global: {
+      stubs: {
+        DataTable: DataTableStub,
+        EmptyState: true,
+        Icon: true,
+        Teleport: true,
+        RequestIdLink: true,
+      },
+    },
+  })
+  expect(wrapper.findAll('.download')).toHaveLength(1)
+  expect(wrapper.get('.download').text()).toBe('1')
+  wrapper.unmount()
+})
+
 // Usage rows include translated and legacy group names. The test protects display-name
 // precedence, business-name recovery, and updating the group badge when its display name
 // changes.

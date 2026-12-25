@@ -3,6 +3,7 @@ package completion
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 )
@@ -35,6 +36,12 @@ func Snapshot(in *Input) *Input {
 		return nil
 	}
 	out := *in
+	// Request-derived scalar strings can borrow a much larger JSON allocation.
+	// Detach only the values retained by completion before the task enters its queue.
+	out.OriginalModel = strings.Clone(in.OriginalModel)
+	out.GroupMappedModel = strings.Clone(in.GroupMappedModel)
+	out.ModelMappingChain = strings.Clone(in.ModelMappingChain)
+	out.ClientSessionID = strings.Clone(in.ClientSessionID)
 	out.Result = SnapshotResult(in.Result)
 	out.APIKey = SnapshotKey(in.APIKey)
 	if in.User != nil {
@@ -64,6 +71,12 @@ func SnapshotResult(in *Result) *Result {
 		return nil
 	}
 	out := *in
+	out.Model = strings.Clone(in.Model)
+	out.BillingModel = strings.Clone(in.BillingModel)
+	out.UpstreamModel = strings.Clone(in.UpstreamModel)
+	out.UpstreamResponseModel = strings.Clone(in.UpstreamResponseModel)
+	out.UpstreamResponseServiceTier = strings.Clone(in.UpstreamResponseServiceTier)
+	out.ResponseID = strings.Clone(in.ResponseID)
 	if in.Usage.CacheCreation30mTokens != nil {
 		out.Usage.CacheCreation30mTokens = new(*in.Usage.CacheCreation30mTokens)
 	}
@@ -155,14 +168,14 @@ func cloneNotifyUser(in *billing.UserSummary) *billing.UserSummary {
 	}
 }
 
-// cloneString copies an optional string value into separate pointer storage.
+// cloneString copies an optional string into independent bytes and pointer storage.
 // Nil input remains nil, allowing callers to retain the distinction between an
 // absent observation and a present zero value during asynchronous capture.
 func cloneString(v *string) *string {
 	if v == nil {
 		return nil
 	}
-	out := *v
+	out := strings.Clone(*v)
 	return &out
 }
 

@@ -42,7 +42,7 @@ func TestResponseHeaderFilterConfigurationProjection(t *testing.T) {
 // response-read bytes in the first case and the supplied value in the second.
 func TestResolveUpstreamResponseReadLimit(t *testing.T) {
 	t.Run("use default when config missing", func(t *testing.T) {
-		require.Equal(t, config.DefaultUpstreamResponseReadMaxBytes, provideOpenAIResponseOutput(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Options.ReadLimit)
+		require.Equal(t, config.DefaultUpstreamResponseReadMaxBytes, provideOpenAIResponseOutput(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Options.ReadLimit)
 	})
 
 	t.Run("use configured value", func(t *testing.T) {
@@ -50,7 +50,7 @@ func TestResolveUpstreamResponseReadLimit(t *testing.T) {
 		cfg.Gateway.UpstreamResponseMaxBytes = 1234
 		cfg.Gateway.Images.MaxOutputBytes = 32 << 20
 		cfg.Gateway.Images.ResponseMaxBytes = 50 << 20
-		output := provideOpenAIResponseOutput(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		output := provideOpenAIResponseOutput(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		require.Equal(t, int64(1234), output.Options.ReadLimit)
 		require.EqualValues(t, 32<<20, output.Options.ImageLimits.OutputBytes)
 		require.EqualValues(t, 50<<20, output.Options.ImageLimits.ResponseBytes)

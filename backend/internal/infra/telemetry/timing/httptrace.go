@@ -32,11 +32,19 @@ func BeginHTTPTrace(ctx context.Context) context.Context {
 	}
 	stages := StagesFromContext(ctx)
 	if stages == nil {
+		if observer := UpstreamObserverFromContext(ctx); observer.Observe != nil {
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					observer.Observe("written", time.Now())
+				}
+			}})
+		}
 		return telemetry.BeginRequestAttempt(ctx, 0)
 	}
 	previousNumber := stages.Attempt()
 	previousFailure := stages.AttemptFailureSnapshot()
 	number := stages.BeginAttempt()
+	stages.BindUpstreamObserver(number, UpstreamObserverFromContext(ctx))
 	telemetry.UpdateRequest(ctx, func(record *telemetry.RequestRecord) {
 		usageOwned := record.UsageAttempt == previousNumber && (record.UsageWriteState == "pending" || record.UsageWriteState == "persisted")
 		// Completed or usage-owned exchanges retain their identity and outcome.
@@ -66,6 +74,9 @@ func BeginHTTPTrace(ctx context.Context) context.Context {
 		},
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			stages.Transport(number, "upstream_wrote_request_ms", time.Now(), info.Err != nil)
+			if observer := UpstreamObserverFromContext(ctx); info.Err == nil && observer.Observe != nil {
+				observer.Observe("written", time.Now())
+			}
 		},
 		GotFirstResponseByte: func() { stages.Transport(number, "upstream_first_response_byte_ms", time.Now(), false) },
 	}

@@ -49,8 +49,9 @@ type responseContentParts uint8
 type Performance struct {
 	// origin and onDisconnect belong to the live observer. Clone drops its
 	// lifecycle callback so a stored snapshot cannot mutate request completion state.
-	origin       time.Time       // runtime request clock reference
-	onDisconnect func(time.Time) // active request lifecycle observer
+	origin       time.Time               // runtime request clock reference
+	onDisconnect func(time.Time)         // active request lifecycle observer
+	onOutput     func(string, time.Time) // live upstream content observer
 
 	// Values and seenOutputParts mutate only while this exchange is observed. Clone
 	// separates both maps before another goroutine retains the captured performance.
@@ -120,6 +121,7 @@ func NewRequestPerformance(ctx context.Context, started time.Time) *Performance 
 	})
 	p := NewPerformanceAt(ModeFromContext(ctx), origin, started)
 	p.onDisconnect = func(at time.Time) { ObserveClientDisconnect(ctx, at) }
+	p.onOutput = UpstreamObserverFromContext(ctx).Observe
 	return p
 }
 
@@ -132,6 +134,7 @@ func (p *Performance) Clone() *Performance {
 	}
 	out := *p
 	out.onDisconnect = nil
+	out.onOutput = nil
 	out.Values = maps.Clone(p.Values)
 	out.seenOutputParts = maps.Clone(p.seenOutputParts)
 	return &out
@@ -333,6 +336,9 @@ func (p *Performance) Observe(data, event string, now int64) {
 		useful = nonemptyString(v.Get("name")) || nonemptyString(v.Get("tool_name")) || toolInput(v.Get("arguments")) || toolInput(v.Get("input")) || nonemptyString(v.Get("partial_json"))
 	}
 	if useful {
+		if p.onOutput != nil {
+			p.onOutput("output", p.origin.Add(time.Duration(now)*time.Millisecond))
+		}
 		if _, ok := p.Values["upstream_first_output_ms"]; !ok {
 			p.Values["upstream_first_output_ms"] = now
 		}

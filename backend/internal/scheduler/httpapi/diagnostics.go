@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 	"github.com/TokenFlux/TokenRouter/internal/server/adminapi"
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -38,7 +39,11 @@ type ProviderSchedulerDiagnostics interface {
 
 // DiagnosticsHandler maps administrative HTTP input to shared scheduler score
 // diagnostic reads.
-type DiagnosticsHandler struct{ diagnostics ProviderSchedulerDiagnostics } // shared score reader
+type DiagnosticsHandler struct {
+	diagnostics ProviderSchedulerDiagnostics                           // shared scheduler score reader
+	protection  *scheduler.SlowProtection                              // shared runtime protection policy
+	eligible    func(context.Context, []int64) (map[int64]bool, error) // batch current scheduling eligibility
+}
 
 // NewDiagnosticsHandler binds the supplied diagnostic reader to administrative
 // score endpoints. A nil reader is retained, letting endpoint methods report
@@ -178,6 +183,7 @@ func ensureAdvancedSchedulerScorePreviewEOF(decoder *json.Decoder) error {
 // authorization middleware and keeps the bound endpoint available for later
 // requests.
 func RegisterProviderDiagnostics(providers *gin.RouterGroup, endpoint *DiagnosticsHandler) {
+	registerSlowProtection(providers, endpoint)
 	adminapi.Register(providers, ManagementOperations["providers.advanced_scheduler_score.list"], endpoint.GetAdvancedSchedulerScore)
 	adminapi.Register(providers, ManagementOperations["providers.advanced_scheduler_score.preview.create"], endpoint.PreviewAdvancedSchedulerScore)
 }

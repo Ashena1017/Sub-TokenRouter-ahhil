@@ -691,6 +691,11 @@ export default {
     },
     imageFrameUnit: ' 帧',
     imageUnit: '张',
+    downloadImage: '下载图片',
+    downloadingImage: '下载中…',
+    imageRetention: '图片保留 12 小时，下载不扣费',
+    imageDownloadExpires: '下载有效期至 {time}',
+    imageDownloadFailed: '图片下载失败，请刷新记录确认图片是否已过期。',
     userAgent: 'User-Agent',
     ipGeo: {
       fetch: '获取地区',

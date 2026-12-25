@@ -721,6 +721,11 @@ export default {
     },
     imageFrameUnit: ' frames',
     imageUnit: ' images',
+    downloadImage: 'Download image',
+    downloadingImage: 'Downloading…',
+    imageRetention: 'Free downloads for 12 hours',
+    imageDownloadExpires: 'Available until {time}',
+    imageDownloadFailed: 'Download failed. Refresh your history to check if the image has expired.',
     userAgent: 'User-Agent',
     ipGeo: {
       fetch: 'Fetch region',

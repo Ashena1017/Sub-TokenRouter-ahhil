@@ -208,8 +208,9 @@ func NewUpstreamPool() *UpstreamPool {
 // @project-doc docs/operations/upstream_transport_security.md#upstream_client_pool
 func (s *UpstreamPool) Do(req *http.Request, opts UpstreamRequestOptions) (response *http.Response, failure error) {
 	var attemptNumber int64
+	dispatched := false
 	defer func() {
-		if failure != nil && req != nil {
+		if failure != nil && req != nil && dispatched {
 			// The dispatched request retains its own ordinal after later exchanges start.
 			// Finish failure here because network errors provide no response for platform callbacks.
 			telemetry.ObserveRequestResult(req.Context(), telemetry.RequestAttemptFromContext(req.Context()), failure)
@@ -219,6 +220,18 @@ func (s *UpstreamPool) Do(req *http.Request, opts UpstreamRequestOptions) (respo
 		}
 	}()
 	if req != nil {
+		// Admission precedes every physical exchange, including internal repairs, so
+		// a retry budget cannot be bypassed by staying on the same provider.
+		observer := servertiming.UpstreamObserverFromContext(req.Context())
+		if observer.BeforeDispatch != nil {
+			if err := observer.BeforeDispatch(req.Context()); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, &servertiming.DispatchRefusal{Cause: err}
+			}
+		}
+		dispatched = true
 		req = req.WithContext(servertiming.BeginHTTPTrace(req.Context()))
 		if stages := servertiming.StagesFromContext(req.Context()); stages != nil {
 			attemptNumber = stages.Attempt()
@@ -251,6 +264,7 @@ func (s *UpstreamPool) Do(req *http.Request, opts UpstreamRequestOptions) (respo
 		release()
 		return nil, err
 	}
+	resp.Body = servertiming.ObserveUpstreamBody(req.Context(), resp.Body)
 	decompressResponseBody(resp)
 	resp.Body = wrapTrackedBody(resp.Body, release)
 	servertiming.ObserveResponse(req.Context(), resp)

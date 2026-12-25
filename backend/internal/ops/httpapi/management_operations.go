@@ -15,6 +15,13 @@ import (
 // ManagementOperations supplies stable permission identities and parameter descriptions
 // for this module. Registrars mount these descriptions together with existing HTTP handlers.
 var ManagementOperations = map[string]*adminapi.Operation{
+	"ops.runtime_performance.list": adminapi.Define(adminapi.Operation{
+		ID: "ops.runtime_performance.list", Module: "ops", Title: "Read runtime performance",
+		Description: "Read process runtime observations and up to 1,440 historical points.",
+		Method:      "GET", Path: "/api/v1/admin/ops/runtime-performance", ReadOnly: true,
+		BrowserPath: "/admin/ops", Response: "json",
+		Input: adminapi.Arguments("/api/v1/admin/ops/runtime-performance", []string{"history", "time_range"}, nil),
+	}),
 	"channel_monitors.config.get": adminapi.Define(adminapi.Operation{
 		ID: "channel_monitors.config.get", Module: "channel_monitors", Title: "channel monitors config get",
 		Description: "Read configured channel monitor groups and display status.",

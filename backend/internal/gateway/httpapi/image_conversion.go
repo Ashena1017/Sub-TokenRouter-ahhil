@@ -31,6 +31,7 @@ import (
 type ImageConversion struct {
 	Dependencies images.Dependencies
 	Keepalive    time.Duration
+	SaveImage    UsageImageWriter
 }
 
 // FromImages carries parsed multipart bytes straight to GenerateContent.
@@ -105,6 +106,15 @@ func (s *ImageConversion) execute(ctx context.Context, c *gin.Context, target *g
 	}
 	if diag.TerminalErr != nil || diag.Response == nil {
 		return result, writeImageFailure(c, client, diag)
+	}
+	if save := s.SaveImage.forRequest(c); save != nil {
+		index := 0
+		for _, part := range diag.Response.Parts {
+			if part.Media != nil && part.Media.Type == ir.MediaImage && len(part.Media.Bytes) != 0 {
+				index++
+				save(index, part.Media.Bytes)
+			}
+		}
 	}
 	view := ir.ClientView{Model: req.Model, Request: req, Runtime: ir.DefaultRuntime()}
 	parts, losses, err := convert.ImageOutput(client, diag.Response, view)

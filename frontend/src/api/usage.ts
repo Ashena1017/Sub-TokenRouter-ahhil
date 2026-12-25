@@ -209,6 +209,18 @@ export async function query(
 }
 
 /**
+ * downloadImage reads one saved output with the current user's credentials.
+ * Large images on slow connections can take longer than the client default.
+ */
+export async function downloadImage(usageId: number, index: number): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/usage/${usageId}/images/${index}`, {
+    responseType: 'blob',
+    timeout: 0,
+  })
+  return data
+}
+
+/**
  * getStats retrieves usage statistics from a period name or query object. The
  * default period is today; an explicit apiKeyId overrides the object's
  * api_key_id value, including when that argument is zero.
@@ -495,6 +507,7 @@ export async function fetchGatewayKeyUsage(
  */
 export const usageAPI = {
   query,
+  downloadImage,
   getStats,
   getRanking,
   getDashboardStats,

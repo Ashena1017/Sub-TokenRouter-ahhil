@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 	"github.com/TokenFlux/TokenRouter/internal/server/adminapi"
 )
@@ -13,6 +14,12 @@ import (
 // ManagementOperations supplies stable permission identities and parameter descriptions
 // for this module. Registrars mount these descriptions together with existing HTTP handlers.
 var ManagementOperations = map[string]*adminapi.Operation{
+	"providers.slow_protection.get": adminapi.Define(adminapi.Operation{
+		ID: "providers.slow_protection.get", Module: "providers", Title: "Get Slow Upstream Protection", Description: "Read global protection settings and optional bounded health diagnostics for eligible providers.", Method: "GET", Path: "/api/v1/admin/providers/slow-protection", ReadOnly: true, Response: "json", BrowserPath: "/admin/providers", Output: adminapi.JSONResponse((*SlowProtectionSnapshot)(nil)), Input: adminapi.Arguments("/api/v1/admin/providers/slow-protection", []string{"health"}, nil),
+	}),
+	"providers.slow_protection.update": adminapi.Define(adminapi.Operation{
+		ID: "providers.slow_protection.update", Module: "providers", Title: "Update Slow Upstream Protection", Description: "Save the single global runtime mode, calibrated budgets, strategy switches and supplier fault groups. Provider scheduling switches and priorities remain administrator owned.", Method: "PUT", Path: "/api/v1/admin/providers/slow-protection", Response: "json", BrowserPath: "/admin/providers", Output: adminapi.JSONResponse((*scheduler.SlowProtectionConfig)(nil)), Input: adminapi.Arguments("/api/v1/admin/providers/slow-protection", nil, (*scheduler.SlowProtectionConfig)(nil)),
+	}),
 	"providers.advanced_scheduler_score.list": adminapi.Define(adminapi.Operation{
 		ID:     "providers.advanced_scheduler_score.list",
 		Module: "providers",

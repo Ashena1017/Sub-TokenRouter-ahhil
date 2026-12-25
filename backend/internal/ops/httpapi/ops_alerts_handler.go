@@ -39,6 +39,8 @@ var (
 	// validOpsAlertMetricTypes lists the evaluator indicators selectable in rule
 	// payloads and retains their validation-error display order.
 	validOpsAlertMetricTypes = []string{
+		"gc_cpu_percent", "gc_assist_percent", "allocation_mib_per_second", "live_heap_limit_percent",
+		"upstream_first_output_wait_ms", "upstream_network_idle_ms", "upstream_content_stall_ms", "upstream_downstream_write_ms",
 		"success_rate",                // raw dashboard SLA percentage
 		"error_rate",                  // raw dashboard error-rate percentage
 		"upstream_error_rate",         // raw dashboard upstream-error percentage
@@ -133,6 +135,7 @@ type opsAlertRuleValidatedInput struct {
 func isPercentOrRateMetric(metricType string) bool {
 	switch metricType {
 	case "success_rate",
+		"gc_cpu_percent", "gc_assist_percent", "live_heap_limit_percent",
 		"error_rate",
 		"upstream_error_rate",
 		"cpu_usage_percent",

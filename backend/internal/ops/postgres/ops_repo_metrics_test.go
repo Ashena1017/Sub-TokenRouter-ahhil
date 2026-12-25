@@ -22,7 +22,7 @@ func TestOpsRepositoryInsertSystemMetricsPreservesZeroDBPoolCounts(t *testing.T)
 	active := 0
 	idle := 10
 
-	args := make([]driver.Value, 43)
+	args := make([]driver.Value, 44)
 	for i := range args {
 		args[i] = sqlmock.AnyArg()
 	}
@@ -75,7 +75,7 @@ func TestInsertSystemMetricsNullableIntegerMetrics(t *testing.T) {
 			// argument assertions to end the case without skipping its handle close.
 			t.Cleanup(func() { _ = db.Close() })
 
-			args := make([]driver.Value, 43)
+			args := make([]driver.Value, 44)
 			args[0] = createdAt
 			args[1] = int64(1)
 			// Populate the contiguous integer count slots with valid zeros; other unset

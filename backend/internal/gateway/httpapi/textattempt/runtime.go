@@ -25,8 +25,21 @@ import (
 )
 
 // runtime.go owns immutable request input, group state and the current provider attempt.
+// A text session retains the original body and client identity across retries, while
+// selected provider state and transformed bytes can change between attempts. The
+// conversation coordinator drives those changes serially and captures accounting
+// evidence before beginning another exchange. Repair and slow-protection budgets
+// follow the logical request rather than restarting when a provider is replaced.
+//
+// Platform execution still owns protocol-specific parsing and upstream transport.
+// The session supplies admitted group information, required capabilities, shared
+// services, and response commitment state to that execution. Group recovery resets
+// routing-dependent fields while preserving client intent, so a fallback cannot
+// reinterpret the request as a different client operation.
 
+// textSession retains request-owned selection, forwarding, and completion state between attempts.
 type textSession struct {
+	slowBudget     scheduler.SlowRetryBudget // physical dispatch budget across switches
 	repairs        *upstream.RepairBudget
 	source         protocol.ProtocolID
 	promptCacheKey string

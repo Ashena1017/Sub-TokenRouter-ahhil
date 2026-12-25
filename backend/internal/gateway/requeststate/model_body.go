@@ -10,6 +10,13 @@ import (
 // replacements by target model. Serial retries reuse encoded bytes for the same
 // target, while an unmapped attempt continues using the supplied body. Callers
 // keep the source and returned slices stable throughout the cache lifetime.
+//
+// The cache retains one encoded target at a time because a failed provider can
+// introduce another model mapping. Keeping every attempted target would make request
+// memory grow with provider switches. The source remains available for constructing
+// the next target; an explicit cached flag distinguishes a completed nil result from
+// a target that has never been encoded. Selection serializes calls, and a new source
+// body requires a new cache rather than changing storage behind existing readers.
 
 // ModelBodyReplacer encodes a supplied model into a caller-owned request body.
 type ModelBodyReplacer func([]byte, string) []byte
@@ -37,24 +44,28 @@ func ModelMappedBody(body []byte, mapped bool, mappedModel string, replace Model
 
 // NewModelMappedBodyCache returns a serial request-local lookup for model
 // replacement bytes. Unmapped calls return the supplied body, while mapped
-// calls reuse the result associated with that target model.
+// calls reuse the most recently encoded target model.
 //
-// The closure retains source and cached slices, including an unchanged source
+// The closure retains source and one cached slice, including an unchanged source
 // returned by a nil replacer. Callers treat returned bytes as read-only and
 // keep the source stable throughout these attempts. It performs no invalidation
 // or locking, so a changed source requires a new cache and concurrent calls
 // require caller synchronization.
 func NewModelMappedBodyCache(body []byte, replace ModelBodyReplacer) func(bool, string) []byte {
-	replacedBodies := make(map[string][]byte)
+	var cachedModel string
+	var cachedBody []byte
+	var cached bool
 	return func(mapped bool, mappedModel string) []byte {
 		if !mapped {
 			return body
 		}
-		if cachedBody, ok := replacedBodies[mappedModel]; ok {
+		if cached && cachedModel == mappedModel {
 			return cachedBody
 		}
 		replacedBody := ModelMappedBody(body, true, mappedModel, replace)
-		replacedBodies[mappedModel] = replacedBody
+		cachedModel = strings.Clone(mappedModel)
+		cachedBody = replacedBody
+		cached = true
 		return replacedBody
 	}
 }

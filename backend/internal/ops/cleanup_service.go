@@ -445,6 +445,9 @@ func (s *OpsCleanupService) computeEffectiveLocked(ctx context.Context) {
 				"[OpsCleanup] parse advanced settings failed, using cfg: %v", err)
 		} else {
 			dr := adv.DataRetention
+			if adv.RuntimeMetricsRetentionDays > 0 {
+				base.RuntimeMetricsRetentionDays = adv.RuntimeMetricsRetentionDays
+			}
 			base.Enabled = dr.CleanupEnabled
 			if sched := strings.TrimSpace(dr.CleanupSchedule); sched != "" {
 				base.Schedule = sched
@@ -636,6 +639,19 @@ func (s *OpsCleanupService) runCleanupOnce(ctx context.Context) (opsCleanupDelet
 	batchPause := time.Duration(effective.BatchPauseMS) * time.Millisecond
 	if batchPause <= 0 {
 		batchPause = opsCleanupDefaultBatchPause
+	}
+	// Runtime fields have an independent upper retention bound. Existing whole-row
+	// cleanup still owns older system metrics and can shorten that effective history.
+	if cleaner, ok := s.db.(interface {
+		ClearRuntimeMetrics(context.Context, time.Time, int, time.Duration) error
+	}); ok {
+		days := effective.RuntimeMetricsRetentionDays
+		if days <= 0 {
+			days = 90
+		}
+		if err := cleaner.ClearRuntimeMetrics(ctx, now.AddDate(0, 0, -days), batchSize, batchPause); err != nil {
+			return out, err
+		}
 	}
 
 	// Process trusted targets in order and stop on the first error. Prior

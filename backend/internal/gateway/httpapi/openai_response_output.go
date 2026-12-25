@@ -81,7 +81,8 @@ type OpenAIResponseOptions struct {
 // selected protocol and retain the request context until all reading callbacks
 // finish.
 type OpenAIResponseOutput struct {
-	Options OpenAIResponseOptions // startup response reader settings
+	Options   OpenAIResponseOptions // startup response reader settings
+	SaveImage UsageImageWriter
 	// OpenAI response health policy
 	Health     *provideradapter.OpenAIResponseHealth
 	GrokHealth *provideradapter.GrokHealth // Grok response health policy

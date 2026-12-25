@@ -91,7 +91,7 @@ func runConvertedMessagesToResponses(ctx context.Context, in gatewayprovider.Res
 		parseErr := errors.New("parse anthropic request: invalid JSON object")
 		return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "Failed to parse request body").WithCause(parseErr)
 	}
-	if err := requeststate.ValidateOpenAIReasoningEffort(body, clientInfo.Model); err != nil {
+	if err := requeststate.ValidateOpenAIReasoningEffortWithContext(ctx, body, clientInfo.Model); err != nil {
 		p.SourceError(protocol.ProtocolAnthropicMessages, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", err.Error()).WithCause(err)
 	}

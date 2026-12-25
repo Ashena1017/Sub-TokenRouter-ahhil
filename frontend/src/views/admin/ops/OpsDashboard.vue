@@ -6,173 +6,205 @@
     <div v-if="isFullscreen" class="ba-theme-backdrop pointer-events-none fixed inset-0"></div>
 
     <div :class="[isFullscreen ? 'relative z-10 p-4 md:p-6' : '', 'space-y-4 pb-12']">
-      <div
-        v-if="errorMessage"
-        class="rounded-surface bg-red-50 p-4 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400"
-      >
-        {{ errorMessage }}
+      <div class="flex gap-2" role="tablist" :aria-label="t('admin.ops.title')">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'overview'"
+          class="btn btn-secondary"
+          @click="activeTab = 'overview'"
+          >{{ t('admin.ops.overview') }}</button
+        >
+        <button
+          v-if="runtimePerformanceEnabled"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'runtime'"
+          class="btn btn-secondary"
+          @click="activeTab = 'runtime'"
+          >{{ t('admin.ops.runtimePerformance.title') }}</button
+        >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'upstream'"
+          class="btn btn-secondary"
+          @click="activeTab = 'upstream'"
+          >{{ t('admin.slowProtection.health') }}</button
+        >
       </div>
+      <OpsRuntimePanel v-if="activeTab === 'runtime' && opsEnabled" />
+      <OpsAlertEventsCard v-if="activeTab === 'runtime' && opsEnabled && showAlertEvents" />
+      <OpsUpstreamHealthPanel v-if="activeTab === 'upstream' && opsEnabled" />
+      <template v-if="activeTab === 'overview'">
+        <div
+          v-if="errorMessage"
+          class="rounded-surface bg-red-50 p-4 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400"
+        >
+          {{ errorMessage }}
+        </div>
 
-      <OpsDashboardSkeleton v-if="loading && !hasLoadedOnce" :fullscreen="isFullscreen" />
+        <OpsDashboardSkeleton v-if="loading && !hasLoadedOnce" :fullscreen="isFullscreen" />
 
-      <OpsDashboardHeader
-        v-else-if="opsEnabled"
-        :overview="overview"
-        :overview-error="overviewError"
-        :platform="platform"
-        :group-id="groupId"
-        :time-range="timeRange"
-        :loading="loading"
-        :last-updated="lastUpdated"
-        :thresholds="metricThresholds"
-        :auto-refresh-enabled="autoRefreshEnabled"
-        :auto-refresh-countdown="autoRefreshCountdown"
-        :fullscreen="isFullscreen"
-        :custom-start-time="customStartTime"
-        :custom-end-time="customEndTime"
-        :groups="groups"
-        @update:time-range="onTimeRangeChange"
-        @update:platform="onPlatformChange"
-        @update:group="onGroupChange"
-        @update:custom-time-range="onCustomTimeRangeChange"
-        @refresh="fetchData"
-        @open-request-details="handleOpenRequestDetails"
-        @open-error-details="openErrorDetails"
-        @open-settings="showSettingsDialog = true"
-        @open-alert-rules="showAlertRulesCard = true"
-        @enter-fullscreen="enterFullscreen"
-        @exit-fullscreen="exitFullscreen"
-      />
+        <OpsDashboardHeader
+          v-else-if="opsEnabled"
+          :overview="overview"
+          :overview-error="overviewError"
+          :platform="platform"
+          :group-id="groupId"
+          :time-range="timeRange"
+          :loading="loading"
+          :last-updated="lastUpdated"
+          :thresholds="metricThresholds"
+          :auto-refresh-enabled="autoRefreshEnabled"
+          :auto-refresh-countdown="autoRefreshCountdown"
+          :fullscreen="isFullscreen"
+          :custom-start-time="customStartTime"
+          :custom-end-time="customEndTime"
+          :groups="groups"
+          @update:time-range="onTimeRangeChange"
+          @update:platform="onPlatformChange"
+          @update:group="onGroupChange"
+          @update:custom-time-range="onCustomTimeRangeChange"
+          @refresh="fetchData"
+          @open-request-details="handleOpenRequestDetails"
+          @open-error-details="openErrorDetails"
+          @open-settings="showSettingsDialog = true"
+          @open-alert-rules="showAlertRulesCard = true"
+          @enter-fullscreen="enterFullscreen"
+          @exit-fullscreen="exitFullscreen"
+        />
 
-      <!-- Row: Concurrency + Throughput -->
-      <div
-        v-if="opsEnabled && !(loading && !hasLoadedOnce)"
-        class="grid grid-cols-1 gap-4 lg:grid-cols-4"
-      >
-        <div class="h-[360px] lg:col-span-1">
-          <OpsConcurrencyCard
+        <!-- Row: Concurrency + Throughput -->
+        <div
+          v-if="opsEnabled && !(loading && !hasLoadedOnce)"
+          class="grid grid-cols-1 gap-4 lg:grid-cols-4"
+        >
+          <div class="h-[360px] lg:col-span-1">
+            <OpsConcurrencyCard
+              :platform-filter="platform"
+              :group-id-filter="groupId"
+              :refresh-token="dashboardRefreshToken"
+            />
+          </div>
+          <div class="lg:col-span-1 h-[360px]">
+            <OpsSwitchRateTrendChart
+              :points="switchTrend?.points ?? []"
+              :loading="loadingSwitchTrend"
+              :time-range="switchTrendTimeRange"
+              :fullscreen="isFullscreen"
+            />
+          </div>
+          <div class="lg:col-span-2 h-[360px]">
+            <OpsThroughputTrendChart
+              :points="throughputTrend?.points ?? []"
+              :by-platform="throughputTrend?.by_platform ?? []"
+              :top-groups="throughputTrend?.top_groups ?? []"
+              :loading="loadingTrend"
+              :time-range="timeRange"
+              :fullscreen="isFullscreen"
+              @select-platform="handleThroughputSelectPlatform"
+              @select-group="handleThroughputSelectGroup"
+              @open-details="handleOpenRequestDetails"
+            />
+          </div>
+        </div>
+
+        <!-- Row: Visual Analysis (baseline 3-up grid) -->
+        <div
+          v-if="opsEnabled && !(loading && !hasLoadedOnce)"
+          class="grid grid-cols-1 gap-4 md:grid-cols-3"
+        >
+          <OpsLatencyChart
+            :latency-data="latencyHistogram"
+            :loading="loadingLatency"
+            :bucket-boundaries="latencyBucketBoundaries"
+            @update:bucket-boundaries="onLatencyBucketBoundariesChange"
+          />
+          <OpsErrorDistributionChart
+            :data="errorDistribution"
+            :loading="loadingErrorDistribution"
+            @open-details="openErrorDetails('request')"
+          />
+          <OpsErrorTrendChart
+            :points="errorTrend?.points ?? []"
+            :loading="loadingErrorTrend"
+            :time-range="timeRange"
+            @open-request-errors="openErrorDetails('request')"
+            @open-upstream-errors="openErrorDetails('upstream')"
+          />
+        </div>
+
+        <!-- Token statistics share the dashboard group selection and retain their own time range. -->
+        <div v-if="opsEnabled && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-4">
+          <OpsTokenStatsCard
             :platform-filter="platform"
             :group-id-filter="groupId"
-            :refresh-token="dashboardRefreshToken"
+            :groups="groups"
+            @update:group="onGroupChange"
           />
         </div>
-        <div class="lg:col-span-1 h-[360px]">
-          <OpsSwitchRateTrendChart
-            :points="switchTrend?.points ?? []"
-            :loading="loadingSwitchTrend"
-            :time-range="switchTrendTimeRange"
-            :fullscreen="isFullscreen"
+
+        <!-- Alert Events -->
+        <LazySection v-if="opsEnabled && showAlertEvents && !(loading && !hasLoadedOnce)">
+          <OpsAlertEventsCard />
+        </LazySection>
+
+        <!-- System Logs -->
+        <LazySection v-if="opsEnabled && !(loading && !hasLoadedOnce)">
+          <OpsSystemLogTable :platform-filter="platform" :refresh-token="dashboardRefreshToken" />
+        </LazySection>
+
+        <!-- Settings Dialog (hidden in fullscreen mode) -->
+        <template v-if="!isFullscreen">
+          <OpsSettingsDialog
+            :show="showSettingsDialog"
+            @close="showSettingsDialog = false"
+            @saved="onSettingsSaved"
           />
-        </div>
-        <div class="lg:col-span-2 h-[360px]">
-          <OpsThroughputTrendChart
-            :points="throughputTrend?.points ?? []"
-            :by-platform="throughputTrend?.by_platform ?? []"
-            :top-groups="throughputTrend?.top_groups ?? []"
-            :loading="loadingTrend"
+
+          <BaseDialog
+            :show="showAlertRulesCard"
+            :title="t('admin.ops.alertRules.title')"
+            width="extra-wide"
+            @close="showAlertRulesCard = false"
+          >
+            <OpsAlertRulesCard />
+          </BaseDialog>
+
+          <OpsErrorDetailsModal
+            :show="showErrorDetails"
             :time-range="timeRange"
-            :fullscreen="isFullscreen"
-            @select-platform="handleThroughputSelectPlatform"
-            @select-group="handleThroughputSelectGroup"
-            @open-details="handleOpenRequestDetails"
+            :custom-start-time="customStartTime"
+            :custom-end-time="customEndTime"
+            :platform="platform"
+            :group-id="groupId"
+            :error-type="errorDetailsType"
+            :resume-state="resumeListState"
+            @update:show="showErrorDetails = $event"
+            @openErrorDetail="openError"
           />
-        </div>
-      </div>
 
-      <!-- Row: Visual Analysis (baseline 3-up grid) -->
-      <div
-        v-if="opsEnabled && !(loading && !hasLoadedOnce)"
-        class="grid grid-cols-1 gap-4 md:grid-cols-3"
-      >
-        <OpsLatencyChart
-          :latency-data="latencyHistogram"
-          :loading="loadingLatency"
-          :bucket-boundaries="latencyBucketBoundaries"
-          @update:bucket-boundaries="onLatencyBucketBoundariesChange"
-        />
-        <OpsErrorDistributionChart
-          :data="errorDistribution"
-          :loading="loadingErrorDistribution"
-          @open-details="openErrorDetails('request')"
-        />
-        <OpsErrorTrendChart
-          :points="errorTrend?.points ?? []"
-          :loading="loadingErrorTrend"
-          :time-range="timeRange"
-          @open-request-errors="openErrorDetails('request')"
-          @open-upstream-errors="openErrorDetails('upstream')"
-        />
-      </div>
+          <OpsErrorDetailModal
+            v-model:show="showErrorModal"
+            :error-id="selectedErrorId"
+            :error-type="errorDetailsType"
+            :back-to-list="detailReturnTarget !== null"
+            @back="handleBackToList"
+          />
 
-      <!-- Token statistics share the dashboard group selection and retain their own time range. -->
-      <div v-if="opsEnabled && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-4">
-        <OpsTokenStatsCard
-          :platform-filter="platform"
-          :group-id-filter="groupId"
-          :groups="groups"
-          @update:group="onGroupChange"
-        />
-      </div>
-
-      <!-- Alert Events -->
-      <LazySection v-if="opsEnabled && showAlertEvents && !(loading && !hasLoadedOnce)">
-        <OpsAlertEventsCard />
-      </LazySection>
-
-      <!-- System Logs -->
-      <LazySection v-if="opsEnabled && !(loading && !hasLoadedOnce)">
-        <OpsSystemLogTable :platform-filter="platform" :refresh-token="dashboardRefreshToken" />
-      </LazySection>
-
-      <!-- Settings Dialog (hidden in fullscreen mode) -->
-      <template v-if="!isFullscreen">
-        <OpsSettingsDialog
-          :show="showSettingsDialog"
-          @close="showSettingsDialog = false"
-          @saved="onSettingsSaved"
-        />
-
-        <BaseDialog
-          :show="showAlertRulesCard"
-          :title="t('admin.ops.alertRules.title')"
-          width="extra-wide"
-          @close="showAlertRulesCard = false"
-        >
-          <OpsAlertRulesCard />
-        </BaseDialog>
-
-        <OpsErrorDetailsModal
-          :show="showErrorDetails"
-          :time-range="timeRange"
-          :custom-start-time="customStartTime"
-          :custom-end-time="customEndTime"
-          :platform="platform"
-          :group-id="groupId"
-          :error-type="errorDetailsType"
-          :resume-state="resumeListState"
-          @update:show="showErrorDetails = $event"
-          @openErrorDetail="openError"
-        />
-
-        <OpsErrorDetailModal
-          v-model:show="showErrorModal"
-          :error-id="selectedErrorId"
-          :error-type="errorDetailsType"
-          :back-to-list="detailReturnTarget !== null"
-          @back="handleBackToList"
-        />
-
-        <OpsRequestDetailsModal
-          v-model="showRequestDetails"
-          :time-range="timeRange"
-          :custom-start-time="customStartTime"
-          :custom-end-time="customEndTime"
-          :preset="requestDetailsPreset"
-          :platform="platform"
-          :group-id="groupId"
-          :resume-state="resumeListState"
-          @openErrorDetail="openError"
-        />
+          <OpsRequestDetailsModal
+            v-model="showRequestDetails"
+            :time-range="timeRange"
+            :custom-start-time="customStartTime"
+            :custom-end-time="customEndTime"
+            :preset="requestDetailsPreset"
+            :platform="platform"
+            :group-id="groupId"
+            :resume-state="resumeListState"
+            @openErrorDetail="openError"
+          />
+        </template>
       </template>
     </div>
   </component>
@@ -187,6 +219,8 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import { isAbortError } from '@/utils/abortError'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import LazySection from '@/components/common/LazySection.vue'
+import OpsRuntimePanel from './components/OpsRuntimePanel.vue'
+import OpsUpstreamHealthPanel from './components/OpsUpstreamHealthPanel.vue'
 import { adminAPI } from '@/api/admin'
 import { opsAPI } from '@/api/admin/ops'
 import {
@@ -252,6 +286,8 @@ const { t } = useI18n()
 // opsEnabled follows the admin monitoring setting used to gate dashboard
 // requests and the shared refresh countdown.
 const opsEnabled = computed(() => adminSettingsStore.opsMonitoringEnabled)
+const activeTab = ref<'overview' | 'runtime' | 'upstream'>('overview')
+const runtimePerformanceEnabled = ref(true)
 
 // TimeRange names supported dashboard presets and the custom timestamp selection
 // mode.
@@ -633,6 +669,9 @@ const { pause: pauseCountdown, resume: resumeCountdown } = useIntervalFn(
 async function loadDashboardAdvancedSettings() {
   try {
     const settings = await opsAPI.getAdvancedSettings()
+    runtimePerformanceEnabled.value = !settings.runtime_performance_disabled
+    if (!runtimePerformanceEnabled.value && activeTab.value === 'runtime')
+      activeTab.value = 'overview'
     showAlertEvents.value = settings.display_alert_events
     autoRefreshEnabled.value = settings.auto_refresh_enabled
     // Convert server seconds to milliseconds for the configured timer interval.
@@ -1139,6 +1178,7 @@ function isOpsDisabledError(err: unknown): boolean {
 // The current generation alone clears loading and marks the first load complete,
 // while monitoring-disabled errors suppress the generic page message.
 async function fetchData() {
+  if (activeTab.value !== 'overview') return
   if (!opsEnabled.value) return
 
   // Cancel the preceding controller before advancing the generation so older

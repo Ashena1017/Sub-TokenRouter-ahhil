@@ -228,6 +228,38 @@ const metricDefinitions = computed(() => {
       recommendedThreshold: 80,
       unit: '%',
     },
+    ...(
+      [
+        'upstream_first_output_wait_ms',
+        'upstream_network_idle_ms',
+        'upstream_content_stall_ms',
+        'upstream_downstream_write_ms',
+      ] as const
+    ).map((type) => ({
+      type,
+      group: 'system' as const,
+      label: t(`admin.slowProtection.alerts.${type}`),
+      description: t('admin.slowProtection.stallAlertHint'),
+      recommendedOperator: '>' as const,
+      recommendedThreshold: 0,
+      unit: 'ms',
+    })),
+    ...(
+      [
+        'gc_cpu_percent',
+        'gc_assist_percent',
+        'allocation_mib_per_second',
+        'live_heap_limit_percent',
+      ] as const
+    ).map((type) => ({
+      type,
+      group: 'system' as const,
+      label: t(`admin.ops.runtimePerformance.alerts.${type}`),
+      description: t('admin.ops.runtimePerformance.alertHint'),
+      recommendedOperator: '>' as const,
+      recommendedThreshold: 0,
+      unit: type === 'allocation_mib_per_second' ? 'MiB/s' : '%',
+    })),
     {
       type: 'disk_usage_percent',
       group: 'system',

@@ -15,6 +15,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 )
@@ -67,6 +68,11 @@ func (r *Runtime) scheduleActivity(target *gatewayadapter.ExecutionProvider) {
 // later attempts. The returned failover body contains a generic client message,
 // and synchronous HTTP output remains with the outer handler.
 func (r *Runtime) transportError(ctx context.Context, output HTTPBoundary, target *gatewayadapter.ExecutionProvider, err error, notice conversation.Notice) error {
+	// Local admission rejects before network execution, so provider failure feedback
+	// and persistent cooldown updates would incorrectly penalize an unattempted upstream.
+	if timing.IsDispatchRefusal(err) {
+		return err
+	}
 	// Return client cancellation or caller-owned deadline expiration before Ops
 	// error recording so disconnected requests never emit request_error events.
 	if errors.Is(err, context.Canceled) || (errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded)) {

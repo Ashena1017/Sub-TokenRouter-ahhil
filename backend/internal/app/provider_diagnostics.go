@@ -6,6 +6,7 @@ import (
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/provider/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	schedulerhttp "github.com/TokenFlux/TokenRouter/internal/scheduler/httpapi"
@@ -37,8 +38,25 @@ func provideProviderDiagnostics(admin *provider.Admin, groups *routing.GroupAdmi
 
 // provideSchedulerDiagnosticsHTTP exposes selection diagnostics through the
 // scheduler administration handler.
-func provideSchedulerDiagnosticsHTTP(core *selection.Diagnostics) *schedulerhttp.DiagnosticsHandler {
-	return schedulerhttp.NewDiagnosticsHandler(core)
+func provideSchedulerDiagnosticsHTTP(core *selection.Diagnostics, shared *schedulerSharedState, providers *postgres.ProviderStore) *schedulerhttp.DiagnosticsHandler {
+	handler := schedulerhttp.NewDiagnosticsHandler(core)
+	handler.SetSlowProtection(shared.Feedback.SlowProtection, func(ctx context.Context, ids []int64) (map[int64]bool, error) {
+		result := map[int64]bool{}
+		if len(ids) == 0 {
+			return result, nil
+		}
+		values, err := providers.GetByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, value := range values {
+			if value != nil {
+				result[value.ID] = value.Schedulable
+			}
+		}
+		return result, nil
+	})
+	return handler
 }
 
 // GetProvider converts the administered provider record into a copied execution

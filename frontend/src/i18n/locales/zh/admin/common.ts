@@ -6,6 +6,7 @@ import pricing from './pricing'
 import resources from './resources'
 import audit from './audit'
 import plugins from './plugins'
+import slowProtection from './slowProtection'
 
 // common.ts assembles the Simplified Chinese administrator catalog and defines
 // protocol-control messages. Imported domain dictionaries contribute their top-
@@ -14,6 +15,7 @@ import plugins from './plugins'
 // forms.
 
 export default {
+  slowProtection,
   providers: providerStatusMessages,
   settings: {
     payment: paymentFieldMessages,

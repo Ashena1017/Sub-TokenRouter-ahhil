@@ -22,6 +22,7 @@ import (
 func RegisterOpsRoutes(admin *gin.RouterGroup, endpoint *OpsHandler) {
 	ops := admin.Group("/ops")
 	{
+		adminapi.Register(ops, ManagementOperations["ops.runtime_performance.list"], endpoint.GetRuntimePerformance)
 		// Realtime operational signals.
 		adminapi.Register(ops, ManagementOperations["ops.concurrency.list"], endpoint.GetConcurrencyStats)
 		adminapi.Register(ops, ManagementOperations["ops.user_concurrency.list"], endpoint.GetUserConcurrencyStats)

@@ -38,9 +38,12 @@ import (
 // ImageResponseOptions binds image readers to request-specific output,
 // accounting, and error policy callbacks.
 type ImageResponseOptions struct {
-	Response    *upstream.ImageResponse      // per-attempt byte limits and observations
-	Consume     func(*images.Document) error // synchronous buffered consumer instead of HTTP output
-	ExpectedGIF bool                         // requested GIF output validation
+	Response *upstream.ImageResponse      // per-attempt byte limits and observations
+	Consume  func(*images.Document) error // synchronous buffered consumer instead of HTTP output
+	// ObserveImage borrows one completed output before delivery. Indexes start
+	// at one and exclude previews and duplicate completion events.
+	ObserveImage func(index int, item images.Item)
+	ExpectedGIF  bool // requested GIF output validation
 	// ExpectedImages is the minimum completed count for this image exchange,
 	// independent of the outgoing and incoming HTTP representations.
 	ExpectedImages int
@@ -302,6 +305,7 @@ func ReadImagesOAuthNonStreaming(
 			return usage, len(results), OpenAIResponsesImageResultSizes(results), err
 		}
 	}
+	options.observeImages(doc.Items)
 	imageSizes := OpenAIResponsesImageResultSizes(results)
 	if usage.ImageFrameCount > 0 {
 		// The normalized document includes the decoded GIF canvas and unchanged
@@ -396,6 +400,9 @@ func ReadImagesOAuthStreaming(
 		emitted[key] = struct{}{}
 		imageCount = len(emitted)
 		imageOutputSizes = append(imageOutputSizes, OpenAIResponsesImageResultSizes([]OpenAIResponsesImageResult{img})...)
+		if options.ObserveImage != nil {
+			options.ObserveImage(imageCount, images.Item{Encoded: []byte(img.Result)})
+		}
 		TryWriteImagesStreamEvent(c, options, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
 		return nil
 	}

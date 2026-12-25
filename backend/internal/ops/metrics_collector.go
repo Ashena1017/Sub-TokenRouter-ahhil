@@ -60,7 +60,8 @@ type opsSchedulableProviderLoadRepository interface {
 // OpsMetricsCollector owns periodic system-metric collection and its permanent
 // shutdown state.
 type OpsMetricsCollector struct {
-	lifecycle opsLifecycle // start, cancellation, and bounded shutdown join
+	runtimeMonitor RuntimeMonitor
+	lifecycle      opsLifecycle // start, cancellation, and bounded shutdown join
 	// opsRepo receives metric rows and job heartbeats. collectOnce skips attempts
 	// when this dependency is absent.
 	opsRepo    MetricsCollectorRepository // metric and heartbeat writer
@@ -134,6 +135,9 @@ func (c *OpsMetricsCollector) SetOpsService(opsService *OpsService) {
 		return
 	}
 	c.opsService = opsService
+	if opsService != nil {
+		opsService.runtimeMonitor = &c.runtimeMonitor
+	}
 }
 
 // Start admits one collection loop once unless Stop has already closed
@@ -146,7 +150,36 @@ func (c *OpsMetricsCollector) Start(ctx context.Context) {
 	}
 	c.lifecycle.start(ctx, func(runCtx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() { c.run(runCtx) })
+		if sampler, ok := c.observer.(RuntimeSampler); ok {
+			wg.Go(func() { c.runRuntime(runCtx, sampler) })
+		}
 	})
+}
+
+// runRuntime samples process metrics every ten seconds under the collector's
+// lifecycle. Monitoring checks use the shared cached settings; disabling the
+// feature discards baselines, and cancellation ends the ticker and sampling.
+func (c *OpsMetricsCollector) runRuntime(ctx context.Context, sampler RuntimeSampler) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if c.opsService != nil && c.opsService.IsMonitoringEnabled(ctx) && !c.opsService.OpsAdvancedSettingsSnapshot().RuntimePerformanceDisabled {
+			sampleCtx, cancel := context.WithTimeout(ctx, time.Second)
+			c.runtimeMonitor.Add(sampler.SampleRuntime(sampleCtx))
+			cancel()
+		} else {
+			sampler.ResetRuntime()
+			c.runtimeMonitor.Reset()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Stop permanently prevents another Start, cancels the collector lifecycle
@@ -341,6 +374,7 @@ func (c *OpsMetricsCollector) collectOnce() {
 // usage observations and final client errors, while TPS uses consumed tokens over
 // the full minute; both are rounded to one decimal place.
 func (c *OpsMetricsCollector) collectAndPersist(ctx context.Context) error {
+	runtimeWindow := c.runtimeMonitor.Window()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -401,6 +435,7 @@ func (c *OpsMetricsCollector) collectAndPersist(ctx context.Context) error {
 	concurrencyQueueDepth := c.collectConcurrencyQueueDepth(ctx)
 
 	input := &OpsInsertSystemMetricsInput{
+		Runtime:       runtimeWindow,
 		CreatedAt:     windowEnd,
 		WindowMinutes: 1,
 

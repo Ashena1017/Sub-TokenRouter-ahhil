@@ -238,6 +238,11 @@ func (v OpenAIRequestView) ApplyPatches() ([]byte, error) {
 	if v.patchesDisabled || len(v.patches) == 0 {
 		return nil, errors.New("openai request patches disabled")
 	}
+	if mergedPatchesEnabled {
+		if body, handled, err := v.applyGroupedPatches(); handled {
+			return body, err
+		}
+	}
 	body := v.body
 	// Apply each patch to the preceding bytes so ordered edits to one path take
 	// effect together, while unrelated payload fields bypass full-object encoding.

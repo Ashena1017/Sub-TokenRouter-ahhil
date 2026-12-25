@@ -12,6 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/compact"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	openaicore "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
@@ -50,6 +51,9 @@ import (
 // closure and retry ordering stay with RunHTTP. Streaming sinks record provider
 // header ownership at application, independently of earlier codec preparation.
 func (s *OpenAIResponsesExecutor) nativeForwardHTTPOptions(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, input gatewayresponses.HTTPInput, exchange openai.HTTPExchangeOptions, retryEncrypted func([]byte) ([]byte, bool, error), markLineage func([]byte)) gatewayresponses.HTTPOptions {
+	if requeststate.EarlyReleaseEnabled() {
+		input = input.WithoutBodies()
+	}
 	imageDriverError := func(status int, body []byte) *openai.OpenAIImagesUpstreamError {
 		if !input.OAuth || !input.ImageMainModelAdapted {
 			return nil

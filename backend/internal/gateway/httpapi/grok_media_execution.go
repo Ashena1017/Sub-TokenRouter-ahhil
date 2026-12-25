@@ -280,6 +280,12 @@ func (s *GrokExecutor) ForwardGrokMedia(
 	}
 	var meta grokMediaUsageMetadata
 	if route.Operation.IsImage() {
+		observe := s.Output.imageObserver(upstreamCtx, c, upstreamopenai.ImageBackfillOptions{
+			ValidateURL: s.Routes.Validate,
+			Do: func(req *http.Request) (*http.Response, error) {
+				return target.Do(req.WithContext(telemetry.WithoutRequestCapture(req.Context())))
+			},
+		})
 		target.ConsumeImage = func(doc *images.Document) error {
 			meta.ImageCount = len(doc.Items)
 			meta.Usage = doc.Usage
@@ -291,7 +297,15 @@ func (s *GrokExecutor) ForwardGrokMedia(
 			meta.ImageSize = grok.ImageBillingResolution(requestInfo.ImageResolution)
 			meta.ImageInputSize = parsed.Image.Size
 			meta.ImageOutputSizes = doc.Sizes
-			return upstream.RequireImageCount(parsed.Image.N, meta.ImageCount)
+			if err := upstream.RequireImageCount(parsed.Image.N, meta.ImageCount); err != nil {
+				return err
+			}
+			if observe != nil {
+				for index, item := range doc.Items {
+					observe(index+1, item)
+				}
+			}
+			return nil
 		}
 		target.ImageResponse = upstream.NewImageResponse(s.Output.Options.ImageLimits)
 	}

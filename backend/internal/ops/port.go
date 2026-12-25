@@ -353,6 +353,7 @@ type OpsInsertErrorLogInput struct {
 // OpsInsertSystemMetricsInput carries one caller-owned observation for scalar
 // metrics persistence.
 type OpsInsertSystemMetricsInput struct {
+	Runtime *RuntimePoint
 	// CreatedAt defaults to current UTC time when zero in PostgreSQL insertion. A
 	// supplied nonzero timestamp is stored as given, and WindowMinutes nonpositive
 	// defaults to one.

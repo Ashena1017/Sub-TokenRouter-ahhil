@@ -186,6 +186,44 @@ func provideUsageExportRepository(client *dbent.Client, db *sql.DB) usage.UsageE
 	return usagepg.NewUsageExportRepository(client, db)
 }
 
+// provideUsageImageStore keeps temporary image files on the application data
+// volume. An unavailable directory disables downloads while generation continues.
+func provideUsageImageStore(cfg *config.Config, manager *lifecycle.Manager, wheel *timingwheel.Wheel) *usageprovider.LocalImageStore {
+	dir := filepath.Join(config.ResolveDataDir(cfg.Storage.Dir), "usage-images")
+	store, err := usageprovider.NewLocalImageStore(dir)
+	if err != nil {
+		logger.LegacyPrintf("usage.images", "temporary image storage unavailable: %v", err)
+		return nil
+	}
+	const task = "usage_image_retention"
+	prune := func() {
+		if err := store.Prune(); err != nil {
+			logger.LegacyPrintf("usage.images", "temporary image cleanup failed: %v", err)
+		}
+	}
+	manager.Register(lifecycle.Hook{
+		Name: "UsageImages", StartOrder: 185, StopOrder: shutdownStageLocalCaches,
+		Start: func(context.Context) error {
+			prune()
+			wheel.ScheduleRecurring(task, 5*time.Minute, prune)
+			return nil
+		},
+		Stop: func(context.Context) error {
+			wheel.CancelAndWait(task)
+			return store.Close()
+		},
+	})
+	return store
+}
+
+// provideUsageImageWriter gives gateway adapters write access to completed files.
+func provideUsageImageWriter(store *usageprovider.LocalImageStore) gatewayhttp.UsageImageWriter {
+	if store == nil {
+		return nil
+	}
+	return store.SaveImage
+}
+
 // provideUsageExportArtifactStore opens the confined local usage-export
 // artifact directory when export tasks are enabled. Disabled or nil
 // configurations return nil without touching disk, while enabled stores

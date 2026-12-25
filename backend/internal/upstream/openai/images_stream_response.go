@@ -231,6 +231,9 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 					return upstream.ImageOverflow("convert")
 				}
 				result.Append(item)
+				if options.ObserveImage != nil {
+					options.ObserveImage(len(result.Items), item)
+				}
 			}
 		}
 		if emit != nil {

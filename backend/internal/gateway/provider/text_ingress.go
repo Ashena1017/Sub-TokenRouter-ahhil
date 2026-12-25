@@ -215,7 +215,7 @@ func prepareChatIngress(ctx context.Context, in TextInput, p TextIngress) (*exec
 		return p.DispatchChat(ctx, protocol.ProtocolOpenAIChatCompletions, body, in.CacheKey, in.MappedModel)
 	}
 
-	if err := requeststate.ValidateOpenAIReasoningEffort(body, originalModel); err != nil {
+	if err := requeststate.ValidateOpenAIReasoningEffortWithContext(ctx, body, originalModel); err != nil {
 		p.SourceError(source, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", err.Error()).WithCause(err)
 	}

@@ -323,6 +323,7 @@
               </div>
             </div>
           </div>
+          <slot v-if="row.image_downloads" name="image-downloads" :row="row" />
         </template>
 
         <template #cell-cache_rate="{ row }">

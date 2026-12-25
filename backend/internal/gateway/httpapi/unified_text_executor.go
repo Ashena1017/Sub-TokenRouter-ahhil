@@ -312,6 +312,11 @@ func (e *UnifiedTextExecutor) forwardQoderConverted(
 ) (*gatewayexecution.NativeResult, error) {
 	before := HeartbeatAdjustedWrittenSize(c)
 	result, err := forwardQoderAttempt(ctx, c, e.Qoder, &target.Record, body, source, true)
+	// Admission refusal has no upstream outcome. Preserve its cause before Qoder
+	// refresh, failover classification, or terminal output interprets a provider error.
+	if timing.IsDispatchRefusal(err) {
+		return result, err
+	}
 	// Retry once on the same Qoder provider when credentials can refresh and no
 	// non-heartbeat client bytes were written during the initial attempt.
 	if err != nil && result == nil && HeartbeatAdjustedWrittenSize(c) == before && qoder.MayRefreshAttempt(err) && e.QoderRefresh != nil && upstream.TakeRepair(ctx, upstream.RepairCredentials) {

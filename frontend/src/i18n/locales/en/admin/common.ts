@@ -6,6 +6,7 @@ import pricing from './pricing'
 import resources from './resources'
 import audit from './audit'
 import plugins from './plugins'
+import slowProtection from './slowProtection'
 
 // common.ts assembles the English administrator catalog and defines protocol-
 // control messages. Imported domain dictionaries contribute their top-level
@@ -13,6 +14,7 @@ import plugins from './plugins'
 // conversion choices, and image-tool policies used by configuration forms.
 
 export default {
+  slowProtection,
   providers: providerStatusMessages,
   settings: {
     payment: paymentFieldMessages,

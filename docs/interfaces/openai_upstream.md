@@ -171,6 +171,7 @@ OpenAI API Key 的图片生成与编辑分别由 `credentials.images_generations
 
 - 每次尝试从原始请求重建载荷；JSON 顶层重复键先收拢去重再改写，嵌套字段与大整数保留原值。
 - 客户端断开脱钩：Images 流式与非流式请求均与客户端取消信号脱钩，由上游响应超时回收，避免中途断开丢弃已产生成本的结算。
+- [使用记录图片下载](http_api.md#usage_export_tasks_api)：网关在回传前暂存生成和编辑的完整输出，流式只取去重后的完成事件。暂存只写校验通过的图片文件，不保存输入图、提示词或签名 URL。仅含 URL 的结果通过下述安全下载器取回，已回填的结果直接复用。暂存失败不改写响应，不触发重新生成，也不改变结算。
 - 保活心跳：`stream=true` 在每次上游发送前启动 SSE 注释心跳（`gateway.images.stream_keepalive_interval_seconds`，默认 10 秒，`0` 关闭）；非流式图片按 `gateway.images.nonstream_keepalive_interval_seconds` 发送 JSON 空白心跳（默认关闭，不计为实际图片产出）。
 - [图片容量](configuration.md#image_response_limits)：正文、事件和转换结果均有界，超限或确定性解码失败不重提生图。未提交响应时返回 JSON 502，已提交 SSE 时以单个错误事件结束。
 - JSON 转 SSE：先校验完整文档与非空 `data[]`，URL 项自动安全下载补齐 `b64_json`（不依赖 `images_url_to_b64_json`），总 usage 随末张图发出后发送 `data: [DONE]`。

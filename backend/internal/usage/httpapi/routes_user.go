@@ -39,6 +39,7 @@ func RegisterUserRoutes(authenticated *gin.RouterGroup, endpoint *UsageHandler, 
 		usage.GET("/dashboard/snapshot-v2", endpoint.DashboardSnapshotV2)
 		usage.POST("/dashboard/api-keys-usage", endpoint.DashboardAPIKeysUsage)
 		usage.GET("/:id", endpoint.GetByID)
+		usage.GET("/:id/images/:index", endpoint.DownloadImage)
 	}
 	authenticated.GET("/user/api-keys/:id/usage/daily", heavy, endpoint.GetMyAPIKeyDailyUsage)
 }

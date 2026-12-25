@@ -14,12 +14,27 @@ import (
 	"github.com/tidwall/gjson"
 
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
 // retry_loop.go dispatches Antigravity requests and interprets structured
-// limits. Only a changed credit request or endpoint can replay locally.
+// limits. The retry session combines the configured endpoint list, explicit repair
+// budgets, credit eligibility, provider-model quota state, and caller cancellation.
+// A response body is consumed and closed before any changed payload or endpoint
+// can be replayed, keeping the next physical request independent of the previous
+// reader while preserving captured error evidence for the caller.
+//
+// Transport admission can reject a repair before network execution, including when
+// an administrator disables scheduling or a calibrated retry budget is exhausted.
+// That local refusal returns before upstream error observations and endpoint recovery.
+// Structured upstream limits retain their existing retry classification, bounded
+// waiting, and provider-switch behavior; successful dispatch still passes response
+// ownership back to the execution path.
+
+// SmartRetryAction values determine whether the retry loop continues, returns its
+// selected response, or advances to another explicitly configured endpoint.
 const (
 	SmartRetryActionContinue      SmartRetryAction = iota // continue ordinary retry handling
 	SmartRetryActionBreakWithResp                         // return selected response or failure
@@ -393,6 +408,11 @@ urlFallbackLoop:
 				if p.Ctx.Err() != nil {
 					return nil, p.Ctx.Err()
 				}
+				return nil, err
+			}
+			// No provider executed a locally refused dispatch. Return before endpoint
+			// retries and upstream-failure observations can misclassify that admission decision.
+			if timing.IsDispatchRefusal(err) {
 				return nil, err
 			}
 			safeErr := logredact.SanitizeUpstreamQueries(err.Error())

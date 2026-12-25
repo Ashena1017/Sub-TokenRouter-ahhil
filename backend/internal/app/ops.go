@@ -83,8 +83,10 @@ func provideOpsAggregation(repo ops.OpsRepository, settings *settings.Store, db 
 
 // provideOpsEvaluator constructs alert evaluation with shared Ops data and
 // notification delivery.
-func provideOpsEvaluator(s *ops.OpsService, repo ops.OpsRepository, email *notification.Mailer, notifications *notification.NotificationEmailService, r *redis.Client, options *ops.Options, proxies *egresspostgres.ProxyStore) *ops.OpsAlertEvaluatorService {
-	return ops.NewOpsAlertEvaluatorService(s, repo, notificationOpsDelivery(email, notifications), opsredis.NewRuntime(r), options, proxies)
+func provideOpsEvaluator(s *ops.OpsService, repo ops.OpsRepository, email *notification.Mailer, notifications *notification.NotificationEmailService, r *redis.Client, options *ops.Options, proxies *egresspostgres.ProxyStore, shared *schedulerSharedState) *ops.OpsAlertEvaluatorService {
+	evaluator := ops.NewOpsAlertEvaluatorService(s, repo, notificationOpsDelivery(email, notifications), opsredis.NewRuntime(r), options, proxies)
+	evaluator.SetUpstreamStallMetric(shared.Feedback.SlowProtection.StallMetric)
+	return evaluator
 }
 
 // provideOpsCleanup constructs data cleanup and attaches its reloader to Ops
@@ -148,7 +150,16 @@ func provideOpsOptions(cfg *config.Config) *ops.Options {
 	}
 	o.Ops.Enabled = cfg.Ops.Enabled
 	o.Ops.Aggregation.Enabled = cfg.Ops.Aggregation.Enabled
-	o.Ops.Cleanup = ops.CleanupOptions(cfg.Ops.Cleanup)
+	o.Ops.Cleanup = ops.CleanupOptions{
+		Enabled:                    cfg.Ops.Cleanup.Enabled,
+		Schedule:                   cfg.Ops.Cleanup.Schedule,
+		BatchSize:                  cfg.Ops.Cleanup.BatchSize,
+		BatchPauseMS:               cfg.Ops.Cleanup.BatchPauseMS,
+		ErrorLogRetentionDays:      cfg.Ops.Cleanup.ErrorLogRetentionDays,
+		SystemLogRetentionDays:     cfg.Ops.Cleanup.SystemLogRetentionDays,
+		MinuteMetricsRetentionDays: cfg.Ops.Cleanup.MinuteMetricsRetentionDays,
+		HourlyMetricsRetentionDays: cfg.Ops.Cleanup.HourlyMetricsRetentionDays,
+	}
 	o.Database.MaxOpenConns = cfg.Database.MaxOpenConns
 	o.Redis.PoolSize = cfg.Redis.PoolSize
 	o.Log = ops.LogOptions{Level: cfg.Log.Level, Caller: cfg.Log.Caller, StacktraceLevel: cfg.Log.StacktraceLevel, Sampling: ops.SamplingOptions(cfg.Log.Sampling)}

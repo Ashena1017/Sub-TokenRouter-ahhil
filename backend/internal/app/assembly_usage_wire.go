@@ -32,6 +32,8 @@ var usageAssemblyProviders = wire.NewSet(
 	provideUsageCleanupRepository,
 	provideUsageExportRepository,
 	provideUsageExportArtifactStore,
+	provideUsageImageStore,
+	provideUsageImageWriter,
 	provideUsageAggregation,
 	provideUsageCleanup,
 	provideUsageExport,

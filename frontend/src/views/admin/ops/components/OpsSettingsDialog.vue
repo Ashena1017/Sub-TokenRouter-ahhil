@@ -427,6 +427,23 @@ async function saveAllSettings() {
     </div>
 
     <div v-else-if="runtimeSettings && emailConfig && advancedSettings" class="space-y-6">
+      <div class="space-y-3">
+        <label class="flex items-center justify-between text-sm">
+          <span>{{ t('admin.ops.runtimePerformance.disable') }}</span>
+          <input v-model="advancedSettings.runtime_performance_disabled" type="checkbox" />
+        </label>
+        <label class="block text-sm">
+          <span>{{ t('admin.ops.runtimePerformance.retention') }}</span>
+          <input
+            v-model.number="advancedSettings.runtime_metrics_retention_days"
+            type="number"
+            min="1"
+            max="365"
+            class="input mt-1 w-full"
+          />
+        </label>
+        <p class="text-xs text-muted">{{ t('admin.ops.runtimePerformance.retentionHint') }}</p>
+      </div>
       <!-- Configuration validation errors -->
       <div
         v-if="!validation.valid"

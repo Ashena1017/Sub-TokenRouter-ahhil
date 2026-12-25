@@ -11,6 +11,7 @@ import (
 	usagehttp "github.com/TokenFlux/TokenRouter/internal/usage/httpapi"
 	usageadmin "github.com/TokenFlux/TokenRouter/internal/usage/httpapi/admin"
 	"github.com/TokenFlux/TokenRouter/internal/usage/httpapi/ports"
+	usageprovider "github.com/TokenFlux/TokenRouter/internal/usage/provider"
 )
 
 // usage_http.go assembles usage HTTP handlers and adapts Key and user lookups
@@ -69,9 +70,12 @@ func provideUsageUsers(users *identity.UserAdmin) ports.UserReader {
 // provideUsageHTTP combines user usage, Key reads, observations, ranking
 // settings, dates, and background export task handling. Nil exports leave the
 // handler's export routes returning their unconfigured error response.
-func provideUsageHTTP(s *usage.UsageService, keys ports.KeyReader, ops *opscore.OpsService, settings *usage.RuntimeSettings, exports *usage.UsageExportService, calendar timezone.Calendar) *usagehttp.UsageHandler {
+func provideUsageHTTP(s *usage.UsageService, keys ports.KeyReader, ops *opscore.OpsService, settings *usage.RuntimeSettings, exports *usage.UsageExportService, calendar timezone.Calendar, images *usageprovider.LocalImageStore) *usagehttp.UsageHandler {
 	h := usagehttp.NewUsageHandler(s, keys, ops, settings, calendar)
 	h.SetExportService(exports)
+	if images != nil {
+		h.SetImageReader(images)
+	}
 	return h
 }
 

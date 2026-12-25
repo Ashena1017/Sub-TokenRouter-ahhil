@@ -20,6 +20,9 @@ import (
 )
 
 // bindings.go binds admitted HTTP resources and selected platform operations.
+// The application supplies shared scheduling and accounting services before constructing
+// a text session. Each session calls these bindings during serialized selection,
+// forwarding, and completion, and owns the request-specific state passed to them.
 
 // ForwardPorts binds synchronous selected-provider execution and request
 // preparation callbacks.
@@ -48,7 +51,11 @@ type ForwardPorts struct {
 // SelectionPorts binds compatible selection, scheduling feedback, and quota
 // observations.
 type SelectionPorts struct {
-	TempUnschedule func(context.Context, int64, *failover.UpstreamFailoverError)
+	SlowProtection *scheduler.SlowProtection // shared bounded health observation service
+	// CheckDispatchScheduling rechecks published manual eligibility immediately before physical
+	// dispatch, including repair attempts after a provider has already been selected.
+	CheckDispatchScheduling func(context.Context, *gatewaycapture.ExecutionProvider) error
+	TempUnschedule          func(context.Context, int64, *failover.UpstreamFailoverError)
 
 	// selection-specific schedule feedback callback
 	ReportSelection func(*gatewaycapture.SelectionResult, int64, string, bool, *int)

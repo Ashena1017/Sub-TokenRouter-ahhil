@@ -33,6 +33,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
+	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
@@ -3079,6 +3081,145 @@ func openAIImagesJSONResponse() *http.Response {
 		Body: io.NopCloser(strings.NewReader(
 			`{"created":1710000000,"data":[{"b64_json":"aGVsbG8="}],"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}`,
 		)),
+	}
+}
+
+// TestForwardImagesRetainsOutputsBeforeDelivery checks both Images endpoints
+// against a canceled caller and a broken writer. The authenticated member owns
+// both files even though the funding subject belongs to another user.
+func TestForwardImagesRetainsOutputsBeforeDelivery(t *testing.T) {
+	first := encodeOpenAIImageTestPNG(t, 7, 3)
+	second := encodeOpenAIImageTestJPEG(t, 3, 5)
+	response := fmt.Sprintf(`{"data":[{"b64_json":%q},{"url":"data:image/jpeg;base64,%s"}],"usage":{"input_tokens":7,"output_tokens":13}}`, first, second)
+	for _, operation := range []string{"generations", "edits"} {
+		t.Run(operation, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-image-2","prompt":"draw a cat"}`)
+			if operation == "edits" {
+				body = []byte(`{"model":"gpt-image-2","prompt":"edit","images":[{"image_url":"https://example.invalid/reference.png"}]}`)
+			}
+			client, recorder := newOpenAIImagesTestContext(t, body)
+			client.Request.URL.Path = "/v1/images/" + operation
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), telemetry.RequestID, "local-request"))
+			cancel()
+			client.Request = client.Request.WithContext(ctx)
+			client.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: 42})
+			authctx.SetAuthenticatedPrincipal(client, identity.Principal{UserID: 7, CredentialKind: "api_key"})
+			client.Writer = &failingOpenAIImageWriter{ResponseWriter: client.Writer}
+			upstream := openAIImagesJSONResponse()
+			upstream.Body = io.NopCloser(strings.NewReader(response))
+			transport := &auxiliaryHTTPRecorder{resp: upstream}
+			executor := newOpenAIImagesTestService(transport)
+			var saved []string
+			executor.Output.SaveImage = func(actor int64, request string, index int, data []byte) error {
+				require.Equal(t, int64(7), actor)
+				require.Equal(t, "local-request", request)
+				require.Equal(t, len(saved)+1, index)
+				saved = append(saved, base64.StdEncoding.EncodeToString(data))
+				return nil
+			}
+			parsed, err := upstreamcore.ParseImageRequest(client.Request.URL.Path, "application/json", body)
+			require.NoError(t, err)
+			result, err := executor.ForwardImages(imagePlan(ctx, parsed), client, b64BackfillProvider(false), body, parsed)
+			require.NoError(t, err)
+			require.Equal(t, []string{first, second}, saved)
+			require.Empty(t, recorder.Body.Bytes())
+			require.Equal(t, 2, result.ImageCount)
+			require.Equal(t, 13, result.Usage.OutputTokens)
+			require.Len(t, transport.requests, 1)
+		})
+	}
+}
+
+// TestForwardImagesRetentionFailureLeavesResponseIntact checks that invalid
+// bytes and disk errors neither rewrite the native body nor trigger a retry.
+func TestForwardImagesRetentionFailureLeavesResponseIntact(t *testing.T) {
+	body := []byte(`{"model":"gpt-image-2","prompt":"draw a cat"}`)
+	client, recorder := newOpenAIImagesTestContext(t, body)
+	ctx := context.WithValue(t.Context(), telemetry.RequestID, "local-request")
+	client.Request = client.Request.WithContext(ctx)
+	authctx.SetAuthenticatedPrincipal(client, identity.Principal{UserID: 7})
+	response := fmt.Sprintf(`{"data":[{"b64_json":"aGVsbG8="},{"b64_json":%q}]}`, encodeOpenAIImageTestPNG(t, 4, 4))
+	upstream := openAIImagesJSONResponse()
+	upstream.Body = io.NopCloser(strings.NewReader(response))
+	transport := &auxiliaryHTTPRecorder{resp: upstream}
+	executor := newOpenAIImagesTestService(transport)
+	var indexes []int
+	executor.Output.SaveImage = func(_ int64, _ string, index int, _ []byte) error {
+		require.Empty(t, recorder.Body.Bytes())
+		indexes = append(indexes, index)
+		return errors.New("disk full")
+	}
+	parsed, err := upstreamcore.ParseImageRequest(client.Request.URL.Path, "application/json", body)
+	require.NoError(t, err)
+	result, err := executor.ForwardImages(imagePlan(ctx, parsed), client, b64BackfillProvider(false), body, parsed)
+	require.NoError(t, err)
+	require.Equal(t, []int{2}, indexes)
+	require.Equal(t, response, recorder.Body.String())
+	require.Equal(t, 2, result.ImageCount)
+	require.Len(t, transport.requests, 1)
+}
+
+// TestForwardImagesRetainsFinalStreamOutputs exercises native and hosted
+// response formats. A preview, a repeated completion, and a provider URL each
+// yield just one final file, even during JSON and SSE conversion.
+func TestForwardImagesRetainsFinalStreamOutputs(t *testing.T) {
+	encoded := encodeOpenAIImageTestPNG(t, 4, 6)
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	preview := fmt.Sprintf("data: {\"type\":\"image_generation.partial_image\",\"b64_json\":%q}\n\n", encodeOpenAIImageTestPNG(t, 2, 3))
+	completed := fmt.Sprintf("data: {\"type\":\"image_generation.completed\",\"b64_json\":%q}\n\n", encoded)
+	native := preview + completed + completed + "data: [DONE]\n\n"
+	hosted := fmt.Sprintf("data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"image_generation_call\",\"result\":%q}]}}\n\n", encoded)
+	urlBody := `{"data":[{"url":"https://cdn.example.com/image.png"}]}`
+	for _, test := range []struct {
+		name, contentType, response string
+		stream, oauth, backfill     bool
+	}{
+		{"native SSE", "text/event-stream", native, true, false, false},
+		{"SSE to JSON", "text/event-stream", native, false, false, false},
+		{"OAuth SSE", "text/event-stream", hosted, true, true, false},
+		{"OAuth JSON", "text/event-stream", hosted, false, true, false},
+		{"URL only", "application/json", urlBody, false, false, false},
+		{"backfilled URL", "application/json", urlBody, false, false, true},
+		{"URL to SSE", "application/json", urlBody, true, false, false},
+		{"mislabeled JSON", "text/event-stream", urlBody, true, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gpt-image-2","prompt":"draw","stream":%t}`, test.stream))
+			client, recorder := newOpenAIImagesTestContext(t, body)
+			ctx := context.WithValue(t.Context(), telemetry.RequestID, "local-request")
+			client.Request = client.Request.WithContext(ctx)
+			authctx.SetAuthenticatedPrincipal(client, identity.Principal{UserID: 7})
+			upstream := openAIImagesJSONResponse()
+			upstream.Header.Set("Content-Type", test.contentType)
+			upstream.Body = io.NopCloser(strings.NewReader(test.response))
+			transport := &auxiliaryHTTPRecorder{responses: []*http.Response{upstream, b64BackfillImageResponse(http.StatusOK, "image/png", data)}}
+			executor := newOpenAIImagesTestService(transport)
+			provider := b64BackfillProvider(test.backfill)
+			if test.oauth {
+				provider.Record.Type = capability.ProviderTypeOAuth
+				provider.Record.Credentials["access_token"] = "fixture"
+			}
+			var saved []int
+			executor.Output.SaveImage = func(_ int64, _ string, index int, output []byte) error {
+				require.Equal(t, data, output)
+				saved = append(saved, index)
+				return nil
+			}
+			parsed, err := upstreamcore.ParseImageRequest(client.Request.URL.Path, "application/json", body)
+			require.NoError(t, err)
+			_, err = executor.ForwardImages(imagePlan(ctx, parsed), client, provider, body, parsed)
+			require.NoError(t, err)
+			require.Equal(t, []int{1}, saved)
+			if test.response == urlBody {
+				require.Len(t, transport.requests, 2)
+				require.True(t, upstreamcore.HTTPUpstreamPublicHostsOnly(transport.requests[1].Context()))
+				require.Empty(t, transport.requests[1].Header.Get("Authorization"))
+				if !test.stream && !test.backfill {
+					require.Equal(t, urlBody, recorder.Body.String())
+				}
+			}
+		})
 	}
 }
 
