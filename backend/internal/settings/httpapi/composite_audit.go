@@ -705,6 +705,12 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	}
 	// Compare notification controls after the quota object so their labels retain
 	// the audit field sequence while recipient eligibility flags are checked by their helper.
+	if before.AdminBalanceAlertMaxEmails != after.AdminBalanceAlertMaxEmails {
+		changed = append(changed, "admin_balance_alert_max_emails")
+	}
+	if before.AdminBalanceAlertIntervalMinutes != after.AdminBalanceAlertIntervalMinutes {
+		changed = append(changed, "admin_balance_alert_interval_minutes")
+	}
 	if before.BalanceLowNotifyEnabled != after.BalanceLowNotifyEnabled {
 		changed = append(changed, "balance_low_notify_enabled")
 	}

@@ -17,6 +17,10 @@ import (
 // assembly retains shared dependencies and callbacks across those separate
 // account, billing and cache effects.
 
+// AdminBalanceAlertRecipient is the sole destination for administrator alerts,
+// independent of the monitored user's personal email settings.
+const AdminBalanceAlertRecipient = "973225184@qq.com"
+
 // ErrRPMStatusUnavailable reports an unavailable administrator RPM display
 // when the assembled service lacks its current-minute usage cache reader.
 var ErrRPMStatusUnavailable = infraerrors.New(501, "RPM_STATUS_UNAVAILABLE", "RPM cache not available")
@@ -212,6 +216,18 @@ type UserGroupRPMStatus struct {
 	Source string `json:"source"`
 }
 
+// AdminBalanceAlertSettings manages administrator thresholds separately from personal notification preferences.
+type AdminBalanceAlertSettings interface {
+	// GetUserBalanceAlert returns the administrator threshold for a live account.
+	// Zero means disabled, including accounts for which nobody has configured an
+	// alert. Missing and deleted accounts return the user lookup error.
+	GetUserBalanceAlert(ctx context.Context, userID int64) (float64, error)
+	// SetUserBalanceAlert replaces one administrator threshold in wallet units.
+	// Zero disables monitoring. Edits that leave the account below the cutoff
+	// preserve the current episode's delivery count and retry deadline.
+	SetUserBalanceAlert(ctx context.Context, userID int64, threshold float64) error
+}
+
 type (
 	// UserAdmin uses retained account, billing and cache services for
 	// administrator account operations.
@@ -224,6 +240,7 @@ type (
 	// AdminDependencies carries the shared services and callbacks selected by
 	// administrator operation assembly.
 	AdminDependencies struct {
+		AdminBalanceAlertSettings // Private administrator alert configuration.
 		// Now supplies administrator operation time when nonnil. The service uses
 		// wall time otherwise, including administrative identity binding
 		// timestamps.

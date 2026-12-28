@@ -21,7 +21,7 @@ import {
   createFeaturesSettingsValidation,
 } from './featuresSettingsPayload'
 import { buildPaymentSettingsPayload } from './paymentSettingsPayload'
-import { buildEmailSettingsPayload } from './emailSettingsPayload'
+import { buildEmailSettingsPayload, createEmailSettingsValidation } from './emailSettingsPayload'
 import { appendAuthSourceDefaultsToUpdateRequest } from './settingsFormHelpers'
 import type { UpdateSettingsRequest } from '@/api/admin/settings.types'
 import type { useGeneralSettings } from './useGeneralSettings'
@@ -103,6 +103,7 @@ export function createSettingsPayload(form: SettingsForm, controllers: SettingsP
   // Each validator captures setup-time services and operates on the same draft.
   // Invoke the returned actions below in sequence so validation remains short-circuiting.
   const featuresValidation = createFeaturesSettingsValidation(form, controllers.features)
+  const emailValidation = createEmailSettingsValidation(form)
   const usersValidation = createUsersSettingsValidation(form, controllers.users)
   const generalValidation = createGeneralSettingsValidation(form, controllers.general)
   const gatewayValidation = createGatewaySettingsValidation(form)
@@ -119,6 +120,7 @@ export function createSettingsPayload(form: SettingsForm, controllers: SettingsP
    */
   function buildSettingsPayload(): UpdateSettingsRequest | null {
     if (!featuresValidation.validateRegistrationInterval()) return null
+    if (!emailValidation.validateAdminBalanceAlert()) return null
     const normalizedCreativeWorkerCount = featuresValidation.normalizeWorkerCount()
     if (normalizedCreativeWorkerCount === null) return null
     if (!usersValidation.validateApiKeyLimit()) return null

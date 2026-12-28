@@ -200,6 +200,52 @@
 
   <EmailTemplateEditor />
 
+  <SettingsCard
+    :title="t('admin.settings.adminBalanceAlert.title')"
+    :description="t('admin.settings.adminBalanceAlert.description')"
+  >
+    <SettingsSection>
+      <SettingRow
+        id="admin-balance-alert-max-emails"
+        field
+        label-for="admin-balance-alert-max-emails"
+        :label="t('admin.settings.adminBalanceAlert.maxEmails')"
+        :hint="t('admin.settings.adminBalanceAlert.maxEmailsHint')"
+      >
+        <input
+          id="admin-balance-alert-max-emails"
+          v-model.number="form.admin_balance_alert_max_emails"
+          type="number"
+          min="1"
+          max="100"
+          step="1"
+          required
+          aria-describedby="admin-balance-alert-max-emails-hint"
+          class="input"
+        />
+      </SettingRow>
+      <SettingRow
+        id="admin-balance-alert-interval-minutes"
+        field
+        label-for="admin-balance-alert-interval-minutes"
+        :label="t('admin.settings.adminBalanceAlert.interval')"
+        :hint="t('admin.settings.adminBalanceAlert.intervalHint')"
+      >
+        <input
+          id="admin-balance-alert-interval-minutes"
+          v-model.number="form.admin_balance_alert_interval_minutes"
+          type="number"
+          min="1"
+          max="1440"
+          step="1"
+          required
+          aria-describedby="admin-balance-alert-interval-minutes-hint"
+          class="input"
+        />
+      </SettingRow>
+    </SettingsSection>
+  </SettingsCard>
+
   <!-- Low-balance controls combine a threshold with localized recharge guidance. -->
   <SettingsCard
     :title="t('admin.settings.balanceNotify.title')"

@@ -788,6 +788,8 @@ const baseSettingsResponse = {
     default_threshold_5h: 0,
     default_threshold_7d: 0,
   },
+  admin_balance_alert_max_emails: 2,
+  admin_balance_alert_interval_minutes: 10,
   balance_low_notify_enabled: false,
   balance_low_notify_threshold: 0,
   balance_low_notify_recharge_url: '',
@@ -820,6 +822,7 @@ function mountView({
         GroupOptionItem: true,
         ProxySelector: true,
         ModelWhitelistSelector: true,
+        EmailTemplateEditor: true,
         ImageUpload: realImageUploads ? false : ImageUploadStub,
         BackupSettings: true,
       },
@@ -2867,6 +2870,75 @@ describe('admin SettingsView payment visible method controls', () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ request_capture_enabled: !saved }),
     )
+  })
+
+  // The administrator policy is independent of personal low-balance notifications.
+  // The email panel must load both settings and save edits with personal mail disabled.
+  it('saves administrator balance alert limits independently of user emails', async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      admin_balance_alert_max_emails: 4,
+      admin_balance_alert_interval_minutes: 30,
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#settings-tab-email').trigger('click')
+    await flushPromises()
+    const count = wrapper.get('input#admin-balance-alert-max-emails')
+    const interval = wrapper.get('input#admin-balance-alert-interval-minutes')
+    expect((count.element as HTMLInputElement).value).toBe('4')
+    expect((interval.element as HTMLInputElement).value).toBe('30')
+    await count.setValue('3')
+    await interval.setValue('15')
+    await saveFromSaveBar(wrapper)
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        balance_low_notify_enabled: false,
+        admin_balance_alert_max_emails: 3,
+        admin_balance_alert_interval_minutes: 15,
+      }),
+    )
+  })
+
+  // Older sites omit both administrator alert fields. The initial draft supplies
+  // the same two-message cap and ten-minute interval as the background worker.
+  it('defaults the administrator balance alert policy on older sites', async () => {
+    const legacy = { ...baseSettingsResponse }
+    Reflect.deleteProperty(legacy, 'admin_balance_alert_max_emails')
+    Reflect.deleteProperty(legacy, 'admin_balance_alert_interval_minutes')
+    getSettings.mockResolvedValue(legacy)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        admin_balance_alert_max_emails: 2,
+        admin_balance_alert_interval_minutes: 10,
+      }),
+    )
+  })
+
+  // Clearing a number input or entering a fractional or out-of-range value
+  // cannot silently restore the default. The page rejects the entire save.
+  it.each([
+    ['max-emails', '', 'invalidMaxEmails'],
+    ['max-emails', '0', 'invalidMaxEmails'],
+    ['max-emails', '101', 'invalidMaxEmails'],
+    ['max-emails', '1.5', 'invalidMaxEmails'],
+    ['interval-minutes', '0', 'invalidInterval'],
+    ['interval-minutes', '1441', 'invalidInterval'],
+    ['interval-minutes', '1.5', 'invalidInterval'],
+  ])('rejects administrator alert %s set to %s', async (field, value, errorKey) => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('#settings-tab-email').trigger('click')
+    await flushPromises()
+    await wrapper.get(`input#admin-balance-alert-${field}`).setValue(value)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(updateSettings).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith(`admin.settings.adminBalanceAlert.${errorKey}`)
   })
 
   // Registration settings arrive from the server and remain editable as separate

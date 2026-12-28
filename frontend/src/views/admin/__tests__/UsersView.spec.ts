@@ -5,20 +5,24 @@ import type { AdminUser } from '@/api/admin/users.types'
 import UsersView from '../UsersView.vue'
 
 // UsersView.spec.ts checks administrator user-table columns, saved preferences,
-// ordering, search input, and bulk selection across pages. Mocked list and secondary
-// endpoints exercise the production view, while slot-rendering table stubs expose
-// selected identifiers and row order for assertions after asynchronous refreshes.
+// ordering, search input, administrator balance alerts, and bulk selection across
+// pages. Mocked endpoints exercise the production view and alert editor, while
+// slot-rendering table stubs expose selected identifiers and row order.
 
 // Hoisted primary and secondary endpoint mocks let tests control user pages, groups,
 // custom attributes, and asynchronously loaded usage values.
 const {
   listUsers,
+  getBalanceAlert,
+  updateBalanceAlert,
   getAllGroups,
   getBatchUsersUsage,
   listEnabledDefinitions,
   getBatchUserAttributes,
 } = vi.hoisted(() => ({
   listUsers: vi.fn(),
+  getBalanceAlert: vi.fn(),
+  updateBalanceAlert: vi.fn(),
   getAllGroups: vi.fn(),
   getBatchUsersUsage: vi.fn(),
   listEnabledDefinitions: vi.fn(),
@@ -29,6 +33,8 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     users: {
       list: listUsers,
+      getBalanceAlert,
+      updateBalanceAlert,
       toggleStatus: vi.fn(),
       delete: vi.fn(),
     },
@@ -57,7 +63,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: (key: string, values?: { email?: string }) =>
+        key === 'admin.users.balanceAlert.recipient' ? `${key}: ${values?.email}` : key,
     }),
   }
 })
@@ -121,6 +128,7 @@ const mountUsersView = () =>
         UserApiKeysModal: true,
         UserAllowedGroupsModal: true,
         UserBalanceModal: UserBalanceModalStub,
+        BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
         UserBalanceHistoryModal: UserBalanceHistoryModalStub,
         GroupReplaceModal: true,
         Icon: true,
@@ -128,6 +136,19 @@ const mountUsersView = () =>
       },
     },
   })
+
+// openBalanceAlert selects a table row's own alert entry through the More menu.
+// Waiting for the mocked request exposes either the form or its retry state.
+async function openBalanceAlert(wrapper: ReturnType<typeof mountUsersView>, rowIndex = 0) {
+  await wrapper.findAll('.action-menu-trigger')[rowIndex].trigger('click')
+  const entry = wrapper
+    .findAll('.action-menu-content button')
+    .find((button) => button.text() === 'admin.users.balanceAlert.title')
+  expect(entry).toBeDefined()
+  await entry!.trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.action-menu-content').exists()).toBe(false)
+}
 
 // DataTableStub exposes visible columns, row order, and selected identifiers while
 // forwarding header, cell, sort, and selection interactions.
@@ -238,6 +259,8 @@ describe('admin UsersView', () => {
     localStorage.clear()
 
     listUsers.mockReset()
+    getBalanceAlert.mockReset()
+    updateBalanceAlert.mockReset()
     getAllGroups.mockReset()
     getBatchUsersUsage.mockReset()
     listEnabledDefinitions.mockReset()
@@ -258,6 +281,84 @@ describe('admin UsersView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  // The second row has no administrator alert or personal email notification.
+  // The editor must validate wallet precision and submit only that user's ID,
+  // the administrator switch and the amount, never a recipient address.
+  it('opens a private balance alert from More for the selected user', async () => {
+    listUsers.mockResolvedValue({
+      items: [
+        createAdminUser(),
+        createAdminUser({ id: 81, email: 'other@example.com', balance: 5 }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    getBalanceAlert.mockResolvedValue({
+      enabled: false,
+      threshold: 0,
+      recipient_email: 'admin@example.com',
+    })
+    const wrapper = mountUsersView()
+    await flushPromises()
+    expect(getBalanceAlert).not.toHaveBeenCalled()
+    await openBalanceAlert(wrapper, 1)
+    expect(getBalanceAlert).toHaveBeenCalledWith(81)
+    const form = wrapper.get('#balance-alert-form')
+    expect(form.text()).toContain('admin@example.com')
+    expect(form.find('input').exists()).toBe(false)
+    await form.get('[role="switch"]').trigger('click')
+    const input = form.get('input')
+    for (const value of ['', '0', '-1', '0.000000001', '1000000000000']) {
+      await input.setValue(value)
+      await form.trigger('submit')
+      expect(updateBalanceAlert).not.toHaveBeenCalled()
+    }
+    await input.setValue('5')
+    expect(form.text()).not.toContain('admin.users.balanceAlert.alreadyLow')
+    await input.setValue('5.25')
+    expect(form.text()).toContain('admin.users.balanceAlert.alreadyLow')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(updateBalanceAlert).toHaveBeenCalledExactlyOnceWith(81, true, 5.25)
+    expect(wrapper.find('#balance-alert-form').exists()).toBe(false)
+  })
+
+  // A failed read must not create a blank editable configuration. After retry,
+  // a failed disable keeps the dialog open and the next save clears the cutoff.
+  it('loads an existing alert and lets the administrator retry disabling it', async () => {
+    getBalanceAlert.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      enabled: true,
+      threshold: 10,
+      recipient_email: 'admin@example.com',
+    })
+    updateBalanceAlert.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountUsersView()
+    await flushPromises()
+    await openBalanceAlert(wrapper)
+    expect(wrapper.find('#balance-alert-form').exists()).toBe(false)
+    expect(wrapper.get('[form="balance-alert-form"]').attributes('disabled')).toBeDefined()
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'common.retry')!
+      .trigger('click')
+    await flushPromises()
+    const form = wrapper.get('#balance-alert-form')
+    expect((form.get('input').element as HTMLInputElement).value).toBe('10')
+    expect(form.text()).not.toContain('admin.users.balanceAlert.alreadyLow')
+    await form.get('input').setValue('15')
+    expect(form.text()).not.toContain('admin.users.balanceAlert.alreadyLow')
+    await form.get('[role="switch"]').trigger('click')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('#balance-alert-form').exists()).toBe(true)
+    expect(updateBalanceAlert).toHaveBeenCalledExactlyOnceWith(42, false, 0)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('#balance-alert-form').exists()).toBe(false)
   })
 
   // An administrator searches from a later page using IDs beyond JavaScript's safe

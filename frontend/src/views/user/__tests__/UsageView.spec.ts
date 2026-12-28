@@ -517,13 +517,13 @@ describe('user UsageView', () => {
     expect(showError).not.toHaveBeenCalled()
   })
 
-  // A page reload restores either a standard size or a larger administrator preference.
-  // User error requests and their pager must agree on a supported length capped at one hundred.
+  // A page reload restores the saved size for the first usage query. Only the error
+  // tab caps its requests and displayed page size at one hundred rows.
   it.each([
     { savedSize: 30, expectedSize: 30 },
     { savedSize: 1000, expectedSize: 100 },
   ])(
-    'restores saved error page size $savedSize within the user API limit',
+    'restores $savedSize usage rows and applies the error API limit separately',
     async ({ savedSize, expectedSize }) => {
       window.__APP_CONFIG__ = { table_page_size_options: [200, 1000] } as any
       localStorage.setItem('table-page-size', String(savedSize))
@@ -531,6 +531,11 @@ describe('user UsageView', () => {
       try {
         const wrapper = mountUsageView()
         await flushPromises()
+        expect(query).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ page: 1, page_size: savedSize }),
+          expect.anything(),
+        )
         await wrapper
           .findAll('button')
           .find((button) => button.text() === 'usage.tabs.errors')!

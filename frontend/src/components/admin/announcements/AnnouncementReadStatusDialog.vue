@@ -90,7 +90,7 @@ import { adminAPI } from '@/api/admin'
 import { formatDateTime } from '@/utils/format'
 import type { AnnouncementUserReadStatus } from '@/api/announcements.types'
 import type { Column } from '@/components/common/table/types'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -136,11 +136,10 @@ const emit = defineEmits<{
 const loading = ref(false)
 const search = ref('')
 
-// pagination stores the server page metadata alongside the configured initial page size
-// used by the table controls.
+// pagination pairs the saved browser page size with metadata returned by the server.
 const pagination = reactive({
   page: 1, // One-based result page.
-  page_size: normalizeTablePageSize(), // Rows per page.
+  page_size: getPersistedPageSize(), // Rows per page.
   total: 0, // Matching record count.
   pages: 0, // Available page count.
 })
@@ -334,8 +333,8 @@ function handleClose() {
   emit('close')
 }
 
-// Visibility and announcement changes drive separate reloads; closing cancels pending
-// work so hidden content cannot schedule another search request.
+// The dialog stays mounted while the main list can change the shared page size.
+// Each opening restores that choice before loading, and closing cancels pending work.
 watch(
   () => props.show,
   (v) => {
@@ -344,6 +343,7 @@ watch(
       return
     }
     pagination.page = 1
+    pagination.page_size = getPersistedPageSize()
     load()
   },
 )

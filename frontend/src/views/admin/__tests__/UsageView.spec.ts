@@ -12,12 +12,13 @@ import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 // child controls expose page actions, while column preference cases retain the real page
 // storage operations.
 
-// Administrator API substitutes record list, summary, chart, user, error, and export-task
+// Administrator API substitutes record list, summary, concurrency, chart, user, and export
 // queries; routeQuery supplies mutable initial navigation filters for hydration cases.
 const {
   list,
   getStats,
   getPerformanceTrend,
+  getActiveRequests,
   getSnapshotV2,
   getById,
   getModelStats,
@@ -35,6 +36,7 @@ const {
     list: vi.fn(),
     getStats: vi.fn(),
     getPerformanceTrend: vi.fn().mockResolvedValue({ points: [] }),
+    getActiveRequests: vi.fn(),
     getSnapshotV2: vi.fn(),
     getById: vi.fn(),
     getModelStats: vi.fn(),
@@ -78,6 +80,7 @@ vi.mock('@/api/admin', () => ({
       getPerformanceTrend,
     },
     dashboard: {
+      getActiveRequests,
       getSnapshotV2,
       getModelStats,
     },
@@ -301,6 +304,7 @@ describe('admin UsageView 路由筛选', () => {
       pages: 0,
     })
     getStats.mockReset().mockResolvedValue(createUsageSummary())
+    getActiveRequests.mockReset().mockResolvedValue(9)
     getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
     getModelStats.mockReset().mockResolvedValue({ models: [] })
     getById.mockReset()
@@ -313,9 +317,8 @@ describe('admin UsageView 路由筛选', () => {
     vi.useRealTimers()
   })
 
-  // Usage totals and recent rates arrive together while chart snapshots retain
-  // independent live statistics. The card must display summary averages and visibly
-  // identify their recent measurement window even when a snapshot contains different rates.
+  // Usage totals and recent rates arrive together, while concurrency loads separately.
+  // The card must use both sources even when a snapshot contains different rates.
   it('shows recent rates from the filtered summary independently of chart snapshots', async () => {
     getStats.mockResolvedValue(createUsageSummary({ average_rpm: 12.25, average_tpm: 5400 }))
     getSnapshotV2.mockResolvedValue({ stats: { rpm: 999, tpm: 999000 }, trend: [], groups: [] })
@@ -327,7 +330,9 @@ describe('admin UsageView 路由筛选', () => {
       const cards = performanceCard.element.parentElement!
       expect(cards.classList).toContain('lg:grid-cols-5')
       expect(cards.children[2]).toBe(performanceCard.element)
-      expect(performanceCard.text()).toContain('admin.dashboard.recentPerformance')
+      expect(performanceCard.text()).toContain('admin.dashboard.performance')
+      expect(performanceCard.text()).toContain('admin.dashboard.totalConcurrency')
+      expect(performanceCard.get('[data-testid="performance-concurrency"]').text()).toBe('9')
       expect(performanceCard.get('[title]').attributes('title')).toBe(
         'admin.dashboard.recentPerformanceHint',
       )
@@ -381,8 +386,8 @@ describe('admin UsageView 路由筛选', () => {
   })
 
   // Each selection changes the rows contributing to the summary and its averages.
-  // Clear preceding rates before requesting replacements, retain explicit false and zero
-  // predicates, and publish rates returned for the selected filters.
+  // The page clears preceding rates but keeps the instance-wide concurrency sample
+  // while the replacement request uses the selected filters, including false and zero.
   it.each([
     { name: 'user', filters: { user_id: 5 } },
     { name: 'API key', filters: { api_key_id: 8 } },
@@ -414,6 +419,8 @@ describe('admin UsageView 路由筛选', () => {
       await flushPromises()
       expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('—')
       expect(wrapper.get('[data-testid="performance-tpm"]').text()).toBe('—')
+      expect(wrapper.get('[data-testid="performance-concurrency"]').text()).toBe('9')
+      expect(getActiveRequests).toHaveBeenCalledTimes(1)
       wrapper.findComponent(UsageFiltersStub).vm.$emit('change')
       await flushPromises()
       expect(getStats).toHaveBeenLastCalledWith(

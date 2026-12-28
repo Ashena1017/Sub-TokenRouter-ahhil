@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,6 +37,87 @@ import (
 // error for query diagnostic tests.
 type easyPayQueryFailingTransport struct {
 	cause error // nested request failure identity
+}
+
+// yPayTestTransport isolates the gateway request and response from real payments.
+type yPayTestTransport func(*http.Request) (*http.Response, error)
+
+// RoundTrip delegates to the fixture with the complete outbound request.
+func (transport yPayTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+// TestEasyPayYPayLookup checks a signed notification and the polling path against
+// the same payment. The gateway receives only its merchant-order lookup fields.
+func TestEasyPayYPayLookup(t *testing.T) {
+	adapter := newTestEasyPay(t, "https://www.ezfpy.cn/")
+	adapter.config["pid"] = "1000"
+	const paid = `{"code":200,"data":{"id":1000,"out_trade_no":"ORDER123","trade_no":"UPSTREAM123","money":"650.00","status":1,"notify_url":"https://example.com/notify"}}`
+	body := paid
+	requests := 0
+	adapter.httpClient.Transport = yPayTestTransport(func(request *http.Request) (*http.Response, error) {
+		requests++
+		require.Equal(t, http.MethodPost, request.Method)
+		require.Equal(t, "https://www.ezfpy.cn/api/findorder", request.URL.String())
+		require.NoError(t, request.ParseForm())
+		require.Equal(t, url.Values{"order_no": {"ORDER123"}, "type": {"2"}}, request.PostForm)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	raw := signedEasyPayTestNotification(adapter)
+	_, err := adapter.VerifyNotification(t.Context(), strings.Replace(raw, "650.00", "640.00", 1), nil)
+	require.Error(t, err)
+	require.Zero(t, requests)
+	observation, err := adapter.QueryOrder(t.Context(), "ORDER123")
+	require.NoError(t, err)
+	require.Equal(t, payment.ProviderStatusPaid, observation.Status)
+	require.Equal(t, "1000", observation.Metadata["pid"])
+	require.Equal(t, 650.0, observation.Amount)
+	require.Equal(t, "UPSTREAM123", observation.TradeNo)
+	notification, err := adapter.VerifyNotification(t.Context(), raw, nil)
+	require.NoError(t, err)
+	require.Equal(t, payment.ProviderStatusSuccess, notification.Status)
+	require.Equal(t, 2, requests)
+	body = strings.Replace(paid, `"status":1`, `"status":0`, 1)
+	observation, err = adapter.QueryOrder(t.Context(), "ORDER123")
+	require.NoError(t, err)
+	require.Equal(t, payment.ProviderStatusPending, observation.Status)
+	_, err = adapter.VerifyNotification(t.Context(), raw, nil)
+	require.Error(t, err)
+	for _, change := range [][2]string{
+		{"1000", "1001"},
+		{"ORDER123", "ORDER999"},
+		{"UPSTREAM123", "OTHER"},
+		{"650.00", "649.99"},
+		{"650.00", "650.001"},
+		{"UPSTREAM123", ""},
+		{"example.com", "other.invalid"},
+		{`"status":1`, `"status":null`},
+		{`"status":1`, `"status":2`},
+		{`"code":200`, `"code":201`},
+	} {
+		body = strings.Replace(paid, change[0], change[1], 1)
+		_, err = adapter.VerifyNotification(t.Context(), raw, nil)
+		require.Error(t, err, "unconfirmed response: %s", body)
+	}
+}
+
+// TestEasyPayYPayRejectRedirect prevents another host from supplying payment
+// confirmation. A redirect must leave the order unconfirmed and make one request.
+func TestEasyPayYPayRejectRedirect(t *testing.T) {
+	adapter := newTestEasyPay(t, "https://www.ezfpy.cn/mapi.php")
+	requests := 0
+	adapter.httpClient.Transport = yPayTestTransport(func(request *http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": {"https://other.invalid/query"}},
+			Body:       http.NoBody,
+			Request:    request,
+		}, nil
+	})
+	_, err := adapter.QueryOrder(t.Context(), "ORDER123")
+	require.ErrorContains(t, err, "HTTP 302")
+	require.Equal(t, 1, requests)
 }
 
 // TestEasyPayCreateMerchantNumberCompatibility exercises API checkout through

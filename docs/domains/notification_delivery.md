@@ -5,6 +5,7 @@
 ## 章节导航
 
 - [事件与模板](#notification_events)：支持的业务事件、模板覆盖与展示单位规则。
+- [管理员余额预警](#admin_balance_alerts)：逐用户设置、收件人隔离与恢复后再次提醒。
 - [退订与语言](#notification_preferences)：可选退订范围、令牌签名、退订链接与语言优先级。
 - [投递协调](#notification_coordination)：同键串行查重、结果语义与失败边界。
 - [身份邮件队列](#notification_queue)：内存队列容量、凭据生成顺序与关机排空。
@@ -25,6 +26,21 @@
 - 余额展示单位：充值成功与余额不足读 `balance_unit_symbol` 和对应语言 `balance_unit_name`（默认 `$`/`USD`），旧模板紧贴 `current_balance`/`recharge_amount`/`threshold` 的 `$` 替换为配置符号（不改库内原文）；提供商与上游钱包保持原单位。
 - 上游余额提醒：`provider` 用 PostgreSQL 轮次认领防重，调用通知时省略来源标记，每轮最多发 1 次且 SMTP 失败本轮不重试，见[钱包余额邮件提醒](../interfaces/upstream_usage.md#钱包余额邮件提醒)。
 - 插件消息：标题为「插件名: 主题」（按收件人语言解析，排空期可读上一版本名），正文转义 HTML 并将换行转 `<br>`，底部注明来源与退订链接；第三方占位邮箱视为无邮箱；退订覆盖该用户全部插件消息。
+
+<a id="admin_balance_alerts"></a>
+## 管理员余额预警
+
+管理员在「用户管理 → 更多 → 余额预警」中为单个账户设置预警值。`GET` 和 `PUT /api/v1/admin/users/:id/balance-alert` 仅向管理端开放。默认关闭，开启时填写正数，最多 8 位小数。关闭会清除预警值，不改变账户余额。
+
+收件人固定为后端 `AdminBalanceAlertRecipient`，请求不能指定邮箱。邮件列出用户 ID、用户名、用户邮箱、可用余额和预警值。用户邮箱只用于识别账户。发送使用站点 SMTP，不读取用户的通知开关、额外邮箱或退订偏好，也不影响用户自行订阅的余额不足邮件。
+
+「系统设置 → 邮件设置 → 管理员余额预警」控制检查间隔和每个用户的邮件上限，默认每 10 分钟检查一次，持续低于预警值时最多发 2 封。间隔从进程启动或上轮结束时算起。每轮最多处理 20 个账户，只在未删除账户的可用余额严格低于预警值时发信。
+
+本实例收到设置更新通知后，按已等待的时间调整下次检查时间。各实例在检查前批量读取[两项设置](../interfaces/configuration.md#runtime_settings)，本轮沿用这次读取的值。读取失败时跳过检查，1 分钟后重试读取设置。缩短间隔后，如果已等够时间就开始检查。调低上限后，已达到新上限的账户停止发信；调高上限只补足差额。重启、重复保存或调整预警值后余额仍偏低，都不会清零计数。
+
+`admin_user_balance_alerts` 在发送前将 `send_count` 加一，并记录 `last_attempt_at`。下次认领时距上次尝试须达到当前设置的间隔。SMTP 报错时按发送序号和尝试时间退回本次名额，保留尝试时间，下轮再试。进程中断或退回失败时保留计数，避免多发。
+
+余额回升至预警值或以上时，数据库触发器在同一事务中清零计数，即使两次检查之间再次跌破也能提醒。关闭预警或将预警值调至当前余额或以下也会清零。
 
 <a id="notification_preferences"></a>
 ## 退订与语言
@@ -57,4 +73,5 @@
 ## 验证入口
 
 - 核心实现：`backend/internal/notification/service.go`、`coordinator.go`、`queue.go` 与 `smtp/`。
+- 管理员预警：`backend/internal/app/settings_composite_runtime_test.go` 验证设置读写和校验，`backend/internal/app/identity_balance_alert_test.go` 检查调度、收件人和失败处理，`backend/internal/identity/postgres/admin_balance_alert_integration_test.go` 验证并发认领、调整上限、恢复和重试。
 - 单测覆盖：`service_test.go`（同键并发与退订密钥）、`coordinator_test.go`（锁取消）、`queue_test.go`（队列排空）、`mailer_test.go` 与 `smtp/` 测试（发送取消、DATA 确认与 TLS 协商）。

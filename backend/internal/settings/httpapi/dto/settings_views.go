@@ -329,6 +329,9 @@ type SystemSettings struct {
 	PaymentAlipayForceQRCode             bool `json:"payment_alipay_force_qrcode"`               // mobile Alipay QR-code preference
 	PaymentAlipayMobilePrecreateDeepLink bool `json:"payment_alipay_mobile_precreate_deep_link"` // mobile Alipay precreation link preference
 
+	AdminBalanceAlertMaxEmails       int `json:"admin_balance_alert_max_emails"`       // administrator email limit per episode
+	AdminBalanceAlertIntervalMinutes int `json:"admin_balance_alert_interval_minutes"` // administrator check and retry interval
+
 	BalanceLowNotifyEnabled         bool                           `json:"balance_low_notify_enabled"`          // low-balance mail notification switch
 	BalanceLowNotifyThreshold       float64                        `json:"balance_low_notify_threshold"`        // low-balance mail trigger amount
 	BalanceLowNotifyRechargeURL     string                         `json:"balance_low_notify_recharge_url"`     // source low-balance recharge destination

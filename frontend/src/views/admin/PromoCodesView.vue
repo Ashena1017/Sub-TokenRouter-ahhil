@@ -372,7 +372,6 @@ import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput } from '@/utils/format'
 import type { PromoCode, PromoCodeUsage } from '@/api/admin/promo.types'
@@ -421,7 +420,7 @@ const filters = reactive({
 
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: normalizeTablePageSize(), // requested row count
+  page_size: getPersistedPageSize(), // requested row count
   total: 0, // matching row count
 })
 const sortState = reactive({
@@ -445,8 +444,7 @@ const usages = ref<PromoCodeUsage[]>([])
 const usagesLoading = ref(false)
 const currentViewingCode = ref<PromoCode | null>(null)
 const usagesPage = ref(1)
-// usagesPageSize restores the browser preference independently of the main code list
-// so reopening the page retains the selected usage-history row count.
+// usagesPageSize starts with the shared preference and tracks the open dialog's page size.
 const usagesPageSize = ref(getPersistedPageSize())
 const usagesTotal = ref(0)
 
@@ -789,13 +787,13 @@ const confirmDelete = async () => {
   }
 }
 
-// handleViewUsages selects a promotion code and loads its first usage page. Opening
-// another code resets usage pagination so its history begins at the start rather than
-// the previous code's offset.
+// handleViewUsages loads the first usage page for the selected promotion code.
+// The main list can change the shared page size while the dialog is closed.
 const handleViewUsages = async (code: PromoCode) => {
   currentViewingCode.value = code
   showUsagesDialog.value = true
   usagesPage.value = 1
+  usagesPageSize.value = getPersistedPageSize()
   await loadUsages()
 }
 

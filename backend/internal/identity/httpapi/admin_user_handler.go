@@ -35,6 +35,7 @@ import (
 // UserAdministration supplies account queries and mutations consumed by
 // administrator HTTP handlers.
 type UserAdministration interface {
+	identity.AdminBalanceAlertSettings
 	// ListUsers returns the filtered account page and its total using the
 	// supplied ordering. HTTP callers pass pagination and normalized query
 	// choices; repository and business errors stop the panel result.

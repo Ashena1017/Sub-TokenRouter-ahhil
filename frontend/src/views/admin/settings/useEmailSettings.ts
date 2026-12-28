@@ -17,6 +17,8 @@ import type { SettingsForm } from './settingsState'
  */
 export type EmailSettingsForm = Pick<
   SettingsForm,
+  | 'admin_balance_alert_max_emails'
+  | 'admin_balance_alert_interval_minutes'
   | 'balance_low_notify_enabled'
   | 'balance_low_notify_threshold'
   | 'email_verify_enabled'

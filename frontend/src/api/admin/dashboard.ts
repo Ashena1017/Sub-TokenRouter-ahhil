@@ -16,10 +16,11 @@ import type {
 } from '@/api/usage.types'
 
 /**
- * dashboard.ts retrieves administrator usage aggregates for dashboard displays.
+ * dashboard.ts retrieves administrator usage aggregates and live gateway activity.
  * Query types share date and ownership filters while allowing model-source
  * selection, and snapshot requests can select included sections so callers
- * receive the aggregates needed for their current view.
+ * receive the aggregates needed for their current view. Live concurrency uses
+ * a separate request because its scope is the entire gateway instance.
  */
 
 /**
@@ -170,6 +171,20 @@ export async function getUserBreakdown(
 }
 
 /**
+ * getActiveRequests samples the gateway serving this request. Missing or invalid
+ * counts return null so the card can distinguish an unavailable sample from zero.
+ * The five-second timeout bounds each poll, and callers can cancel it sooner.
+ */
+export async function getActiveRequests(signal?: AbortSignal): Promise<number | null> {
+  const { data } = await apiClient.get<{ active_requests: number | null }>(
+    '/admin/dashboard/realtime',
+    { signal, timeout: 5_000 },
+  )
+  const count = data?.active_requests
+  return count != null && Number.isSafeInteger(count) && count >= 0 ? count : null
+}
+
+/**
  * getSnapshotV2 retrieves dashboard snapshot v2 (aggregated response for heavy
  * admin pages).
  */
@@ -279,10 +294,11 @@ export async function getBatchUsersUsage(userIds: number[]): Promise<BatchUsersU
 }
 
 /**
- * dashboardAPI groups administrator usage dashboard aggregates for callers using
+ * dashboardAPI groups administrator reports and live metrics for callers using
  * the module's named or default API object.
  */
 export const dashboardAPI = {
+  getActiveRequests,
   getModelStats,
   getSnapshotV2,
   getUserUsageTrend,

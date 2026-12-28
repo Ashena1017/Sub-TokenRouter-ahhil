@@ -14,6 +14,11 @@ import (
 // size. The outer middleware holds a process slot until the handler returns.
 // After authentication, tenant middleware associates the same lease with the
 // API key owner so different keys share that user's concurrent request count.
+//
+// The dashboard samples occupied process slots under the same lock used for
+// admission and release. A request with a tenant reservation still occupies
+// just one process slot. Each sample belongs to the caller and remains stable
+// while other requests enter or leave the gateway.
 
 // RequestResourceOptions supplies process and per-user request limits.
 // Zero MaxConcurrent disables admission for alternate assemblies and tests.
@@ -51,23 +56,35 @@ func NewRequestResources(options RequestResourceOptions) *RequestResources {
 	return &RequestResources{options: options, tenants: make(map[int64]int)}
 }
 
+// ActiveRequests returns a snapshot of the gateway requests holding process
+// slots, including open WebSockets. A nil receiver or disabled admission
+// returns nil so callers can distinguish missing accounting from an idle gateway.
+func (resources *RequestResources) ActiveRequests() *int {
+	if resources == nil || resources.options.MaxConcurrent <= 0 {
+		return nil
+	}
+	resources.mu.Lock()
+	defer resources.mu.Unlock()
+	return new(resources.active)
+}
+
 // Middleware holds one process request slot until the downstream chain returns.
 // Requests over the configured count receive a retryable response before
 // body consumption begins. The lease connects tenant binding to cleanup.
-func (r *RequestResources) Middleware(c *gin.Context) {
-	if r == nil || r.options.MaxConcurrent <= 0 {
+func (resources *RequestResources) Middleware(c *gin.Context) {
+	if resources == nil || resources.options.MaxConcurrent <= 0 {
 		c.Next()
 		return
 	}
-	r.mu.Lock()
-	if r.active >= r.options.MaxConcurrent {
-		r.mu.Unlock()
+	resources.mu.Lock()
+	if resources.active >= resources.options.MaxConcurrent {
+		resources.mu.Unlock()
 		abortRequestCapacity(c)
 		return
 	}
-	r.active++
-	r.mu.Unlock()
-	lease := &resourceLease{owner: r}
+	resources.active++
+	resources.mu.Unlock()
+	lease := &resourceLease{owner: resources}
 	defer lease.close()
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), resourceContextKey{}, lease))
 	c.Next()
@@ -80,27 +97,27 @@ func (r *RequestResources) Middleware(c *gin.Context) {
 // keys cannot oversubscribe their owner between checking and incrementing.
 // Repeated middleware entry uses the already bound identity; final handler
 // cleanup removes the counter when that user's last admitted request exits.
-func (r *RequestResources) TenantMiddleware(c *gin.Context) {
+func (resources *RequestResources) TenantMiddleware(c *gin.Context) {
 	lease, _ := c.Request.Context().Value(resourceContextKey{}).(*resourceLease)
 	key, ok := keyhttp.GetAPIKeyFromContext(c)
 	if lease == nil || !ok || key == nil || key.UserID <= 0 {
 		c.Next()
 		return
 	}
-	r.mu.Lock()
+	resources.mu.Lock()
 	if lease.tenant != 0 {
-		r.mu.Unlock()
+		resources.mu.Unlock()
 		c.Next()
 		return
 	}
-	if r.options.MaxPerTenant > 0 && r.tenants[key.UserID] >= r.options.MaxPerTenant {
-		r.mu.Unlock()
+	if resources.options.MaxPerTenant > 0 && resources.tenants[key.UserID] >= resources.options.MaxPerTenant {
+		resources.mu.Unlock()
 		abortRequestCapacity(c)
 		return
 	}
 	lease.tenant = key.UserID
-	r.tenants[lease.tenant]++
-	r.mu.Unlock()
+	resources.tenants[lease.tenant]++
+	resources.mu.Unlock()
 	c.Next()
 }
 

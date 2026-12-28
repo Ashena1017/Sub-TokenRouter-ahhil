@@ -1198,6 +1198,16 @@ export default {
       enableConflict:
         '{method} 已有启用中的服务商实例：{provider}。请先停用现有实例后再启用或切换。',
     },
+    adminBalanceAlert: {
+      title: '管理员余额预警',
+      description: '在「用户管理 → 更多 → 余额预警」中为每个用户设置预警值。预警邮件只发给管理员。',
+      maxEmails: '每次预警最多发送（封）',
+      maxEmailsHint: '每个用户单独计数，最多 100 封。余额恢复到预警值或以上后，计数清零。',
+      interval: '检查与发信间隔（分钟）',
+      intervalHint: '每隔 1 至 1440 分钟检查一次。余额仍低于预警值且未达发送上限时，再发一封。',
+      invalidMaxEmails: '管理员余额预警的邮件上限须为 1 至 100 的整数。',
+      invalidInterval: '管理员余额预警的间隔须为 1 至 1440 的整数，单位为分钟。',
+    },
     balanceNotify: {
       title: '余额不足提醒',
       description: '当用户余额低于阈值时发送邮件提醒',

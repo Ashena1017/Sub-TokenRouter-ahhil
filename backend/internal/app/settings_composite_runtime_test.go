@@ -461,7 +461,7 @@ func TestSettingsFieldOwnership(t *testing.T) {
 		delete(owners, name)
 		count++
 	}
-	require.Equal(t, 292, count, "HTTP 字段变化需要同步字段登记")
+	require.Equal(t, 294, count, "HTTP 字段变化需要同步字段登记")
 	require.Empty(t, owners, "参与者不应声明不存在的输入字段")
 }
 
@@ -2219,6 +2219,67 @@ func TestUpdateSettingsCreativePromptPartialSemantics(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "0", repo.values[creative.SettingKeyCreativePromptGroupID])
 	require.Equal(t, "", repo.values[creative.SettingKeyCreativePromptModel])
+}
+
+// TestAdminBalanceAlertSettings exercises the combined settings endpoint on
+// a site with no saved alert policy. Reads report the sender defaults, partial
+// updates retain independent fields and invalid requests leave the batch intact.
+func TestAdminBalanceAlertSettings(test *testing.T) {
+	const (
+		countKey    = "admin_balance_alert_max_emails"
+		intervalKey = "admin_balance_alert_interval_minutes"
+	)
+	handler, repo := newStepUpSwitchTestHandler(test, map[string]string{"balance_low_notify_enabled": "false"})
+	checkResponse := func(recorder *httptest.ResponseRecorder, count, minutes int) {
+		test.Helper()
+		require.Equal(test, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response struct {
+			Data settingsdto.SystemSettings `json:"data"` // Current administrative settings.
+		}
+		require.NoError(test, json.Unmarshal(recorder.Body.Bytes(), &response))
+		require.Equal(test, count, response.Data.AdminBalanceAlertMaxEmails)
+		require.Equal(test, minutes, response.Data.AdminBalanceAlertIntervalMinutes)
+		require.False(test, response.Data.BalanceLowNotifyEnabled)
+	}
+	read := func() *httptest.ResponseRecorder {
+		test.Helper()
+		recorder := httptest.NewRecorder()
+		request, _ := gin.CreateTestContext(recorder)
+		request.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+		handler.GetSettings(request)
+		return recorder
+	}
+	checkResponse(read(), 2, 10)
+	repo.values[countKey] = "invalid"
+	repo.values[intervalKey] = "35"
+	checkResponse(read(), 2, 35)
+	checkResponse(doUpdateSettings(test, handler, map[string]any{countKey: 4, intervalKey: 15}, nil), 4, 15)
+	checkResponse(doUpdateSettings(test, handler, map[string]any{countKey: 1, intervalKey: nil}, nil), 1, 15)
+	checkResponse(doUpdateSettings(test, handler, map[string]any{intervalKey: 1440}, nil), 1, 1440)
+	checkResponse(doUpdateSettings(test, handler, map[string]any{"risk_control_enabled": true}, nil), 1, 1440)
+	checkResponse(read(), 1, 1440)
+	require.Equal(test, "1", repo.values[countKey])
+	require.Equal(test, "1440", repo.values[intervalKey])
+	before := maps.Clone(repo.values)
+	for _, payload := range []map[string]any{
+		{countKey: 0, intervalKey: 0},
+		{countKey: 0},
+		{countKey: 101},
+		{countKey: 1.5},
+		{intervalKey: -1},
+		{intervalKey: 0},
+		{intervalKey: 1441},
+		{intervalKey: 1.5},
+	} {
+		payload["balance_low_notify_enabled"] = true
+		recorder := doUpdateSettings(test, handler, payload, nil)
+		require.Equal(test, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+		require.Equal(test, before, repo.values)
+	}
+	changed := settingshttp.DiffSettings(&composite.Snapshot{}, &composite.Snapshot{
+		AdminBalanceAlertMaxEmails: 4, AdminBalanceAlertIntervalMinutes: 15,
+	}, nil, nil, settingsdto.UpdateSettingsRequest{})
+	require.ElementsMatch(test, []string{countKey, intervalKey}, changed)
 }
 
 // TestUpdateSettingsRegistrationInterval persists both interval components through

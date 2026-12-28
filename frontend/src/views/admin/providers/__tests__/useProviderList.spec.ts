@@ -183,6 +183,20 @@ describe('useProviderList', () => {
     expect(listProviders).toHaveBeenCalledWith(1, 50, expect.anything(), expect.anything())
   })
 
+  // The shared pager has saved a selection before the provider page remounts.
+  // Both the initial lightweight request and a filter reload must use that size.
+  it.each([50, 100])('restores %i rows before the first provider request', async (size) => {
+    localStorage.setItem('table-page-size', String(size))
+    const controller = createController()
+    await controller.load()
+    expect(listProviders).toHaveBeenNthCalledWith(1, 1, size, expect.anything(), expect.anything())
+
+    controller.pagination.page = 2
+    await controller.reload()
+    expect(controller.pagination.page_size).toBe(size)
+    expect(listProviders).toHaveBeenNthCalledWith(2, 1, size, expect.anything(), expect.anything())
+  })
+
   // A list request remains unresolved after load starts and later settles with
   // an empty page. The loading flag must stay true throughout transport flight
   // and clear once the response resolves.

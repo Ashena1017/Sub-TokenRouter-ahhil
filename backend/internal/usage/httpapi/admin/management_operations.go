@@ -75,10 +75,9 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ID:     "dashboard.realtime.list",
 		Module: "dashboard",
 		Title:  "Get Realtime Metrics",
-		Description: "GetRealtimeMetrics returns fixed zero values for the dashboard's placeholder realtime " +
-			"fields. It samples no live activity, so the response describes this endpoint's current " +
-			"placeholder state even while other reports contain measured usage. This operation is " +
-			"available through read_operation.",
+		Description: "GetRealtimeMetrics returns this instance's active gateway request count in " +
+			"active_requests, including open WebSockets. The count is null when unavailable. Other " +
+			"fields are zero placeholders. This operation is available through read_operation.",
 		Method:      "GET",
 		Path:        "/api/v1/admin/dashboard/realtime",
 		ReadOnly:    true,

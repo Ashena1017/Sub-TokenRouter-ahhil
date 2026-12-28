@@ -2,10 +2,10 @@ import { getCurrentInstance, onUnmounted, reactive, ref, toRaw } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { adminAPI } from '@/api/admin'
 import type { Provider } from '@/api/admin/providers.types'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { SEARCH_DEBOUNCE_MS } from '@/constants/ui'
 import { isAbortError } from '@/utils/abortError'
 import { buildGrokUsageRefreshKey, buildOpenAIUsageRefreshKey } from '@/utils/providerUsageRefresh'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { supportsUpstreamUsageQuery } from '@/utils/upstreamUsage'
 
 // useProviderList.ts loads paginated provider table rows, cancels superseded
@@ -243,8 +243,8 @@ export function useProviderList(options: ProviderListOptions) {
     }
   }
 
-  // providers and pagination publish accepted list responses, params holds live
-  // filter and sort inputs, and loading tracks the active AbortController.
+  // providers publishes accepted rows, params holds live filter and sort inputs,
+  // and loading tracks the active AbortController.
   const providers = ref<Provider[]>([])
   const loading = ref(false)
   const params = reactive<ProviderListParams>({
@@ -258,9 +258,11 @@ export function useProviderList(options: ProviderListOptions) {
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order,
   })
+  // pagination restores the shared row count before the first lightweight request.
+  // Full loads and incremental refreshes use the same in-memory selection afterward.
   const pagination = reactive<ProviderPaginationState>({
     page: 1,
-    page_size: normalizeTablePageSize(),
+    page_size: getPersistedPageSize(),
     total: 0,
     pages: 0,
   })

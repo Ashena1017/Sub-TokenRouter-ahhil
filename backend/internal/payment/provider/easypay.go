@@ -464,7 +464,9 @@ func (e *EasyPay) upstreamPaymentType(paymentType string) string {
 	return paymentType
 }
 
-// QueryOrder posts a merchant order lookup using the instance's credentials.
+// QueryOrder looks up the merchant order on the configured gateway. The
+// ezfpy gateway accepts a reference-only form and identifies the merchant
+// in the response. Other instances receive their V1 credentials.
 // Identical query and form parameters support V1 servers reading either input;
 // ctx cancels the request. Transport failures expose a fixed diagnostic, with
 // cancellation and deadline identities retained for callers checking errors.Is.
@@ -476,6 +478,9 @@ func (e *EasyPay) upstreamPaymentType(paymentType string) string {
 // Enabled merchant-number compatibility requires explicit identities on paid
 // responses before issuing internal permission for the first transaction binding.
 func (e *EasyPay) QueryOrder(ctx context.Context, tradeNo string) (*payment.QueryOrderResponse, error) {
+	if e.apiBase() == "https://www.ezfpy.cn" {
+		return e.queryYPay(ctx, tradeNo)
+	}
 	params := map[string]string{
 		"act": "order", "pid": e.config["pid"],
 		"key": e.config["pkey"], "out_trade_no": tradeNo,
@@ -498,6 +503,79 @@ func (e *EasyPay) QueryOrder(ctx context.Context, tradeNo string) (*payment.Quer
 		return nil, errors.New("easypay query request failed")
 	}
 	return e.parseQueryResponse(statusCode, body, tradeNo)
+}
+
+// queryYPay sends the merchant reference as type 2 on ezfpy. Type 1
+// selects the gateway transaction there. A lookup carries no merchant
+// secret, so the HTTPS response must come from the configured origin and
+// identify the merchant, order, transaction and notification destination.
+// A malformed or unavailable lookup leaves the payment unconfirmed. The
+// payment service compares the reported amount and transaction against the
+// saved order before it can grant credit.
+func (e *EasyPay) queryYPay(ctx context.Context, orderID string) (*payment.QueryOrderResponse, error) {
+	if orderID == "" || !easyPaySafeNotifyValue(orderID) {
+		return nil, errors.New("ypay query invalid merchant order")
+	}
+	lookup := *e
+	client := http.Client{Timeout: easypayHTTPTimeout}
+	if e.httpClient != nil {
+		client = *e.httpClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	lookup.httpClient = &client
+	body, status, err := lookup.postRaw(ctx, e.apiBase()+"/api/findorder", map[string]string{
+		"order_no": orderID,
+		"type":     "2",
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("ypay query request failed")
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("ypay query HTTP %d", status)
+	}
+	var result struct {
+		Code int `json:"code"`
+		Data struct {
+			Merchant json.Number `json:"id"`
+			Order    string      `json:"out_trade_no"`
+			Trade    string      `json:"trade_no"`
+			Money    string      `json:"money"`
+			Status   *int        `json:"status"`
+			Notify   string      `json:"notify_url"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &result) != nil || result.Code != 200 {
+		return nil, errors.New("ypay query not confirmed by gateway")
+	}
+	data := result.Data
+	if data.Merchant.String() != strings.TrimSpace(e.config["pid"]) || data.Order != orderID ||
+		data.Notify == "" || data.Notify != e.config["notifyUrl"] ||
+		data.Trade == "" || data.Trade == orderID || !easyPaySafeNotifyValue(data.Trade) {
+		return nil, errors.New("ypay query order identity mismatch")
+	}
+	if data.Status == nil || (*data.Status != 0 && *data.Status != 1) {
+		return nil, errors.New("ypay query unknown payment status")
+	}
+	amount, err := easyPayPositiveMoney(data.Money)
+	if err != nil {
+		return nil, errors.New("ypay query invalid amount")
+	}
+	response := &payment.QueryOrderResponse{
+		TradeNo:  data.Trade,
+		Status:   payment.ProviderStatusPending,
+		Metadata: e.MerchantIdentityMetadata(),
+	}
+	response.Amount, _ = amount.Float64()
+	if *data.Status == 1 {
+		response.Status = payment.ProviderStatusPaid
+		if e.config[payment.ConfigEasyPayAllowMerchantOrderNoAsTradeNo] == "true" {
+			response.Metadata[payment.EasyPayConfirmedMerchantOrderNo] = orderID
+		}
+	}
+	return response, nil
 }
 
 // parseQueryResponse validates a successful V1 business response and

@@ -267,6 +267,8 @@ func buildSystemSettingsResponse(
 		AdvancedSchedulerEffectiveStickyEscapeTTFTMs:     settings.AdvancedSchedulerEffectiveStickyEscapeTTFTMs,
 		AdvancedSchedulerEffectiveStickyEscapeErrorRate:  settings.AdvancedSchedulerEffectiveStickyEscapeErrorRate,
 		OpenAIQuotaAutoPauseSettings:                     settings.OpenAIQuotaAutoPauseSettings,
+		AdminBalanceAlertMaxEmails:                       settings.AdminBalanceAlertMaxEmails,
+		AdminBalanceAlertIntervalMinutes:                 settings.AdminBalanceAlertIntervalMinutes,
 		BalanceLowNotifyEnabled:                          settings.BalanceLowNotifyEnabled,
 		BalanceLowNotifyThreshold:                        settings.BalanceLowNotifyThreshold,
 		BalanceLowNotifyRechargeURL:                      settings.BalanceLowNotifyRechargeURL,

@@ -36,12 +36,14 @@ func SettingsParticipant(validatePlans ...func(context.Context, []DefaultSubscri
 		planValidator = validatePlans[0]
 	}
 	fields := []string{
+		"admin_balance_alert_max_emails", "admin_balance_alert_interval_minutes",
 		"balance_icon_svg", "balance_low_notify_enabled", "balance_low_notify_recharge_url", "balance_low_notify_threshold",
 		"balance_unit_name", "balance_unit_symbol", "default_balance", "default_subscriptions",
 		"reasoning_point_rmb_unit_price", "subscription_expiry_notify_enabled", "usd_exchange_rate",
 		"chat_cost_guard_enabled", "chat_cost_guard_max_request_cost", "chat_cost_guard_overdraft_tolerance", "chat_cost_guard_estimate_multiplier",
 	}
 	keys := []string{
+		SettingKeyAdminBalanceAlertMaxEmails, SettingKeyAdminBalanceAlertIntervalMinutes,
 		settings.SettingKeyBalanceIconSVG, settings.SettingKeyBalanceLowNotifyEnabled, settings.SettingKeyBalanceLowNotifyRechargeURL, settings.SettingKeyBalanceLowNotifyThreshold,
 		settings.SettingKeyBalanceUnitName, settings.SettingKeyBalanceUnitSymbol, SettingKeyDefaultBalance, SettingKeyDefaultSubscriptions,
 		settings.SettingKeyReasoningPointRMBUnitPrice, SettingKeySubscriptionExpiryNotifyEnabled, settings.SettingKeyUSDExchangeRate,
@@ -55,10 +57,11 @@ func SettingsParticipant(validatePlans ...func(context.Context, []DefaultSubscri
 		if err != nil {
 			return settings.PreparedChange{}, err
 		}
-		// Seed valid cost guard defaults before decoding partial updates so
-		// omitting chat_cost_guard_estimate_multiplier does not trip bounds validation.
+		// Seed valid alert and cost guard values before decoding partial updates.
+		// The presence filter removes omitted settings after validation.
 		defaults := DefaultChatCostGuardSettings()
 		value := AdminSettings{
+			AdminBalanceAlertPolicy:         ParseAdminBalanceAlertPolicy(nil),
 			ChatCostGuardEnabled:            defaults.Enabled,
 			ChatCostGuardMaxRequestCost:     defaults.MaxRequestCost,
 			ChatCostGuardOverdraftTolerance: defaults.OverdraftTolerance,

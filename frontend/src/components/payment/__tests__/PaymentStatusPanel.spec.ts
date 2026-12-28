@@ -141,6 +141,160 @@ describe('PaymentStatusPanel', () => {
     vi.useRealTimers()
   })
 
+  /**
+   * mountAlipay opens a pending checkout with a known merchant reference. An empty QR
+   * payload selects the popup view, which shares its payment check with the QR view.
+   */
+  function mountAlipay(qrCode = 'https://pay.example.com/qr/42') {
+    const order = orderFactory('PENDING')
+    return mount(PaymentStatusPanel, {
+      props: {
+        orderId: order.id,
+        qrCode,
+        paymentType: order.payment_type,
+        orderType: order.order_type,
+        expiresAt: order.expires_at,
+        outTradeNo: order.out_trade_no,
+      },
+      global: { stubs: { Icon: true } },
+    })
+  }
+
+  /**
+   * The buyer checks immediately, before any automatic read. Pending confirmation keeps
+   * checkout open and a second click can verify after the short retry delay.
+   */
+  it('checks Alipay on demand and waits for a confirmed status before settling', async () => {
+    pollOrderStatus.mockResolvedValue(orderFactory('PENDING'))
+    verifyOrder.mockResolvedValueOnce({ data: orderFactory('PENDING') })
+    verifyOrder.mockResolvedValueOnce({ data: orderFactory('COMPLETED') })
+    const wrapper = mountAlipay()
+    const button = wrapper.get('[data-test="check-alipay"]')
+    expect(button.text()).toBe('payment.qr.alreadyPaid')
+    expect(wrapper.text()).toContain('payment.qr.confirmationHint')
+    expect(wrapper.text()).toContain('payment.qr.delayedCreditHint')
+    await button.trigger('click')
+    await flushPromises()
+    expect(verifyOrder).toHaveBeenCalledWith(orderFactory('PENDING').out_trade_no)
+    expect(pollOrderStatus).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="status"]').text()).toContain('payment.qr.autoUpdating')
+    expect(wrapper.text()).not.toContain('payment.qr.waitingPayment')
+    expect(wrapper.text()).not.toContain('payment.qr.scanAlipayHint')
+    expect(wrapper.emitted('success')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(verifyOrder).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(button.attributes('disabled')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect(verifyOrder).toHaveBeenCalledTimes(2)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+    expect(wrapper.find('[data-test="check-alipay"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('payment.qr.delayedCreditHint')
+    wrapper.unmount()
+  })
+
+  /**
+   * A slow automatic lookup is still running when the buyer returns from Alipay.
+   * The local webhook result wins and a stale reply cannot emit a second outcome.
+   */
+  it('shares the active verification while reading the local Alipay order every second', async () => {
+    const lookup = Promise.withResolvers<{ data: ReturnType<typeof orderFactory> }>()
+    verifyOrder.mockReturnValue(lookup.promise)
+    pollOrderStatus.mockResolvedValueOnce(orderFactory('PENDING'))
+    pollOrderStatus.mockResolvedValueOnce(orderFactory('PAID'))
+    const wrapper = mountAlipay('')
+    await vi.advanceTimersByTimeAsync(999)
+    expect(pollOrderStatus).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(pollOrderStatus).toHaveBeenCalledTimes(1)
+    const button = wrapper.get('[data-test="check-alipay"]')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(button.attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).toContain('payment.qr.checkingPayment')
+    expect(verifyOrder).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(pollOrderStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+    lookup.resolve({ data: orderFactory('EXPIRED') })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(wrapper.emitted('settled')).toEqual([['success']])
+    expect(pollOrderStatus).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  /**
+   * Manual verification can fail or return an unrelated order. Neither response may
+   * credit the visible order, and local polling still observes its eventual payment.
+   */
+  it('keeps waiting after a failed check or a mismatched Alipay response', async () => {
+    pollOrderStatus.mockResolvedValue(orderFactory('PENDING'))
+    verifyOrder.mockRejectedValueOnce(new Error('offline'))
+    verifyOrder.mockResolvedValueOnce({ data: { ...orderFactory('PAID'), id: 43 } })
+    const wrapper = mountAlipay()
+    const button = wrapper.get('[data-test="check-alipay"]')
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.qr.checkUnavailable')
+    await vi.advanceTimersByTimeAsync(5000)
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('settled')).toBeUndefined()
+    pollOrderStatus.mockResolvedValueOnce(orderFactory('COMPLETED'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  /**
+   * A hidden checkout avoids polling while the buyer uses another app. Returning
+   * checks immediately, and one-second local polling does not accelerate gateway queries.
+   */
+  it('pauses hidden Alipay reads and limits automatic verification after returning', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    pollOrderStatus.mockResolvedValue(orderFactory('PENDING'))
+    verifyOrder.mockResolvedValue({ data: orderFactory('PENDING') })
+    const wrapper = mountAlipay()
+    try {
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(pollOrderStatus).not.toHaveBeenCalled()
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(pollOrderStatus).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(14999)
+      expect(verifyOrder).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(verifyOrder).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(90000)
+      expect(verifyOrder).toHaveBeenCalledTimes(6)
+    } finally {
+      wrapper.unmount()
+      visibility.mockRestore()
+    }
+  })
+
+  /**
+   * The buyer closes the waiting panel with verification still running. A late paid
+   * response cannot navigate a different checkout or restart the original timers.
+   */
+  it('ignores an Alipay result delivered after unmount', async () => {
+    const lookup = Promise.withResolvers<{ data: ReturnType<typeof orderFactory> }>()
+    verifyOrder.mockReturnValue(lookup.promise)
+    const wrapper = mountAlipay()
+    await wrapper.get('[data-test="check-alipay"]').trigger('click')
+    wrapper.unmount()
+    lookup.resolve({ data: orderFactory('PAID') })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(wrapper.emitted('success')).toBeUndefined()
+    expect(pollOrderStatus).not.toHaveBeenCalled()
+  })
+
   // Order polling returns RECHARGING while internal fulfillment is still progressing. The
   // waiting panel must display payment success after polling the order and emit one success
   // event for the observed response.
@@ -231,6 +385,7 @@ describe('PaymentStatusPanel', () => {
       },
     })
 
+    expect(wrapper.text()).not.toContain('payment.qr.delayedCreditHint')
     await flushPromises()
     await vi.advanceTimersByTimeAsync(3000)
     await flushPromises()
@@ -385,6 +540,8 @@ describe('PaymentStatusPanel', () => {
 
     expect(wrapper.text()).toContain('payment.qr.scanToPay')
     expect(wrapper.text()).not.toContain('payment.qr.scanAlipay')
+    expect(wrapper.text()).not.toContain('payment.qr.delayedCreditHint')
+    expect(wrapper.find('[data-test="check-alipay"]').exists()).toBe(false)
   })
 
   // A WeChat order remains locally pending while its upstream payment succeeds. Bounded recovery
@@ -412,6 +569,7 @@ describe('PaymentStatusPanel', () => {
     })
 
     await flushPromises()
+    expect(wrapper.text()).toContain('payment.qr.delayedCreditHint')
     await vi.advanceTimersByTimeAsync(3000)
     await flushPromises()
 
@@ -647,6 +805,7 @@ describe('PaymentStatusPanel', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="alipay-qr-fallback"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="check-alipay"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('payment.qr.saveQRCode')
     expect(wrapper.text()).toContain('sub2_20260420abcd1234')
     expect(toCanvas).toHaveBeenCalledWith(

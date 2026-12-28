@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
+	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	opscore "github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
@@ -88,8 +89,9 @@ func provideAdminUsageHTTP(s *usage.UsageService, keys ports.KeyReader, users po
 	return h
 }
 
-// provideDashboardHTTP exposes assembled dashboard queries with the shared
-// application calendar.
-func provideDashboardHTTP(s *usage.DashboardService, calendar timezone.Calendar) *usageadmin.DashboardHandler {
-	return usageadmin.NewDashboardHandler(s, calendar)
+// provideDashboardHTTP binds reports to the application calendar and reads
+// live requests from the same admission counter shared by all gateway routes.
+// The dashboard receives only the read method.
+func provideDashboardHTTP(service *usage.DashboardService, calendar timezone.Calendar, routes gatewayhttp.RouteMiddleware) *usageadmin.DashboardHandler {
+	return usageadmin.NewDashboardHandler(service, calendar, routes.Resources.ActiveRequests)
 }

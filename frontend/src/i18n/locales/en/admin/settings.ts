@@ -1311,6 +1311,21 @@ export default {
       enableConflict:
         '{method} already has an enabled provider instance: {provider}. Disable the existing instance before switching.',
     },
+    adminBalanceAlert: {
+      title: 'Administrator Balance Alerts',
+      description:
+        'Set a threshold for each user under Users → More → Balance Alert. Only the administrator receives these emails.',
+      maxEmails: 'Maximum emails per alert',
+      maxEmailsHint:
+        'Set a limit of 1 to 100 emails per user. The count resets when the balance reaches or exceeds the threshold.',
+      interval: 'Check and email interval (minutes)',
+      intervalHint:
+        'Choose 1 to 1440 minutes. Each check sends one email if the balance is still low and the limit has not been reached.',
+      invalidMaxEmails:
+        'Enter a whole number from 1 to 100 for the administrator alert email limit.',
+      invalidInterval:
+        'Enter a whole number from 1 to 1440 minutes for the administrator alert interval.',
+    },
     balanceNotify: {
       title: 'Balance Low Notification',
       description: 'Send email notification when user balance falls below threshold',

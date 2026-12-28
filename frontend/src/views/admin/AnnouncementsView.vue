@@ -302,7 +302,7 @@ import { getLocale } from '@/i18n'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
 import type { Announcement, AnnouncementTargeting } from '@/api/announcements.types'
@@ -361,7 +361,7 @@ const searchQuery = ref('')
 // by the announcement endpoint.
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: normalizeTablePageSize(), // requested row count
+  page_size: getPersistedPageSize(), // requested row count
   total: 0, // matching row count
   pages: 0, // matching page count
 })

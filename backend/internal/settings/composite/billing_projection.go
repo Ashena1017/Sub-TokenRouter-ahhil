@@ -15,6 +15,10 @@ import "github.com/TokenFlux/TokenRouter/internal/billing"
 // read the same selection.
 func (s *Snapshot) BillingAdminSettings() billing.AdminSettings {
 	return billing.AdminSettings{
+		AdminBalanceAlertPolicy: billing.AdminBalanceAlertPolicy{
+			MaxEmails:       s.AdminBalanceAlertMaxEmails,
+			IntervalMinutes: s.AdminBalanceAlertIntervalMinutes,
+		},
 		BalanceIconSVG:                  s.BalanceIconSVG,
 		BalanceLowNotifyEnabled:         s.BalanceLowNotifyEnabled,
 		BalanceLowNotifyRechargeURL:     s.BalanceLowNotifyRechargeURL,
@@ -38,6 +42,8 @@ func (s *Snapshot) BillingAdminSettings() billing.AdminSettings {
 // supplied slice; callers keep that list stable while response mappers or
 // encoded batch preparation read the selection.
 func (s *Snapshot) ApplyBillingAdminSettings(value billing.AdminSettings) {
+	s.AdminBalanceAlertMaxEmails = value.MaxEmails
+	s.AdminBalanceAlertIntervalMinutes = value.IntervalMinutes
 	s.BalanceIconSVG = value.BalanceIconSVG
 	s.BalanceLowNotifyEnabled = value.BalanceLowNotifyEnabled
 	s.BalanceLowNotifyRechargeURL = value.BalanceLowNotifyRechargeURL

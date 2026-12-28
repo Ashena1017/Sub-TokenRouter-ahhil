@@ -16,9 +16,23 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
 
+// request_resources_test.go exercises gateway admission and body reads through
+// shared process and tenant counters. Held handlers expose the live count while
+// other requests enter and leave, and completed handlers release their slots.
+
+// TestRequestResourcesUnavailable distinguishes a missing or disabled counter
+// from a gateway with no traffic. Only the configured gateway reports zero.
+func TestRequestResourcesUnavailable(t *testing.T) {
+	var absent *RequestResources
+	require.Nil(t, absent.ActiveRequests())
+	require.Nil(t, NewRequestResources(RequestResourceOptions{}).ActiveRequests())
+	require.Equal(t, new(0), NewRequestResources(RequestResourceOptions{MaxConcurrent: 1}).ActiveRequests())
+}
+
 // TestRequestResourcesConcurrentLargeBodies holds eleven requests past the
 // former size-class and shared working-set thresholds. Replaying one immutable
-// payload avoids allocating a separate copy for every active handler.
+// payload avoids allocating a separate copy for every active handler. The
+// sample taken at capacity must survive the release of every slot.
 func TestRequestResourcesConcurrentLargeBodies(t *testing.T) {
 	const count = 11
 	resources := NewRequestResources(RequestResourceOptions{MaxConcurrent: count, MaxPerTenant: count})
@@ -52,11 +66,13 @@ func TestRequestResourcesConcurrentLargeBodies(t *testing.T) {
 			t.Fatalf("request rejected before body read: %d", status)
 		}
 	}
+	sample := resources.ActiveRequests()
 	close(release)
 	for range count {
 		require.Equal(t, http.StatusNoContent, <-finished)
 	}
-	require.Zero(t, resources.active)
+	require.Equal(t, new(count), sample)
+	require.Equal(t, new(0), resources.ActiveRequests())
 }
 
 // TestRequestResourcesLargeJSONReaders checks both decoding paths report the
@@ -100,7 +116,7 @@ func TestRequestResourcesCancelledBodyReaders(t *testing.T) {
 
 // TestRequestResourcesHTTPAdmission holds one user's request while another arrives.
 // The same user receives a retryable limit response, another user can proceed,
-// and completing the held handler returns all process and tenant reservations.
+// and the held handler counts once until it returns both reservations.
 func TestRequestResourcesHTTPAdmission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := NewRequestResources(RequestResourceOptions{MaxConcurrent: 2, MaxPerTenant: 1})
@@ -136,8 +152,10 @@ func TestRequestResourcesHTTPAdmission(t *testing.T) {
 		engine.ServeHTTP(httptest.NewRecorder(), first)
 	}()
 	<-entered
+	assert.Equal(t, new(1), r.ActiveRequests())
 	blocked := httptest.NewRecorder()
 	engine.ServeHTTP(blocked, httptest.NewRequest(http.MethodPost, "/request", strings.NewReader(`{}`)))
+	assert.Equal(t, new(1), r.ActiveRequests())
 	require.Equal(t, http.StatusServiceUnavailable, blocked.Code)
 	require.Equal(t, "1", blocked.Header().Get("Retry-After"))
 	other := httptest.NewRequest(http.MethodPost, "/request", strings.NewReader(`{}`))
@@ -147,6 +165,6 @@ func TestRequestResourcesHTTPAdmission(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, accepted.Code)
 	close(release)
 	<-finished
-	require.Zero(t, r.active)
+	require.Equal(t, new(0), r.ActiveRequests())
 	require.Empty(t, r.tenants)
 }

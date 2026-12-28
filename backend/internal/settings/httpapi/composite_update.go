@@ -1690,7 +1690,9 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.OpenAIQuotaAutoPauseSettings
 		}(),
-		OpenAIQuotaAutoPauseSettingsSet: req.OpenAIQuotaAutoPauseSettings != nil,
+		OpenAIQuotaAutoPauseSettingsSet:  req.OpenAIQuotaAutoPauseSettings != nil,
+		AdminBalanceAlertMaxEmails:       intValueOrDefault(req.AdminBalanceAlertMaxEmails, previousSettings.AdminBalanceAlertMaxEmails),
+		AdminBalanceAlertIntervalMinutes: intValueOrDefault(req.AdminBalanceAlertIntervalMinutes, previousSettings.AdminBalanceAlertIntervalMinutes),
 		BalanceLowNotifyEnabled: func() bool {
 			if req.BalanceLowNotifyEnabled != nil {
 				return *req.BalanceLowNotifyEnabled

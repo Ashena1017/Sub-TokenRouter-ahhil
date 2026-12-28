@@ -900,7 +900,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useSwipeSelect } from '@/composables/useSwipeSelect'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled } from '@/composables/useStepUp'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { formatDateTime } from '@/utils/format'
 import { countryCodeToFlagEmoji } from '@/utils/countryFlag'
@@ -1030,7 +1030,7 @@ const { panelStyle: moreActionsPanelStyle } = useAnchoredPanel(
 // pagination stores the current page, page size, and server totals used by the table controls.
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: normalizeTablePageSize(), // requested row count
+  page_size: getPersistedPageSize(), // requested row count
   total: 0, // matching record count
   pages: 0, // matching page count
 })

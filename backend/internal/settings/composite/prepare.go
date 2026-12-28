@@ -105,6 +105,9 @@ func prepareSnapshot(settings *Snapshot, gatewayRules gateway.AdminSettingsRules
 	settings.ApplyIdentityAdminSettings(identityInput)
 
 	billingInput := settings.BillingAdminSettings()
+	if collectValues && billingInput.AdminBalanceAlertPolicy == (billing.AdminBalanceAlertPolicy{}) {
+		billingInput.AdminBalanceAlertPolicy = billing.ParseAdminBalanceAlertPolicy(nil)
+	}
 	billingValues, err := billing.PrepareAdminSettings(&billingInput)
 	if err != nil {
 		return nil, err

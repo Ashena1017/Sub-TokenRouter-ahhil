@@ -18,10 +18,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 )
 
-// Administrator JWT requests compare signed versions with the currently loaded
-// account through both Bearer headers and WebSocket subprotocols. The
-// repository fixture exposes configured ID lookup and an absent avatar, making
-// other authentication repository operations fail if reached.
+// admin_auth_test.go checks administrator JWT versions against the current
+// account through Bearer headers and WebSocket subprotocols. Group and private
+// alert requests must reject anonymous callers and ordinary users before any
+// administrator handler accesses its storage dependencies.
 
 // stubUserRepo exposes configured account lookup and rejects unexpected
 // authentication repository calls.
@@ -155,8 +155,8 @@ func TestAdminAuthJWTValidatesTokenVersion(t *testing.T) {
 	})
 }
 
-// TestAdminAuthProtectsIdentityGroupRoutes sends an ordinary user token to
-// each identity administration endpoint. Authentication must reject every
+// TestAdminAuthProtectsIdentityGroupRoutes sends anonymous and ordinary user
+// requests to group and private balance alert endpoints. Authentication rejects every
 // request before the unconfigured management handler can access its dependencies.
 func TestAdminAuthProtectsIdentityGroupRoutes(t *testing.T) {
 	authService := identity.NewSessionService(identity.SessionOptions{Secret: "test-secret", ExpireHour: 1}, nil, nil, nil, nil)
@@ -170,6 +170,7 @@ func TestAdminAuthProtectsIdentityGroupRoutes(t *testing.T) {
 	router := gin.New()
 	admin := router.Group("/api/v1/admin", identityhttp.AdminAuth(authService, userService, nil, nil))
 	identityhttp.RegisterMemberGroupAdminRoutes(admin, &identityhttp.MemberGroupHandler{})
+	identityhttp.RegisterUserManagementRoutes(admin, &identityhttp.AdminUserHandler[struct{}]{}, &identityhttp.UserAttributeHandler{})
 	for _, route := range []struct {
 		method string
 		path   string
@@ -180,6 +181,8 @@ func TestAdminAuthProtectsIdentityGroupRoutes(t *testing.T) {
 		{http.MethodPut, "/api/v1/admin/identity-groups/bonus_5/members"},
 		{http.MethodGet, "/api/v1/admin/identity-groups/ahhilai/rates"},
 		{http.MethodPut, "/api/v1/admin/identity-groups/ahhilai/rates"},
+		{http.MethodGet, "/api/v1/admin/users/7/balance-alert"},
+		{http.MethodPut, "/api/v1/admin/users/7/balance-alert"},
 	} {
 		for _, scenario := range []struct {
 			name   string

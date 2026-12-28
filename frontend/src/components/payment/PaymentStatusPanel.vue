@@ -1,6 +1,36 @@
 <template>
   <!-- Payment instructions use a centered single column with a bounded width. -->
   <div class="mx-auto w-full max-w-md">
+    <DefineAlipayCheck>
+      <div class="space-y-3 pb-2 text-center">
+        <div role="status" aria-live="polite" class="space-y-1 text-sm leading-5">
+          <p
+            v-if="manualCheck !== 'idle'"
+            class="flex items-center justify-center gap-2 font-medium text-ink"
+          >
+            <Icon
+              :name="manualCheck === 'error' ? 'refresh' : 'loader'"
+              size="sm"
+              :class="{ 'motion-safe:animate-spin': manualCheck !== 'error' }"
+              :animate-on-hover="false"
+            />
+            {{ checkMessage }}
+          </p>
+          <p class="text-balance text-ink-secondary">{{ t('payment.qr.confirmationHint') }}</p>
+        </div>
+        <button
+          v-if="orderId && alipayTradeNo"
+          type="button"
+          data-test="check-alipay"
+          class="btn btn-primary w-full"
+          :disabled="cancelling || manualCheck === 'checking' || !canRecheck"
+          :aria-busy="manualCheck === 'checking'"
+          @click="checkAlipayNow"
+        >
+          {{ manualCheck === 'idle' ? t('payment.qr.alreadyPaid') : t('payment.qr.checkAgain') }}
+        </button>
+      </div>
+    </DefineAlipayCheck>
     <RechargeBreakdown
       :snapshot="paidOrder?.recharge_snapshot ?? props.rechargeSnapshot"
       class="card mb-4 p-4"
@@ -131,12 +161,14 @@
           </div>
           <p class="mt-4 text-lg font-semibold text-gray-900 dark:text-white">
             {{
-              deepLinkState === 'backgrounded'
-                ? t('payment.qr.alipayContinueInApp')
-                : t('payment.qr.alipayOpening')
+              manualCheck !== 'idle'
+                ? waitingLabel
+                : deepLinkState === 'backgrounded'
+                  ? t('payment.qr.alipayContinueInApp')
+                  : t('payment.qr.alipayOpening')
             }}
           </p>
-          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">
+          <p v-if="manualCheck === 'idle'" class="mt-1 text-sm text-gray-500 dark:text-dark-400">
             {{ t('payment.qr.alipayWaitingHint') }}
           </p>
           <button
@@ -157,7 +189,7 @@
               class="h-2 w-2 animate-pulse rounded-full bg-primary-500"
               aria-hidden="true"
             ></span>
-            {{ t('payment.qr.waitingPayment') }}
+            {{ waitingLabel }}
           </span>
           <span class="text-gray-500 dark:text-dark-400">
             {{ t('payment.qr.expiresIn') }}
@@ -166,9 +198,12 @@
             }}</span>
           </span>
         </div>
+        <div class="mx-6 border-t border-black/6 pt-4 pb-2 dark:border-dark-700">
+          <AlipayCheck />
+        </div>
       </div>
       <div v-else data-test="alipay-qr-fallback" class="card p-6">
-        <div class="text-center">
+        <div v-if="manualCheck === 'idle'" class="text-center">
           <p class="text-lg font-semibold text-gray-900 dark:text-white">
             {{ t('payment.qr.alipayFallbackTitle') }}
           </p>
@@ -212,7 +247,10 @@
             </div>
           </div>
         </div>
-        <p class="mt-4 text-center text-sm leading-6 text-gray-600 dark:text-dark-300">
+        <p
+          v-if="manualCheck === 'idle'"
+          class="mt-4 text-center text-sm leading-6 text-gray-600 dark:text-dark-300"
+        >
           {{ t('payment.qr.alipaySaveAndScanHint') }}
         </p>
         <div class="mt-5 grid gap-2 sm:grid-cols-2">
@@ -233,7 +271,8 @@
             {{ t('payment.qr.saveQRCode') }}
           </button>
         </div>
-        <button class="btn btn-secondary mt-2 w-full" @click="handleDone">
+        <div class="mt-4"><AlipayCheck /></div>
+        <button class="btn btn-secondary w-full" @click="handleDone">
           {{ t('payment.result.backToRecharge') }}
         </button>
       </div>
@@ -260,7 +299,11 @@
             </span>
           </div>
         </div>
-        <p v-if="scanHint" class="mt-4 text-sm text-gray-500 dark:text-dark-400">{{ scanHint }}</p>
+        <p
+          v-if="scanHint && manualCheck === 'idle'"
+          class="mt-4 text-sm text-gray-500 dark:text-dark-400"
+          >{{ scanHint }}</p
+        >
         <button v-if="payUrl" class="btn btn-secondary mt-4 text-sm" @click="reopenPopup">
           {{ t('payment.qr.openPayWindow') }}
         </button>
@@ -270,7 +313,7 @@
       >
         <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
           <span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true"></span>
-          {{ t('payment.qr.waitingPayment') }}
+          {{ waitingLabel }}
         </span>
         <span class="text-gray-500 dark:text-dark-400">
           {{ t('payment.qr.expiresIn') }}
@@ -280,7 +323,12 @@
         </span>
       </div>
       <div class="mx-6 border-t border-black/6 py-4 dark:border-dark-700">
-        <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
+        <AlipayCheck v-if="isAlipay" />
+        <button
+          class="btn btn-secondary w-full"
+          :disabled="cancelling || manualCheck === 'checking'"
+          @click="handleCancel"
+        >
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
       </div>
@@ -351,7 +399,7 @@
         <p class="mt-4 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
           {{ displayPaymentAmount }}
         </p>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        <p v-if="manualCheck === 'idle'" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('payment.qr.payInNewWindowHint') }}
         </p>
         <button v-if="payUrl" class="btn btn-secondary mt-5 text-sm" @click="reopenPopup">
@@ -363,23 +411,35 @@
       >
         <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
           <span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true"></span>
-          {{ t('payment.qr.waitingPayment') }}
+          {{ waitingLabel }}
         </span>
         <span class="font-semibold tabular-nums text-gray-900 dark:text-white">{{
           countdownDisplay
         }}</span>
       </div>
       <div class="mx-6 border-t border-black/6 py-4 dark:border-dark-700">
-        <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
+        <AlipayCheck v-if="isAlipay" />
+        <button
+          class="btn btn-secondary w-full"
+          :disabled="cancelling || manualCheck === 'checking'"
+          @click="handleCancel"
+        >
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
       </div>
     </div>
+    <p
+      v-if="!outcome && props.orderType === 'balance' && (isAlipay || isWxpay)"
+      class="mt-3 px-2 text-center text-sm leading-6 text-balance text-ink-secondary"
+    >
+      {{ t('payment.qr.delayedCreditHint') }}
+    </p>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { createReusableTemplate, useEventListener, useTimeout } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import RechargeBreakdown from './RechargeBreakdown.vue'
 import { usePaymentStore } from '@/stores/payment'
@@ -414,7 +474,9 @@ import {
  *
  * Polling distinguishes gateway PROCESSING from terminal payment outcomes and slows its
  * cadence while processing. Pending wallet orders can request bounded upstream
- * verification when callbacks have not updated local state. Cancellation that reports an
+ * verification when callbacks have not updated local state. Alipay shares one provider
+ * lookup between manual checks and automatic recovery while polling local state separately
+ * so a webhook can finish checkout during a slow lookup. Cancellation that reports an
  * already-paid order resolves that order before choosing a terminal presentation. Timer
  * and deep-link cleanup is shared by settlement, dismissal, and component teardown, while
  * repeated matching outcome publication is suppressed.
@@ -519,6 +581,8 @@ let alipayLauncher: AlipayDeepLinkLauncher | null = null
 // Polling and verification intervals are milliseconds; processing slows local checks, while
 // upstream recovery also has a bounded attempt budget.
 const PENDING_POLL_INTERVAL_MS = 3000
+const ALIPAY_POLL_INTERVAL_MS = 1000
+const ALIPAY_RECHECK_INTERVAL_MS = 5000
 const PROCESSING_POLL_INTERVAL_MS = 15000
 const VERIFY_RETRY_INTERVAL_MS = 15000
 const VERIFY_RETRY_MAX_ATTEMPTS = 6
@@ -528,6 +592,27 @@ const VERIFY_RETRY_MAX_ATTEMPTS = 6
 const isEPUSDT = computed(() => props.paymentType === 'epusdt')
 const isAlipay = computed(() => isBuiltInAlipayMethod(props.paymentType))
 const isWxpay = computed(() => isBuiltInWxpayMethod(props.paymentType))
+/**
+ * Alipay checkout variants share one manual check and retry delay. The merchant number
+ * can also arrive with a saved order when the initial checkout snapshot omits it.
+ */
+const [DefineAlipayCheck, AlipayCheck] = createReusableTemplate()
+const alipayTradeNo = ref(props.outTradeNo?.trim() || '')
+const manualCheck = ref<'idle' | 'checking' | 'pending' | 'error'>('idle')
+const { ready: canRecheck, start: delayRecheck } = useTimeout(ALIPAY_RECHECK_INTERVAL_MS, {
+  controls: true,
+  immediate: false,
+})
+let alipayVerifyInFlight = false
+let dismissed = false
+const waitingLabel = computed(() =>
+  manualCheck.value === 'idle' ? t('payment.qr.waitingPayment') : t('payment.qr.awaitingReceipt'),
+)
+const checkMessage = computed(() => {
+  if (manualCheck.value === 'error') return t('payment.qr.checkUnavailable')
+  if (manualCheck.value === 'checking') return t('payment.qr.checkingPayment')
+  return t('payment.qr.autoUpdating')
+})
 const isMobileAlipayDeepLink = computed(
   () => props.mobileAlipayDeepLink === true && isAlipay.value && !!qrUrl.value,
 )
@@ -711,7 +796,8 @@ let pollInFlight = false
  * in-flight flag is released in finally.
  */
 async function pollStatus() {
-  if (!props.orderId || outcome.value || pollInFlight) return
+  if (!props.orderId || dismissed || outcome.value || pollInFlight) return
+  if (isAlipay.value && document.visibilityState === 'hidden') return
   pollInFlight = true
   try {
     // Stripe verifies upstream directly; pending WeChat and Alipay precreate orders throttle
@@ -721,9 +807,9 @@ async function pollStatus() {
       upstreamOutTradeNo && props.paymentType === 'stripe'
         ? await verifyOrderWithUpstream(upstreamOutTradeNo)
         : await paymentStore.pollOrderStatus(props.orderId)
-    if (outcome.value) return
+    if (dismissed || outcome.value || cancelling.value) return
     order = await tryRecoverPendingOrder(order)
-    if (outcome.value) return
+    if (dismissed || outcome.value || cancelling.value) return
     applyResolvedOrderStatus(order)
   } finally {
     pollInFlight = false
@@ -739,7 +825,7 @@ async function pollStatus() {
  * the current waiting state available for later polls.
  */
 function applyResolvedOrderStatus(order: PaymentOrder | null): boolean {
-  if (!order) return false
+  if (!order || order.id !== props.orderId || dismissed || outcome.value) return false
   if (order.status === 'PROCESSING') {
     enterProcessingState()
     return true
@@ -796,6 +882,56 @@ async function verifyOrderWithUpstream(outTradeNo: string): Promise<PaymentOrder
 }
 
 /**
+ * checkAlipayNow requests confirmation from the server even during the automatic retry
+ * interval. A click during automatic verification uses that response. Only the server's
+ * order status can settle the panel.
+ */
+function checkAlipayNow() {
+  if (!isAlipay.value || !alipayTradeNo.value || !props.orderId || dismissed || outcome.value)
+    return
+  if (
+    isProcessing.value ||
+    cancelling.value ||
+    manualCheck.value === 'checking' ||
+    !canRecheck.value
+  )
+    return
+  manualCheck.value = 'checking'
+  delayRecheck()
+  void verifyAlipayPayment(alipayTradeNo.value)
+}
+
+/**
+ * verifyAlipayPayment shares a single provider request between automatic recovery and
+ * the buyer's payment check. Local reads continue independently, so a webhook can settle
+ * the order before the provider responds. A late response cannot replace that result or
+ * reopen a dismissed panel. The buyer sees a retry message when the request fails, while
+ * an automatic lookup leaves the initial scan instructions alone.
+ */
+async function verifyAlipayPayment(outTradeNo: string) {
+  if (alipayVerifyInFlight) return
+  alipayVerifyInFlight = true
+  lastVerifyAt = Date.now()
+  try {
+    const { data: order } = await paymentAPI.verifyOrder(outTradeNo)
+    if (dismissed || outcome.value || isProcessing.value || cancelling.value) return
+    if (!order || order.id !== props.orderId || order.out_trade_no !== outTradeNo) {
+      if (manualCheck.value !== 'idle') manualCheck.value = 'error'
+      return
+    }
+    if (!applyResolvedOrderStatus(order) && manualCheck.value !== 'idle') {
+      manualCheck.value = 'pending'
+    }
+  } catch {
+    if (!dismissed && !outcome.value && !isProcessing.value && manualCheck.value !== 'idle') {
+      manualCheck.value = 'error'
+    }
+  } finally {
+    alipayVerifyInFlight = false
+  }
+}
+
+/**
  * tryRecoverPendingOrder supplements a local pending wallet order with upstream
  * verification. It accepts Alipay, WeChat, and GMPay methods with a trade reference, applies both
  * a time interval and a maximum attempt count, and records the attempt before awaiting the
@@ -804,7 +940,8 @@ async function verifyOrderWithUpstream(outTradeNo: string): Promise<PaymentOrder
  * discarding the server state already fetched.
  */
 async function tryRecoverPendingOrder(order: PaymentOrder | null): Promise<PaymentOrder | null> {
-  if (!order || (!isWxpay.value && !isAlipay.value && !isEPUSDT.value)) return order
+  if (!order || isProcessing.value || (!isWxpay.value && !isAlipay.value && !isEPUSDT.value))
+    return order
   const outTradeNo = String(order.out_trade_no || props.outTradeNo || '').trim()
   if (!outTradeNo) return order
   if (
@@ -813,6 +950,10 @@ async function tryRecoverPendingOrder(order: PaymentOrder | null): Promise<Payme
       .toUpperCase() !== 'PENDING'
   )
     return order
+  if (isAlipay.value) {
+    if (order.id !== props.orderId || alipayVerifyInFlight) return order
+    alipayTradeNo.value = outTradeNo
+  }
   const now = Date.now()
   if (
     verifyAttempts >= VERIFY_RETRY_MAX_ATTEMPTS ||
@@ -823,8 +964,12 @@ async function tryRecoverPendingOrder(order: PaymentOrder | null): Promise<Payme
 
   // Record the attempt before awaiting verification so overlapping status work cannot reuse the
   // same retry interval or attempt count.
-  lastVerifyAt = now
   verifyAttempts += 1
+  if (isAlipay.value) {
+    void verifyAlipayPayment(outTradeNo)
+    return order
+  }
+  lastVerifyAt = now
   try {
     const response = await paymentAPI.verifyOrder(outTradeNo)
     return response.data ?? order
@@ -874,10 +1019,11 @@ function startCountdown(seconds: number) {
  * show the translated error, and the cancelling flag clears in finally.
  */
 async function handleCancel() {
-  if (!props.orderId || cancelling.value) return
+  if (!props.orderId || cancelling.value || manualCheck.value === 'checking') return
   cancelling.value = true
   try {
     const response = await paymentAPI.cancelOrder(props.orderId)
+    if (dismissed || outcome.value) return
     cleanup()
     if (
       (
@@ -892,6 +1038,7 @@ async function handleCancel() {
       const order = upstreamOutTradeNo
         ? await verifyOrderWithUpstream(upstreamOutTradeNo)
         : await paymentStore.pollOrderStatus(props.orderId)
+      if (dismissed || outcome.value) return
       if (!applyResolvedOrderStatus(order)) {
         startCountdown(remainingSeconds.value)
         startPolling()
@@ -908,10 +1055,11 @@ async function handleCancel() {
 
 /**
  * handleDone clears polling and countdown timers and disposes the Alipay launcher before
- * emitting the parent's dismissal event. Already-running requests continue and can still
- * apply their results when the panel has no terminal outcome.
+ * emitting the parent's dismissal event. A late order response cannot navigate the buyer
+ * away from the next checkout.
  */
 function handleDone() {
+  dismissed = true
   cleanup()
   emit('done')
 }
@@ -940,7 +1088,9 @@ function cleanup() {
  * Reusing the active cadence leaves its timer untouched, while cleanup releases the
  * interval on settlement or unmount.
  */
-function startPolling(intervalMs = PENDING_POLL_INTERVAL_MS) {
+function startPolling(
+  intervalMs = isAlipay.value ? ALIPAY_POLL_INTERVAL_MS : PENDING_POLL_INTERVAL_MS,
+) {
   if (pollTimer && pollIntervalMs === intervalMs) return
   if (pollTimer) clearInterval(pollTimer)
   pollIntervalMs = intervalMs
@@ -980,5 +1130,13 @@ onMounted(() => {
   })
   alipayLauncher.launch()
 })
-onUnmounted(() => cleanup())
+useEventListener(document, 'visibilitychange', () => {
+  if (isAlipay.value && !isProcessing.value && document.visibilityState === 'visible') {
+    void pollStatus()
+  }
+})
+onUnmounted(() => {
+  dismissed = true
+  cleanup()
+})
 </script>

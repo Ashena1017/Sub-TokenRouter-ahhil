@@ -30,6 +30,7 @@ var identityAssemblyProviders = wire.NewSet(
 	provideEmailCache,
 	provideEmailChallenges,
 	provideIdentityAdmin,
+	provideAdminBalanceAlerts,
 	provideTotp,
 	providePasskey,
 	providePasskeyHTTP,

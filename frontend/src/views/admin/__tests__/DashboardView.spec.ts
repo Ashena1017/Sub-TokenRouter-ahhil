@@ -11,17 +11,21 @@ import DashboardView from '../DashboardView.vue'
 // initial date-range request, while a deferred snapshot lets the test observe the
 // layout skeleton before summary cards become available.
 
-// Hoisted dashboard endpoint mocks provide independently controlled summary, user
-// trend, and ranking responses for component initialization tests.
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(() => ({
-  getSnapshotV2: vi.fn(),
-  getUserUsageTrend: vi.fn(),
-  getUserSpendingRanking: vi.fn(),
-}))
+// Hoisted dashboard mocks keep live counts independent of the summary, user trend,
+// and ranking responses during component initialization.
+const { getActiveRequests, getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(
+  () => ({
+    getActiveRequests: vi.fn(),
+    getSnapshotV2: vi.fn(),
+    getUserUsageTrend: vi.fn(),
+    getUserSpendingRanking: vi.fn(),
+  }),
+)
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     dashboard: {
+      getActiveRequests,
       getSnapshotV2,
       getUserUsageTrend,
       getUserSpendingRanking,
@@ -98,6 +102,7 @@ describe('admin DashboardView', () => {
     pinia = createPinia()
     setActivePinia(pinia)
 
+    getActiveRequests.mockReset().mockResolvedValue(18)
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
@@ -125,7 +130,7 @@ describe('admin DashboardView', () => {
 
   // The snapshot request remains pending while the mounted dashboard initializes. The
   // layout skeleton must stay visible until the deferred response resolves, then give
-  // way to summary cards with the dashboard's live-rate label and measurements.
+  // way to summary cards with the dashboard's minute rates and live gateway count.
   it('数据未返回时显示布局骨架，返回后渲染统计卡', async () => {
     let resolveSnapshot!: (value: unknown) => void
     getSnapshotV2.mockImplementationOnce(
@@ -151,6 +156,7 @@ describe('admin DashboardView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="dashboard-skeleton"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('admin.dashboard.apiKeys')
+    expect(getActiveRequests).not.toHaveBeenCalled()
 
     resolveSnapshot({
       stats: { ...createDashboardStats(), rpm: 23, tpm: 4500 },
@@ -162,6 +168,8 @@ describe('admin DashboardView', () => {
     expect(wrapper.text()).toContain('admin.dashboard.apiKeys')
     expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('23')
     expect(wrapper.get('[data-testid="performance-tpm"]').text()).toBe('4.50K')
+    expect(wrapper.get('[data-testid="performance-concurrency"]').text()).toBe('18')
+    expect(wrapper.text()).toContain('admin.dashboard.totalConcurrency')
     expect(
       wrapper.get('[data-testid="performance-metrics-card"] [title]').attributes('title'),
     ).toBe('admin.dashboard.performanceHint')

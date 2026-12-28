@@ -764,7 +764,7 @@
       <MotionTransition name="dropdown-fade">
         <div
           v-if="activeMenuId !== null && menuPosition"
-          class="action-menu action-menu-content w-48 overflow-hidden"
+          class="action-menu action-menu-content max-h-[calc(100dvh-1rem)] w-48 overflow-y-auto"
           :style="{ top: menuPosition.top + 'px', left: menuPosition.left + 'px' }"
         >
           <div class="py-1">
@@ -836,6 +836,17 @@
                   {{ t('admin.users.balanceHistory') }}
                 </button>
 
+                <button
+                  @click="
+                    balanceAlertUser = user;
+                    closeActionMenu();
+                  "
+                  class="dropdown-item"
+                >
+                  <Icon name="bell" size="sm" class="text-gray-400" />
+                  {{ t('admin.users.balanceAlert.title') }}
+                </button>
+
                 <div class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
 
                 <button
@@ -903,6 +914,12 @@
       @close="closeBalanceModal"
       @success="handleBalanceSuccess"
     />
+    <UserBalanceAlertModal
+      v-if="balanceAlertUser"
+      :key="balanceAlertUser.id"
+      :user="balanceAlertUser"
+      @close="balanceAlertUser = null"
+    />
     <UserBalanceHistoryModal
       :show="showBalanceHistoryModal"
       :user="balanceHistoryUser"
@@ -931,7 +948,7 @@ import UserIdentityModal from '@/components/admin/user/UserIdentityModal.vue'
 import { identityName } from '@/api/identityGroups'
 import { useAppStore } from '@/stores/app'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -980,6 +997,7 @@ import BulkEditUserModal from '@/components/admin/user/BulkEditUserModal.vue'
 import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
 import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
 import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
+import UserBalanceAlertModal from '@/components/admin/user/UserBalanceAlertModal.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import GroupReplaceModal from '@/components/admin/user/GroupReplaceModal.vue'
 
@@ -1608,12 +1626,12 @@ const getUserSelectionLabel = (user: AdminUser) =>
   t('admin.users.bulkLimits.selectUser', { email: user.email })
 
 // Enabled definitions and per-user attribute values feed dynamic columns, while
-// pagination stores the primary list response counts.
+// pagination restores the saved page size and tracks the primary list response counts.
 const attributeDefinitions = ref<UserAttributeDefinition[]>([])
 const userAttributeValues = ref<Record<number, Record<number, string>>>({})
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: normalizeTablePageSize(), // requested row count
+  page_size: getPersistedPageSize(), // requested row count
   total: 0, // matching row count
   pages: 0, // matching page count
 })
@@ -1748,7 +1766,7 @@ const openActionMenu = (user: AdminUser, e: MouseEvent) => {
     // The position calculation reserves the menu footprint and viewport padding
     // before clamping the floating action panel around its trigger.
     const menuWidth = 200
-    const menuHeight = 240
+    const menuHeight = 330
     const padding = 8
     const viewportWidth = window.innerWidth
     const viewportHeight = window.innerHeight
@@ -1783,7 +1801,7 @@ const openActionMenu = (user: AdminUser, e: MouseEvent) => {
       // before publishing coordinates so its actions remain reachable inside the
       // viewport.
       if (top + menuHeight > viewportHeight - padding) {
-        top = viewportHeight - menuHeight - padding
+        top = Math.max(padding, viewportHeight - menuHeight - padding)
       }
     }
 
@@ -1848,6 +1866,9 @@ const groupReplaceOldGroup = ref<{
 const showBalanceModal = ref(false)
 const balanceUser = ref<AdminUser | null>(null)
 const balanceOperation = ref<'add' | 'subtract'>('add')
+
+// balanceAlertUser keys a fresh administrator alert draft for each selected account.
+const balanceAlertUser = ref<AdminUser | null>(null)
 
 // Balance-history visibility and its account also supply the target when history
 // actions open deposit or withdrawal. The refresh key advances after each completed
@@ -2259,9 +2280,10 @@ const handleWithdrawFromHistory = () => {
   }
 }
 
-// handleScroll closes the floating user menu when captured scrolling changes its
-// position.
-const handleScroll = () => {
+// handleScroll dismisses the floating menu when its anchor moves, but lets the
+// menu itself scroll on short screens so its last actions remain accessible.
+const handleScroll = (event: Event) => {
+  if (event.target instanceof Element && event.target.closest('.action-menu-content')) return
   closeActionMenu()
 }
 

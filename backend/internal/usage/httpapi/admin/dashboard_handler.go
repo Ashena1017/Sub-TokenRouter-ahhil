@@ -14,7 +14,7 @@ import (
 )
 
 // dashboard_handler.go serves administrator dashboard statistics, filtered
-// charts, and batch usage reports.
+// charts, live gateway concurrency, and batch usage reports.
 // Administrator dashboard charts parse optional scopes before using
 // dashboard-owned result caches. A supplied request category takes precedence
 // over legacy stream text for trend, model and group charts, while user
@@ -27,12 +27,14 @@ import (
 // normalize IDs before cache lookup, and spending ranking applies its own
 // result-limit cap.
 
-// DashboardHandler serves administrator reports using a bound dashboard and
-// range calendar.
+// DashboardHandler serves administrator reports and live gateway activity.
 type DashboardHandler struct {
 	calendar         timezone.Calendar       // query parsing date calendar
 	dashboardService *usage.DashboardService // dashboard report and cache service
 	startTime        time.Time               // handler construction uptime anchor
+	// activeRequests samples this process on demand. A missing reader or nil
+	// sample means the gateway does not report its live request count.
+	activeRequests func() *int
 }
 
 // BatchUsersUsageRequest carries user identifiers submitted for administrator
@@ -62,15 +64,15 @@ func parseOptionalBoolDashboardFilter(c *gin.Context, key string) (*bool, error)
 	return &value, nil
 }
 
-// NewDashboardHandler binds report queries and the range calendar, capturing
-// the current instant for uptime. Returned uptime measures elapsed time from
-// this construction call, so callers create the handler during application
-// route wiring.
-func NewDashboardHandler(dashboardService *usage.DashboardService, calendar timezone.Calendar) *DashboardHandler {
+// NewDashboardHandler binds report queries, the range calendar, and an optional
+// live request reader. Uptime starts at construction, so callers create the
+// handler during application route wiring.
+func NewDashboardHandler(dashboardService *usage.DashboardService, calendar timezone.Calendar, activeRequests func() *int) *DashboardHandler {
 	return &DashboardHandler{
 		calendar:         calendar,
 		dashboardService: dashboardService,
 		startTime:        time.Now(),
+		activeRequests:   activeRequests,
 	}
 }
 
@@ -190,13 +192,17 @@ func (h *DashboardHandler) GetStats(c *gin.Context) {
 	})
 }
 
-// GetRealtimeMetrics returns fixed zero values for the dashboard's
-// placeholder realtime fields. It samples no live activity, so the response
-// describes this endpoint's current placeholder state even while other
-// reports contain measured usage.
+// GetRealtimeMetrics samples this instance's gateway outside the dashboard
+// snapshot cache. An unavailable count is null, while an idle gateway reports
+// zero. The other fields remain zero for client compatibility.
 func (h *DashboardHandler) GetRealtimeMetrics(c *gin.Context) {
+	var activeRequests *int
+	if h.activeRequests != nil {
+		activeRequests = h.activeRequests()
+	}
+	c.Header("Cache-Control", "no-store")
 	response.Success(c, gin.H{
-		"active_requests":       0,
+		"active_requests":       activeRequests,
 		"requests_per_minute":   0,
 		"average_response_time": 0,
 		"error_rate":            0.0,

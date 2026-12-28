@@ -45,6 +45,8 @@ func RegisterUserManagementRoutes[K any](admin *gin.RouterGroup, endpoint *Admin
 		adminapi.Register(users, ManagementOperations["users.update"], endpoint.Update)
 		adminapi.Register(users, ManagementOperations["users.delete"], endpoint.Delete)
 		adminapi.Register(users, ManagementOperations["users.balance.create"], endpoint.UpdateBalance)
+		adminapi.Register(users, ManagementOperations["users.balance_alert.get"], endpoint.GetBalanceAlert)
+		adminapi.Register(users, ManagementOperations["users.balance_alert.update"], endpoint.UpdateBalanceAlert)
 		adminapi.Register(users, ManagementOperations["users.api_keys.list"], endpoint.GetUserAPIKeys)
 		adminapi.Register(users, ManagementOperations["users.usage.list"], endpoint.GetUserUsage)
 		adminapi.Register(users, ManagementOperations["users.balance_history.list"], endpoint.GetBalanceHistory)

@@ -1518,7 +1518,7 @@ import { useAppStore } from '@/stores/app'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useClipboard } from '@/composables/useClipboard'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { keysAPI } from '@/api/keys'
@@ -1738,11 +1738,11 @@ let resetTimer: ReturnType<typeof setInterval> | null = null
 const usageStats = ref<Record<string, BatchApiKeyUsageStats>>({})
 const userGroupRates = ref<Record<number, number>>({})
 
-// pagination stores the selected page and configured page size alongside server totals;
+// pagination stores the selected page and restored page size alongside server totals;
 // sortState supplies the request ordering for that list.
 const pagination = ref({
   page: 1,
-  page_size: normalizeTablePageSize(),
+  page_size: getPersistedPageSize(),
   total: 0,
   pages: 0,
 })

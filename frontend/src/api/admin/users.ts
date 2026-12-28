@@ -12,7 +12,7 @@ import type { ApiKey } from '@/api/keys.types'
 /**
  * users.ts sends administrator user maintenance requests. List construction
  * expands nonempty custom attributes into bracketed query keys, while balance,
- * limits, and group replacement use dedicated payloads and return their
+ * administrator alerts, limits, and group replacement use dedicated payloads and return their
  * endpoint-specific results.
  */
 
@@ -46,6 +46,13 @@ export interface BatchUpdateUserLimitsRequest {
  */
 export interface BatchUpdateUserLimitsResponse {
   affected: number // Affected record count.
+}
+
+/** UserBalanceAlert describes private wallet monitoring for one administrator-selected account. */
+export interface UserBalanceAlert {
+  enabled: boolean // Administrator monitoring switch.
+  threshold: number // Wallet cutoff, zero when disabled.
+  recipient_email: string // Read-only administrator mailbox.
 }
 
 /**
@@ -154,6 +161,24 @@ export async function deleteUser(id: number): Promise<{
     message: string // Server-provided result message.
   }>(`/admin/users/${id}`)
   return data
+}
+
+/** getBalanceAlert reads the selected user's administrator-only monitoring settings. */
+export async function getBalanceAlert(id: number): Promise<UserBalanceAlert> {
+  const { data } = await apiClient.get<UserBalanceAlert>(`/admin/users/${id}/balance-alert`)
+  return data
+}
+
+/**
+ * updateBalanceAlert replaces the selected account's administrator alert settings.
+ * Disabling clears the threshold. Only the switch and amount are submitted; the
+ * server owns the recipient independently of this request.
+ */
+export async function updateBalanceAlert(id: number, enabled: boolean, threshold: number) {
+  await apiClient.put(`/admin/users/${id}/balance-alert`, {
+    enabled,
+    threshold: enabled ? threshold : 0,
+  })
 }
 
 /**
@@ -297,6 +322,8 @@ export const usersAPI = {
   update,
   delete: deleteUser,
   updateBalance,
+  getBalanceAlert,
+  updateBalanceAlert,
   batchUpdateLimits,
   toggleStatus,
   getUserApiKeys,

@@ -392,6 +392,8 @@ export function createSettingsForm() {
     openai_codex_user_agent: '',
     openai_allow_claude_code_codex_plugin: false,
     user_prompt_replacement_config: defaultUserPromptReplacementConfig(),
+    admin_balance_alert_max_emails: 2,
+    admin_balance_alert_interval_minutes: 10,
     balance_low_notify_enabled: false,
     balance_low_notify_threshold: 0,
     balance_low_notify_recharge_url: '',

@@ -27,10 +27,12 @@ export default {
     cacheToday: 'Cache (Today)',
     performance: 'Performance',
     performanceHint:
-      'Global rates over the last 60 seconds. RPM counts requests; TPM counts input and output tokens, excluding cached tokens.',
-    recentPerformance: 'Performance (last minute)',
+      'RPM counts requests and TPM counts input and output tokens across the site over the last minute, excluding cached tokens. Concurrency is live.',
     recentPerformanceHint:
-      'Requests and input/output tokens over the last 60 seconds, excluding cached tokens. Uses the current filters regardless of the selected date range.',
+      'RPM counts requests and TPM counts input and output tokens over the last minute, excluding cached tokens. Both use all filters except dates. Live concurrency ignores all filters.',
+    totalConcurrency: 'Total concurrency',
+    totalConcurrencyHint:
+      'Gateway requests in progress on this instance, including open WebSockets. Refreshes every 5 seconds.',
     avgResponse: 'Avg Response',
     averageTime: 'Average Time',
     active: 'active',
@@ -550,6 +552,19 @@ export default {
     useDepositWithdrawButtons: 'Please use deposit/withdraw buttons to adjust balance',
     balanceHistory: 'Recharge History',
     balanceHistoryTip: 'Click to open recharge history',
+    balanceAlert: {
+      title: 'Balance Alert',
+      enable: 'Enable balance alert',
+      threshold: 'Alert threshold',
+      recipient: 'Only the administrator at {email} receives this alert. The user is not emailed.',
+      rule: 'Set the interval and email limit under System Settings → Email → Administrator Balance Alerts. The count resets when the balance reaches or exceeds the threshold.',
+      alreadyLow:
+        'The balance is already below this threshold. Saving will notify the administrator at the next check.',
+      invalid: 'Enter a positive amount below 1 trillion with up to 8 decimal places.',
+      loadFailed: 'Could not load balance alert settings.',
+      saveFailed: 'Could not save the alert. Please try again.',
+      saved: 'Balance alert settings saved',
+    },
     columnAlwaysVisible: 'This column is always visible',
     platformBreakdown: 'Per-platform breakdown',
     platformBreakdownEmpty: 'No platform usage yet',

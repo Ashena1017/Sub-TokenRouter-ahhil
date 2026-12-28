@@ -754,7 +754,7 @@ import type { SubscriptionPlan } from '@/api/payment.types'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { Column } from '@/components/common/table/types'
 import { formatDateTimeToMinute } from '@/utils/format'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/table/DataTable.vue'
@@ -1061,7 +1061,7 @@ const sortState = reactive({
 
 const pagination = reactive({
   page: 1, // requested page number
-  page_size: normalizeTablePageSize(), // requested row count
+  page_size: getPersistedPageSize(), // requested row count
   total: 0, // matching row count
   pages: 0, // matching page count
 })

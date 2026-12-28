@@ -351,6 +351,9 @@ type Snapshot struct {
 	// for an ordinary update that omits the threshold object.
 	OpenAIQuotaAutoPauseSettingsSet bool // submitted quota threshold object presence
 
+	AdminBalanceAlertMaxEmails       int // administrator emails per low-balance episode
+	AdminBalanceAlertIntervalMinutes int // administrator check and retry interval
+
 	BalanceLowNotifyEnabled     bool    // low-balance mail notification switch
 	BalanceLowNotifyThreshold   float64 // low-balance mail trigger amount
 	BalanceLowNotifyRechargeURL string  // source low-balance recharge destination

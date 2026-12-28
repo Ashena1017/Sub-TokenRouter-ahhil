@@ -54,7 +54,8 @@ func TestDashboardHandler_SnapshotRatesSeparateUsers(t *testing.T) {
 	repo := &dashboardUserRatesRepoProbe{
 		global: usage.DashboardStats{TotalRequests: 900, Rpm: 90, Tpm: 9000},
 	}
-	handler := NewDashboardHandler(usage.NewDashboardService(repo, nil, nil, nil, usage.DashboardReaders{UserPerformance: repo}), timezone.NewCalendar(time.UTC))
+	service := usage.NewDashboardService(repo, nil, nil, nil, usage.DashboardReaders{UserPerformance: repo})
+	handler := NewDashboardHandler(service, timezone.NewCalendar(time.UTC), nil)
 	router := gin.New()
 	router.GET("/snapshot", handler.GetSnapshotV2)
 	base := "/snapshot?start_date=2001-01-01&end_date=2001-01-02&model=filtered&include_trend=false&include_model_stats=false&include_group_stats=false&include_users_trend=false"

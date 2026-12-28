@@ -512,6 +512,8 @@ export interface SystemSettings extends AuthSourceDefaultFields {
   /**
    * Balance, subscription-expiry and provider-limit notifications.
    */
+  admin_balance_alert_max_emails: number // Administrator emails per low-balance episode.
+  admin_balance_alert_interval_minutes: number // Administrator check and retry interval.
   balance_low_notify_enabled: boolean // Balance low notify enabled.
   balance_low_notify_threshold: number // Balance low notify threshold.
   balance_low_notify_recharge_url: string // Balance low notify recharge URL.
@@ -795,6 +797,8 @@ export interface UpdateSettingsRequest extends AuthSourceDefaultFields {
   /**
    * Balance, subscription-expiry and provider-limit notifications.
    */
+  admin_balance_alert_max_emails?: number // Administrator emails per low-balance episode.
+  admin_balance_alert_interval_minutes?: number // Administrator check and retry interval.
   balance_low_notify_enabled?: boolean // Balance low notify enabled.
   balance_low_notify_threshold?: number // Balance low notify threshold.
   balance_low_notify_recharge_url?: string // Balance low notify recharge URL.

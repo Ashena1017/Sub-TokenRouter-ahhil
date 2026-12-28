@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	settingvalues "github.com/TokenFlux/TokenRouter/internal/settings"
 )
@@ -23,13 +24,30 @@ import (
 // rates and reminder switches stored by the administrator settings
 // participant.
 const (
-	SettingKeyDefaultBalance                  = "default_balance"
-	SettingKeyDefaultSubscriptions            = "default_subscriptions"
-	SettingKeySubscriptionExpiryNotifyEnabled = "subscription_expiry_notify_enabled"
+	SettingKeyDefaultBalance                   = "default_balance"
+	SettingKeyDefaultSubscriptions             = "default_subscriptions"
+	SettingKeySubscriptionExpiryNotifyEnabled  = "subscription_expiry_notify_enabled"
+	SettingKeyAdminBalanceAlertMaxEmails       = "admin_balance_alert_max_emails"
+	SettingKeyAdminBalanceAlertIntervalMinutes = "admin_balance_alert_interval_minutes"
+
+	// The administrator form and background sender share these defaults and
+	// limits so a site without saved settings displays its actual delivery policy.
+	DefaultAdminBalanceAlertMaxEmails       = 2
+	DefaultAdminBalanceAlertIntervalMinutes = 10
+	maxAdminBalanceAlertEmails              = 100
+	maxAdminBalanceAlertIntervalMinutes     = 1440
 )
+
+// AdminBalanceAlertPolicy controls checks and mail for administrator-monitored accounts.
+type AdminBalanceAlertPolicy struct {
+	MaxEmails       int `json:"admin_balance_alert_max_emails"`       // Messages per low-balance episode.
+	IntervalMinutes int `json:"admin_balance_alert_interval_minutes"` // Check and retry interval.
+}
 
 // AdminSettings contains balance display, default entitlement, and notification settings.
 type AdminSettings struct {
+	AdminBalanceAlertPolicy // Private administrator notification limits.
+
 	BalanceIconSVG              string  `json:"balance_icon_svg"`                // configured balance icon markup
 	BalanceLowNotifyEnabled     bool    `json:"balance_low_notify_enabled"`      // global low-balance alert switch
 	BalanceLowNotifyRechargeURL string  `json:"balance_low_notify_recharge_url"` // balance alert recharge link
@@ -60,6 +78,14 @@ type AdminSettings struct {
 // references. Amounts are encoded to eight decimal places; notification text is
 // retained as supplied.
 func PrepareAdminSettings(settings *AdminSettings) (map[string]string, error) {
+	if settings.MaxEmails < 1 || settings.MaxEmails > maxAdminBalanceAlertEmails {
+		return nil, apperror.BadRequest("INVALID_ADMIN_BALANCE_ALERT_MAX_EMAILS",
+			fmt.Sprintf("admin_balance_alert_max_emails must be between 1 and %d", maxAdminBalanceAlertEmails))
+	}
+	if settings.IntervalMinutes < 1 || settings.IntervalMinutes > maxAdminBalanceAlertIntervalMinutes {
+		return nil, apperror.BadRequest("INVALID_ADMIN_BALANCE_ALERT_INTERVAL_MINUTES",
+			fmt.Sprintf("admin_balance_alert_interval_minutes must be between 1 and %d", maxAdminBalanceAlertIntervalMinutes))
+	}
 	updates := map[string]string{}
 	settings.BalanceUnitName = NormalizeBalanceUnitName(settings.BalanceUnitName)
 	settings.BalanceUnitSymbol = strings.TrimSpace(settings.BalanceUnitSymbol)
@@ -101,6 +127,8 @@ func PrepareAdminSettings(settings *AdminSettings) (map[string]string, error) {
 	updates[settingvalues.SettingKeyBalanceLowNotifyEnabled] = strconv.FormatBool(settings.BalanceLowNotifyEnabled)
 	updates[settingvalues.SettingKeyBalanceLowNotifyThreshold] = strconv.FormatFloat(settings.BalanceLowNotifyThreshold, 'f', 8, 64)
 	updates[settingvalues.SettingKeyBalanceLowNotifyRechargeURL] = settings.BalanceLowNotifyRechargeURL
+	updates[SettingKeyAdminBalanceAlertMaxEmails] = strconv.Itoa(settings.MaxEmails)
+	updates[SettingKeyAdminBalanceAlertIntervalMinutes] = strconv.Itoa(settings.IntervalMinutes)
 	updates[SettingKeySubscriptionExpiryNotifyEnabled] = strconv.FormatBool(settings.SubscriptionExpiryNotifyEnabled)
 	updates[SettingKeyChatCostGuardEnabled] = strconv.FormatBool(costGuard.Enabled)
 	updates[SettingKeyChatCostGuardMaxRequestCost] = strconv.FormatFloat(costGuard.MaxRequestCost, 'f', 8, 64)
@@ -119,7 +147,7 @@ func ReadAdminSettings(settings map[string]string, defaultBalance func() float64
 	if balanceUnitSymbol == "" {
 		balanceUnitSymbol = "$"
 	}
-	result := &AdminSettings{}
+	result := &AdminSettings{AdminBalanceAlertPolicy: ParseAdminBalanceAlertPolicy(settings)}
 	result.BalanceUnitName = NormalizeBalanceUnitName(settings[settingvalues.SettingKeyBalanceUnitName])
 	result.BalanceUnitSymbol = balanceUnitSymbol
 	result.BalanceIconSVG = strings.TrimSpace(settings[settingvalues.SettingKeyBalanceIconSVG])
@@ -154,6 +182,23 @@ func ReadAdminSettings(settings map[string]string, defaultBalance func() float64
 	result.ChatCostGuardOverdraftTolerance = costGuard.OverdraftTolerance
 	result.ChatCostGuardEstimateMultiplier = costGuard.EstimateMultiplier
 	return result
+}
+
+// ParseAdminBalanceAlertPolicy reads a single settings snapshot for the sender
+// or the management page. Missing or malformed values use their own defaults
+// so a valid companion setting still applies on upgraded sites.
+func ParseAdminBalanceAlertPolicy(values map[string]string) AdminBalanceAlertPolicy {
+	policy := AdminBalanceAlertPolicy{
+		MaxEmails:       DefaultAdminBalanceAlertMaxEmails,
+		IntervalMinutes: DefaultAdminBalanceAlertIntervalMinutes,
+	}
+	if count, err := strconv.Atoi(values[SettingKeyAdminBalanceAlertMaxEmails]); err == nil && count >= 1 && count <= maxAdminBalanceAlertEmails {
+		policy.MaxEmails = count
+	}
+	if minutes, err := strconv.Atoi(values[SettingKeyAdminBalanceAlertIntervalMinutes]); err == nil && minutes >= 1 && minutes <= maxAdminBalanceAlertIntervalMinutes {
+		policy.IntervalMinutes = minutes
+	}
+	return policy
 }
 
 // ReadBalanceUnitName reads the plain and localized balance unit using the

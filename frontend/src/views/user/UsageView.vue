@@ -429,7 +429,6 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { keysAPI } from '@/api/keys'
-import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import {
   formatLocalDate,
   getGranularityForRange,
@@ -725,11 +724,11 @@ const filters = ref<UsageFilterState>({
   native_compaction_v2: null,
 })
 
-// pagination holds the current one-based page, configured page size, and most recently
+// pagination holds the current one-based page, restored page size, and most recently
 // returned matching-record total.
 const pagination = reactive({
   page: 1,
-  page_size: normalizeTablePageSize(),
+  page_size: getPersistedPageSize(),
   total: 0,
 })
 // sortState holds the server sort column and direction used by displayed usage pages.

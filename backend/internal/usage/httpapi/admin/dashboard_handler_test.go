@@ -17,8 +17,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
-// Administrator chart handlers can reuse identical service-cache queries or
-// separate them by team. Capture fixtures inspect request-type precedence,
+// dashboard_handler_test.go checks live request samples and cached administrator
+// reports. Chart handlers can reuse identical service-cache queries or separate
+// them by team. Capture fixtures inspect request-type precedence,
 // model-source acceptance, ranking limits and user-breakdown selectors before
 // the HTTP response is decoded.
 //
@@ -103,6 +104,30 @@ func resetDashboardReadCachesForTest() {
 	dashboardSnapshotV2Cache = httpx.NewSnapshotCache(30 * time.Second)
 }
 
+// TestDashboardHandler_GetRealtimeMetrics repeats the same request as gateway
+// activity changes. Each response must carry a fresh count and distinguish an
+// idle gateway from an unavailable sample.
+func TestDashboardHandler_GetRealtimeMetrics(t *testing.T) {
+	var sample *int
+	handler := NewDashboardHandler(nil, timezone.NewCalendar(time.UTC), func() *int { return sample })
+	router := gin.New()
+	router.GET("/realtime", handler.GetRealtimeMetrics)
+	for _, count := range []*int{new(7), new(0), nil} {
+		sample = count
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/realtime", nil))
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+		var envelope struct {
+			Data map[string]json.RawMessage `json:"data"` // individual realtime response fields
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &envelope))
+		var observed *int
+		require.NoError(t, json.Unmarshal(envelope.Data["active_requests"], &observed))
+		require.Equal(t, count, observed)
+	}
+}
+
 // TestDashboardHandler_GetUsageTrend_UsesCache repeats identical trend
 // requests. It requires a miss followed by a hit, successful responses and
 // exactly one repository trend load.
@@ -112,7 +137,7 @@ func TestDashboardHandler_GetUsageTrend_UsesCache(t *testing.T) {
 
 	repo := &dashboardUsageRepoCacheProbe{}
 	dashboardSvc := usage.NewDashboardService(repo, nil, nil, nil)
-	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local))
+	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local), nil)
 	router := gin.New()
 	router.GET("/admin/dashboard/trend", handler.GetUsageTrend)
 
@@ -139,7 +164,7 @@ func TestDashboardHandler_GetUsageTrend_SeparatesTeams(t *testing.T) {
 
 	repo := &dashboardUsageRepoCacheProbe{}
 	dashboardSvc := usage.NewDashboardService(repo, nil, nil, nil)
-	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local))
+	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local), nil)
 	router := gin.New()
 	router.GET("/admin/dashboard/trend", handler.GetUsageTrend)
 
@@ -163,7 +188,7 @@ func TestDashboardHandler_GetUserUsageTrend_UsesCache(t *testing.T) {
 
 	repo := &dashboardUsageRepoCacheProbe{}
 	dashboardSvc := usage.NewDashboardService(repo, nil, nil, nil)
-	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local))
+	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local), nil)
 	router := gin.New()
 	router.GET("/admin/dashboard/users-trend", handler.GetUserUsageTrend)
 
@@ -227,7 +252,7 @@ func (s *dashboardUsageRepoCapture) GetUserSpendingRanking(
 // routes with the supplied capture fixture.
 func newDashboardRequestTypeTestRouter(repo *dashboardUsageRepoCapture) *gin.Engine {
 	dashboardSvc := usage.NewDashboardService(repo, nil, nil, nil)
-	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local))
+	handler := NewDashboardHandler(dashboardSvc, timezone.NewCalendar(time.Local), nil)
 	router := gin.New()
 	router.GET("/admin/dashboard/trend", handler.GetUsageTrend)
 	router.GET("/admin/dashboard/models", handler.GetModelStats)
@@ -403,7 +428,7 @@ func (r *userBreakdownRepoCapture) GetUserBreakdownStats(
 // its supplied capture fixture.
 func newUserBreakdownRouter(repo *userBreakdownRepoCapture) *gin.Engine {
 	svc := usage.NewDashboardService(repo, nil, nil, nil)
-	h := NewDashboardHandler(svc, timezone.NewCalendar(time.Local))
+	h := NewDashboardHandler(svc, timezone.NewCalendar(time.Local), nil)
 	router := gin.New()
 	router.GET("/admin/dashboard/user-breakdown", h.GetUserBreakdown)
 	return router
