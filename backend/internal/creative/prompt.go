@@ -12,7 +12,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // prompt.go expands a user's image or video description and charges a fixed
@@ -20,6 +22,7 @@ import (
 // and browser workspace, with an idempotency key distinguishing intentional
 // repetitions. Administrator settings select the text model and group, and
 // the site exchange rate converts the displayed yuan price into wallet dollars.
+// Live provider counts use the same managed key and request ID as settlement.
 //
 // A Redis lease serializes the request identity. The generated text and complete
 // billing command enter temporary storage before settlement, allowing a retry
@@ -217,7 +220,12 @@ func (s *PromptExpander) Expand(ctx context.Context, scope CreativeRunScope, inp
 				return nil, err
 			}
 		}
-		generated, err := s.Generate(ctx, cfg, expansionInstruction(input))
+		generationCtx := usage.WithInFlightRequest(ctx, usage.InFlightRequest{
+			UserID: scope.UserID, KeyID: keyID, GroupID: cfg.GroupID,
+			RequestID: requestID, Model: cfg.Model, RequestType: usage.RequestTypeSync,
+			BillingMode: pricing.BillingModePerRequest,
+		})
+		generated, err := s.Generate(generationCtx, cfg, expansionInstruction(input))
 		if err != nil {
 			return nil, ErrPromptFailed
 		}

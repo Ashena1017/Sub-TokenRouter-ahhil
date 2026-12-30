@@ -37,11 +37,13 @@ export default {
     cacheToday: '今日缓存',
     performance: '性能指标',
     performanceHint:
-      'RPM 和 TPM 统计全站最近 1 分钟的请求数和输入、输出 Token 数，不含缓存 Token。总并发为当前值。',
+      'RPM 和 TPM 统计全站最近 1 分钟的请求数和输入、输出 Token 数，不含缓存 Token。总并发是所有提供商当前并发数之和。',
     recentPerformanceHint:
-      'RPM 和 TPM 按当前筛选统计最近 1 分钟的请求数和输入、输出 Token 数，不含缓存 Token，不受所选日期影响。总并发不受筛选影响。',
+      'RPM 和 TPM 按当前筛选统计最近 1 分钟的请求数和输入、输出 Token 数，不含缓存 Token。总并发统计当前符合筛选条件的在途请求。三项指标均不受所选日期影响。',
     totalConcurrency: '总并发',
-    totalConcurrencyHint: '当前实例正在处理的网关请求数，含 WebSocket 连接。每 5 秒刷新一次。',
+    totalConcurrencyHint: '所有提供商当前并发数之和，不含排队请求。每 5 秒刷新一次。',
+    filteredConcurrencyHint:
+      '统计所有提供商中符合筛选条件、正在处理的请求，不含排队请求。每 5 秒刷新，不受分页和日期影响。计费条件按请求开始时可确定的信息匹配。',
     avgResponse: '平均响应',
     averageTime: '平均时间',
     active: '活跃',

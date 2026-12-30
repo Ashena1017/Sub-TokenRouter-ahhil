@@ -106,6 +106,7 @@
               :qr-code="paymentState.qrCode"
               :expires-at="paymentState.expiresAt"
               :payment-type="paymentState.paymentType"
+              :payment-mode="paymentState.paymentMode"
               :out-trade-no="paymentState.outTradeNo"
               :pay-url="paymentState.payUrl"
               :order-type="paymentState.orderType"

@@ -17,11 +17,12 @@ import (
 // the sorted set before recording or refreshing a request ID, while Go updates
 // active discovery indexes separately after confirmed writes.
 //
-// Batch concurrency and load readers share one Redis TIME observation across a
+// Per-ID concurrency and load readers share one Redis TIME observation across a
 // pipeline, pruning expired slot members before reading ZCARD and optional wait
 // keys. Every command in the batch is checked for non-nil errors other than
 // redis.Nil so partial slot failures abort the observation instead of reporting
-// zero load.
+// zero load. The dashboard reads the same live members in one script so a
+// release or acquisition cannot interleave with the sum across providers.
 
 // Ordinary slot, statistics, and wait-queue Lua scripts couple capacity checks
 // to member or counter mutations under the shared Redis server clock.
@@ -81,6 +82,27 @@ var (
 
 		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
 		return redis.call('ZCARD', key)
+	`)
+
+	// providerConcurrencyTotalScript samples all sets against one expiration
+	// cutoff. Only request-level filters need the live members sent back to Go.
+	providerConcurrencyTotalScript = redis.NewScript(`
+		local cutoff = tonumber(redis.call('TIME')[1]) - tonumber(ARGV[1])
+		local minimum = '(' .. cutoff
+		if ARGV[2] == 'members' then
+			local members = {}
+			for _, key in ipairs(KEYS) do
+				for _, member in ipairs(redis.call('ZRANGEBYSCORE', key, minimum, '+inf')) do
+					members[#members + 1] = member
+				end
+			end
+			return members
+		end
+		local total = 0
+		for _, key in ipairs(KEYS) do
+			total = total + redis.call('ZCOUNT', key, minimum, '+inf')
+		end
+		return total
 	`)
 
 	// trackSlotScript prunes and records an ordinary statistics member using
@@ -238,6 +260,47 @@ func (c *concurrencyCache) GetProviderConcurrency(ctx context.Context, providerI
 // entry, using the last count observed for that provider.
 func (c *concurrencyCache) GetProviderConcurrencyBatch(ctx context.Context, providerIDs []int64) (map[int64]int, error) {
 	return c.getConcurrencyBatch(ctx, providerIDs, providerSlotKeyPrefix)
+}
+
+// GetProviderConcurrencyTotal counts occupied slots for distinct provider IDs.
+// Empty input returns zero locally. Redis samples all sets at once, returning
+// only the count unless match needs to inspect each live request's label.
+// Cancellation during matching discards the entire sample.
+//
+// The cleanup index can include providers with only queued work and can miss
+// a successful acquisition when index maintenance fails. Reading the supplied
+// providers' primary sets directly keeps the total consistent with the counts
+// shown in provider management.
+func (c *concurrencyCache) GetProviderConcurrencyTotal(ctx context.Context, providerIDs []int64, match func(string) bool) (int, error) {
+	if len(providerIDs) == 0 {
+		return 0, nil
+	}
+	keys := make([]string, 0, len(providerIDs))
+	seen := make(map[int64]struct{}, len(providerIDs))
+	for _, providerID := range providerIDs {
+		if _, exists := seen[providerID]; exists {
+			continue
+		}
+		seen[providerID] = struct{}{}
+		keys = append(keys, providerSlotKey(providerID))
+	}
+	if match == nil {
+		return providerConcurrencyTotalScript.Run(ctx, c.rdb, keys, c.slotTTLSeconds).Int()
+	}
+	members, err := providerConcurrencyTotalScript.Run(ctx, c.rdb, keys, c.slotTTLSeconds, "members").StringSlice()
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, member := range members {
+		if match(scheduler.ProviderSlotLabel(member)) {
+			total++
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
 }
 
 // User slot operations

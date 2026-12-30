@@ -57,6 +57,15 @@ function mountCard(provider: ProviderInstance) {
 }
 
 describe('ProviderCard', () => {
+  // The instance list shows which official Alipay adapter handles WAP orders.
+  // An administrator can check the saved mode before opening the editor.
+  it('labels the official Alipay WAP mode', () => {
+    const wrapper = mountCard(
+      providerFactory({ provider_key: 'alipay', supported_types: ['alipay'], payment_mode: 'wap' }),
+    )
+    expect(wrapper.text()).toContain('admin.settings.payment.modeWap')
+  })
+
   // A Stripe provider retains legacy payment subtypes in its stored data. The card must
   // omit subtype toggles because the Stripe dashboard determines available Checkout
   // methods.

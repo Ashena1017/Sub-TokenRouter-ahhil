@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // prompt_test.go checks prompt charging and recovery through the public service.
@@ -134,9 +135,16 @@ func (f *promptFixture) Apply(_ context.Context, c *billing.UsageBillingCommand)
 // TestPromptExpansionChargesOnceAndRecoversCommit retries an uncertain committed
 // charge. The saved result returns with one upstream call and one fixed wallet
 // debit, even though the first response reported a failed commit acknowledgement.
+// The live provider slot must use the same identity as that saved command.
 func TestPromptExpansionChargesOnceAndRecoversCommit(t *testing.T) {
 	f := newPromptFixture()
 	f.ambiguous = true
+	var live usage.InFlightRequest
+	generate := f.service.Generate
+	f.service.Generate = func(ctx context.Context, config PromptConfig, prompt string) (PromptGeneration, error) {
+		live = usage.InFlightRequestFromContext(ctx)
+		return generate(ctx, config, prompt)
+	}
 	scope := CreativeRunScope{UserID: 1, WorkspaceID: "workspace-a"}
 	input := PromptExpansionRequest{Prompt: "scene", MediaType: "image"}
 	_, err := f.service.Expand(t.Context(), scope, input, "same-key")
@@ -148,6 +156,9 @@ func TestPromptExpansionChargesOnceAndRecoversCommit(t *testing.T) {
 	require.Equal(t, 1, f.calls)
 	require.Equal(t, 1, f.charges)
 	for _, record := range f.records {
+		require.Equal(t, record.Command.RequestID, live.RequestID)
+		require.Equal(t, record.Command.UserID, live.UserID)
+		require.Equal(t, record.Command.APIKeyID, live.KeyID)
 		require.Equal(t, 0.002, record.Command.BillableAmountUSD)
 		require.True(t, record.Command.RequireAvailableBalance)
 		require.Equal(t, billing.APIKeyBillingModeBalance, record.Command.APIKeyBillingMode)

@@ -17,12 +17,11 @@ import (
 
 // alipay.go creates Alipay checkout links and QR payments and translates
 // query, refund, and notification results.
-// Official Alipay checkout chooses signed browser URLs or a precreate QR
-// according to request device flags and instance mode. WAP/page operations
-// build URLs through the pinned SDK, while precreate/query/refund/close
-// perform its context-bound requests. Desktop precreate failure can therefore
-// produce a later browser URL, and that URL stays in PayURL rather than the QR
-// field.
+// The instance mode and device flag select the Alipay product and its
+// presentation. WAP mode signs the same checkout URL for both devices. A
+// desktop buyer scans it from a QR code, while a mobile browser follows it
+// directly. The SDK builds WAP and PagePay URLs locally. Precreate, query,
+// refund and close send context-bound requests to Alipay.
 //
 // Adapter construction initially checks only app/private-key presence and
 // retains the supplied config map. A mutex lazily constructs a production SDK
@@ -178,16 +177,15 @@ func (a *Alipay) MerchantIdentityMetadata() map[string]string {
 	return map[string]string{"app_id": appID}
 }
 
-// CreatePayment chooses mobile WAP, requested mobile precreate or desktop mode
-// after lazy client setup. Nonempty request notify/return URLs override
-// configured values; the shared map remains immutable caller input.
+// CreatePayment selects the checkout product after lazy client setup.
+// Nonempty request notify/return URLs override configured values. WAP mode
+// takes precedence over mobile precreate so a WAP-only merchant never needs
+// the face-to-face or desktop website products for these orders.
 //
-// Mobile precreate uses ctx for the API call and returns QR payload. WAP and
-// page operations build signed URLs without receiving ctx in the pinned SDK
-// wrappers. Desktop redirect mode directly uses page, while other modes
-// attempt precreate then page on failure. Response field choice preserves
-// browser versus QR presentation, and this adapter performs no local order
-// persistence around those results.
+// Other modes honor the mobile precreate preference. Desktop redirect mode
+// selects PagePay directly. The default desktop flow tries precreate first
+// and uses PagePay if Alipay cannot supply a QR payload.
+// @project-doc docs/domains/payments_and_entitlements.md#alipay_checkout_modes
 func (a *Alipay) CreatePayment(ctx context.Context, req payment.CreatePaymentRequest) (*payment.CreatePaymentResponse, error) {
 	client, err := a.getClient()
 	if err != nil {
@@ -203,19 +201,20 @@ func (a *Alipay) CreatePayment(ctx context.Context, req payment.CreatePaymentReq
 		returnURL = req.ReturnURL
 	}
 
-	if req.IsMobile {
-		if req.AlipayMobilePrecreate {
-			return a.createPrecreateTrade(ctx, client, req, notifyURL)
-		}
+	wapMode := strings.EqualFold(strings.TrimSpace(a.config["paymentMode"]), "wap")
+	if wapMode || (req.IsMobile && !req.AlipayMobilePrecreate) {
 		return a.createWapTrade(client, req, notifyURL, returnURL)
+	}
+	if req.IsMobile {
+		return a.createPrecreateTrade(ctx, client, req, notifyURL)
 	}
 	return a.createDesktopTrade(ctx, client, req, notifyURL, returnURL)
 }
 
-// createWapTrade builds the mobile signed checkout URL from the supplied
-// usable SDK client, merchant number, amount, subject and callbacks. The
-// pinned WAP operation constructs a URL locally and has no ctx argument;
-// success reports the merchant reference in TradeNo and the URL in PayURL.
+// createWapTrade signs a mobile website payment for the merchant order.
+// The frontend opens PayURL in a browser and renders QRCode verbatim. Sending
+// just the destination for this device keeps the desktop on the polling page
+// while the phone opens the signed URL with its original callback parameters.
 func (a *Alipay) createWapTrade(client *alipay.Client, req payment.CreatePaymentRequest, notifyURL, returnURL string) (*payment.CreatePaymentResponse, error) {
 	param := alipay.TradeWapPay{}
 	param.OutTradeNo = req.OrderID
@@ -229,14 +228,18 @@ func (a *Alipay) createWapTrade(client *alipay.Client, req payment.CreatePayment
 	if err != nil {
 		return nil, fmt.Errorf("alipay TradeWapPay: %w", err)
 	}
-	return &payment.CreatePaymentResponse{
-		TradeNo: req.OrderID,
-		PayURL:  payURL.String(),
-	}, nil
+	result := &payment.CreatePaymentResponse{TradeNo: req.OrderID}
+	if req.IsMobile {
+		result.PayURL = payURL.String()
+	} else {
+		result.QRCode = payURL.String()
+	}
+	return result, nil
 }
 
 // createDesktopTrade returns page checkout directly for trimmed
 // case-insensitive redirect mode, otherwise attempts precreate before page.
+// CreatePayment handles WAP instances before entering this path.
 // Supply the usable SDK client and callback URLs chosen by CreatePayment.
 //
 // Any precreate error, including nil/failure/empty QR handling, permits the
@@ -317,9 +320,8 @@ func (a *Alipay) createPagePayTrade(client *alipay.Client, req payment.CreatePay
 	if err != nil {
 		return nil, fmt.Errorf("alipay TradePagePay: %w", err)
 	}
-	// Put the signed page address in PayURL so frontend launch can use browser
-	// checkout. QRCode is reserved for the precreate payload and remains empty on
-	// this presentation path.
+	// PagePay opens the desktop cashier in a browser. A QR payload would
+	// direct the waiting panel to show a scan prompt for this URL.
 	return &payment.CreatePaymentResponse{
 		TradeNo: req.OrderID,
 		PayURL:  payURL.String(),

@@ -385,9 +385,8 @@ describe('admin UsageView 路由筛选', () => {
     }
   })
 
-  // Each selection changes the rows contributing to the summary and its averages.
-  // The page clears preceding rates but keeps the instance-wide concurrency sample
-  // while the replacement request uses the selected filters, including false and zero.
+  // All selections refresh summaries. Only request predicates replace the live
+  // count, including zero and false. Clearing them restores the unfiltered count.
   it.each([
     { name: 'user', filters: { user_id: 5 } },
     { name: 'API key', filters: { api_key_id: 8 } },
@@ -395,6 +394,7 @@ describe('admin UsageView 路由筛选', () => {
     { name: 'provider', filters: { provider_id: 11 } },
     { name: 'group', filters: { group_id: 12 } },
     { name: 'team', filters: { team_id: 13 } },
+    { name: 'source', filters: { request_source: 'system' } },
     { name: 'request mode', filters: { request_type: 'ws_v2' } },
     { name: 'billing mode', filters: { billing_mode: 'per_request' } },
     {
@@ -409,6 +409,8 @@ describe('admin UsageView 路由筛选', () => {
     try {
       await flushPromises()
       let finishSummary!: (value: unknown) => void
+      const liveFilter = !('start_date' in filters || 'timezone' in filters)
+      getActiveRequests.mockResolvedValue(4)
       getStats.mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -419,8 +421,14 @@ describe('admin UsageView 路由筛选', () => {
       await flushPromises()
       expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('—')
       expect(wrapper.get('[data-testid="performance-tpm"]').text()).toBe('—')
-      expect(wrapper.get('[data-testid="performance-concurrency"]').text()).toBe('9')
-      expect(getActiveRequests).toHaveBeenCalledTimes(1)
+      expect(wrapper.get('[data-testid="performance-concurrency"]').text()).toBe(
+        liveFilter ? '4' : '9',
+      )
+      expect(getActiveRequests).toHaveBeenCalledTimes(liveFilter ? 2 : 1)
+      expect(getActiveRequests).toHaveBeenLastCalledWith(
+        expect.any(AbortSignal),
+        liveFilter ? filters : {},
+      )
       wrapper.findComponent(UsageFiltersStub).vm.$emit('change')
       await flushPromises()
       expect(getStats).toHaveBeenLastCalledWith(
@@ -431,12 +439,44 @@ describe('admin UsageView 路由筛选', () => {
       await flushPromises()
       expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('0.25')
       expect(wrapper.get('[data-testid="performance-tpm"]').text()).toBe('500')
+      getActiveRequests.mockResolvedValue(9)
       wrapper.findComponent(UsageFiltersStub).vm.$emit('update:modelValue', {})
       await flushPromises()
+      expect(getActiveRequests).toHaveBeenCalledTimes(liveFilter ? 3 : 1)
+      expect(getActiveRequests).toHaveBeenLastCalledWith(expect.any(AbortSignal), {})
+      expect(wrapper.get('[data-testid="performance-concurrency"]').text()).toBe('9')
       expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('—')
       wrapper.findComponent(UsageFiltersStub).vm.$emit('change')
       await flushPromises()
       expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('12')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  // A route-selected user owns the first sample. Changing page size or jumping
+  // to another page reloads the table without replacing that sample or its timer.
+  it('keeps the live user filter across page and page-size changes', async () => {
+    routeQuery.user_id = '42'
+    list.mockResolvedValue({ items: [], total: 1000 })
+    const wrapper = mountRouteFilteredUsageView(true)
+    try {
+      await flushPromises()
+      expect(getActiveRequests).toHaveBeenCalledTimes(1)
+      expect(getActiveRequests).toHaveBeenCalledWith(expect.any(AbortSignal), { user_id: 42 })
+      const pagination = wrapper.getComponent(Pagination)
+      pagination.vm.$emit('update:pageSize', 100)
+      await flushPromises()
+      pagination.vm.$emit('update:page', 3)
+      await flushPromises()
+      expect(list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ user_id: 42, page: 3, page_size: 100 }),
+        expect.anything(),
+      )
+      expect(getActiveRequests).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getActiveRequests).toHaveBeenCalledTimes(2)
+      expect(getActiveRequests).toHaveBeenLastCalledWith(expect.any(AbortSignal), { user_id: 42 })
     } finally {
       wrapper.unmount()
     }
@@ -530,6 +570,9 @@ describe('admin UsageView 路由筛选', () => {
         expect.any(Object),
       )
       expect(getSnapshotV2).not.toHaveBeenCalled()
+      expect(getActiveRequests).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+        request_id: 'req-123',
+      })
       expect(wrapper.get('[data-testid="performance-rpm"]').text()).toBe('0')
       expect(wrapper.get('[data-testid="performance-tpm"]').text()).toBe('0')
     } finally {

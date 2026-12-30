@@ -49,6 +49,7 @@ describe('PerformanceMetricsCard', () => {
       await flushPromises()
       expect(get).toHaveBeenCalledWith('/admin/dashboard/realtime', {
         signal: expect.any(AbortSignal),
+        params: undefined,
         timeout: 5_000,
       })
       expect(count.text()).toBe('0')
@@ -61,6 +62,44 @@ describe('PerformanceMetricsCard', () => {
     }
     await vi.advanceTimersByTimeAsync(10_000)
     expect(get).toHaveBeenCalledTimes(5)
+  })
+
+  // A slow filtered response can arrive after a second selection. The card must
+  // clear the old sample immediately and keep polling only the newest predicates.
+  it('ignores late responses when a filtered poll is superseded', async () => {
+    let finishEarlier!: (result: unknown) => void
+    get.mockResolvedValueOnce({ data: { active_requests: 11 } })
+    get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishEarlier = resolve
+        }),
+    )
+    get.mockResolvedValue({ data: { active_requests: 2 } })
+    const wrapper = mountCard()
+    try {
+      await flushPromises()
+      const count = wrapper.get('[data-testid="performance-concurrency"]')
+      expect(count.text()).toBe('11')
+      await wrapper.setProps({ filters: { user_id: 1 } })
+      expect(count.text()).toBe('—')
+      const filters = { provider_id: 5, user_id: 2, billing_type: 0, stream: false }
+      await wrapper.setProps({ filters })
+      await flushPromises()
+      expect(get.mock.calls[1][1].signal.aborted).toBe(true)
+      finishEarlier({ data: { active_requests: 77 } })
+      await flushPromises()
+      expect(count.text()).toBe('2')
+      await wrapper.setProps({ filters: { ...filters } })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(get).toHaveBeenCalledTimes(4)
+      expect(get).toHaveBeenLastCalledWith(
+        '/admin/dashboard/realtime',
+        expect.objectContaining({ params: filters }),
+      )
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   // A pending transport ignores cancellation while the tab is hidden and reopened.

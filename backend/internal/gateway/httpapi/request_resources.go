@@ -15,10 +15,10 @@ import (
 // After authentication, tenant middleware associates the same lease with the
 // API key owner so different keys share that user's concurrent request count.
 //
-// The dashboard samples occupied process slots under the same lock used for
-// admission and release. A request with a tenant reservation still occupies
-// just one process slot. Each sample belongs to the caller and remains stable
-// while other requests enter or leave the gateway.
+// Process slot samples use the same lock as admission and release. A request
+// with a tenant reservation still occupies just one process slot, even when it
+// is waiting for a provider. Each sample belongs to the caller and remains
+// stable while other requests enter or leave the gateway.
 
 // RequestResourceOptions supplies process and per-user request limits.
 // Zero MaxConcurrent disables admission for alternate assemblies and tests.

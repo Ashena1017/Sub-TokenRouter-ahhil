@@ -22,6 +22,7 @@ const messages: Record<string, string> = {
   'admin.settings.payment.customMethodDisplayName': 'Display name',
   'admin.settings.payment.customMethodDisplayNamePlaceholder': '信用卡',
   'admin.settings.payment.paymentGuideTrigger': 'View payment guide',
+  'admin.settings.payment.modeWap': 'Mobile website',
   'admin.settings.payment.alipayGuideSummary':
     'Desktop prefers QR precreate and falls back to cashier; mobile prefers WAP checkout.',
   'admin.settings.payment.wxpayGuideSummary':
@@ -117,6 +118,40 @@ function mountDialog(
 }
 
 describe('PaymentProviderDialog payment guide', () => {
+  // An administrator changes the default official Alipay mode and reopens the instance.
+  // Saving again must keep the WAP selection and leave the credential fields untouched.
+  it('selects and reloads WAP for official Alipay only', async () => {
+    const provider = providerFactory({
+      provider_key: 'alipay',
+      name: 'Alipay',
+      supported_types: ['alipay'],
+      config: { appId: 'test-app' },
+    })
+    const wrapper = mountDialog({ editing: provider })
+    const editor = wrapper.vm as unknown as { loadProvider: (value: ProviderInstance) => void }
+    editor.loadProvider(provider)
+    await nextTick()
+    expect(wrapper.get('.segmented-item-active').text()).toBe('admin.settings.payment.modeQRCode')
+    const wap = wrapper.findAll('button').find((button) => button.text() === 'Mobile website')
+    if (!wap) throw new Error('WAP mode missing')
+    await wap.trigger('click')
+    await wrapper.get('form').trigger('submit.prevent')
+    expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
+      provider_key: 'alipay',
+      payment_mode: 'wap',
+      config: { appId: 'test-app' },
+    })
+
+    editor.loadProvider({ ...provider, payment_mode: 'wap' })
+    await nextTick()
+    expect(wrapper.get('.segmented-item-active').text()).toBe('Mobile website')
+    await wrapper.get('form').trigger('submit.prevent')
+    expect(wrapper.emitted('save')?.[1]?.[0]).toMatchObject({ payment_mode: 'wap' })
+    editor.loadProvider({ ...provider, provider_key: 'easypay', payment_mode: 'wap' })
+    await nextTick()
+    expect(wrapper.text()).not.toContain('Mobile website')
+  })
+
   // The dialog starts with a provider that has no payment flow guide. Its rendered content
   // must omit provider flow summaries and the guide trigger button.
   it('shows no payment guide for providers without a flow guide', () => {

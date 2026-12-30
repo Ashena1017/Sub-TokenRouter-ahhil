@@ -75,15 +75,15 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ID:     "dashboard.realtime.list",
 		Module: "dashboard",
 		Title:  "Get Realtime Metrics",
-		Description: "GetRealtimeMetrics returns this instance's active gateway request count in " +
-			"active_requests, including open WebSockets. The count is null when unavailable. Other " +
+		Description: "GetRealtimeMetrics returns occupied provider slots matching the non-date usage filters " +
+			"in active_requests, without pagination or waiters. The count is null when unavailable. Other " +
 			"fields are zero placeholders. This operation is available through read_operation.",
 		Method:      "GET",
 		Path:        "/api/v1/admin/dashboard/realtime",
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/dashboard",
-		Input:       adminapi.Arguments("/api/v1/admin/dashboard/realtime", []string{}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/dashboard/realtime", []string{"api_key_id", "billing_mode", "billing_type", "group_id", "model", "native_compaction_v2", "provider_id", "request_id", "request_source", "request_type", "stream", "team_id", "user_id"}, nil),
 	}),
 	"dashboard.snapshot_v2.list": adminapi.Define(adminapi.Operation{
 		ID:     "dashboard.snapshot_v2.list",

@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 )
 
@@ -19,6 +20,8 @@ import (
 // caller. Individual transports assign separate attempt identifiers beneath
 // that shared parent. Readers receive a value copy and keep its referenced
 // operator immutable rather than rewriting another attempt's attribution.
+// In-flight attribution uses scalar values so provider admissions can retain
+// request dimensions without preserving credentials or task payloads.
 
 // Request sources classify the owner of model work independently of streaming
 // transport, billing mode, and the model dimension used by analytics.
@@ -64,6 +67,40 @@ type SystemRequest struct {
 // systemRequestKey prevents unrelated context values from replacing internal
 // execution attribution, which is never accepted from upstream response data.
 type systemRequestKey struct{}
+
+// InFlightRequest carries the usage dimensions known before completion.
+// Gateway entry supplies transport and funding, while background jobs also
+// supply their managed key and task identity. Short JSON names keep the
+// scheduler's temporary reporting labels small. This is not an HTTP response.
+type InFlightRequest struct {
+	UserID      int64               `json:"u,omitempty"` // acting member, not the payer
+	KeyID       int64               `json:"k,omitempty"` // authenticated key record ID
+	GroupID     int64               `json:"g,omitempty"` // admitted routing group
+	TeamID      int64               `json:"t,omitempty"` // acting member's team
+	RequestID   string              `json:"r,omitempty"` // local logical request ID
+	Model       string              `json:"m,omitempty"` // client-facing requested model
+	Source      string              `json:"s"`           // customer or internal source
+	RequestType RequestType         `json:"q"`           // inbound request transport
+	BillingType int8                `json:"b,omitempty"` // admission funding source
+	BillingMode pricing.BillingMode `json:"d,omitempty"` // fixed task pricing unit, if known
+	Compact     bool                `json:"c,omitempty"` // native compact v2 recognition
+}
+
+// inFlightRequestKey separates pre-completion observations from system accounting.
+type inFlightRequestKey struct{}
+
+// WithInFlightRequest attaches a value copy to the execution context. Callers
+// supply only admission facts, leaving unrelated gateway decisions untouched.
+func WithInFlightRequest(ctx context.Context, request InFlightRequest) context.Context {
+	return context.WithValue(ctx, inFlightRequestKey{}, request)
+}
+
+// InFlightRequestFromContext returns a copy for the current provider attempt.
+// A caller without an HTTP entry or task snapshot receives the zero value.
+func InFlightRequestFromContext(ctx context.Context) InFlightRequest {
+	request, _ := ctx.Value(inFlightRequestKey{}).(InFlightRequest)
+	return request
+}
 
 // ValidRequestSource accepts stored sources and the two administrator filter
 // selectors. Empty selects all records, while system excludes customer requests.

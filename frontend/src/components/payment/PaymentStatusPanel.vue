@@ -288,12 +288,15 @@
         <!-- The QR retains a white background in both themes so its dark modules remain recognizable by scanning applications. -->
         <div
           :class="[
-            'relative mx-auto mt-5 inline-block rounded-control border bg-white p-3',
+            'relative mx-auto mt-5 inline-block max-w-full rounded-control border bg-white p-3',
             qrBorderClass,
           ]"
         >
-          <canvas ref="qrCanvas" class="mx-auto"></canvas>
-          <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <canvas ref="qrCanvas" class="mx-auto !h-auto max-w-full"></canvas>
+          <div
+            v-if="!isAlipayWap"
+            class="pointer-events-none absolute inset-0 flex items-center justify-center"
+          >
             <span :class="['rounded-full p-2 shadow ring-2 ring-white', qrLogoBgClass]">
               <img :src="qrLogoIcon" alt="" class="h-5 w-5 brightness-0 invert" />
             </span>
@@ -451,6 +454,7 @@ import {
   getPaymentPopupFeatures,
   isBuiltInAlipayMethod,
   isBuiltInWxpayMethod,
+  PAYMENT_MODE_WAP,
 } from '@/utils/payment/paymentMethods'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { formatPaymentAmount, normalizePaymentCurrency } from '@/utils/payment/currency'
@@ -499,6 +503,8 @@ const props = defineProps<{
   expiresAt: string // gateway expiry timestamp
 
   paymentType: string // visible payment method code
+
+  paymentMode?: string // checkout mode recorded at order creation
 
   outTradeNo?: string // gateway order trade reference
 
@@ -591,6 +597,7 @@ const VERIFY_RETRY_MAX_ATTEMPTS = 6
 // when a mobile Alipay QR becomes visible.
 const isEPUSDT = computed(() => props.paymentType === 'epusdt')
 const isAlipay = computed(() => isBuiltInAlipayMethod(props.paymentType))
+const isAlipayWap = computed(() => isAlipay.value && props.paymentMode === PAYMENT_MODE_WAP)
 const isWxpay = computed(() => isBuiltInWxpayMethod(props.paymentType))
 /**
  * Alipay checkout variants share one manual check and retry delay. The merchant number
@@ -734,16 +741,15 @@ function setOutcome(next: PaymentOutcome) {
 /**
  * renderQR waits for Vue to expose the canvas before drawing payment instructions. Hidden
  * mobile deep-link fallback and missing QR data skip drawing, keeping application handoff
- * separate from QR presentation.
+ * separate from QR presentation. Signed WAP links contain more data than precreate
+ * tokens. Two pixels per module and a four-module margin keep dense codes sharp inside
+ * the waiting panel, where a larger canvas would be scaled down by the browser.
  */
 async function renderQR() {
   await nextTick()
   if (!showQRCode.value || !qrCanvas.value || !qrUrl.value) return
-  await QRCode.toCanvas(qrCanvas.value, qrUrl.value, {
-    width: 220,
-    margin: 2,
-    errorCorrectionLevel: 'M',
-  })
+  const size = isAlipayWap.value ? { scale: 2, margin: 4 } : { width: 220, margin: 2 }
+  await QRCode.toCanvas(qrCanvas.value, qrUrl.value, { ...size, errorCorrectionLevel: 'M' })
 }
 
 /**

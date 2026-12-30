@@ -226,6 +226,17 @@ func (r *ProviderStore) ListAllWithFilters(ctx context.Context, platform, provid
 	return r.RecordsFromEntities(ctx, providers)
 }
 
+// ListConcurrencyIDs selects nondeleted providers, restricted to providerID
+// when positive. Paused providers can still hold slots. Group attribution comes
+// from the request rather than the provider's current group memberships.
+func (r *ProviderStore) ListConcurrencyIDs(ctx context.Context, providerID int64) ([]int64, error) {
+	query := r.client.Provider.Query()
+	if providerID > 0 {
+		query = query.Where(dbprovider.IDEQ(providerID))
+	}
+	return query.IDs(ctx)
+}
+
 // ListOpsProvidersForStats returns selected runtime fields and hydrated
 // associations for live Ops statistics. A missing store/client yields an
 // allocated empty slice; platform is trimmed, a positive group filter selects

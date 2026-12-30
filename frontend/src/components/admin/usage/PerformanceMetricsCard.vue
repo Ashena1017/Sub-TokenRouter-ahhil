@@ -13,11 +13,7 @@
         <p
           class="text-xs font-medium text-gray-500 dark:text-gray-400"
           :title="
-            t(
-              filtered
-                ? 'admin.dashboard.recentPerformanceHint'
-                : 'admin.dashboard.performanceHint',
-            )
+            t(filters ? 'admin.dashboard.recentPerformanceHint' : 'admin.dashboard.performanceHint')
           "
         >
           {{ t('admin.dashboard.performance') }}
@@ -42,7 +38,13 @@
         </div>
         <div
           class="mt-0.5 flex flex-wrap items-baseline gap-x-2"
-          :title="t('admin.dashboard.totalConcurrencyHint')"
+          :title="
+            t(
+              filters
+                ? 'admin.dashboard.filteredConcurrencyHint'
+                : 'admin.dashboard.totalConcurrencyHint',
+            )
+          "
         >
           <p
             class="whitespace-nowrap text-sm font-semibold tabular-nums text-violet-600 dark:text-violet-400"
@@ -65,17 +67,18 @@ import { useDocumentVisibility } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { getLocale } from '@/i18n'
 import { adminAPI } from '@/api/admin'
+import type { ConcurrencyFilters } from '@/api/admin/dashboard'
 import type { DashboardStats } from '@/api/admin/dashboard.types'
 import Icon from '@/components/icons/Icon.vue'
 import { formatTokens } from '@/utils/format'
 
 // PerformanceMetricsCard.vue displays recent request and token rates alongside live
-// gateway concurrency. The parent supplies rates for the preceding minute, applying
-// non-date filters on the usage page. Concurrency covers the entire instance even
-// when the selected usage records belong to one user or a historical date range.
+// provider concurrency. The usage page supplies non-date selectors for the count;
+// the dashboard omits them to report all providers. Historical dates do not shift
+// the sampling instant or the preceding minute used by the parent for rates.
 //
-// Each visible session owns one request at a time. A hidden tab drops its sample
-// and cancels polling. Returning to the page starts a fresh session, so a delayed
+// Each visible selection owns one request at a time. A hidden tab or a filter change
+// drops the sample and cancels polling. Each new selection starts a fresh session, so a delayed
 // response from the previous session cannot replace the new count or restart its timer.
 
 // props pairs the displayed values with their measurement mode and explanatory labels.
@@ -83,33 +86,36 @@ const props = defineProps<{
   // metrics contains the latest successful rates; null displays a dash until
   // a response provides measurements over a defined time interval.
   metrics: Pick<DashboardStats, 'rpm' | 'tpm'> | null
-  // filtered selects the hint explaining the usage filters and recent-minute window.
-  // Omission displays the dashboard's whole-site rates for the preceding minute.
-  filtered?: boolean
+  // filters snapshots the usage selection. An empty object retains the usage
+  // explanation after reset, while omission selects the dashboard explanation.
+  filters?: ConcurrencyFilters
 }>()
 
 // Shared dashboard translations label the rates and explain their measurement
 // window consistently wherever this administrator summary card is mounted.
 const { t } = useI18n()
 
-// A missing sample displays a dash, keeping failures distinct from an idle gateway.
+// A missing sample displays a dash, keeping failures distinct from an idle provider pool.
 const totalConcurrency = ref<number | null>(null)
 const pollIntervalMs = 5_000
 
-// Vue runs the cleanup on visibility changes and unmount. Aborting the session also
-// invalidates late results from transports that have already completed their requests.
+// Watch the ordered predicates by value so an equivalent form replacement leaves
+// the poll intact. Cleanup prevents superseded responses from restarting a timer.
 watch(
-  useDocumentVisibility(),
-  (visibility, _previous, onCleanup) => {
+  [useDocumentVisibility(), () => JSON.stringify(props.filters)],
+  ([visibility], _previous, onCleanup) => {
     if (visibility !== 'visible') return
+    const filters = props.filters
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
 
     // refreshConcurrency clears stale counts on failure and schedules the next poll
     // after this one settles. The parent can refresh rates independently while a
-    // gateway sample is pending.
+    // provider count is pending.
     const refreshConcurrency = async () => {
-      const count = await adminAPI.dashboard.getActiveRequests(controller.signal).catch(() => null)
+      const count = await adminAPI.dashboard
+        .getActiveRequests(controller.signal, filters)
+        .catch(() => null)
       if (controller.signal.aborted) return
       totalConcurrency.value = count
       timer = setTimeout(refreshConcurrency, pollIntervalMs)
@@ -129,7 +135,7 @@ watch(
 // significant digits for positive compatible rates below one. Dashboard counts
 // retain their ordinary locale formatting, while zero remains visibly distinct.
 const formatRate = (value: number) =>
-  props.filtered && value > 0 && value < 1
+  props.filters && value > 0 && value < 1
     ? value.toLocaleString(getLocale(), { maximumSignificantDigits: 3 })
     : formatTokens(value)
 </script>

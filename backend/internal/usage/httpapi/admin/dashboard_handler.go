@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ import (
 )
 
 // dashboard_handler.go serves administrator dashboard statistics, filtered
-// charts, live gateway concurrency, and batch usage reports.
+// charts, live provider concurrency, and batch usage reports.
 // Administrator dashboard charts parse optional scopes before using
 // dashboard-owned result caches. A supplied request category takes precedence
 // over legacy stream text for trend, model and group charts, while user
@@ -27,14 +28,14 @@ import (
 // normalize IDs before cache lookup, and spending ranking applies its own
 // result-limit cap.
 
-// DashboardHandler serves administrator reports and live gateway activity.
+// DashboardHandler serves administrator reports and live provider slot totals.
 type DashboardHandler struct {
 	calendar         timezone.Calendar       // query parsing date calendar
 	dashboardService *usage.DashboardService // dashboard report and cache service
 	startTime        time.Time               // handler construction uptime anchor
-	// activeRequests samples this process on demand. A missing reader or nil
-	// sample means the gateway does not report its live request count.
-	activeRequests func() *int
+	// providerConcurrency reads occupied slots matching the supplied selectors.
+	// A missing reader or a failed sample produces a null count.
+	providerConcurrency func(context.Context, usage.UsageLogFilters) (int, error)
 }
 
 // BatchUsersUsageRequest carries user identifiers submitted for administrator
@@ -65,14 +66,18 @@ func parseOptionalBoolDashboardFilter(c *gin.Context, key string) (*bool, error)
 }
 
 // NewDashboardHandler binds report queries, the range calendar, and an optional
-// live request reader. Uptime starts at construction, so callers create the
+// live provider slot reader. Uptime starts at construction, so callers create the
 // handler during application route wiring.
-func NewDashboardHandler(dashboardService *usage.DashboardService, calendar timezone.Calendar, activeRequests func() *int) *DashboardHandler {
+func NewDashboardHandler(
+	dashboardService *usage.DashboardService,
+	calendar timezone.Calendar,
+	providerConcurrency func(context.Context, usage.UsageLogFilters) (int, error),
+) *DashboardHandler {
 	return &DashboardHandler{
-		calendar:         calendar,
-		dashboardService: dashboardService,
-		startTime:        time.Now(),
-		activeRequests:   activeRequests,
+		calendar:            calendar,
+		dashboardService:    dashboardService,
+		startTime:           time.Now(),
+		providerConcurrency: providerConcurrency,
 	}
 }
 
@@ -192,13 +197,28 @@ func (h *DashboardHandler) GetStats(c *gin.Context) {
 	})
 }
 
-// GetRealtimeMetrics samples this instance's gateway outside the dashboard
-// snapshot cache. An unavailable count is null, while an idle gateway reports
-// zero. The other fields remain zero for client compatibility.
+// GetRealtimeMetrics counts occupied provider slots matching the non-date
+// usage filters, independently of list pagination and the dashboard snapshot
+// cache. The three-second budget covers storage and matching, leaving time
+// for the response before the browser's five-second timeout.
+// Failed reads reach the request log and yield null so clients can distinguish
+// them from an idle provider pool. The other fields remain zero for compatibility.
 func (h *DashboardHandler) GetRealtimeMetrics(c *gin.Context) {
+	filters := parseUsageSelectors(c)
+	if filters == nil {
+		return
+	}
+	filters.RequestID = strings.TrimSpace(c.Query("request_id"))
 	var activeRequests *int
-	if h.activeRequests != nil {
-		activeRequests = h.activeRequests()
+	if h.providerConcurrency != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		count, err := h.providerConcurrency(ctx, *filters)
+		if err != nil {
+			_ = c.Error(fmt.Errorf("read provider concurrency: %w", err))
+		} else {
+			activeRequests = &count
+		}
 	}
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, gin.H{

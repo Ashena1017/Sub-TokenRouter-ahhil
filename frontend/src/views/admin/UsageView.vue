@@ -3,7 +3,7 @@
     <div class="space-y-4">
       <UsageStatsCards :stats="usageStats" :loading="inboundEndpointLoading">
         <template #performance>
-          <PerformanceMetricsCard :metrics="performanceStats" filtered />
+          <PerformanceMetricsCard :metrics="performanceStats" :filters="concurrencyFilters" />
         </template>
       </UsageStatsCards>
       <!-- Charts Section -->
@@ -346,6 +346,7 @@ import type {
   PerformanceTrendPoint,
 } from '@/api/admin/usage'
 import type { DashboardStats } from '@/api/admin/dashboard.types'
+import { concurrencyFilterKeys, type ConcurrencyFilters } from '@/api/admin/dashboard'
 import type { UsageExportFilterLabel } from '@/types/ui'
 import {
   formatLocalDate,
@@ -369,7 +370,8 @@ import {
 // following shared filters afterward. Performance rates arrive with the usage summary
 // and average the same filtered records over the server's elapsed interval. Changing
 // summary filters clears preceding rates and invalidates pending summaries before
-// another response can publish. Snapshots supply the visible usage charts separately.
+// another response can publish. The live provider count uses the same request filters
+// without taking dates, table pagination, or sorting from historical records.
 
 // Translation and application notifications provide labels and request feedback for usage
 // records, filters, and export actions.
@@ -378,8 +380,7 @@ const activeRollingPreset = ref<RollingRangePreset | null>(null)
 // Exported charges and standard costs use the site's configured display units.
 const { balanceUnitName, usdUnitName } = useBalanceDisplay()
 const appStore = useAppStore()
-// route provides optional initial user and date filters consumed once during the page mount
-// sequence.
+// route provides initial user and date filters before the first card renders.
 const route = useRoute()
 // Usage display state stores the current summary and page separately from trend and
 // distribution responses used by charts.
@@ -559,6 +560,21 @@ const filters = ref<AdminUsageQueryParams>({
   native_compaction_v2: null,
   start_date: startDate.value,
   end_date: endDate.value,
+})
+// concurrencyFilters snapshots only active request predicates. Explicit false and zero
+// select ordinary requests and balance payments, so only empty selections are omitted.
+const concurrencyFilters = computed<ConcurrencyFilters>(() => {
+  const selected = filters.value
+  return Object.fromEntries(
+    concurrencyFilterKeys
+      .filter((key) => {
+        const value = selected[key]
+        if (key === 'stream' && selected.request_type) return false
+        if (key === 'request_source' && value === 'all') return false
+        return value != null && value !== ''
+      })
+      .map((key) => [key, selected[key]]),
+  )
 })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
 // sortState holds the server sort column and direction used by displayed usage pages.
@@ -1602,8 +1618,8 @@ const handleColumnClickOutside = (event: MouseEvent) => {
   }
 }
 
+applyRouteQueryFilters()
 onMounted(() => {
-  applyRouteQueryFilters()
   void loadRouteUserFilterLabel()
   loadLogs()
   loadStats()

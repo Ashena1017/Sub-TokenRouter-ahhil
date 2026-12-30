@@ -83,11 +83,11 @@ func provideSchedulerSnapshot(cache scheduler.SnapshotCache, outbox scheduler.Sc
 		})
 }
 
-// provideConcurrencyCache constructs slot and wait counters from required settings.
+// provideConcurrencyCache shares slot accounting between scheduling and dashboard reads.
 // Wait counters use the longer configured acquisition timeout in whole seconds.
 // Nonpositive waits fall back to the slot lifetime converted from minutes; slot
 // expiration separately retains its configured minute-based lifetime.
-func provideConcurrencyCache(rdb *redis.Client, cfg *config.Config) scheduler.ConcurrencyCache {
+func provideConcurrencyCache(rdb *redis.Client, cfg *config.Config) schedulerredis.ConcurrencyStore {
 	// Wait counters cover the longer configured waiting path. Whole seconds
 	// are used by the Redis cache, with the slot-lifetime fallback applied below for nonpositive waits.
 	ttl := max(cfg.Scheduling.StickyProviderWait.TimeoutSeconds, cfg.Scheduling.AlternateProviderWait.TimeoutSeconds)
@@ -97,17 +97,18 @@ func provideConcurrencyCache(rdb *redis.Client, cfg *config.Config) scheduler.Co
 	return schedulerredis.NewConcurrencyCache(rdb, cfg.Scheduling.ConcurrencySlotTTLMinutes, ttl)
 }
 
-// provideConcurrency constructs shared slot management and immediately attempts
+// provideConcurrency binds the live usage projection to provider slots before
 // stale-process cleanup. Cleanup uses Background and reports failure as a
 // warning; a supplied cfg sets the provider-load batch cache lifetime in
 // milliseconds before the service is returned.
-func provideConcurrency(cache scheduler.ConcurrencyCache, cfg *config.Config) *scheduler.ConcurrencyService {
+func provideConcurrency(cache schedulerredis.ConcurrencyStore, cfg *config.Config) *scheduler.ConcurrencyService {
 	core := scheduler.NewConcurrencyService(cache, scheduler.Diagnostics{
 		Logf: logging.LegacyPrintf,
 
 		Event: logging.Event,
 	},
 	)
+	core.SetProviderSlotLabeler(providerSlotLabel)
 	// Stale slots can remain from a prior process. Attempt their cleanup during
 	// construction, then warn on failure while leaving periodic lifecycle maintenance available.
 	if err := core.CleanupStaleProcessSlots(context.Background()); err != nil {

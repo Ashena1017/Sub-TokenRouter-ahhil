@@ -24,6 +24,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/server/clientip"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // ops_capture.go captures bounded HTTP and SSE failure evidence through a
@@ -182,8 +183,8 @@ func SetOpsRequestContext(c *gin.Context, model string, stream bool) {
 	}
 }
 
-// SetOpsEndpointContext records a non-blank upstream model and the persisted
-// int16 request type on c.
+// SetOpsEndpointContext records the upstream model and request type on c and
+// publishes the parsed transport and funding facts before provider selection.
 func SetOpsEndpointContext(c *gin.Context, upstreamModel string, requestType int16) {
 	if c == nil {
 		return
@@ -192,6 +193,10 @@ func SetOpsEndpointContext(c *gin.Context, upstreamModel string, requestType int
 		c.Set(OpsUpstreamModelKey, upstreamModel)
 	}
 	c.Set(opsRequestTypeKey, requestType)
+	if c.Request != nil {
+		ctx := withProviderSlotFacts(c.Request.Context(), c, usage.RequestTypeFromInt16(requestType))
+		c.Request = c.Request.WithContext(ctx)
+	}
 }
 
 // SetOpsSelectedProvider clears prior upstream model state, records the

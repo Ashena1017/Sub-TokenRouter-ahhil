@@ -13,9 +13,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 )
 
-// Alipay desktop fixtures distinguish precreate QR payloads from PagePay
-// browser URLs, including recovery after precreate rejection and direct
-// redirect mode. Mobile fixtures select WAP or explicitly requested precreate
+// alipay_test.go distinguishes precreate QR payloads, PagePay browser URLs
+// and WAP links presented as desktop QR codes or mobile redirects.
+// Mobile fixtures select WAP or explicitly requested precreate
 // through injected SDK operations. Synchronous cases restore those global
 // operation functions with Cleanup, while parallel constructor and parser
 // cases use immutable data and placeholder private-key text for presence
@@ -305,6 +305,78 @@ func TestCreateTradeUsesWapPayForMobile(t *testing.T) {
 	}
 	if resp.PayURL == "" {
 		t.Fatal("expected pay_url for mobile wap pay")
+	}
+}
+
+// TestAlipayWapMode checks the signed link and merchant details for both devices.
+// Neither a mobile precreate preference nor a signing failure may select another product.
+func TestAlipayWapMode(test *testing.T) {
+	originalWap, originalPrecreate, originalPage := alipayTradeWapPay, alipayTradePreCreate, alipayTradePagePay
+	test.Cleanup(func() {
+		alipayTradeWapPay = originalWap
+		alipayTradePreCreate = originalPrecreate
+		alipayTradePagePay = originalPage
+	})
+	alipayTradePreCreate = func(context.Context, *alipay.Client, alipay.TradePreCreate) (*alipay.TradePreCreateRsp, error) {
+		test.Error("WAP mode called precreate")
+		return nil, errors.New("unexpected precreate call")
+	}
+	alipayTradePagePay = func(*alipay.Client, alipay.TradePagePay) (*url.URL, error) {
+		test.Error("WAP mode called PagePay")
+		return nil, errors.New("unexpected PagePay call")
+	}
+
+	const signedURL = "https://openapi.alipay.com/gateway.do?method=alipay.trade.wap.pay&sign=example%2B%2F%3D&return_url=https%3A%2F%2Fmerchant.example%2Fresult%3Fa%3D1%26b%3D2"
+	provider := &Alipay{client: &alipay.Client{}, config: map[string]string{"paymentMode": "wap"}}
+	request := payment.CreatePaymentRequest{
+		OrderID:   "tr_wap_test",
+		Amount:    "1.00",
+		Subject:   "Balance recharge",
+		NotifyURL: "https://merchant.example/notify",
+		ReturnURL: "https://merchant.example/result?a=1&b=2",
+	}
+	for _, scenario := range []struct {
+		name       string
+		mobile     bool
+		precreate  bool
+		wantQR     string
+		wantPayURL string
+	}{
+		{name: "desktop scan", wantQR: signedURL},
+		{name: "mobile redirect", mobile: true, wantPayURL: signedURL},
+		{name: "mobile precreate preference", mobile: true, precreate: true, wantPayURL: signedURL},
+	} {
+		test.Run(scenario.name, func(subtest *testing.T) {
+			calls := 0
+			alipayTradeWapPay = func(_ *alipay.Client, trade alipay.TradeWapPay) (*url.URL, error) {
+				calls++
+				if trade.ProductCode != "QUICK_WAP_WAY" || trade.OutTradeNo != request.OrderID ||
+					trade.TotalAmount != request.Amount || trade.Subject != request.Subject ||
+					trade.NotifyURL != request.NotifyURL || trade.ReturnURL != request.ReturnURL {
+					subtest.Fatal("WAP request changed the product, order or callback details")
+				}
+				return url.Parse(signedURL)
+			}
+			input := request
+			input.IsMobile = scenario.mobile
+			input.AlipayMobilePrecreate = scenario.precreate
+			result, err := provider.CreatePayment(subtest.Context(), input)
+			if err != nil {
+				subtest.Fatal(err)
+			}
+			if calls != 1 || result.TradeNo != input.OrderID || result.QRCode != scenario.wantQR || result.PayURL != scenario.wantPayURL {
+				subtest.Fatal("expected one WAP link in the device-specific field and the original order reference")
+			}
+		})
+	}
+
+	signingFailure := errors.New("WAP signing failed")
+	alipayTradeWapPay = func(*alipay.Client, alipay.TradeWapPay) (*url.URL, error) {
+		return nil, signingFailure
+	}
+	result, err := provider.CreatePayment(test.Context(), request)
+	if result != nil || !errors.Is(err, signingFailure) {
+		test.Fatalf("expected WAP signing failure, got %v", err)
 	}
 }
 

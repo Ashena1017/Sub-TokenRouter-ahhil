@@ -1067,7 +1067,7 @@ export default {
         '启用后，移动端支付宝用户将统一使用二维码扫码支付，不再跳转至手机网站支付',
       alipayMobilePrecreateDeepLink: '支付宝移动端当面付唤起',
       alipayMobilePrecreateDeepLinkHint:
-        '启用后，移动端官方支付宝订单调用当面付并尝试打开支付宝；失败时显示动态二维码。该设置优先于强制二维码支付',
+        '二维码和跳转模式下，手机优先使用当面付唤起支付宝，唤起失败时显示动态二维码。手机网站支付模式始终使用 WAP。',
       helpText: '帮助文本',
       helpImageUrl: '帮助图片链接',
       manageProviders: '管理服务商',
@@ -1089,6 +1089,9 @@ export default {
       easypayRedirect: '跳转',
       paymentMode: '支付模式',
       modeRedirect: '跳转',
+      modeWap: '手机网站支付',
+      modeWapHint:
+        '电脑端显示二维码，用户用支付宝扫码付款。请开通手机网站支付，并关闭「支付宝强制二维码支付」以便手机直接打开收银台。',
       modeQRCode: '二维码',
       modePopup: '弹窗',
       validationNameRequired: '服务商名称不能为空',
@@ -1160,22 +1163,21 @@ export default {
       guideCallLabel: '调用：',
       guideFallbackLabel: '降级：',
       alipayGuideSummary:
-        '桌面优先扫码单，失败再走收银台；移动默认手机网站支付，也可启用当面付唤起。',
+        '电脑端按实例的支付模式下单。仅开通手机网站支付时，选择「手机网站支付」。',
       alipayGuideFaceToFaceTitle: '当面付 / 扫码支付',
       alipayGuideFaceToFaceOpen: '需开通当面付或扫码支付能力。',
       alipayGuideFaceToFaceCall:
-        '桌面端下单时优先调用 alipay.trade.precreate，前台直接渲染二维码。',
+        '「二维码」模式下，电脑端优先调用 alipay.trade.precreate 并展示二维码。',
       alipayGuideFaceToFaceFallback: '接口不可用或返回失败时，自动降级到电脑网站支付。',
       alipayGuidePagePayTitle: '电脑网站支付',
       alipayGuidePagePayOpen: '需开通电脑网站支付。',
-      alipayGuidePagePayCall:
-        '桌面端当面付不可用时调用 alipay.trade.page.pay，并继续把返回链接渲染成二维码。',
-      alipayGuidePagePayFallback: '同时保留打开收银台入口，用户可手动重新拉起支付页。',
+      alipayGuidePagePayCall: '「跳转」模式下，电脑端直接调用 alipay.trade.page.pay 打开收银台。',
+      alipayGuidePagePayFallback: '用户可在待付款页面重新打开收银台。',
       alipayGuideWapTitle: '手机网站支付',
       alipayGuideWapOpen: '需开通手机网站支付。',
       alipayGuideWapCall:
-        '默认调用 alipay.trade.wap.pay；开启移动端当面付唤起后改用 alipay.trade.precreate。',
-      alipayGuideWapFallback: '未开通或返回异常时，前端自动改走扫码支付并提示未开通移动支付。',
+        '「手机网站支付」模式只调用 alipay.trade.wap.pay。电脑显示签名链接的二维码，手机默认直接跳转。',
+      alipayGuideWapFallback: '生成链接失败时返回错误，不切换到当面付或电脑网站支付。',
       wxpayGuideSummary: '桌面优先 Native 扫码，移动端按浏览器环境走 JSAPI 或 H5。',
       wxpayGuideNote: '当前表单默认共用一个 App ID，适合同主体下统一配置网页、移动和公众号场景。',
       wxpayGuideNativeTitle: 'Native / 扫码支付',

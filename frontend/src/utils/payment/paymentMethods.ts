@@ -127,11 +127,12 @@ export function paymentMethodIconUrl(type: string): string {
   return 'logo' in appearance ? appearance.logo : paymentIcon
 }
 
-// Payment modes distinguish QR waiting, hosted popup launch, and the official Alipay redirect
-// checkout configuration.
+// Payment modes identify the provider's configured checkout flow. Official Alipay WAP
+// presents one signed mobile checkout link as a desktop QR or mobile redirect.
 export const PAYMENT_MODE_QRCODE = 'qrcode'
 export const PAYMENT_MODE_POPUP = 'popup'
 export const PAYMENT_MODE_REDIRECT = 'redirect'
+export const PAYMENT_MODE_WAP = 'wap'
 
 // Preferred dimensions leave room for the Alipay QR and account panels before available-screen
 // bounds are applied.

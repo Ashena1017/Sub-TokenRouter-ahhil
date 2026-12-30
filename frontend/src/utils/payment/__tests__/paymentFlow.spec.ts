@@ -363,6 +363,33 @@ describe('decidePaymentLaunch', () => {
     expect(decision.paymentState.orderType).toBe('subscription')
   })
 
+  // A signed WAP link can arrive as a QR payload or a browser destination. The waiting
+  // state must retain its original encoding and mode when the desktop checkout reloads.
+  it('waits for a desktop WAP scan and redirects mobile WAP checkout', () => {
+    const link = 'https://openapi.alipay.com/gateway.do?method=alipay.trade.wap.pay&sign=a%2Bb%3D'
+    const desktop = decidePaymentLaunch(createOrderResult({ payment_mode: 'wap', qr_code: link }), {
+      visibleMethod: 'alipay',
+      orderType: 'balance',
+      isMobile: false,
+    })
+    expect(desktop.kind).toBe('qr_waiting')
+    expect(desktop.paymentState.payUrl).toBe('')
+    expect(readPaymentRecoverySnapshot(JSON.stringify(desktop.recovery))).toMatchObject({
+      paymentMode: 'wap',
+      qrCode: link,
+      payUrl: '',
+    })
+
+    const mobile = decidePaymentLaunch(createOrderResult({ payment_mode: 'wap', pay_url: link }), {
+      visibleMethod: 'alipay',
+      orderType: 'subscription',
+      isMobile: true,
+    })
+    expect(mobile.kind).toBe('redirect_waiting')
+    expect(mobile.paymentState.payUrl).toBe(link)
+    expect(mobile.paymentState.qrCode).toBe('')
+  })
+
   // Mobile Alipay receives both launch destinations while forced QR is enabled. The decision
   // must choose QR waiting unless the separate precreate priority applies.
   it('forces qr_waiting for mobile alipay when forceQRCode is enabled', () => {

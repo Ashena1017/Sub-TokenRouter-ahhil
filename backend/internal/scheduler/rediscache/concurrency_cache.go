@@ -137,6 +137,15 @@ var (
 	userSlotIndex = slotIndexSpec{indexKey: userActiveIndexKey, slotKey: userSlotKey, waitKey: waitQueueKey}
 )
 
+// ConcurrencyStore shares the scheduler's slot keys and expiration settings
+// with the dashboard's point-in-time provider count.
+type ConcurrencyStore interface {
+	scheduler.ConcurrencyCache
+	// GetProviderConcurrencyTotal counts occupied slots at one Redis instant.
+	// A nil predicate counts all slots, including those without a request label.
+	GetProviderConcurrencyTotal(ctx context.Context, providerIDs []int64, match func(string) bool) (int, error)
+}
+
 // concurrencyCache applies Redis slot admission, lease renewal and indexed
 // ordinary-load maintenance.
 type concurrencyCache struct {
@@ -178,7 +187,7 @@ type activeIndexLoad struct {
 // NewConcurrencyCache constructs ordinary slot, wait and renewable-lease
 // storage over the caller's Redis client. Nonpositive slot minutes select
 // fifteen minutes; nonpositive wait seconds use that selected slot lifetime.
-func NewConcurrencyCache(rdb *redis.Client, slotTTLMinutes int, waitQueueTTLSeconds int) scheduler.ConcurrencyCache {
+func NewConcurrencyCache(rdb *redis.Client, slotTTLMinutes int, waitQueueTTLSeconds int) ConcurrencyStore {
 	if slotTTLMinutes <= 0 {
 		slotTTLMinutes = defaultSlotTTLMinutes
 	}

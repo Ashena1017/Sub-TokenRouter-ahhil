@@ -425,7 +425,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				return
 			}
 			fastReleaseFunc, fastAcquired, err := p.AcquireProvider(
-				ctx,
+				selectionCtx,
 				provider.ID,
 				selection.WaitPlan.MaxConcurrency,
 			)
@@ -672,7 +672,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					}
 					return err
 				}
-				providerReleaseFunc, providerAcquired, err := p.AcquireProvider(ctx, provider.ID, providerMaxConcurrency)
+				providerReleaseFunc, providerAcquired, err := p.AcquireProvider(admissionCtx, provider.ID, providerMaxConcurrency)
 				if err != nil {
 					if userReleaseFunc != nil {
 						userReleaseFunc()

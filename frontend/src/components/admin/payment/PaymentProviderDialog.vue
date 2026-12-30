@@ -53,7 +53,7 @@
           :checked="form.allow_user_refund"
           @toggle="form.allow_user_refund = !form.allow_user_refund"
         />
-        <div v-if="supportsPaymentMode" class="flex items-center gap-2">
+        <div v-if="supportsPaymentMode" class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-medium text-gray-500 dark:text-gray-400">{{
             t('admin.settings.payment.paymentMode')
           }}</span>
@@ -92,6 +92,13 @@
           </div>
         </div>
       </div>
+
+      <p
+        v-if="form.provider_key === 'alipay' && form.payment_mode === PAYMENT_MODE_WAP"
+        class="text-xs text-gray-500 dark:text-dark-400"
+      >
+        {{ t('admin.settings.payment.modeWapHint') }}
+      </p>
 
       <RuleListEditor
         v-if="form.provider_key === 'easypay'"
@@ -473,6 +480,7 @@ import {
   PAYMENT_MODE_QRCODE,
   PAYMENT_MODE_POPUP,
   PAYMENT_MODE_REDIRECT,
+  PAYMENT_MODE_WAP,
 } from '@/utils/payment/paymentMethods'
 
 // PaymentProviderDialog.vue edits provider credentials, payment methods, callback origins,
@@ -507,15 +515,15 @@ function providerSupportsPaymentMode(providerKey: string): boolean {
 }
 
 // isValidPaymentMode checks a stored mode against the selected provider's supported
-// choices. Empty mode is accepted for Alipay and providers without mode controls, while
-// EasyPay requires a named mode, while GMPay always uses hosted popup mode.
+// choices. Alipay accepts the empty default, redirect and WAP. EasyPay requires a named
+// mode, and GMPay always uses hosted popup mode.
 function isValidPaymentMode(providerKey: string, mode: string): boolean {
   if (providerKey === 'epusdt') return mode === PAYMENT_MODE_POPUP
   if (providerKey === 'easypay') {
     return mode === PAYMENT_MODE_QRCODE || mode === PAYMENT_MODE_POPUP
   }
   if (providerKey === 'alipay') {
-    return mode === '' || mode === PAYMENT_MODE_REDIRECT
+    return mode === '' || mode === PAYMENT_MODE_REDIRECT || mode === PAYMENT_MODE_WAP
   }
   return mode === ''
 }
@@ -658,6 +666,7 @@ const paymentModeOptions = computed(() => {
     return [
       { value: '', label: t('admin.settings.payment.modeQRCode') },
       { value: PAYMENT_MODE_REDIRECT, label: t('admin.settings.payment.modeRedirect') },
+      { value: PAYMENT_MODE_WAP, label: t('admin.settings.payment.modeWap') },
     ]
   }
   return [

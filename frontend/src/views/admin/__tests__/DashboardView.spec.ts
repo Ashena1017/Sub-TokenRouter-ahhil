@@ -130,7 +130,7 @@ describe('admin DashboardView', () => {
 
   // The snapshot request remains pending while the mounted dashboard initializes. The
   // layout skeleton must stay visible until the deferred response resolves, then give
-  // way to summary cards with the dashboard's minute rates and live gateway count.
+  // way to summary cards with the dashboard's minute rates and live provider concurrency.
   it('数据未返回时显示布局骨架，返回后渲染统计卡', async () => {
     let resolveSnapshot!: (value: unknown) => void
     getSnapshotV2.mockImplementationOnce(

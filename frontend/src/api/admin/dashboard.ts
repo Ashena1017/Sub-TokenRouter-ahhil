@@ -1,4 +1,5 @@
 import { apiClient } from '../client'
+import type { AdminUsageQueryParams } from '@/api/admin/usage'
 import type {
   DashboardStats,
   UserUsageTrendPoint,
@@ -16,11 +17,11 @@ import type {
 } from '@/api/usage.types'
 
 /**
- * dashboard.ts retrieves administrator usage aggregates and live gateway activity.
+ * dashboard.ts retrieves administrator usage aggregates and live provider concurrency.
  * Query types share date and ownership filters while allowing model-source
  * selection, and snapshot requests can select included sections so callers
- * receive the aggregates needed for their current view. Live concurrency uses
- * a separate request because its scope is the entire gateway instance.
+ * receive the aggregates needed for their current view. Live concurrency samples
+ * occupied slots separately from dated reports and paginated usage records.
  */
 
 /**
@@ -171,14 +172,40 @@ export async function getUserBreakdown(
 }
 
 /**
- * getActiveRequests samples the gateway serving this request. Missing or invalid
+ * concurrencyFilterKeys lists the request dimensions available during provider admission.
+ * Fixed ordering keeps equivalent selections stable when the usage form replaces its model.
+ */
+export const concurrencyFilterKeys = [
+  'user_id',
+  'api_key_id',
+  'provider_id',
+  'group_id',
+  'team_id',
+  'model',
+  'request_id',
+  'request_source',
+  'request_type',
+  'stream',
+  'billing_type',
+  'billing_mode',
+  'native_compaction_v2',
+] as const satisfies readonly (keyof AdminUsageQueryParams)[]
+
+/** ConcurrencyFilters excludes history, pagination, sorting and error-only fields. */
+export type ConcurrencyFilters = Pick<AdminUsageQueryParams, (typeof concurrencyFilterKeys)[number]>
+
+/**
+ * getActiveRequests counts occupied provider slots matching the optional filters. Missing or invalid
  * counts return null so the card can distinguish an unavailable sample from zero.
  * The five-second timeout bounds each poll, and callers can cancel it sooner.
  */
-export async function getActiveRequests(signal?: AbortSignal): Promise<number | null> {
+export async function getActiveRequests(
+  signal?: AbortSignal,
+  params?: ConcurrencyFilters,
+): Promise<number | null> {
   const { data } = await apiClient.get<{ active_requests: number | null }>(
     '/admin/dashboard/realtime',
-    { signal, timeout: 5_000 },
+    { signal, params, timeout: 5_000 },
   )
   const count = data?.active_requests
   return count != null && Number.isSafeInteger(count) && count >= 0 ? count : null

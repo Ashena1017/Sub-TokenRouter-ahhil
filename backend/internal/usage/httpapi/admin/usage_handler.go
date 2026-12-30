@@ -288,9 +288,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
 
-// parseStatsScope validates common administrator selectors and calendar bounds.
-// A nil result means a validation error has already been sent.
-func (h *UsageHandler) parseStatsScope(c *gin.Context) *usage.UsageLogFilters {
+// parseUsageSelectors validates the non-date predicates shared by administrator
+// statistics and live provider counts. Callers handle request identity and time
+// bounds separately. A nil result means a validation error was already sent.
+func parseUsageSelectors(c *gin.Context) *usage.UsageLogFilters {
 	requestSource := strings.TrimSpace(c.Query("request_source"))
 	if !usage.ValidRequestSource(requestSource) {
 		response.BadRequest(c, "Invalid request_source")
@@ -384,6 +385,30 @@ func (h *UsageHandler) parseStatsScope(c *gin.Context) *usage.UsageLogFilters {
 		billingType = &bt
 	}
 
+	return &usage.UsageLogFilters{
+		UserID:             userID,
+		APIKeyID:           apiKeyID,
+		ProviderID:         providerID,
+		GroupID:            groupID,
+		TeamID:             teamID,
+		Model:              model,
+		ModelFilterSource:  usage.ModelSourceRequested,
+		RequestType:        requestType,
+		RequestSource:      requestSource,
+		Stream:             stream,
+		NativeCompactionV2: nativeCompactionV2,
+		BillingType:        billingType,
+		BillingMode:        billingMode,
+	}
+}
+
+// parseStatsScope adds the explicit calendar range or default period to the
+// shared selectors. A nil result means a validation error was already sent.
+func (h *UsageHandler) parseStatsScope(c *gin.Context) *usage.UsageLogFilters {
+	filters := parseUsageSelectors(c)
+	if filters == nil {
+		return nil
+	}
 	userTZ := c.Query("timezone")
 	now := h.calendar.NowInUserLocation(userTZ)
 	var startTime, endTime time.Time
@@ -426,23 +451,9 @@ func (h *UsageHandler) parseStatsScope(c *gin.Context) *usage.UsageLogFilters {
 		endTime = now
 	}
 
-	return &usage.UsageLogFilters{
-		UserID:             userID,
-		APIKeyID:           apiKeyID,
-		ProviderID:         providerID,
-		GroupID:            groupID,
-		TeamID:             teamID,
-		Model:              model,
-		ModelFilterSource:  usage.ModelSourceRequested,
-		RequestType:        requestType,
-		RequestSource:      requestSource,
-		Stream:             stream,
-		NativeCompactionV2: nativeCompactionV2,
-		BillingType:        billingType,
-		BillingMode:        billingMode,
-		StartTime:          &startTime,
-		EndTime:            &endTime,
-	}
+	filters.StartTime = &startTime
+	filters.EndTime = &endTime
+	return filters
 }
 
 // PerformanceTrend returns the filtered latency and streaming output-speed

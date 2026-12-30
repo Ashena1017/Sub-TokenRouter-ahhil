@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // request_lifetime.go admits HTTP handlers through the application activity
@@ -14,7 +15,9 @@ import (
 // Requests can enqueue completion work until their handlers finish. The
 // application supplies one activity barrier so shutdown can wait for that work
 // before closing completion and storage dependencies; a rejected entry is
-// reported in the inbound protocol.
+// reported in the inbound protocol. Execution contexts also carry the scalar
+// transport and funding facts needed when the scheduler reserves a provider.
+// Those facts can outlive the handler without retaining its Gin context.
 
 // RequestLifetime holds the application callback used to count active requests.
 type RequestLifetime struct {
@@ -29,7 +32,7 @@ type RequestLifetime struct {
 func (r *RequestLifetime) BindRequestActivity(enter func() (func(), error)) { r.enter = enter }
 
 // BeginRequest enters the shared activity barrier, attaches a request-scoped
-// CostHoldHandle to the Gin request context, and returns a cleanup callback.
+// CostHoldHandle and initial slot facts, and returns a cleanup callback.
 // Callers invoke the returned callback via defer so un-handed-off cost holds
 // release before leaving the application activity barrier. An absent binding
 // still attaches the cost-hold handle; an entry error writes a protocol-specific
@@ -58,7 +61,8 @@ func (r *RequestLifetime) BeginRequest(c *gin.Context, format string) (func(), b
 	if c != nil && c.Request != nil {
 		var ctxWithHandle context.Context
 		ctxWithHandle, handle = requeststate.WithCostHoldHandle(c.Request.Context())
-		c.Request = c.Request.WithContext(ctxWithHandle)
+		requestType := usage.RequestTypeFromLegacy(false, isResponsesTurnAdmission(c))
+		c.Request = c.Request.WithContext(withProviderSlotFacts(ctxWithHandle, c, requestType))
 	}
 	return func() {
 		if handle != nil {
@@ -72,4 +76,15 @@ func (r *RequestLifetime) BeginRequest(c *gin.Context, format string) (func(), b
 			releaseActivity()
 		}
 	}, true
+}
+
+// withProviderSlotFacts copies admission decisions without retaining request
+// objects. HTTP body parsing can refine the initial transport and compaction
+// flags before provider selection, while WebSocket turns inherit the upgrade.
+func withProviderSlotFacts(ctx context.Context, c *gin.Context, requestType usage.RequestType) context.Context {
+	facts := usage.InFlightRequest{RequestType: requestType, Compact: IsOpenAINativeCompactionV2(c)}
+	if subscription, _ := SubscriptionFromContext(c); subscription != nil {
+		facts.BillingType = usage.BillingTypeSubscription
+	}
+	return usage.WithInFlightRequest(ctx, facts)
 }

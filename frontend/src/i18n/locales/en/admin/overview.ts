@@ -29,10 +29,12 @@ export default {
     performanceHint:
       'RPM counts requests and TPM counts input and output tokens across the site over the last minute, excluding cached tokens. Concurrency is live.',
     recentPerformanceHint:
-      'RPM counts requests and TPM counts input and output tokens over the last minute, excluding cached tokens. Both use all filters except dates. Live concurrency ignores all filters.',
+      'RPM counts requests and TPM counts input and output tokens over the last minute, excluding cached tokens. Concurrency counts matching requests in progress. All three ignore the date range.',
     totalConcurrency: 'Total concurrency',
     totalConcurrencyHint:
-      'Gateway requests in progress on this instance, including open WebSockets. Refreshes every 5 seconds.',
+      'Sum of current concurrency across all providers, excluding queued requests. Refreshes every 5 seconds.',
+    filteredConcurrencyHint:
+      'Counts matching requests in progress across all providers, excluding the queue. Refreshes every 5 seconds regardless of page or date range. Billing filters use information available at admission.',
     avgResponse: 'Avg Response',
     averageTime: 'Average Time',
     active: 'active',

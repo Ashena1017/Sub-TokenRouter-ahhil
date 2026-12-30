@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -239,6 +240,9 @@ type ConcurrencyService struct {
 	// Optional statistics and connection support are discovered through
 	// additional interfaces on the same adapter.
 	cache ConcurrencyCache // shared distributed capacity adapter
+	// providerSlotLabel captures reporting dimensions at admission. Only the
+	// provider member carries this suffix; diagnostics retain the generated ID.
+	providerSlotLabel func(context.Context) string
 
 	// providerLoadCacheTTL selects reuse, providerLoadCacheMu protects
 	// providerLoadCache publication and removal, and providerLoadGroup coalesces
@@ -488,6 +492,13 @@ func GenerateRequestID() string {
 	return requestIDPrefix + "-" + strconv.FormatUint(seq, 36)
 }
 
+// ProviderSlotLabel extracts the optional reporting suffix from a provider
+// member. Older members and unlabelled admissions return an empty string.
+func ProviderSlotLabel(member string) string {
+	_, label, _ := strings.Cut(member, ":")
+	return label
+}
+
 // NewConcurrencyService binds a shared cache and optional first diagnostic
 // value with a short provider-load cache. Callers keep the adapter available
 // while admitted resources and cleanup handles remain owned; unused diagnostic
@@ -505,6 +516,13 @@ func NewConcurrencyService(cache ConcurrencyCache, options ...Diagnostics) *Conc
 	}
 	svc.SetProviderLoadBatchCacheTTL(defaultProviderLoadBatchCacheTTL)
 	return svc
+}
+
+// SetProviderSlotLabeler binds the application projection before serving starts.
+// It must return bounded, credential-free data without performing storage I/O.
+// A nil callback leaves the ordinary provider member format unchanged.
+func (s *ConcurrencyService) SetProviderSlotLabeler(label func(context.Context) string) {
+	s.providerSlotLabel = label
 }
 
 // FeedbackStore returns the optional runtime feedback checkpoint store exposed
@@ -655,8 +673,9 @@ func (s *ConcurrencyService) SetProviderLoadBatchCacheTTL(ttl time.Duration) {
 
 // acquireProviderSlot returns confirmed provider admission or a denied result
 // through the cache adapter. Nonpositive limits bypass cache access with a
-// no-op release; positive limits require a usable cache and successful callers
-// return capacity after execution using the raw cleanup callback.
+// no-op release. For positive limits the release callback retains the exact
+// member admitted by Redis, including its optional request label. Diagnostics
+// use only the generated identifier, without any of the request dimensions.
 func (s *ConcurrencyService) acquireProviderSlot(ctx context.Context, providerID int64, maxConcurrency int) (*AcquireResult, error) {
 	if maxConcurrency <= 0 {
 		return &AcquireResult{
@@ -666,8 +685,13 @@ func (s *ConcurrencyService) acquireProviderSlot(ctx context.Context, providerID
 	}
 
 	requestID := GenerateRequestID()
-
-	acquired, err := s.cache.AcquireProviderSlot(ctx, providerID, maxConcurrency, requestID)
+	member := requestID
+	if s.providerSlotLabel != nil {
+		if label := s.providerSlotLabel(ctx); label != "" {
+			member += ":" + label
+		}
+	}
+	acquired, err := s.cache.AcquireProviderSlot(ctx, providerID, maxConcurrency, member)
 	if err != nil {
 		return nil, err
 	}
@@ -681,7 +705,7 @@ func (s *ConcurrencyService) acquireProviderSlot(ctx context.Context, providerID
 				// Cleanup uses an independent request budget because the original context
 				// may have ended. A failed removal is logged, leaving adapter expiry as
 				// recovery for unconfirmed release.
-				if err := s.cache.ReleaseProviderSlot(bgCtx, providerID, requestID); err != nil {
+				if err := s.cache.ReleaseProviderSlot(bgCtx, providerID, member); err != nil {
 					s.diagnostics.printf("service.concurrency", "Warning: failed to release provider slot for %d (req=%s): %v", providerID, requestID, err)
 				}
 			},

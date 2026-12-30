@@ -17,7 +17,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
-// dashboard_handler_test.go checks live request samples and cached administrator
+// dashboard_handler_test.go checks live provider counts and cached administrator
 // reports. Chart handlers can reuse identical service-cache queries or separate
 // them by team. Capture fixtures inspect request-type precedence,
 // model-source acceptance, ranking limits and user-breakdown selectors before
@@ -104,15 +104,22 @@ func resetDashboardReadCachesForTest() {
 	dashboardSnapshotV2Cache = httpx.NewSnapshotCache(30 * time.Second)
 }
 
-// TestDashboardHandler_GetRealtimeMetrics repeats the same request as gateway
-// activity changes. Each response must carry a fresh count and distinguish an
-// idle gateway from an unavailable sample.
+// TestDashboardHandler_GetRealtimeMetrics polls through an idle period and a
+// failed provider read. The endpoint must discard partial results on failure
+// and return the fresh count when the reader recovers.
 func TestDashboardHandler_GetRealtimeMetrics(t *testing.T) {
 	var sample *int
-	handler := NewDashboardHandler(nil, timezone.NewCalendar(time.UTC), func() *int { return sample })
+	handler := NewDashboardHandler(nil, timezone.NewCalendar(time.UTC), func(ctx context.Context, _ usage.UsageLogFilters) (int, error) {
+		_, bounded := ctx.Deadline()
+		require.True(t, bounded)
+		if sample == nil {
+			return 3, context.DeadlineExceeded
+		}
+		return *sample, nil
+	})
 	router := gin.New()
 	router.GET("/realtime", handler.GetRealtimeMetrics)
-	for _, count := range []*int{new(7), new(0), nil} {
+	for _, count := range []*int{new(7), new(0), nil, new(5)} {
 		sample = count
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/realtime", nil))
@@ -125,6 +132,32 @@ func TestDashboardHandler_GetRealtimeMetrics(t *testing.T) {
 		var observed *int
 		require.NoError(t, json.Unmarshal(envelope.Data["active_requests"], &observed))
 		require.Equal(t, count, observed)
+	}
+}
+
+// TestRealtimeUsageSelectors checks that live samples use the same request
+// predicates as usage reports without inheriting their date or page bounds.
+func TestRealtimeUsageSelectors(t *testing.T) {
+	var captured usage.UsageLogFilters
+	handler := NewDashboardHandler(nil, timezone.NewCalendar(time.UTC), func(_ context.Context, filters usage.UsageLogFilters) (int, error) {
+		captured = filters
+		return 1, nil
+	})
+	router := gin.New()
+	router.GET("/realtime", handler.GetRealtimeMetrics)
+	request := func(query string) int {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/realtime?"+query, nil))
+		return recorder.Code
+	}
+	require.Equal(t, http.StatusOK, request("user_id=5&provider_id=3&request_type=stream&stream=false&request_id=%20req-1%20"+
+		"&billing_type=0&native_compaction_v2=false&start_date=invalid&page=9&page_size=50"))
+	require.Equal(t, usage.UsageLogFilters{
+		UserID: 5, ProviderID: 3, RequestID: "req-1", ModelFilterSource: usage.ModelSourceRequested,
+		RequestType: new(int16(usage.RequestTypeStream)), BillingType: new(int8(0)), NativeCompactionV2: new(false),
+	}, captured)
+	for _, query := range []string{"user_id=no", "request_type=bad", "request_source=bad", "stream=bad"} {
+		require.Equal(t, http.StatusBadRequest, request(query))
 	}
 }
 

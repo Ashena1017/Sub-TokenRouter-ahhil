@@ -15,7 +15,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
-// Batch concurrency and load tests exercise sorted-set pruning cutoffs,
+// concurrency_slots_test.go exercises live slot filtering, pruning cutoffs,
 // command ordering, duplicate identities, and per-command error propagation
 // when an earlier wait key returns redis.Nil. An optional Redis benchmark
 // compares sorted-set counting with SCAN traversal.
@@ -136,6 +136,65 @@ func newConcurrencyBatchTestCache(t *testing.T) (*concurrencyCache, *miniredis.M
 	cache, ok := NewConcurrencyCache(client, 2, 30).(*concurrencyCache)
 	require.True(t, ok)
 	return cache, server
+}
+
+// TestProviderConcurrencyTotal compares the dashboard sample with the counts
+// used by provider management. Expired members and waiters must contribute
+// nothing, and duplicate identities must contribute their occupied slots once.
+func TestProviderConcurrencyTotal(t *testing.T) {
+	cache, server := newConcurrencyBatchTestCache(t)
+	ctx := t.Context()
+	now := time.Unix(1_700_000_000, 0)
+	server.SetTime(now)
+	cutoff := now.Unix() - int64(cache.slotTTLSeconds)
+	require.NoError(t, cache.rdb.ZAdd(ctx, providerSlotKey(11),
+		redis.Z{Score: float64(cutoff), Member: "expired:user:1"},
+		redis.Z{Score: float64(cutoff + 1), Member: "first:user:1"},
+		redis.Z{Score: float64(now.Unix()), Member: "second"},
+	).Err())
+	require.NoError(t, cache.rdb.ZAdd(ctx, providerSlotKey(22),
+		redis.Z{Score: float64(now.Unix()), Member: "third:user:1"},
+	).Err())
+	require.NoError(t, cache.rdb.Set(ctx, providerWaitKey(33), 7, time.Minute).Err())
+	ids := []int64{11, 22, 33, 11}
+	total, err := cache.GetProviderConcurrencyTotal(ctx, ids, nil)
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	filtered, err := cache.GetProviderConcurrencyTotal(ctx, ids, func(label string) bool { return label == "user:1" })
+	require.NoError(t, err)
+	require.Equal(t, 2, filtered)
+	require.EqualValues(t, 3, cache.rdb.ZCard(ctx, providerSlotKey(11)).Val())
+	counts, err := cache.GetProviderConcurrencyBatch(ctx, ids)
+	require.NoError(t, err)
+	require.Equal(t, counts[11]+counts[22]+counts[33], total)
+
+	server.SetTime(now.Add(time.Duration(cache.slotTTLSeconds) * time.Second))
+	total, err = cache.GetProviderConcurrencyTotal(ctx, ids, nil)
+	require.NoError(t, err)
+	require.Zero(t, total)
+}
+
+// TestProviderConcurrencyTotalReadFailure supplies one invalid slot key after a
+// healthy provider. The caller must receive an error, never a partial count.
+func TestProviderConcurrencyTotalReadFailure(t *testing.T) {
+	cache, _ := newConcurrencyBatchTestCache(t)
+	ctx := t.Context()
+	acquired, err := cache.AcquireProviderSlot(ctx, 11, 10, "request")
+	require.NoError(t, err)
+	require.True(t, acquired)
+	filteredCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	total, err := cache.GetProviderConcurrencyTotal(filteredCtx, []int64{11}, func(string) bool {
+		cancel()
+		return true
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, total)
+	require.NoError(t, cache.rdb.Set(ctx, providerSlotKey(22), "invalid", 0).Err())
+	_, err = cache.GetProviderConcurrencyTotal(ctx, []int64{11, 22}, nil)
+	require.Error(t, err)
+	_, err = cache.GetProviderConcurrencyTotal(ctx, []int64{11, 22}, func(string) bool { return true })
+	require.Error(t, err)
 }
 
 // TestConcurrencyBatchCounts seeds members around the expiration cutoff for

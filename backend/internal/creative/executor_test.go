@@ -15,12 +15,15 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
-// executor_test.go verifies group policy admission and provider slot release.
+// executor_test.go verifies group policy admission, provider slot attribution
+// and release across preparation, execution and rejected routes.
 
 // TestCreativeExecutorGroupPolicyUsesFinalModel verifies that preparation
 // checks the final model once and leaves execution to the selected callback.
+// Both phases must preserve the same usage identity for provider slots.
 func TestCreativeExecutorGroupPolicyUsesFinalModel(t *testing.T) {
 	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformGemini, capability.PlatformGrok} {
 		t.Run(platform, func(t *testing.T) {
@@ -33,7 +36,12 @@ func TestCreativeExecutorGroupPolicyUsesFinalModel(t *testing.T) {
 			mapping := map[string]string{"provider-alias": final, final: "forbidden-provider-hop"}
 			calls := 0
 			var admitted string
-			selectProvider := func(_ context.Context, selected string, run CreativeRun) (*Selection, error) {
+			selectProvider := func(ctx context.Context, selected string, run CreativeRun) (*Selection, error) {
+				request := usage.InFlightRequestFromContext(ctx)
+				require.EqualValues(t, 42, request.UserID)
+				require.EqualValues(t, 23, request.KeyID)
+				require.Equal(t, "draw", request.Model)
+				require.NotEmpty(t, request.RequestID)
 				require.Equal(t, platform, selected)
 				require.Equal(t, "draw", run.Model, "调度器仍从原始请求模型解析分组规则")
 				return &Selection{
@@ -44,7 +52,8 @@ func TestCreativeExecutorGroupPolicyUsesFinalModel(t *testing.T) {
 						admitted = mapping[model]
 						return testkit.OfflineView().Resolve(modelrules.Target{Model: admitted}, modelcatalog.Attributes{}), nil
 					},
-					ExecuteAttempt: func(context.Context, CreativeRun, gatewayimage.TaskPayload) (*gatewayimage.ExecuteResult, error) {
+					ExecuteAttempt: func(ctx context.Context, _ CreativeRun, _ gatewayimage.TaskPayload) (*gatewayimage.ExecuteResult, error) {
+						require.Equal(t, request, usage.InFlightRequestFromContext(ctx))
 						require.Equal(t, final, admitted, "发送的必须是通过上游白名单检查的模型")
 						return &gatewayimage.ExecuteResult{UpstreamModel: admitted, Outputs: []images.Output{{Mime: "image/png", Bytes: []byte("image")}}}, nil
 					},
@@ -54,7 +63,7 @@ func TestCreativeExecutorGroupPolicyUsesFinalModel(t *testing.T) {
 				Group:  func(context.Context, int64) (*ExecutionGroup, error) { return group, nil },
 				Select: selectProvider,
 			}
-			run := CreativeRun{Platform: platform, GroupID: 12, Model: "draw", Operation: gatewayimage.OperationGenerate}
+			run := CreativeRun{RunID: "task-1", UserID: 42, APIKeyID: 23, Platform: platform, GroupID: 12, Model: "draw", Operation: gatewayimage.OperationGenerate}
 			prepared, err := executor.Prepare(context.Background(), run, gatewayimage.TaskPayload{})
 			require.NoError(t, err)
 			require.Equal(t, final, prepared.UpstreamModel)

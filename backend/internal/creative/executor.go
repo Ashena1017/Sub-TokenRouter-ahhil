@@ -1,21 +1,26 @@
 package creative
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // executor.go admits an image provider slot for a queued creative task.
 // Preparation validates the current group and records the expected model.
 // The shared runner checks the group policy again with the loaded inputs
 // before dispatching either the initial provider or a failover candidate.
+// Both selections carry the task's usage identity for live occupancy reports.
 
 // ExecutionGroup supplies current model policy and protocol settings for
 // provider selection.
@@ -89,7 +94,7 @@ func (e *Executor) Prepare(ctx context.Context, run CreativeRun, payload gateway
 	var lastErr error
 	waiting := false
 	routes := ExecutionRoutes(ctx, run, groupModel, payload.ThinkingLevel, group.AllowsProtocol)
-	routesCtx := gatewayimage.WithExecutionRoutes(ctx, routes)
+	routesCtx := gatewayimage.WithExecutionRoutes(withRunUsage(ctx, run), routes)
 	for _, route := range routes {
 		if e.Select == nil {
 			break
@@ -152,6 +157,22 @@ func (e *Executor) Prepare(ctx context.Context, run CreativeRun, payload gateway
 	return nil, gatewayimage.NonRetryableError("no compatible creative provider available for group %d model %s", run.GroupID, run.Model)
 }
 
+// withRunUsage projects the same local identity and model as RecordCreativeUsageLog.
+// Until settlement selects the final allocation, a subscription hold supplies
+// the funding type. Neither inputs nor generated media enter the observation.
+func withRunUsage(ctx context.Context, run CreativeRun) context.Context {
+	request := usage.InFlightRequest{
+		UserID: run.UserID, KeyID: run.APIKeyID, GroupID: run.GroupID,
+		RequestID: telemetry.StableRequestID(CreativeSettlementRequestID(run.RunID)),
+		Model:     cmp.Or(run.RequestedModel, run.Model), RequestType: usage.RequestTypeSync,
+		BillingMode: pricing.BillingMode(NormalizeCreativePricingMode(run.PricingMode)),
+	}
+	if len(run.SubscriptionHoldAllocations) > 0 {
+		request.BillingType = usage.BillingTypeSubscription
+	}
+	return usage.WithInFlightRequest(ctx, request)
+}
+
 // IsRetryable returns the creative worker retry classification for the
 // supplied execution error.
 func (e *Executor) IsRetryable(err error) bool { return gatewayimage.IsRetryableError(err) }
@@ -175,7 +196,7 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	run.RequestedOutputCount = 1
-	result, err := t.execute(ctx, run, payload)
+	result, err := t.execute(withRunUsage(ctx, run), run, payload)
 	if err != nil {
 		return nil, err
 	}

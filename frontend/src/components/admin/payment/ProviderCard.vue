@@ -116,6 +116,7 @@ import {
   PAYMENT_MODE_QRCODE,
   PAYMENT_MODE_POPUP,
   PAYMENT_MODE_REDIRECT,
+  PAYMENT_MODE_WAP,
 } from '@/utils/payment/paymentMethods'
 
 // ProviderCard.vue displays one payment provider and emits requests to edit its switches
@@ -174,6 +175,8 @@ const modeLabel = computed(() => {
     return t('admin.settings.payment.modePopup')
   if (props.provider.payment_mode === PAYMENT_MODE_REDIRECT)
     return t('admin.settings.payment.modeRedirect')
+  if (props.provider.provider_key === 'alipay' && props.provider.payment_mode === PAYMENT_MODE_WAP)
+    return t('admin.settings.payment.modeWap')
   return ''
 })
 

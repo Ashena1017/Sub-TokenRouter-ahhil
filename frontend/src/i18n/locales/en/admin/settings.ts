@@ -1166,7 +1166,7 @@ export default {
         'When enabled, mobile Alipay users always see a QR code instead of being redirected to the mobile payment page',
       alipayMobilePrecreateDeepLink: 'Mobile Alipay Precreate Handoff',
       alipayMobilePrecreateDeepLinkHint:
-        'Use official Alipay precreate on mobile, open the Alipay app, and show the dynamic QR only if handoff fails. This takes priority over Force Alipay QR Code',
+        'In QR and Redirect modes, mobile orders use precreate to open Alipay and show a QR code if the app does not open. Mobile Website mode always uses WAP.',
       helpText: 'Help Text',
       helpImageUrl: 'Help Image URL',
       manageProviders: 'Manage Providers',
@@ -1188,6 +1188,9 @@ export default {
       easypayRedirect: 'Redirect',
       paymentMode: 'Payment Mode',
       modeRedirect: 'Redirect',
+      modeWap: 'Mobile Website',
+      modeWapHint:
+        'Desktop users scan a QR code with Alipay. Enable mobile website payments in Alipay and turn off Force Alipay QR Code to open checkout directly on phones.',
       modeQRCode: 'QR Code',
       modePopup: 'Popup',
       validationNameRequired: 'Provider name is required',
@@ -1262,25 +1265,25 @@ export default {
       guideCallLabel: 'Call: ',
       guideFallbackLabel: 'Fallback: ',
       alipayGuideSummary:
-        'Desktop prefers QR precreate and falls back to cashier; mobile prefers WAP checkout.',
+        'The instance mode determines desktop checkout. Choose Mobile Website if your Alipay account supports only WAP payments.',
       alipayGuideFaceToFaceTitle: 'Face-to-face / QR Payment',
       alipayGuideFaceToFaceOpen: 'Enable face-to-face or QR payment capability.',
       alipayGuideFaceToFaceCall:
-        'Desktop orders call alipay.trade.precreate first and render the QR code directly.',
+        'In QR mode, desktop orders first call alipay.trade.precreate and display the returned QR code.',
       alipayGuideFaceToFaceFallback:
         'If unavailable or failed, the flow falls back to website checkout automatically.',
       alipayGuidePagePayTitle: 'Website Payment',
       alipayGuidePagePayOpen: 'Enable website payment.',
       alipayGuidePagePayCall:
-        'When face-to-face is unavailable on desktop, the flow calls alipay.trade.page.pay and still renders the returned link as a QR code.',
+        'In Redirect mode, desktop orders call alipay.trade.page.pay to open the cashier.',
       alipayGuidePagePayFallback:
         'The cashier link stays available so users can reopen the checkout page manually.',
       alipayGuideWapTitle: 'WAP Payment',
       alipayGuideWapOpen: 'Enable mobile website payment.',
       alipayGuideWapCall:
-        'Mobile orders call alipay.trade.wap.pay first and jump to Alipay checkout.',
+        'Mobile Website mode uses alipay.trade.wap.pay. Desktops show a QR code for the signed URL. Phones open the URL directly by default.',
       alipayGuideWapFallback:
-        'If mobile payment is unavailable or fails, the frontend switches to QR payment and shows a notice.',
+        'If signing fails, checkout reports the error and does not try precreate or desktop website payment.',
       wxpayGuideSummary:
         'Desktop prefers Native QR; mobile routes to JSAPI or H5 based on browser context.',
       wxpayGuideNote:

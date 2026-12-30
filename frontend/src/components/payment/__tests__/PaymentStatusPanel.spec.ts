@@ -160,6 +160,37 @@ describe('PaymentStatusPanel', () => {
     })
   }
 
+  // A signed WAP URL is much longer than a precreate token. The panel draws its full
+  // payload without a center logo, then observes the server's completed order by polling.
+  it('renders a dense WAP QR and settles when the phone completes payment', async () => {
+    const link = `https://openapi.alipay.com/gateway.do?method=alipay.trade.wap.pay&sign=${'a%2B'.repeat(280)}`
+    pollOrderStatus.mockResolvedValue(orderFactory('COMPLETED'))
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        paymentType: 'alipay',
+        paymentMode: 'wap',
+        qrCode: link,
+        expiresAt: orderFactory('PENDING').expires_at,
+        outTradeNo: orderFactory('PENDING').out_trade_no,
+      },
+      global: { stubs: { Icon: true } },
+    })
+    await flushPromises()
+    expect(toCanvas).toHaveBeenCalledWith(wrapper.get('canvas').element, link, {
+      scale: 2,
+      margin: 4,
+      errorCorrectionLevel: 'M',
+    })
+    expect(wrapper.find('canvas + div img').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('payment.qr.openPayWindow')
+    expect(wrapper.get('[data-test="check-alipay"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(pollOrderStatus).toHaveBeenCalledWith(42)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   /**
    * The buyer checks immediately, before any automatic read. Pending confirmation keeps
    * checkout open and a second click can verify after the short retry delay.

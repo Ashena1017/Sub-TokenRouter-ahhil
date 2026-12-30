@@ -4,10 +4,12 @@ import (
 	"context"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	opscore "github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
+	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
+	schedulerredis "github.com/TokenFlux/TokenRouter/internal/scheduler/rediscache"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 	usagehttp "github.com/TokenFlux/TokenRouter/internal/usage/httpapi"
 	usageadmin "github.com/TokenFlux/TokenRouter/internal/usage/httpapi/admin"
@@ -89,9 +91,21 @@ func provideAdminUsageHTTP(s *usage.UsageService, keys ports.KeyReader, users po
 	return h
 }
 
-// provideDashboardHTTP binds reports to the application calendar and reads
-// live requests from the same admission counter shared by all gateway routes.
-// The dashboard receives only the read method.
-func provideDashboardHTTP(service *usage.DashboardService, calendar timezone.Calendar, routes gatewayhttp.RouteMiddleware) *usageadmin.DashboardHandler {
-	return usageadmin.NewDashboardHandler(service, calendar, routes.Resources.ActiveRequests)
+// provideDashboardHTTP binds calendar-based reports and live provider occupancy.
+// Provider selection narrows the Redis keys. Other predicates apply to each
+// occupied slot, so a shared provider can contribute only part of its load.
+func provideDashboardHTTP(
+	service *usage.DashboardService,
+	calendar timezone.Calendar,
+	providers *providerpostgres.ProviderStore,
+	slots schedulerredis.ConcurrencyStore,
+	prices *billing.PriceResolver,
+) *usageadmin.DashboardHandler {
+	return usageadmin.NewDashboardHandler(service, calendar, func(ctx context.Context, filters usage.UsageLogFilters) (int, error) {
+		providerIDs, err := providers.ListConcurrencyIDs(ctx, filters.ProviderID)
+		if err != nil {
+			return 0, err
+		}
+		return slots.GetProviderConcurrencyTotal(ctx, providerIDs, providerSlotMatcher(ctx, filters, prices))
+	})
 }
