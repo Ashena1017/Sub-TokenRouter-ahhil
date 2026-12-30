@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import { applyDocumentTitle } from '@/router/title'
-import AnnouncementPopup from '@/components/announcements/AnnouncementPopup.vue'
-import GlobalSearchPalette from '@/components/layout/search/GlobalSearchPalette.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useSubscriptionStore } from '@/stores/subscriptions'
@@ -18,10 +16,15 @@ import { clearRuntimeMetricsCache } from '@/components/marketplace/modelRuntimeM
 import { sanitizeUrl } from '@/utils/url'
 import { updateFavicon } from '@/utils/branding'
 import { usePluginsStore } from '@/stores/plugins'
+import {
+  globalSearchAvailable,
+  globalSearchOpen,
+} from '@/components/layout/search/globalSearchState'
 
 // App.vue renders the routed page and shared progress, toast, announcement, and global
-// search surfaces. The search palette is mounted once here; header triggers on each page
-// open it through shared state.
+// search surfaces. A mounted header trigger loads the palette for both console
+// and guest marketplace searches. Sign-in pages need neither model artwork nor
+// account announcements.
 // It updates branding and document titles from reactive configuration, and refreshes
 // shared translated data when the locale changes. Announcement popups stay hidden on the
 // root destination and Home page.
@@ -47,9 +50,16 @@ const pluginsStore = usePluginsStore()
 
 let announcementTimerId: ReturnType<typeof setTimeout> | null = null
 
-// shouldShowAnnouncementPopup gates the global popup surface to console destinations
-// while leaving the root and named Home page without popup rendering.
-const shouldShowAnnouncementPopup = computed(() => route.path !== '/' && route.name !== 'Home')
+// The shell shares one palette among all header triggers and one account popup.
+const GlobalSearchPalette = defineAsyncComponent(
+  () => import('@/components/layout/search/GlobalSearchPalette.vue'),
+)
+const AnnouncementPopup = defineAsyncComponent(() =>
+  import('@/components/announcements/AnnouncementPopup.vue').then((module) => module.default),
+)
+const shouldShowAnnouncementPopup = computed(
+  () => authStore.isAuthenticated && route.path !== '/' && route.name !== 'Home',
+)
 
 // onLocaleChanged refreshes public settings after a language-change event and then
 // refreshes authenticated shared data. Announcement and subscription requests settle
@@ -204,7 +214,7 @@ onMounted(async () => {
 <template>
   <NavigationProgress />
   <RouterView />
-  <GlobalSearchPalette />
+  <GlobalSearchPalette v-if="globalSearchAvailable || globalSearchOpen" />
   <Toast />
   <AnnouncementPopup v-if="shouldShowAnnouncementPopup" />
 </template>

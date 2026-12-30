@@ -21,6 +21,7 @@ import (
 // PublicHandler writes browser settings and localized legal documents through the site service.
 type PublicHandler struct {
 	settingService *site.PublicService // localized public settings service
+	logoCache      site.LogoThumbnailCache
 	// version is the build label supplied to this HTTP handler; HTML injection
 	// obtains its version independently from the service's PublicSource callback.
 	version string
@@ -91,7 +92,7 @@ func (h *PublicHandler) GetPublicSettings(c *gin.Context) {
 		DefaultLocale:                       settings.DefaultLocale,
 		SiteTitle:                           settings.SiteTitle,
 		SiteName:                            settings.SiteName,
-		SiteLogo:                            site.LogoURL(settings.SiteLogo),
+		SiteLogo:                            site.DisplayLogoURL(settings.SiteLogo),
 		SiteShareTitle:                      settings.SiteShareTitle,
 		SiteShareDescription:                settings.SiteShareDescription,
 		SiteShareImageURL:                   settings.SiteShareImageURL,
@@ -171,8 +172,8 @@ func (h *PublicHandler) GetLegalDocument(c *gin.Context) {
 
 // GetLogo serves the currently configured inline logo at its content-versioned URL.
 // Missing or outdated versions return not found. Successful responses carry a year-long
-// immutable cache policy and a matching entity tag; an exact conditional match returns not
-// modified. SVG responses use a restrictive sandbox policy so the image endpoint cannot
+// immutable cache policy and a distinct entity tag for the thumbnail variant. An exact
+// conditional match returns not modified. SVG responses use a sandbox so the endpoint cannot
 // execute embedded script as a document. The source settings remain responsible for the
 // stored data URL.
 func (h *PublicHandler) GetLogo(c *gin.Context) {
@@ -181,17 +182,17 @@ func (h *PublicHandler) GetLogo(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	reference := site.LogoURL(settings.SiteLogo)
-	if !site.IsLogoReference(reference) || reference != "/api/v1/settings/logo/"+c.Param("version") {
+	reference, data, media := site.ResolveLogo(settings.SiteLogo)
+	if data == nil || reference != "/api/v1/settings/logo/"+c.Param("version") {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	data, media, ok := site.DecodeLogo(settings.SiteLogo)
-	if !ok {
-		c.Status(http.StatusNotFound)
-		return
+	version := c.Param("version")
+	thumbnail := c.Query("thumbnail") == site.LogoThumbnailVersion
+	if thumbnail {
+		version += "-" + site.LogoThumbnailVersion
 	}
-	etag := `"` + c.Param("version") + `"`
+	etag := `"` + version + `"`
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.Header("ETag", etag)
 	c.Header("X-Content-Type-Options", "nosniff")
@@ -199,6 +200,9 @@ func (h *PublicHandler) GetLogo(c *gin.Context) {
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)
 		return
+	}
+	if thumbnail {
+		data, media = h.logoCache.Display(reference, data, media)
 	}
 	c.Data(http.StatusOK, media, data)
 }

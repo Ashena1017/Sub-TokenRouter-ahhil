@@ -9,9 +9,9 @@ import viteConfig from '../../vite.config'
 
 // vendorChunkSplitting.spec.ts checks lazy vendor chunk assignment and route-level
 // import boundaries for Creative Studio and authentication background media libraries.
-// Shared startup imports pull vendor-misc into index.html modulepreload links, so
-// Fabric, Cropper, and Lottie stay in dedicated vendor chunks and behind dynamic
-// route or component imports while shared Vue runtime modules remain in vendor-vue.
+// Feature packages stay behind route or component imports. Modules outside
+// the dedicated groups follow their importers so an unrelated library cannot
+// enter the startup graph through a shared HTTP client chunk.
 
 vi.mock('vite-plugin-checker', () => ({ default: () => ({ name: 'checker-test-stub' }) }))
 
@@ -54,8 +54,40 @@ function writeFixtureFile(filePath: string, content: string): void {
 }
 
 describe('Vendor chunk splitting for lazy media and canvas dependencies', () => {
+  it('rejects an oversized static import while allowing the same module behind a route', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tr-budget-'))
+    try {
+      const config = await viteConfig({ mode: 'production', command: 'build' })
+      const budget = config.plugins?.find(
+        (plugin) =>
+          plugin &&
+          typeof plugin === 'object' &&
+          'name' in plugin &&
+          plugin.name === 'startup-budget',
+      )
+      expect(budget).toBeDefined()
+      const input = join(root, 'main.js')
+      const payload = Array.from({ length: 200000 }, (_, index) => index).join(',')
+      writeFixtureFile(join(root, 'large.js'), `globalThis.payload = '${payload}'`)
+      const build = () =>
+        viteBuild({
+          configFile: false,
+          plugins: [budget],
+          root,
+          logLevel: 'silent',
+          build: { write: false, minify: false, rolldownOptions: { input } },
+        })
+      writeFixtureFile(input, 'globalThis.openPage = () => import("./large.js")')
+      await expect(build()).resolves.toBeDefined()
+      writeFixtureFile(input, 'import "./large.js"')
+      await expect(build()).rejects.toThrow('exceeds 285 KiB')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   // Production chunk naming routes Fabric, Cropper packages, and Lottie away from
-  // vendor-misc by exact package name across POSIX, pnpm, Windows, and virtual IDs.
+  // the entry by exact package name across POSIX, pnpm, Windows, and virtual IDs.
   // Parent checkout folders or unrelated scoped packages with matching segment names
   // must never move shared dependencies or application sources into those vendor chunks.
   it('assigns Fabric, Cropper, and Lottie by exact package name without matching parent paths', async () => {
@@ -98,18 +130,16 @@ describe('Vendor chunk splitting for lazy media and canvas dependencies', () => 
       ),
     ).toBe('vendor-lottie')
 
-    expect(chunkName('/work/fabric/TokenRouter/frontend/node_modules/axios/index.js')).toBe(
-      'vendor-misc',
-    )
+    expect(chunkName('/work/fabric/TokenRouter/frontend/node_modules/axios/index.js')).toBeNull()
     expect(chunkName('/work/cropperjs/TokenRouter/frontend/node_modules/dompurify/index.js')).toBe(
-      'vendor-misc',
+      'vendor-sanitize',
     )
     expect(chunkName('/work/lottie-web/TokenRouter/frontend/node_modules/marked/index.js')).toBe(
-      'vendor-misc',
+      'vendor-markdown',
     )
-    expect(chunkName('/node_modules/@other/fabric/index.js')).toBe('vendor-misc')
-    expect(chunkName('/node_modules/@other/cropperjs/index.js')).toBe('vendor-misc')
-    expect(chunkName('/node_modules/@other/lottie-web/index.js')).toBe('vendor-misc')
+    expect(chunkName('/node_modules/@other/fabric/index.js')).toBeNull()
+    expect(chunkName('/node_modules/@other/cropperjs/index.js')).toBeNull()
+    expect(chunkName('/node_modules/@other/lottie-web/index.js')).toBeNull()
     expect(chunkName('/work/fabric/TokenRouter/frontend/src/utils/fabric/index.ts')).toBeNull()
     expect(chunkName('/src/components/creative/CreativeCanvas.vue')).toBeNull()
 
@@ -117,14 +147,18 @@ describe('Vendor chunk splitting for lazy media and canvas dependencies', () => 
     expect(chunkName('/node_modules/@vue/runtime-core/dist/runtime-core.esm-bundler.js')).toBe(
       'vendor-vue',
     )
-    expect(chunkName('/node_modules/axios/index.js')).toBe('vendor-misc')
-    expect(chunkName('/node_modules/dompurify/dist/purify.es.mjs')).toBe('vendor-misc')
+    expect(chunkName('/node_modules/axios/index.js')).toBeNull()
+    expect(chunkName('/node_modules/dompurify/dist/purify.es.mjs')).toBe('vendor-sanitize')
+    expect(chunkName('/node_modules/qrcode/index.js')).toBe('vendor-qrcode')
+    expect(chunkName('/node_modules/driver.js/index.js')).toBe('vendor-onboarding')
+    expect(chunkName('/node_modules/vue-draggable-plus/index.js')).toBe('vendor-drag')
+    expect(chunkName('/node_modules/sortablejs/index.js')).toBe('vendor-drag')
   })
 
   // Running a real in-memory Vite/Rolldown build inside a parent directory named
   // after fabric, cropperjs, and lottie-web exercises Rolldown's actual callback
-  // invocation and static import graph. The entry graph may preload vendor-misc,
-  // while Fabric, Cropper, and Lottie remain isolated to lazy dynamic imports.
+  // invocation and static import graph. Fabric, Cropper, and Lottie remain
+  // isolated to lazy dynamic imports and no catch-all vendor chunk is created.
   it('keeps Fabric, Cropper, and Lottie out of entry static imports during an in-memory Rolldown build under matching parent directories', async () => {
     const tempBase = mkdtempSync(join(tmpdir(), 'tr-split-'))
     const projectDir = join(tempBase, 'fabric', 'cropperjs', 'lottie-web', 'frontend')
@@ -244,10 +278,9 @@ describe('Vendor chunk splitting for lazy media and canvas dependencies', () => 
       expect(allNames.some((name) => name.includes('vendor-fabric'))).toBe(true)
       expect(allNames.some((name) => name.includes('vendor-cropper'))).toBe(true)
       expect(allNames.some((name) => name.includes('vendor-lottie'))).toBe(true)
-      expect(allNames.some((name) => name.includes('vendor-misc'))).toBe(true)
+      expect(allNames.some((name) => name.includes('vendor-misc'))).toBe(false)
 
       const staticNames = [...reachableStatic]
-      expect(staticNames.some((name) => name.includes('vendor-misc'))).toBe(true)
       expect(staticNames.some((name) => name.includes('vendor-fabric'))).toBe(false)
       expect(staticNames.some((name) => name.includes('vendor-cropper'))).toBe(false)
       expect(staticNames.some((name) => name.includes('vendor-lottie'))).toBe(false)

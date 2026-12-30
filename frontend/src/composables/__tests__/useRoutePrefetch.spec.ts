@@ -63,36 +63,44 @@ describe('路由预取', () => {
     expect(state.load).not.toHaveBeenCalled()
     hasPendingRequests.mockReturnValue(false)
     await vi.advanceTimersByTimeAsync(1001)
-    expect(state.load).toHaveBeenCalledTimes(2)
+    expect(state.load).toHaveBeenCalledTimes(1)
     expect(window.requestIdleCallback).toHaveBeenCalledWith(expect.any(Function))
     state.triggerPrefetch(state.currentRoute.value)
     await vi.advanceTimersByTimeAsync(1001)
-    expect(state.load).toHaveBeenCalledTimes(2)
+    expect(state.load).toHaveBeenCalledTimes(1)
   })
 
   // The browser reports data-saving mode or a slow effective connection before scheduling.
   // Adjacent route imports must remain unstarted after timers have fully advanced.
-  it.each([{ saveData: true }, { effectiveType: '3g' }, { effectiveType: '2g' }])(
-    '受限网络 %j 跳过预取',
-    async (connection) => {
-      vi.stubGlobal('navigator', { connection })
+  it.each([
+    { saveData: true },
+    { effectiveType: '3g' },
+    { effectiveType: '2g' },
+    { effectiveType: '4g', downlink: 5 },
+    { rtt: 180 },
+  ])('受限网络 %j 跳过预取', async (connection) => {
+    vi.stubGlobal('navigator', { connection })
+    const state = fixture()
+    state.triggerPrefetch(state.currentRoute.value)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(state.load).not.toHaveBeenCalled()
+  })
+  // Queued prefetch is cancelled, its document becomes hidden, or its route changes. The
+  // delayed callback must avoid importing neighbors for the obsolete destination.
+  it.each(['cancel', 'hidden', 'navigation', 'network'])(
+    '%s 会跳过等待中的预取',
+    async (reason) => {
       const state = fixture()
       state.triggerPrefetch(state.currentRoute.value)
-      await vi.advanceTimersByTimeAsync(5000)
+      if (reason === 'cancel') state.cancelPendingPrefetch()
+      if (reason === 'hidden')
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      if (reason === 'navigation') state.currentRoute.value = route('/admin/users')
+      if (reason === 'network') vi.stubGlobal('navigator', { connection: { saveData: true } })
+      await vi.advanceTimersByTimeAsync(1001)
       expect(state.load).not.toHaveBeenCalled()
     },
   )
-  // Queued prefetch is cancelled, its document becomes hidden, or its route changes. The
-  // delayed callback must avoid importing neighbors for the obsolete destination.
-  it.each(['cancel', 'hidden', 'navigation'])('%s 会跳过等待中的预取', async (reason) => {
-    const state = fixture()
-    state.triggerPrefetch(state.currentRoute.value)
-    if (reason === 'cancel') state.cancelPendingPrefetch()
-    if (reason === 'hidden') vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-    if (reason === 'navigation') state.currentRoute.value = route('/admin/users')
-    await vi.advanceTimersByTimeAsync(1001)
-    expect(state.load).not.toHaveBeenCalled()
-  })
 
   // A new navigation replaces a queued origin before imports begin. Completion must record
   // the new origin, and reset must clear that recorded state.

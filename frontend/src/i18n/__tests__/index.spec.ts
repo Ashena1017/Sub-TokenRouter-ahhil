@@ -17,14 +17,16 @@ describe('i18n catalog loading deduplication', () => {
     localStorage.clear()
   })
 
-  // English cold start sets current locale equal to DEFAULT_LOCALE. initI18n must load
-  // and install the English catalog once rather than installing it twice.
-  it('installs the English catalog only once during an English cold start', async () => {
+  // English cold start sets current locale equal to DEFAULT_LOCALE. Document setup
+  // makes no import, and the admitted login route installs the English catalog once.
+  it('waits for the admitted route before installing the English catalog once', async () => {
     localStorage.setItem('tokenrouter_locale', 'en')
     const mod = await import('../index')
     const mergeLocaleMessageSpy = vi.spyOn(mod.i18n.global, 'mergeLocaleMessage')
 
-    await mod.initI18n()
+    mod.initI18n()
+    expect(mergeLocaleMessageSpy).not.toHaveBeenCalled()
+    await mod.loadRouteLocaleMessages('/login')
 
     expect(mergeLocaleMessageSpy).toHaveBeenCalledTimes(1)
     expect(mergeLocaleMessageSpy.mock.calls[0]?.[0]).toBe('en')

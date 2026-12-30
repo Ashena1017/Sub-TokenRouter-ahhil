@@ -43,7 +43,7 @@ describe('Stripe lazy loading', () => {
       throw new Error('Expected vendor chunk naming callback')
     expect(group.name('/node_modules/@stripe/stripe-js/dist/pure.js')).toBe('vendor-stripe')
     expect(group.name('/node_modules/@airwallex/components-sdk/index.js')).toBe('vendor-airwallex')
-    expect(group.name('/node_modules/ordinary-library/index.js')).toBe('vendor-misc')
+    expect(group.name('/node_modules/ordinary-library/index.js')).toBeNull()
     expect(group.name('/src/views/user/StripePaymentView.vue')).toBeNull()
   })
 })

@@ -214,6 +214,7 @@ describe('ModelDistributionChart', () => {
       .find((button) => button.text() === 'User Spending Ranking')
     expect(rankingButton).toBeTruthy()
     await rankingButton!.trigger('click')
+    expect(wrapper.emitted('ranking-visibility')).toEqual([[true]])
 
     const chartData = JSON.parse(wrapper.find('.chart-data').text())
     expect(chartData.labels).toEqual(['#1 alpha', '#2 beta@example.com', '#3 User #3', 'Others'])

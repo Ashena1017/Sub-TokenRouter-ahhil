@@ -463,7 +463,7 @@
 <a id="typography"></a>
 ## 字体和字号
 
-- 字体栈与自托管：`fontFamily.sans` 依次为 Plus Jakarta Sans、`"PingFang SC"`、`"Noto Sans SC Variable"` 与系统字体，等宽为 Geist Mono；字体自托管并在 `main.ts` 先于 `style.css` 引入，由 `fontTheme.spec.js` 校验。
+- 字体栈与自托管：`fontFamily.sans` 优先使用 Plus Jakarta Sans，中文优先使用设备上的苹方、微软雅黑、Noto Sans CJK 等字体，缺字时使用自托管的 `"Noto Sans SC Variable"`。`main.ts` 在 `style.css` 前引入 Plus Jakarta Sans 和等宽字体 Geist Mono，应用挂载后异步加载中文备用字体样式。`fontTheme.spec.js` 校验字体顺序和导入方式。
 - 中文与 Emoji 回退：苹方限苹果设备，思源黑体切约 100 个 woff2 按需加载。`postcss.config.js` 的 `adjust-noto-sans-sc-font-face` 将思源黑体字重上限改为 600（对齐苹方 Semibold）并剔除彩色 emoji 码位。
 - 禁加 Emoji 字体：字体栈不放 `"Apple Color Emoji"`，避免 Jakarta 未加载时 Chrome 用其渲染数字和空格导致变宽。
 - 字号层级与下限：最小字号 `text-xs`（12px），门禁拦截 `text-[9px]`/`[10px]`/`[11px]`；正文与表格 `text-sm`，说明 `text-xs`，页标题 `.page-title`（`text-2xl font-bold`），`h1` 不另设字号。文字色阶见[表面与配色](#dark_colors)。

@@ -33,17 +33,16 @@ function propertyValues(root, property) {
 }
 
 describe('font theme', () => {
-  // Latin text uses Jakarta while Chinese text first prefers the local PingFang
-  // family. Noto Sans and common platform fonts remain available as additional fallbacks.
+  // Latin text uses Jakarta and Chinese text prefers installed platform faces.
+  // Devices without local glyph coverage can still download the bundled Noto subsets.
   it('orders Latin and Chinese sans-serif fallbacks', () => {
-    expect(fontFamily.sans.slice(0, 3)).toEqual([
-      '"Plus Jakarta Sans Variable"',
-      '"PingFang SC"',
-      '"Noto Sans SC Variable"',
-    ])
-    expect(fontFamily.sans).toEqual(
-      expect.arrayContaining(['Hiragino Sans GB', 'Microsoft YaHei', 'sans-serif']),
+    expect(fontFamily.sans.slice(0, 2)).toEqual(['"Plus Jakarta Sans Variable"', '"PingFang SC"'])
+    const bundled = fontFamily.sans.indexOf('"Noto Sans SC Variable"')
+    expect(bundled).toBeGreaterThan(0)
+    expect(fontFamily.sans.slice(0, bundled)).toEqual(
+      expect.arrayContaining(['Hiragino Sans GB', 'Microsoft YaHei', '"Noto Sans CJK SC"']),
     )
+    expect(fontFamily.sans.at(-1)).toBe('sans-serif')
   })
 
   // Monospaced content uses Geist Mono first and then platform code fonts.
@@ -62,23 +61,26 @@ describe('font theme', () => {
     )
   })
 
-  // Font faces must load before the global stylesheet declares the text theme.
-  // Import syntax nodes preserve execution order across quote changes and wrapped declarations.
-  it('loads font faces before the global stylesheet', () => {
-    const imports = nodes(parseScript(readSource('main.ts')), ts.isImportDeclaration).map(
-      (node) => node.moduleSpecifier.text,
-    )
+  // Latin fonts precede the global stylesheet. The CJK fallback has its own import
+  // so the browser can display system text before downloading the font rules.
+  it('keeps CJK fallback faces out of the blocking stylesheets', () => {
+    const script = parseScript(readSource('main.ts'))
+    const imports = nodes(script, ts.isImportDeclaration).map((node) => node.moduleSpecifier.text)
     const styleIndex = imports.indexOf('./style.css')
     expect(styleIndex).toBeGreaterThanOrEqual(0)
     for (const font of [
       '@fontsource-variable/plus-jakarta-sans',
       '@fontsource-variable/plus-jakarta-sans/wght-italic.css',
       '@fontsource-variable/geist-mono',
-      '@fontsource-variable/noto-sans-sc',
     ]) {
       expect(imports.indexOf(font)).toBeGreaterThanOrEqual(0)
       expect(imports.indexOf(font)).toBeLessThan(styleIndex)
     }
+    expect(imports.some((name) => name.includes('noto-sans-sc'))).toBe(false)
+    const dynamic = nodes(script, ts.isCallExpression)
+      .filter((node) => node.expression.kind === ts.SyntaxKind.ImportKeyword)
+      .flatMap((node) => node.arguments.filter(ts.isStringLiteral).map((arg) => arg.text))
+    expect(dynamic).toContain('@fontsource-variable/noto-sans-sc/index.css')
   })
 
   // Chinese font slices cap weights and hand emoji codepoints to system fonts.

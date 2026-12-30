@@ -54,7 +54,7 @@
       data-testid="dashboard-root"
       @animationend="onRiseEnd"
     >
-      <UserDashboardUsageChart ref="usageChartRef" />
+      <LazySection><UserDashboardUsageChart ref="usageChartRef" /></LazySection>
       <div class="dash-rise-item" :style="{ '--rise-i': 2 }">
         <LazySection
           ><UserDashboardHeatmap ref="heatmapRef" @select-day="revealChart"
@@ -111,7 +111,7 @@ import { useSubscriptionStore } from '@/stores/subscriptions'
 import Skeleton from '@/components/common/Skeleton.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import UserDashboardUsageChart from '@/components/user/dashboard/UserDashboardUsageChart.vue'
+import ChartSkeleton from '@/components/common/ChartSkeleton.vue'
 import UserDashboardUsageToolbar from '@/components/user/dashboard/UserDashboardUsageToolbar.vue'
 import UserDashboardLiveStats from '@/components/user/dashboard/UserDashboardLiveStats.vue'
 import { provideUsageChartState } from '@/components/user/dashboard/usageChartState'
@@ -138,6 +138,11 @@ import UserDashboardContact from '@/components/user/dashboard/UserDashboardConta
 
 // Account, announcement and subscription stores participate in manual refresh
 // alongside the independently loaded usage charts.
+const UserDashboardUsageChart = defineAsyncComponent({
+  loader: () => import('@/components/user/dashboard/UserDashboardUsageChart.vue'),
+  loadingComponent: ChartSkeleton,
+  delay: 0,
+})
 const UserDashboardHeatmap = defineAsyncComponent(
   () => import('@/components/user/dashboard/UserDashboardHeatmap.vue'),
 )

@@ -250,11 +250,10 @@ async function prepareRequestedMessages(locale: LocaleCode): Promise<void> {
   } while (scopeCount !== requestedScopes.size)
 }
 
-// initI18n loads the current and default catalogs without duplicate English loading
-// before applying document language metadata. Call it in a browser before rendering
-// translated content; catalog failures reject initialization and leave metadata unapplied.
-export async function initI18n(): Promise<void> {
-  await loadRouteLocaleMessages(window.location.pathname)
+// initI18n sets document language metadata before the first navigation. The router
+// selects the message catalogs after restoring the session and checking access to
+// the requested path.
+export function initI18n(): void {
   applyDocumentLocale(getLocale())
 }
 

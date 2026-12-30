@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import checker from 'vite-plugin-checker'
 import { resolve } from 'path'
+import { gzipSync } from 'node:zlib'
 // Native config loading requires source extensions; tsconfig.node.json rewrites
 // this extension so emitted JavaScript resolves the compiled metadata module.
 import { renderSocialMetadata } from './socialMetadata.ts'
@@ -9,8 +10,45 @@ import { renderSocialMetadata } from './socialMetadata.ts'
 // vite.config.ts configures development proxying and the browser assets embedded
 // in release builds. Development documents receive public settings and branding
 // before application startup. Vendor groups isolate payment SDKs and lazy creative
-// or authentication media libraries from the shared startup bundle, while Vue and
-// localization use their configured runtime builds.
+// or authentication media libraries from the shared startup bundle. The build
+// checks the compressed size of the static entry graph before emitting assets.
+
+// startupBudget counts each startup script and its extracted styles once, even
+// when multiple entry dependencies import the same chunk. Dynamic imports belong
+// to their requesting routes and do not consume the shared entry allowance.
+function startupBudget(): Plugin {
+  return {
+    name: 'startup-budget',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const pending = Object.values(bundle)
+        .filter((file) => file.type === 'chunk' && file.isEntry)
+        .map((file) => file.fileName)
+      const counted = new Set<string>()
+      let bytes = 0
+      while (pending.length) {
+        const name = pending.pop()!
+        const file = bundle[name]
+        if (!file || counted.has(name)) continue
+        counted.add(name)
+        if (file.type === 'chunk') {
+          bytes += gzipSync(file.code).length
+          pending.push(...file.imports, ...(file.viteMetadata?.importedCss ?? []))
+        } else {
+          bytes += gzipSync(file.source).length
+        }
+      }
+      // Cap the initial compressed payload independently of the number of chunks.
+      const sizeKiB = Math.ceil(bytes / 1024)
+      const budgetKiB = 285
+      if (sizeKiB > budgetKiB) {
+        this.error(`Startup JS and CSS: ${sizeKiB} KiB gzip exceeds ${budgetKiB} KiB`)
+      }
+      this.info(`Startup JS and CSS: ${sizeKiB} KiB gzip`)
+    },
+  }
+}
 
 // escapeHtml encodes HTML-sensitive characters in injected branding text and attributes.
 function escapeHtml(value: string): string {
@@ -160,6 +198,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       vue(),
+      startupBudget(),
       checker({
         vueTsc: true,
         // The build script completes type checking before bundling; disabling the checker
@@ -195,9 +234,8 @@ export default defineConfig(({ mode }) => {
                 debugName: 'feature-vendors',
                 includeDependenciesRecursively: false,
                 // name assigns third-party modules to vendor chunks by exact npm package identity
-                // and returns null for application modules. Isolating payment SDKs and
-                // route-scoped canvas, cropper, and animation packages keeps shared vendor-misc
-                // imports from pulling lazy page dependencies into initial modulepreload tags.
+                // and leaves other modules with their importers. Keeping feature libraries
+                // separate prevents startup clients from pulling lazy routes into the entry.
                 name(id: string) {
                   const pkg = resolveVendorPackageName(id, repoRootPrefix)
                   if (!pkg) {
@@ -240,8 +278,14 @@ export default defineConfig(({ mode }) => {
                     return 'vendor-airwallex'
                   }
 
-                  // Export, GIF decoding, and virtual lists initialize with their route consumers.
+                  // Keep feature libraries separate from the HTTP client used by every route.
                   const lazyPackages: Record<string, string> = {
+                    marked: 'markdown',
+                    dompurify: 'sanitize',
+                    qrcode: 'qrcode',
+                    'driver.js': 'onboarding',
+                    'vue-draggable-plus': 'drag',
+                    sortablejs: 'drag',
                     xlsx: 'excel',
                     'file-saver': 'download',
                     'gifuct-js': 'gif',
@@ -266,8 +310,9 @@ export default defineConfig(({ mode }) => {
                     return 'vendor-lottie'
                   }
 
-                  // Remaining vendor modules use the shared miscellaneous dependency group.
-                  return 'vendor-misc'
+                  // Let Rolldown share unclassified modules by actual importer. A catch-all
+                  // group would make every dependency in it reachable through Axios.
+                  return null
                 },
               },
             ],

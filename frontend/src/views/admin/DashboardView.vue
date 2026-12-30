@@ -313,48 +313,34 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <ModelDistributionChart
-              :model-stats="modelStats"
-              :enable-ranking-view="true"
-              :ranking-items="rankingItems"
-              :ranking-total-actual-cost="rankingTotalActualCost"
-              :ranking-total-requests="rankingTotalRequests"
-              :ranking-total-tokens="rankingTotalTokens"
-              :loading="chartsLoading"
-              :ranking-loading="rankingLoading"
-              :ranking-error="rankingError"
-              :start-date="startDate"
-              :end-date="endDate"
-              @ranking-click="goToUserUsage"
-            />
-            <TokenUsageTrend
-              :trend-data="trendData"
-              :loading="chartsLoading"
-              :granularity="granularity"
-            />
-          </div>
-
-          <div class="card p-4">
-            <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
-              {{ t('admin.dashboard.recentUsage') }} (Top 12)
-            </h3>
-            <div class="h-64">
-              <ChartSkeleton v-if="userTrendLoading" height="100%" />
-              <Line
-                v-else-if="userTrendChartData"
-                :data="userTrendChartData"
-                :options="lineOptions"
+          <LazySection>
+            <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <ModelDistributionChart
+                :model-stats="modelStats"
+                :enable-ranking-view="true"
+                :ranking-items="rankingItems"
+                :ranking-total-actual-cost="rankingTotalActualCost"
+                :ranking-total-requests="rankingTotalRequests"
+                :ranking-total-tokens="rankingTotalTokens"
+                :loading="chartsLoading"
+                :ranking-loading="rankingLoading"
+                :ranking-error="rankingError"
+                :start-date="startDate"
+                :end-date="endDate"
+                @ranking-click="goToUserUsage"
+                @ranking-visibility="setRankingVisible"
               />
-              <div
-                v-else
-                class="flex h-full flex-col items-center justify-center gap-2 text-sm text-gray-500 dark:text-dark-400"
-              >
-                <Icon name="chart" size="lg" class="text-gray-300 dark:text-dark-600" />
-                <span>{{ t('admin.dashboard.noDataAvailable') }}</span>
-              </div>
+              <TokenUsageTrend
+                :trend-data="trendData"
+                :loading="chartsLoading"
+                :granularity="granularity"
+              />
             </div>
-          </div>
+          </LazySection>
+
+          <LazySection min-height="20rem" @reveal="revealUserTrend">
+            <DashboardUserTrend :trend="userTrend" :user-trend-loading="userTrendLoading" />
+          </LazySection>
         </div>
       </template>
       <LoadErrorState
@@ -368,7 +354,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -384,26 +370,12 @@ import type { TrendDataPoint, ModelStat } from '@/api/usage.types'
 import LoadErrorState from '@/components/common/LoadErrorState.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ChartSkeleton from '@/components/common/ChartSkeleton.vue'
+import LazySection from '@/components/common/LazySection.vue'
 import DashboardSkeleton from '@/components/common/DashboardSkeleton.vue'
 import Icon from '@/components/icons/Icon.vue'
 import PerformanceMetricsCard from '@/components/admin/usage/PerformanceMetricsCard.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Select from '@/components/common/Select.vue'
-import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
-import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
-import { externalTooltipHandler, hideExternalTooltip } from '@/utils/chartExternalTooltip'
-
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Tooltip,
-  Legend,
-  Filler,
-} from 'chart.js'
-import { Line } from 'vue-chartjs'
 import {
   getGranularityForRange,
   isRollingRangePreset,
@@ -411,22 +383,15 @@ import {
   type RollingRangePreset,
 } from '@/utils/dateRange'
 import { formatTokens } from '@/utils/format'
-import {
-  useChartTheme,
-  CHART_PALETTE,
-  CHART_TICK_FONT_SIZE,
-  CHART_LEGEND_FONT_SIZE,
-} from '@/composables/useChartTheme'
 
 // DashboardView.vue displays administrator totals, usage charts, user trends, and
 // spending rankings for a selected date range. The snapshot, user trend, and ranking
 // endpoints progress independently, so each request family owns a sequence counter that
 // decides which completion may publish data or release its loading flag.
 //
-// User chart points are grouped by user identifier before their dates are aligned into
-// datasets. This keeps accounts with equal display names distinct and fills absent
-// dates with zero tokens. Chart reloads retain summary statistics, while initial
-// loading requests statistics together with trend data. Ranking failures clear ranking
+// The initial snapshot includes the summary and distribution data. The user trend
+// starts near the viewport. The spending ranking loads on tab selection and reuses
+// its result until the range changes or the operator refreshes. Ranking failures clear ranking
 // rows and totals and expose the ranking error state. Global rates use the shared
 // performance card and describe the preceding minute independently of chart dates.
 
@@ -434,13 +399,21 @@ import {
 // mounted administrator view and its charts.
 const { t } = useI18n()
 
-// Register the scales, elements, tooltip, and legend needed by the line chart before
-// any child chart instance is mounted.
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler)
-
-// The external tooltip lives outside the chart tree; hide it before teardown so its
-// floating DOM content cannot remain visible.
-onBeforeUnmount(hideExternalTooltip)
+const ModelDistributionChart = defineAsyncComponent({
+  loader: () => import('@/components/charts/ModelDistributionChart.vue'),
+  loadingComponent: ChartSkeleton,
+  delay: 0,
+})
+const TokenUsageTrend = defineAsyncComponent({
+  loader: () => import('@/components/charts/TokenUsageTrend.vue'),
+  loadingComponent: ChartSkeleton,
+  delay: 0,
+})
+const DashboardUserTrend = defineAsyncComponent({
+  loader: () => import('@/components/charts/DashboardUserTrend.vue'),
+  loadingComponent: ChartSkeleton,
+  delay: 0,
+})
 
 // Application notifications, navigation, balance formatting, and access refresh support
 // dashboard actions and the initial load.
@@ -469,6 +442,9 @@ let chartLoadSeq = 0
 let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
 const rankingLimit = 12
+let userTrendRevealed = false
+let rankingVisible = false
+let rankingRange = ''
 
 // Date inputs start with a trailing 24-hour local timestamp window and hourly chart
 // granularity; activeRollingPreset tracks whether manual refreshes resample from now.
@@ -484,145 +460,6 @@ const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day') },
   { value: 'hour', label: t('admin.dashboard.hour') },
 ])
-
-// Theme state feeds computed chart colors so changing the application theme updates
-// tick and grid colors reactively.
-const { isDark } = useChartTheme()
-// chartColors supplies the dashboard palette used by chart legends, axis ticks, and
-// grid lines in either theme.
-const chartColors = computed(() => ({
-  text: isDark.value ? '#D4D4D8' : '#2D4F68',
-  grid: isDark.value ? '#27272A' : '#DDF4FC',
-}))
-
-// User-trend chart options use the external tooltip renderer and sort tooltip items by
-// descending token values.
-const lineOptions = computed(() => ({
-  responsive: true,
-  maintainAspectRatio: false,
-  interaction: {
-    intersect: false,
-    mode: 'index' as const,
-  },
-  plugins: {
-    legend: {
-      position: 'top' as const,
-      labels: {
-        color: chartColors.value.text,
-        usePointStyle: true,
-        pointStyle: 'circle',
-        padding: 15,
-        font: {
-          size: CHART_LEGEND_FONT_SIZE,
-        },
-      },
-    },
-    tooltip: {
-      enabled: false,
-      external: externalTooltipHandler,
-      itemSort: (a: any, b: any) => {
-        const aValue = typeof a?.raw === 'number' ? a.raw : Number(a?.parsed?.y ?? 0)
-        const bValue = typeof b?.raw === 'number' ? b.raw : Number(b?.parsed?.y ?? 0)
-        return bValue - aValue
-      },
-      callbacks: {
-        label: (context: any) => {
-          return `${context.dataset.label}: ${formatTokens(context.raw)}`
-        },
-      },
-    },
-  },
-  scales: {
-    x: {
-      grid: {
-        color: chartColors.value.grid,
-      },
-      ticks: {
-        color: chartColors.value.text,
-        font: {
-          size: CHART_TICK_FONT_SIZE,
-        },
-      },
-    },
-    y: {
-      grid: {
-        color: chartColors.value.grid,
-      },
-      ticks: {
-        color: chartColors.value.text,
-        font: {
-          size: CHART_TICK_FONT_SIZE,
-        },
-        callback: (value: string | number) => formatTokens(Number(value)),
-      },
-    },
-  },
-}))
-
-// userTrendChartData groups token observations by user identifier and aligns every
-// dataset to the same sorted date labels. Accounts with duplicate names remain
-// separate because labels do not identify groups. Every dataset receives one value
-// per shared date, with zero for missing observations, so dates cannot shift between
-// users. An empty series produces null for the template to select its empty state.
-const userTrendChartData = computed(() => {
-  if (!userTrend.value?.length) return null
-
-  // getDisplayName selects a trimmed username, then email, then translated user
-  // identifier. The label is for display; chart grouping continues to use user_id so
-  // duplicate names remain separate datasets.
-  const getDisplayName = (point: UserUsageTrendPoint): string => {
-    const username = point.username?.trim()
-    if (username) {
-      return username
-    }
-
-    const email = point.email?.trim()
-    if (email) {
-      return email
-    }
-
-    return t('admin.redeem.userPrefix', { id: point.user_id })
-  }
-
-  // Group by stable user identifiers so accounts sharing a display name cannot merge
-  // their observations into one chart dataset.
-  const userGroups = new Map<
-    number,
-    {
-      name: string // displayed name text
-      data: Map<string, number> // date-indexed token observations
-    }
-  >()
-  const allDates = new Set<string>()
-
-  userTrend.value.forEach((point) => {
-    allDates.add(point.date)
-    const key = point.user_id
-    if (!userGroups.has(key)) {
-      userGroups.set(key, { name: getDisplayName(point), data: new Map() })
-    }
-    userGroups.get(key)!.data.set(point.date, point.tokens)
-  })
-
-  const sortedDates = Array.from(allDates).sort()
-  const colors = CHART_PALETTE
-
-  const datasets = Array.from(userGroups.values()).map((group, idx) => ({
-    label: group.name,
-    // Fill missing observations against the common date axis so each dataset keeps
-    // its values aligned with the displayed date labels.
-    data: sortedDates.map((date) => group.data.get(date) || 0),
-    borderColor: colors[idx % colors.length],
-    backgroundColor: `${colors[idx % colors.length]}20`,
-    fill: false,
-    tension: 0.3,
-  }))
-
-  return {
-    labels: sortedDates,
-    datasets,
-  }
-})
 
 // toFiniteNumber converts its input to a finite number or zero. Formatting helpers use
 // zero for nullish or nonfinite values so malformed numeric data cannot render as NaN
@@ -678,7 +515,7 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
 }
 
 // onDateRangeChange records whether a rolling preset is active, chooses hourly or daily
-// chart granularity from the selected endpoints, and reloads all chart request families.
+// chart granularity from the selected endpoints, and reloads visible reports.
 const onDateRangeChange = (range: {
   startDate: string // first selected date or timestamp
   endDate: string // last selected date or timestamp
@@ -738,6 +575,12 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
   }
 }
 
+function revealUserTrend() {
+  if (userTrendRevealed) return
+  userTrendRevealed = true
+  void loadUsersTrend()
+}
+
 // loadUsersTrend requests the selected range's leading user token series. It increments
 // an independent sequence so overlapping user-trend requests publish only the newest
 // completion. An accepted failure clears the chart series and logs the error, while
@@ -775,13 +618,26 @@ const loadUsersTrend = async () => {
   }
 }
 
+function setRankingVisible(visible: boolean) {
+  rankingVisible = visible
+  if (visible) void loadUserSpendingRanking()
+}
+
 // loadUserSpendingRanking requests ranked users and their aggregate costs, requests,
 // and tokens. A ranking-specific sequence decides which overlapping response may update
 // the panel. The accepted failure clears both rows and totals and exposes rankingError,
 // keeping failed data distinct from a successful empty ranking. Superseded results and
 // errors are ignored, and only the current request releases the ranking loading flag
 // when it settles.
-const loadUserSpendingRanking = async () => {
+const loadUserSpendingRanking = async (force = false) => {
+  const range = `${startDate.value}/${endDate.value}`
+  if (!force && rankingRange === range) return
+  rankingRange = rankingVisible ? range : ''
+  if (!rankingVisible) {
+    rankingLoadSeq++
+    rankingLoading.value = false
+    return
+  }
   // Rankings have independent request timing; advance their generation before
   // dispatch so late completions cannot replace a newer ranking selection.
   const currentSeq = ++rankingLoadSeq
@@ -805,6 +661,7 @@ const loadUserSpendingRanking = async () => {
     // displayed ranking and its aggregate totals.
     if (currentSeq !== rankingLoadSeq) return
     console.error('Error loading user spending ranking:', error)
+    rankingRange = ''
     // Clear rows and all matching totals together after an accepted failure so
     // previous-range aggregates cannot remain beside an empty failed ranking.
     rankingItems.value = []
@@ -819,23 +676,29 @@ const loadUserSpendingRanking = async () => {
   }
 }
 
-// loadDashboardStats resamples an active rolling preset, then starts the snapshot, user
-// trend, and ranking requests together. It includes summary statistics and waits for all
-// three request wrappers, each of which handles its own errors and loading state.
+// loadDashboardStats resamples an active rolling preset and refreshes the summary
+// and any open reports. A hidden ranking is invalidated for its next activation.
 const loadDashboardStats = async () => {
   if (activeRollingPreset.value) {
     const refreshed = resolveRollingRange(activeRollingPreset.value)
     startDate.value = refreshed.startDate
     endDate.value = refreshed.endDate
   }
-  await Promise.all([loadDashboardSnapshot(true), loadUsersTrend(), loadUserSpendingRanking()])
+  await Promise.all([
+    loadDashboardSnapshot(true),
+    userTrendRevealed && loadUsersTrend(),
+    loadUserSpendingRanking(true),
+  ])
 }
 
-// loadChartData reloads the chart, user trend, and ranking panels together. The
-// snapshot request omits summary statistics, allowing date or granularity changes to
-// refresh charts while the existing summary remains displayed.
+// loadChartData refreshes chart data while retaining summary statistics. Only the
+// time series depend on granularity, so changing it reuses the current ranking.
 const loadChartData = async () => {
-  await Promise.all([loadDashboardSnapshot(false), loadUsersTrend(), loadUserSpendingRanking()])
+  await Promise.all([
+    loadDashboardSnapshot(false),
+    userTrendRevealed && loadUsersTrend(),
+    loadUserSpendingRanking(),
+  ])
 }
 
 // Load the summary and charts when the dashboard becomes visible.

@@ -231,8 +231,8 @@ import { useAuthStore } from '@/stores/auth'
 
 // GlobalSearchPalette.vue is the command palette opened from the header search entry or
 // with Command+K, Control+K, or "/". One input searches marketplace models, the pages
-// the account can open, and a few account actions. The palette is mounted once by
-// App.vue; its open state and the shortcut switch come from globalSearchState.ts.
+// the account can open, and a few account actions. App.vue loads it when a header
+// trigger mounts. The open state and shortcut switch come from globalSearchState.ts.
 //
 // Results are grouped into sections, but keyboard navigation treats them as one list:
 // each section records the offset of its first row, and activeIndex points into the
@@ -626,19 +626,23 @@ useEventListener(window, 'keydown', handleGlobalKeydown)
 // Opening rereads history for the current account, starts the model catalog request,
 // refreshes administrator switches for gated pages, and focuses the input with the
 // previous query selected so typing replaces it.
-watch(globalSearchOpen, async (open) => {
-  if (!open) return
-  scope.value = 'all'
-  activeIndex.value = 0
-  recentKeys.value = readRecentSearches(historyOwner.value)
-  void modelIndex.ensureLoaded()
-  if (authStore.isAdmin) {
-    void adminSettingsStore.fetch()
-  }
-  await nextTick()
-  inputRef.value?.focus()
-  inputRef.value?.select()
-})
+watch(
+  globalSearchOpen,
+  async (open) => {
+    if (!open) return
+    scope.value = 'all'
+    activeIndex.value = 0
+    recentKeys.value = readRecentSearches(historyOwner.value)
+    void modelIndex.ensureLoaded()
+    if (authStore.isAdmin) {
+      void adminSettingsStore.fetch()
+    }
+    await nextTick()
+    inputRef.value?.focus()
+    inputRef.value?.select()
+  },
+  { immediate: true },
+)
 
 // A route change, including browser back and forward, closes the palette so it never
 // covers a page the user navigated to by other means.

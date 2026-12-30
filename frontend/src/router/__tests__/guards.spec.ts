@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   appStore,
   authStore,
@@ -17,6 +17,16 @@ import {
 beforeEach(resetRouterHarness)
 
 describe('application authentication guard', () => {
+  it('redirects anonymous visitors before requesting the administrator catalog', async () => {
+    const locale = await import('@/i18n')
+    const load = vi.spyOn(locale, 'loadRouteLocaleMessages')
+    const { navigation, next } = runGuard('/admin/settings')
+    await navigation
+    expect(next).toHaveBeenCalledWith({ path: '/login', query: { redirect: '/admin/settings' } })
+    expect(load).not.toHaveBeenCalled()
+    load.mockRestore()
+  })
+
   // A visitor requests a protected destination with query and fragment state.
   // The login redirect retains that complete destination for the subsequent
   // authenticated visit.

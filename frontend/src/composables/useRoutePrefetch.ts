@@ -19,13 +19,13 @@ type ComponentImportFn = () => Promise<unknown>
 // PREFETCH_ADJACENCY maps current route paths to neighboring route paths whose lazy
 // components should be prefetched.
 const PREFETCH_ADJACENCY: Record<string, string[]> = {
-  '/admin/dashboard': ['/admin/providers', '/admin/users'],
+  '/admin/dashboard': ['/admin/providers'],
   '/admin/providers': ['/admin/dashboard', '/admin/users'],
   '/admin/users': ['/admin/groups', '/admin/dashboard'],
   '/admin/groups': ['/admin/subscriptions', '/admin/users'],
   '/admin/subscriptions': ['/admin/groups', '/admin/redeem'],
 
-  '/dashboard': ['/keys', '/usage'],
+  '/dashboard': ['/keys'],
   '/keys': ['/dashboard', '/usage'],
   '/usage': ['/keys', '/redeem'],
   '/redeem': ['/usage', '/profile'],
@@ -44,6 +44,21 @@ function scheduleIdleCallback(callback: () => void): () => void {
   }
   const handle = setTimeout(callback, 1000)
   return () => clearTimeout(handle)
+}
+
+function restrictedConnection(): boolean {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string; downlink?: number; rtt?: number }
+    }
+  ).connection
+  if (!connection) return false
+  return Boolean(
+    connection.saveData ||
+    ['slow-2g', '2g', '3g'].includes(connection.effectiveType ?? '') ||
+    (connection.downlink !== undefined && connection.downlink <= 5) ||
+    (connection.rtt !== undefined && connection.rtt >= 180),
+  )
 }
 
 // useRoutePrefetch returns a route-prefetch scheduler using the optional router's lazy
@@ -126,11 +141,7 @@ export function useRoutePrefetch(router?: Router) {
     const prefetchPaths = getPrefetchPaths(route)
     if (prefetchPaths.length === 0) return
 
-    const connection = (
-      navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
-    ).connection
-    if (connection?.saveData || ['slow-2g', '2g', '3g'].includes(connection?.effectiveType ?? ''))
-      return
+    if (restrictedConnection()) return
     // schedule admits this route's imports after an idle check. Hidden pages and
     // changed routes stop the attempt; active API requests defer another admission.
     // Completed import wrappers record the origin even when an individual import
@@ -144,6 +155,7 @@ export function useRoutePrefetch(router?: Router) {
         cancelScheduledPrefetch = undefined
         if (
           document.visibilityState === 'hidden' ||
+          restrictedConnection() ||
           (router && router.currentRoute.value.path !== route.path)
         )
           return

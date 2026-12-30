@@ -256,7 +256,7 @@ import { getLocale } from '@/i18n'
 import { vSegmented } from '@/directives/segmented'
 import ExpandableTableRow from '@/components/common/ExpandableTableRow.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
@@ -412,6 +412,7 @@ const emit = defineEmits<{
   'update:metric': [value: DistributionMetric] // Requested metric selection
   'update:source': [value: ModelSource] // Requested aggregation source
   'ranking-click': [item: UserSpendingRankingItem] // Selected user record
+  'ranking-visibility': [visible: boolean]
 }>()
 
 // enableRankingView mirrors the parent switch that controls whether users can select the
@@ -427,6 +428,7 @@ const distributionColspan = computed(
 // activeView owns the local distribution or ranking selection and starts with model
 // distribution when this component is created.
 const activeView = ref<'model_distribution' | 'spending_ranking'>('model_distribution')
+watch(activeView, (view) => emit('ranking-visibility', view === 'spending_ranking'))
 
 // chartColors supplies the shared categorical palette in the same order as the sorted
 // display rows.

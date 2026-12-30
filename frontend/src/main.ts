@@ -11,19 +11,16 @@ import { isIOSDevice } from '@/utils/device'
 import '@fontsource-variable/plus-jakarta-sans'
 import '@fontsource-variable/plus-jakarta-sans/wght-italic.css'
 import '@fontsource-variable/geist-mono'
-import '@fontsource-variable/noto-sans-sc'
 import './style.css'
 
 // main.ts initializes browser presentation and mounts the Vue application after its
-// initial route is ready. Font imports precede the global stylesheet, and theme
-// selection runs before mounting so the first rendered view uses the selected
-// appearance.
+// initial route is ready. Latin fonts precede the global stylesheet. The browser
+// can render the first view with platform fonts while it loads CJK fallback rules.
 //
 // Pinia is installed before reading injected site settings. Branding is applied before
 // language initialization, then public settings are refreshed if their locale differs
-// from the active language. Router installation follows those steps so its initial
-// access checks can read the prepared store. The application waits for initial
-// navigation before mounting the shared shell and its page component.
+// from the active language. The router restores the session before selecting the
+// destination catalog, so guest redirects need only the authentication messages.
 
 // initIOSViewportZoomFix adds maximum-scale to the existing viewport declaration on iOS
 // devices. Missing viewport metadata or an existing maximum-scale value is left alone;
@@ -66,7 +63,7 @@ async function bootstrap() {
 
   // Complete language initialization before checking configuration freshness; settings
   // translated for another locale are refreshed before the initial route starts.
-  await initI18n()
+  initI18n()
   if (appStore.cachedPublicSettings?.locale !== getLocale())
     await appStore.fetchPublicSettings(true)
 
@@ -76,6 +73,10 @@ async function bootstrap() {
   // with prepared authentication, settings, and translated route metadata.
   await router.isReady()
   app.mount('#app')
+
+  void import('@fontsource-variable/noto-sans-sc/index.css').catch((error) => {
+    console.warn('Could not load fallback Chinese fonts', error)
+  })
 }
 
 bootstrap()

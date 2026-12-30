@@ -1,7 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 
 // globalSearchState.ts holds the shared state of the global search palette. The palette
-// is mounted once by App.vue, while its triggers live in different headers (AppHeader and
+// loads in App.vue when a trigger mounts in one of the headers (AppHeader and
 // the guest marketplace header), so they share this module-level state instead of passing
 // events through the layout tree.
 //

@@ -188,6 +188,13 @@ afterEach(() => {
 })
 
 describe('GlobalSearchPalette suggestions', () => {
+  it('handles an open request that arrived before the palette chunk mounted', async () => {
+    openGlobalSearch()
+    await mountPalette()
+    expect(document.activeElement).toBe(input().element)
+    expect(state.getAvailable).toHaveBeenCalledTimes(1)
+  })
+
   // Before typing, the palette lists recent visits, featured models, and common pages.
   // A featured model already listed as recent is not repeated, and the input has focus.
   it('shows recent, featured, and common sections before typing', async () => {

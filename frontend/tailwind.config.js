@@ -169,11 +169,16 @@ export default {
       },
       fontFamily: {
         // Latin text first selects the bundled Plus Jakarta Sans family. CJK glyphs
-        // prefer an installed PingFang face, then the bundled Noto Sans SC face.
+        // use installed Chinese fonts before downloading per-glyph Noto subsets.
         sans: [
           '"Plus Jakarta Sans Variable"',
           '"PingFang SC"',
-          '"Noto Sans SC Variable"',
+          'Hiragino Sans GB',
+          'Microsoft YaHei',
+          '"Noto Sans CJK SC"',
+          '"Noto Sans SC"',
+          '"WenQuanYi Micro Hei"',
+          '"Droid Sans Fallback"',
           'system-ui',
           '-apple-system',
           'BlinkMacSystemFont',
@@ -181,8 +186,7 @@ export default {
           'Roboto',
           'Helvetica Neue',
           'Arial',
-          'Hiragino Sans GB',
-          'Microsoft YaHei',
+          '"Noto Sans SC Variable"',
           'sans-serif',
         ],
         mono: [

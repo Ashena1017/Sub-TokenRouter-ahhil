@@ -1,4 +1,4 @@
-import type { Router } from 'vue-router'
+import { loadRouteLocation, type Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
@@ -23,8 +23,8 @@ import { applyDocumentTitle } from './title'
 // installRouteGuards attaches access, prefetch, and error handlers once to the supplied
 // router. Call it after navigation-progress installation and before starting navigation.
 // The installation retains its own first-navigation flag and lazily created prefetch
-// controller. Access checks restore authentication before resolving the title, then
-// apply public-route, role, feature, and backend-mode rules in order. Successful
+// controller. Session and role checks precede destination translation loading.
+// Guests load sign-in and registration views alongside their catalogs. Successful
 // navigation schedules prefetching, while chunk failures may reload the browser using a
 // session-scoped retry timestamp.
 // matchesPathBoundary matches an exact path or a nested subpath delimited by '/'.
@@ -88,9 +88,6 @@ export function installRouteGuards(router: Router): void {
   }
 
   router.beforeEach(async (to, _from, next) => {
-    // Load destination labels before resolving its title; authentication routes use
-    // their smaller catalog while other routes await shared text and required domains.
-    await loadRouteLocaleMessages(to.path)
     const authStore = useAuthStore()
     // Restore browser authentication before title and permission evaluation, then retain
     // the initialization marker for later navigations on this router.
@@ -99,9 +96,25 @@ export function installRouteGuards(router: Router): void {
       authInitialized = true
     }
     const appStore = useAppStore()
-    applyDocumentTitle(to)
     const requiresAuth = to.meta.requiresAuth !== false // Default to true
     const requiresAdmin = to.meta.requiresAdmin === true
+
+    if (requiresAuth && !authStore.isAuthenticated) {
+      if (!to.meta.titleKey) applyDocumentTitle(to)
+      next({ path: '/login', query: { redirect: to.fullPath } })
+      return
+    }
+    if (requiresAuth && requiresAdmin && !authStore.isAdmin) {
+      next('/dashboard')
+      return
+    }
+
+    const isAuthForm = to.name === 'Login' || to.name === 'Register'
+    await Promise.all([
+      loadRouteLocaleMessages(to.path),
+      isAuthForm && !authStore.isAuthenticated ? loadRouteLocation(to) : undefined,
+    ])
+    applyDocumentTitle(to)
 
     if (to.path === '/setup') {
       try {
@@ -134,17 +147,6 @@ export function installRouteGuards(router: Router): void {
         }
       }
       next()
-      return
-    }
-    if (!authStore.isAuthenticated) {
-      next({
-        path: '/login',
-        query: { redirect: to.fullPath }, // Save intended destination
-      })
-      return
-    }
-    if (requiresAdmin && !authStore.isAdmin) {
-      next('/dashboard')
       return
     }
     // Initial navigation can precede the shell settings read, so feature routes await

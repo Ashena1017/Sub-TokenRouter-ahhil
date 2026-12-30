@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { DashboardStats } from '@/api/admin/dashboard.types'
 import { resolveRollingRange } from '@/utils/dateRange'
 import DashboardView from '../DashboardView.vue'
+import DashboardUserTrend from '@/components/charts/DashboardUserTrend.vue'
 
 // DashboardView.spec.ts checks administrator dashboard initialization and its
 // pending-data presentation. Mocked snapshot, trend, and ranking endpoints isolate the
@@ -43,6 +44,13 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: vi.fn(),
   }),
+}))
+
+vi.mock('vue-chartjs', () => ({
+  Line: {
+    props: ['data'],
+    template: '<div class="series">{{ JSON.stringify(data) }}</div>',
+  },
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -181,6 +189,74 @@ describe('admin DashboardView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps same-name users separate and aligns sparse trend series to shared dates', () => {
+    const point = { email: '', username: 'same', requests: 1, cost: 0, actual_cost: 0 }
+    const wrapper = mount(DashboardUserTrend, {
+      props: {
+        userTrendLoading: false,
+        trend: [
+          { ...point, user_id: 1, date: '2026-12-29', tokens: 19 },
+          { ...point, user_id: 2, date: '2026-12-28', tokens: 23 },
+        ],
+      },
+    })
+    const data = JSON.parse(wrapper.get('.series').text())
+    expect(data.labels).toEqual(['2026-12-28', '2026-12-29'])
+    expect(data.datasets).toMatchObject([{ data: [0, 19] }, { data: [23, 0] }])
+    wrapper.unmount()
+  })
+
+  it('loads the top-user trend on reveal and reuses ranking data until refresh', async () => {
+    const reveal: Array<() => void> = []
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          reveal.push(() => callback([{ isIntersecting: true }]))
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    const wrapper = mount(DashboardView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AppLayout: { template: '<div><slot name="page-heading-actions" /><slot /></div>' },
+          Icon: true,
+          DateRangePicker: true,
+          Select: true,
+          ModelDistributionChart: {
+            template: `<button class="rank" @click="$emit('ranking-visibility', true)" />`,
+          },
+          TokenUsageTrend: true,
+          DashboardUserTrend: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+    expect(getUserUsageTrend).not.toHaveBeenCalled()
+    expect(getUserSpendingRanking).not.toHaveBeenCalled()
+    expect(reveal).toHaveLength(2)
+    reveal[0]()
+    await flushPromises()
+    expect(getUserSpendingRanking).not.toHaveBeenCalled()
+    await wrapper.get('.rank').trigger('click')
+    await wrapper.get('.rank').trigger('click')
+    expect(getUserSpendingRanking).toHaveBeenCalledTimes(1)
+    expect(getUserUsageTrend).not.toHaveBeenCalled()
+    reveal[1]()
+    reveal[1]()
+    await flushPromises()
+    expect(getUserUsageTrend).toHaveBeenCalledTimes(1)
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    expect(getUserSpendingRanking).toHaveBeenCalledTimes(2)
+    expect(getUserUsageTrend).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
   })
 
   // The dashboard mounts without a selected custom date range. Its first snapshot
