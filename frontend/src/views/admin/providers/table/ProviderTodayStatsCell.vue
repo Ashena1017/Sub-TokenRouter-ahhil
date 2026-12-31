@@ -36,7 +36,7 @@
       <div class="flex items-center gap-1">
         <span class="text-gray-500 dark:text-gray-400">{{ t('usage.providerBilled') }}:</span>
         <span class="font-medium text-emerald-600 dark:text-emerald-400">{{
-          formatUsdAmount(props.stats.cost, { fractionDigits: 2 })
+          formatUsdAmount(props.stats.cost, { maximumFractionDigits: 5 })
         }}</span>
       </div>
       <!-- User charges use the configured balance display unit. -->

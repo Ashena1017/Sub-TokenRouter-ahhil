@@ -21,6 +21,18 @@ export default {
   resetConfirm:
     'Reset daily and monthly usage for {user} on "{name}"? Lifetime usage stays unchanged by default.',
   resetTotal: 'Also clear lifetime usage and restore the full credit amount',
+  chooseCard: 'Choose a reset card',
+  cardAll: 'All my active plans',
+  cardRegular: 'Reset daily, weekly and monthly usage on this subscription.',
+  cardWindows: 'Reset period usage and keep lifetime credit pack usage unchanged.',
+  cardFull: 'Reset period and lifetime usage and restore the full credit amount.',
+  useCard: 'Use reset card',
+  useCardConfirm:
+    'Use a reset card for "{target}"? {effect} This spends one card and cannot be undone.',
+  noUsage: 'There is no usage to reset. You can keep this card for later.',
+  cardUnavailable: 'This card has already been used or has expired.',
+  cardFailed: 'Could not confirm the result. Refresh to check your cards and quotas.',
+  resetDone: 'Quotas reset: {subscriptions} subscriptions and {credit_packs} credit packs.',
   revokeConfirm:
     'Revoke "{name}" for {user}? This stops spending immediately. It does not refund a purchase or return issuance or purchase slots.',
   restoreConfirm: 'Restore "{name}" for {user} with its existing expiration date and usage?',
@@ -57,6 +69,7 @@ export default {
   disabled: 'Unlisted',
   enable: 'List for sale',
   available: 'Available now',
+  cumulative: 'Lifetime quota',
   totalRemaining: 'Remaining credit',
   today: 'Used today',
   month: 'Used this month',

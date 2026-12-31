@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import type { CreditPackPlan } from '../creditPacks'
+import type { CreditPackPlan, QuotaResetResult } from '../creditPacks'
 import {
   executeIdempotent,
   fingerprintIdempotencyPayload,
@@ -67,6 +67,49 @@ export function assignCreditPack(userID: number, plan: CreditPackPlan, days: num
 // manageCreditPack sends the issued pack ID rather than the plan ID.
 export function manageCreditPack(id: number, change: PackChange) {
   return submitPackCommand(`${id}/manage`, change)
+}
+
+// resetAllQuotas sends a confirmed site-wide command independent of the table filters.
+// A retry of the same reset mode reuses its pending operation key.
+export function resetAllQuotas(resetTotal: boolean) {
+  return executeIdempotent(
+    { scope: 'admin:subscriptions:reset-all', operationKey: resetTotal ? 'full' : 'windows' },
+    async (key) => {
+      const { data } = await apiClient.post<QuotaResetResult>(
+        '/admin/subscriptions/reset-all-quotas',
+        { confirm: true, reset_total: resetTotal },
+        { headers: { [IDEMPOTENCY_KEY_HEADER]: key } },
+      )
+      return data
+    },
+  )
+}
+
+// issueResetCards requires an explicit site-wide selection or a source-qualified
+// grant. Each target and lifetime permission has a distinct retry identity so an
+// interrupted submission cannot redirect a later grant.
+export function issueResetCards(
+  target: 'all' | Pick<SubscriptionRecord, 'kind' | 'id'>,
+  resetTotal: boolean,
+) {
+  const body = {
+    confirm: true,
+    ...(target === 'all' ? { kind: 'all' } : { kind: target.kind, grant_id: target.id }),
+    reset_total: resetTotal,
+  }
+  return executeIdempotent(
+    { scope: 'admin:subscriptions:issue-cards', operationKey: fingerprintIdempotencyPayload(body) },
+    async (key) => {
+      const { data } = await apiClient.post<{ issued: number }>(
+        '/admin/subscriptions/reset-cards',
+        body,
+        {
+          headers: { [IDEMPOTENCY_KEY_HEADER]: key },
+        },
+      )
+      return data
+    },
+  )
 }
 
 // submitPackCommand includes the target path in the pending command identity.

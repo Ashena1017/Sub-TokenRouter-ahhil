@@ -148,7 +148,7 @@ describe('ProviderUsageCell', () => {
             credentials: { provider_mode: mode === 'payg' ? 'payg' : 'go' },
             extra: { upstream_usage_query: { enabled: mode !== 'disabled' } },
           }),
-          todayStats: { requests: 12, tokens: 345, cost: 1, standard_cost: 1, user_cost: 2 },
+          todayStats: { requests: 12, tokens: 345, cost: 0.000018, standard_cost: 1, user_cost: 2 },
           requestUpstreamUsage,
         },
         global: { stubs: { UsageProgressBar: true, ProviderQuotaInfo: true } },
@@ -156,6 +156,7 @@ describe('ProviderUsageCell', () => {
       await flushPromises()
       expect(wrapper.get('[data-stat="requests"]').text()).toContain('12')
       expect(wrapper.get('[data-stat="tokens"]').text()).toContain('345')
+      expect(wrapper.get('[data-stat="cost"]').text()).toContain('$0.00002')
       expect(wrapper.find('[data-testid="provider-upstream-usage"]').exists()).toBe(false)
       expect(wrapper.text()).not.toContain('admin.providers.usageWindow.activeQuery')
       expect(requestUpstreamUsage).not.toHaveBeenCalled()
@@ -1297,7 +1298,7 @@ describe('ProviderUsageCell', () => {
     expect(wrapper.get('[data-stat="tokens"]').text()).toBe(
       'admin.providers.usageStats.tokens 1.0B',
     )
-    expect(wrapper.get('[data-stat="cost"]').text()).toBe('admin.providers.usageStats.cost $12.35')
+    expect(wrapper.get('[data-stat="cost"]').text()).toBe('admin.providers.usageStats.cost $12.345')
     expect(wrapper.get('[data-stat="userCost"]').text()).toBe(
       'admin.providers.usageStats.userCost $6.79',
     )

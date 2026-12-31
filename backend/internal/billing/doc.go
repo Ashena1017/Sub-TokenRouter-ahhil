@@ -17,7 +17,7 @@
 //     caches.
 //   - eligibility*.go, cache.go, cost_hold.go, key_rate_limits.go, member_quota.go: check balances, soft holds, API
 //     Key limits, and member quotas.
-//   - subscription*.go, plan*.go, clock.go: manage plans, subscription states, and date windows.
+//   - subscription*.go, plan*.go, credit_pack*.go, clock.go: manage plans, grants, quota windows and reset cards.
 //   - redeem_*.go, balance.go, user_summary.go: manage redemption codes and user data for balance adjustments.
 //   - group_rate_*.go, provider_*.go, window_cost_*.go: manage user group multipliers and provider cost windows.
 //   - balance_notifications.go, notification_thresholds.go: determine balance and quota alert conditions.

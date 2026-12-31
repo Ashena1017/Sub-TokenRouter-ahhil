@@ -17,6 +17,7 @@
 //     quota periods, and notify changes.
 //   - plans.go, user_subscription_repo.go, subscription_transactions.go, user_group_rate_repo.go: persist plans,
 //     subscriptions, group rates, and entitlement transactions.
+//   - credit_pack*.go, subscription_quota_reset.go: issue and meter packs, reset usage and redeem quota cards.
 //   - redeem_code_repo.go, redeem_administration.go, redeem_transactions.go, redeem_writers.go,
 //     redeem_update_builder.go: persist redemption codes and write entitlements.
 //   - participants.go, registration_invitation.go: participate in caller-owned balance, subscription, redemption,

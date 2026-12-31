@@ -62,7 +62,7 @@
         @select="openCheckout($event.id)"
         @refresh="loadSubscriptions"
       >
-        <template v-if="planChains.length" #owned>
+        <template v-if="planChains.length" #owned="{ hasResetCard, openReset, resetDisabled }">
           <!-- Each plan card separates identity and actions, period and group metadata, and the quota-window usage summaries. -->
           <article
             v-for="chain in planChains"
@@ -75,6 +75,15 @@
                   <h3 class="truncate text-base font-semibold text-gray-900 dark:text-dark-50">
                     {{ chain.plan?.name || `Plan #${chain.plan_id}` }}
                   </h3>
+                  <button
+                    v-if="chain.active && hasResetCard(chain.active)"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    :disabled="resetDisabled || revoking"
+                    @click="openReset(chain.active)"
+                  >
+                    {{ t('creditPacks.useCard') }}
+                  </button>
                   <span
                     :class="[
                       'badge',
@@ -196,6 +205,12 @@
             </dl>
 
             <div class="flex-1 px-4 py-4 sm:px-6">
+              <div
+                class="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm font-medium"
+              >
+                <span>{{ t('creditPacks.cumulative') }}</span>
+                <span>{{ t('creditPacks.unlimited') }}</span>
+              </div>
               <div v-if="chain.active" class="space-y-4">
                 <div v-for="window in usageWindows(chain.active)" :key="window.key">
                   <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -204,10 +219,10 @@
                     </span>
                     <span class="text-sm tabular-nums">
                       <span class="font-medium text-gray-900 dark:text-dark-50">
-                        {{ formatBalanceAmount(window.used) }}
+                        {{ quota(window.used) }}
                       </span>
                       <span class="text-gray-400 dark:text-dark-500">
-                        / {{ formatBalanceAmount(window.limit) }}
+                        / {{ quota(window.limit) }}
                       </span>
                     </span>
                   </div>
@@ -288,7 +303,7 @@ import type { SubscriptionListItem, UserSubscription } from '@/api/subscriptions
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
+import { useCreditPackDisplay } from '@/components/payment/useCreditPackDisplay'
 import { formatDateOnly, formatDateTimeToMinute } from '@/utils/format'
 import {
   formatQuotaUsagePercent,
@@ -332,7 +347,7 @@ const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
-const { formatBalanceAmount } = useBalanceDisplay()
+const { quota } = useCreditPackDisplay()
 
 // openCheckout sends purchases and renewals through the same plan selection so checkout
 // can recheck current sale terms and ask before extending an existing subscription.

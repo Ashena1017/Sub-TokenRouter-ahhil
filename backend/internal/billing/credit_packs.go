@@ -93,6 +93,7 @@ type CreditPackReader interface {
 // Plans uses user ID zero for administrators who can see unlisted offers.
 type CreditPackRepository interface {
 	CreditPackReader
+	QuotaResetRepository
 	Plans(ctx context.Context, userID int64) ([]CreditPackPlan, error)
 	Owned(ctx context.Context, userID int64) ([]CreditPack, error)
 	Save(ctx context.Context, plan CreditPackPlan) (int64, error)
@@ -106,8 +107,8 @@ type CreditPackRepository interface {
 }
 
 // CreditPacks validates plan terms and grant commands. Purchases, assignments
-// and changes to issued packs refresh the recipient's cached billing state
-// once the repository confirms the write.
+// and individual maintenance commands refresh the recipient's cached billing
+// state once the repository confirms the write.
 type CreditPacks struct {
 	Store      CreditPackRepository
 	Invalidate func(context.Context, int64)

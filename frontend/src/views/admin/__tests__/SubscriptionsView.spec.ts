@@ -206,6 +206,76 @@ describe('administrator subscription records', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  // Toolbar actions are independent of the table selection. Cancelling an immediate
+  // reset sends nothing, and a fresh confirmation starts with lifetime credit protected.
+  it('separates immediate site-wide resets from optional cards', async () => {
+    const page = mountPage()
+    await flushPromises()
+    const toolbar = page.findAll('button')
+    const reset = toolbar.find((button) => button.text() === '一键重置配额')!
+    await reset.trigger('click')
+    expect(page.get('[role="dialog"]').text()).toContain('不受筛选和分页限制')
+    await page.get('[role="dialog"] input').setValue(true)
+    await page.get('[role="dialog"] .btn-secondary').trigger('click')
+    expect(post).not.toHaveBeenCalled()
+    await reset.trigger('click')
+    expect(page.get<HTMLInputElement>('[role="dialog"] input').element.checked).toBe(false)
+    post
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ data: { subscriptions: 2, credit_packs: 3 } })
+    await page.get('[role="dialog"] .btn-danger').trigger('click')
+    await flushPromises()
+    expect(showError).toHaveBeenCalled()
+    await page.get('[role="dialog"] .btn-danger').trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/admin/subscriptions/reset-all-quotas',
+      { confirm: true, reset_total: false },
+      expect.objectContaining({ headers: { 'Idempotency-Key': expect.any(String) } }),
+    )
+    expect(post.mock.calls[0][2]).toEqual(post.mock.calls[1][2])
+    await toolbar.find((button) => button.text() === '全站发卡')!.trigger('click')
+    expect(page.get('[role="dialog"]').text()).toContain('每人发一张')
+    post.mockResolvedValueOnce({ data: { issued: 2 } })
+    await page.get('[role="dialog"] input').setValue(true)
+    await page.get('[role="dialog"] .btn-danger').trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/admin/subscriptions/reset-cards',
+      { confirm: true, kind: 'all', reset_total: true },
+      expect.any(Object),
+    )
+  })
+
+  // Both rows share a numeric ID. Issuing a card between adjustment and
+  // immediate reset always sends the selected row's own catalog and grant ID.
+  it('issues cards for specific grants in either catalog', async () => {
+    const page = mountPage()
+    await flushPromises()
+    post.mockResolvedValue({ data: { issued: 1 } })
+    for (const kind of ['credit_pack', 'subscription']) {
+      const buttons = page.get(`[data-row="${kind}:23"]`).findAll('button')
+      expect(buttons.slice(0, 3).map((button) => button.text())).toEqual([
+        '调整',
+        '发重置卡',
+        '重置配额',
+      ])
+      await buttons[1].trigger('click')
+      const dialog = page.get('[role="dialog"]')
+      expect(dialog.text()).toContain('buyer@example.test')
+      expect(dialog.text()).toContain('#23')
+      expect(dialog.find('input').exists()).toBe(kind === 'credit_pack')
+      if (kind === 'credit_pack') await dialog.get('input').setValue(true)
+      await dialog.get('.btn-primary').trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenLastCalledWith(
+        '/admin/subscriptions/reset-cards',
+        { kind, confirm: true, grant_id: 23, reset_total: kind === 'credit_pack' },
+        expect.any(Object),
+      )
+    }
+  })
+
   // Reusing a grant ID across rows must not redirect a pack command to
   // regular subscriptions. Restoring lifetime credit requires a separate confirmation.
   it('targets a pack by its issued ID and resets lifetime usage only on request', async () => {
@@ -213,7 +283,7 @@ describe('administrator subscription records', () => {
     await flushPromises()
     const buttons = page.get('[data-row="credit_pack:23"]').findAll('button')
     for (const full of [true, false]) {
-      await buttons[1].trigger('click')
+      await buttons[2].trigger('click')
       const checkbox = page.get<HTMLInputElement>('[role="dialog"] input[type=checkbox]')
       expect(checkbox.element.checked).toBe(false)
       if (full) await checkbox.setValue(true)
@@ -225,7 +295,7 @@ describe('administrator subscription records', () => {
         expect.any(Object),
       )
     }
-    await buttons[2].trigger('click')
+    await buttons[3].trigger('click')
     await page.get('[role="dialog"] button.btn-danger').trigger('click')
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(

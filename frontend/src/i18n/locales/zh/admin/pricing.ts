@@ -724,6 +724,19 @@ export default {
     cancelPending: '取消',
     cancelPendingSubscription: '取消待生效订阅',
     resetQuota: '重置配额',
+    resetAll: '一键重置配额',
+    resetAllConfirm:
+      '立即重置所有用户的生效套餐，不受筛选和分页限制。常规订阅的日、周、月用量和额度套餐的日、月用量将清零。此操作无法撤销。',
+    issueAll: '全站发卡',
+    issueAllConfirm:
+      '给全站持有生效套餐的用户每人发一张重置卡？不受当前筛选和分页限制。使用时，卡片会重置该用户名下所有生效套餐的周期用量。',
+    issueOne: '发重置卡',
+    issueOneConfirm: '给 {user} 发一张重置卡？使用时清零周期用量，仅对「{plan}」这一份生效。',
+    cardValidity: '发卡不会立即重置配额。用户可在发卡后一个月内前往「我的订阅」使用一次。',
+    cardLifetime: '允许使用此卡时同时清零额度套餐累计用量，恢复全部专属额度',
+    cardsIssued: '已发放 {count} 张重置卡',
+    noCardsIssued: '没有可发卡的生效订阅，或本次发放已完成。',
+    issueFailed: '发卡请求未确认，请重试。',
     resetQuotaTitle: '重置用量配额',
     resetQuotaConfirm:
       "确定要重置 '{user}' 的每日、每周和每月用量配额吗？用量将归零并从今天开始重新计算。",

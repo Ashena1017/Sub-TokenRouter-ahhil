@@ -32,9 +32,10 @@ interface BalanceDisplayOverrides {
 
 // BalanceFormatOptions controls precision, grouping, symbols, and missing amount text.
 interface BalanceFormatOptions {
-  // fractionDigits sets both minimum and maximum fractional precision; omission uses
-  // amount magnitude to choose the default.
+  // Fixed precision takes precedence over a maximum. With neither option, the amount
+  // determines how many fractional digits are visible.
   fractionDigits?: number // fixed fractional digit count
+  maximumFractionDigits?: number // cap for variable precision
   // withSymbol omits the prefix only when false, including when displaying the default
   // missing-value placeholder.
   withSymbol?: boolean // currency symbol inclusion switch
@@ -150,13 +151,15 @@ export function useBalanceDisplay(overrides: BalanceDisplayOverrides = {}) {
       return options.fallback ?? (includeSymbol ? prefixUnitSymbol(unitSymbol, '0.00') : '0.00')
     }
 
-    // Amounts below one cent retain additional visible precision.
-    const fractionDigits =
-      options.fractionDigits ?? (Math.abs(amount) > 0 && Math.abs(amount) < 0.01 ? 6 : 2)
+    const defaultDigits = Math.abs(amount) > 0 && Math.abs(amount) < 0.01 ? 6 : 2
+    const maximum = options.fractionDigits ?? options.maximumFractionDigits ?? defaultDigits
+    const minimum =
+      options.fractionDigits ??
+      (options.maximumFractionDigits == null ? defaultDigits : Math.min(2, maximum))
     const alwaysSigned = options.signDisplay === 'always'
     const formatted = new Intl.NumberFormat(getLocale(), {
-      minimumFractionDigits: fractionDigits,
-      maximumFractionDigits: fractionDigits,
+      minimumFractionDigits: minimum,
+      maximumFractionDigits: maximum,
       useGrouping: options.useGrouping ?? true,
     }).format(alwaysSigned ? Math.abs(amount) : amount)
     const sign = alwaysSigned ? (amount < 0 ? '-' : '+') : ''

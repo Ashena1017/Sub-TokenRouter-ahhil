@@ -14,8 +14,8 @@
       v-if="showWindowCost"
       :color-class="windowCostClass"
       :tooltip="windowCostTooltip"
-      :current="'$' + formatCost(currentWindowCost)"
-      :max="'$' + formatCost(provider.window_cost_limit)"
+      :current="formatCost(currentWindowCost)"
+      :max="formatCost(provider.window_cost_limit)"
     >
       <Icon name="dollar" size="md" class="h-2.5 w-2.5" />
     </CapacityBadge>
@@ -74,6 +74,7 @@
 import Icon from '@/components/icons/Icon.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import type { Provider } from '@/api/admin/providers.types'
 import CapacityBadge from '@/views/admin/providers/table/CapacityBadge.vue'
 import QuotaBadge from '@/views/admin/providers/table/QuotaBadge.vue'
@@ -105,6 +106,7 @@ const props = defineProps<{
  * states derived from the configured limits.
  */
 const { t } = useI18n()
+const { formatUsdAmount } = useBalanceDisplay()
 
 /**
  * Concurrency state treats a missing observation as zero, uses red at configured capacity, and
@@ -262,14 +264,11 @@ const rpmTooltip = computed(() => {
 })
 
 /**
- * formatCost renders a current window cost with two fractional digits. Null or undefined
- * observations display zero, matching the capacity badge treatment of missing current usage
- * rather than an unknown placeholder.
+ * formatCost renders window spending and its limit in USD. The badge shows zero
+ * for missing observations and uses up to five fractional digits for measured costs.
  */
-const formatCost = (value: number | null | undefined) => {
-  if (value === null || value === undefined) return '0'
-  return value.toFixed(2)
-}
+const formatCost = (value: number | null | undefined) =>
+  formatUsdAmount(value, { maximumFractionDigits: 5 })
 
 /**
  * Local spending badges apply to API-key and Bedrock records, with each positive daily, weekly,

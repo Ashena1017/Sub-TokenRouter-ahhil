@@ -637,7 +637,7 @@ const lineChartOptions = computed(() => ({
           const label = context.dataset.label || ''
           const value = context.raw
           if (label.startsWith(t('usage.providerBilled'))) {
-            return `${label}: ${formatUsdAmount(value, { fractionDigits: 4 })}`
+            return `${label}: ${formatUsdSummary(value)}`
           }
           if (label.startsWith(t('usage.userBilled'))) {
             return `${label}: ${formatBalanceAmount(value, { fractionDigits: 4 })}`
@@ -745,9 +745,10 @@ const formatBalanceSummary = (value: number): string =>
   formatBalanceAmount(value, { fractionDigits: 2 })
 
 /**
- * formatUsdSummary renders provider cost in USD with two fractional digits.
+ * formatUsdSummary shows up to five fractional digits in cost summaries and tooltips.
  */
-const formatUsdSummary = (value: number): string => formatUsdAmount(value, { fractionDigits: 2 })
+const formatUsdSummary = (value: number): string =>
+  formatUsdAmount(value, { maximumFractionDigits: 5 })
 
 /**
  * formatCost formats a numeric cost-axis value with magnitude-dependent precision. Thousands

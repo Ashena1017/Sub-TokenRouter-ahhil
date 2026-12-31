@@ -127,11 +127,8 @@ func (store *CreditPackStore) Manage(ctx context.Context, packID int64, change b
 		args = append(args, now.AddDate(0, 0, change.Days))
 	case "reset":
 		day, month := packWindows(now)
-		query = `UPDATE credit_packs SET daily_used=0, monthly_used=0, day_start=$2, month_start=$3,
-			used=CASE WHEN $4 THEN 0 ELSE used END, reset_epoch=reset_epoch+1,
-			total_reset_epoch=CASE WHEN $4 THEN reset_epoch+1 ELSE total_reset_epoch END
-			WHERE id=$1 AND revoked_at IS NULL AND starts_at<=$5 AND expires_at>$5`
-		args = append(args, day, month, change.ResetTotal, now)
+		query = resetPackUsage + ` WHERE id=$5 AND ` + activePackGrant
+		args = []any{now, day, month, change.ResetTotal, packID}
 	case "revoke":
 		query = `UPDATE credit_packs SET revoked_at=$2 WHERE id=$1 AND revoked_at IS NULL AND expires_at>$2`
 		args = append(args, now)

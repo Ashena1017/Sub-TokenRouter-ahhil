@@ -37,12 +37,12 @@ describe('ProviderTodayStatsCell', () => {
 
     const wrapper = mount(ProviderTodayStatsCell, {
       props: {
-        stats: { requests: 2224, tokens: 287860000, cost: 190.15, user_cost: 4754.97 },
+        stats: { requests: 2224, tokens: 287860000, cost: 190.151239, user_cost: 4754.971239 },
       },
       global: { plugins: [createPinia()] },
     })
 
-    expect(wrapper.text()).toContain('usage.providerBilled:$190.15')
+    expect(wrapper.text()).toContain('usage.providerBilled:$190.15124')
     expect(wrapper.text()).toContain('usage.userBilled:🍥\u20604,754.97')
   })
 })

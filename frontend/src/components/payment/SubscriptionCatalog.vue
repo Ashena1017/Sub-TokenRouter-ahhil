@@ -3,28 +3,49 @@
     <section v-if="!checkoutPlans && ($slots.owned || packs.length)" class="space-y-3">
       <h2 class="font-semibold">{{ t('creditPacks.owned') }}</h2>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <slot name="owned" />
+        <slot
+          name="owned"
+          :has-reset-card="hasResetCard"
+          :open-reset="openReset"
+          :reset-disabled="resetDisabled"
+        />
         <article
           v-for="pack in packs"
           :key="`pack:${pack.id}`"
           class="card min-w-0 space-y-4 break-words p-5"
         >
           <header class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="break-words font-medium"
+            <h3 class="min-w-0 break-words font-medium"
               >{{ pack.name }} <span class="text-xs text-gray-500">#{{ pack.id }}</span></h3
             >
-            <span v-if="!pack.available" class="badge badge-gray">{{ status(pack) }}</span>
-            <span v-else class="badge badge-success"
-              >{{ t('creditPacks.available') }} {{ amount(pack.available, 10) }}</span
-            >
+            <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
+              <button
+                v-if="hasResetCard(pack)"
+                type="button"
+                class="btn btn-secondary btn-sm"
+                :disabled="resetDisabled"
+                @click="openReset(pack)"
+              >
+                {{ t('creditPacks.useCard') }}
+              </button>
+              <span v-if="!pack.available" class="badge badge-gray">{{ status(pack) }}</span>
+              <span v-else class="badge badge-success tabular-nums"
+                >{{ t('creditPacks.available') }} {{ quota(pack.available) }}</span
+              >
+            </div>
           </header>
           <div class="space-y-1 text-sm">
             <div class="flex flex-wrap justify-between gap-1">
+              <span>{{ t('creditPacks.cumulative') }}</span>
+              <span class="font-medium tabular-nums">
+                {{ t('creditPacks.used') }} {{ quota(pack.used) }} / {{ quota(pack.total) }}
+              </span>
+            </div>
+            <div class="flex flex-wrap justify-between gap-1">
               <span>{{ t('creditPacks.totalRemaining') }}</span>
-              <span class="font-medium tabular-nums"
-                >{{ amount(Math.max(0, pack.total - pack.used), 10) }} /
-                {{ amount(pack.total) }}</span
-              >
+              <span class="font-medium tabular-nums">{{
+                quota(Math.max(0, pack.total - pack.used))
+              }}</span>
             </div>
             <div class="h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700">
               <div
@@ -36,7 +57,7 @@
           <div class="grid gap-2 text-sm sm:grid-cols-2">
             <div v-for="row in windows(pack)" :key="row.label">
               <p class="text-xs text-gray-500 dark:text-dark-400">{{ row.label }}</p>
-              <p class="tabular-nums">{{ amount(row.used, 10) }} / {{ limit(row.limit) }}</p>
+              <p class="tabular-nums">{{ quota(row.used) }} / {{ limit(row.limit, quota) }}</p>
             </div>
           </div>
           <footer class="space-y-1 text-xs text-gray-500 dark:text-dark-400">
@@ -62,7 +83,7 @@
             type="button"
             class="btn btn-secondary btn-icon"
             :title="t('common.refresh')"
-            :disabled="loading || buying || offersLoading"
+            :disabled="loading || buying || usingCard || offersLoading"
             @click="refresh"
           >
             <Icon name="refresh" size="sm" />
@@ -108,6 +129,49 @@
       </div>
     </section>
     <ConfirmDialog
+      v-if="!checkoutPlans"
+      :show="!!selectedCard"
+      :title="t('creditPacks.useCard')"
+      :message="
+        selectedCard
+          ? t('creditPacks.useCardConfirm', {
+              target: cardTarget(selectedCard),
+              effect: cardEffect(selectedCard),
+            })
+          : ''
+      "
+      :confirm-text="t('creditPacks.useCard')"
+      :loading="usingCard"
+      @confirm="redeemCard"
+      @cancel="!usingCard && (selectedCard = null)"
+    >
+      <fieldset
+        v-if="selectedCard && cardChoices.length > 1"
+        class="space-y-2"
+        :disabled="usingCard"
+      >
+        <legend class="text-sm font-medium">{{ t('creditPacks.chooseCard') }}</legend>
+        <label
+          v-for="card in cardChoices"
+          :key="card.id"
+          class="flex cursor-pointer items-start gap-2 rounded-control border border-gray-200 p-3 text-sm dark:border-dark-600"
+        >
+          <input v-model="selectedCard" type="radio" name="reset-card" :value="card" class="mt-1" />
+          <span class="min-w-0 space-y-1 break-words">
+            <span class="block font-medium">{{ cardTarget(card) }}</span>
+            <span class="block text-xs">{{ cardEffect(card) }}</span>
+            <span class="block text-xs text-gray-500 dark:text-dark-400">
+              #{{ card.id }} ·
+              {{ t('creditPacks.expires', { date: formatDateTimeToMinute(card.expires_at) }) }}
+            </span>
+          </span>
+        </label>
+      </fieldset>
+      <p v-else-if="selectedCard" class="text-xs text-gray-500 dark:text-dark-400">
+        {{ t('creditPacks.expires', { date: formatDateTimeToMinute(selectedCard.expires_at) }) }}
+      </p>
+    </ConfirmDialog>
+    <ConfirmDialog
       :show="!!target"
       :title="t('creditPacks.confirmTitle')"
       :message="
@@ -149,8 +213,10 @@ import {
   creditPackError,
   getCreditPacks,
   purchaseCreditPack,
+  useResetCard,
   type CreditPack,
   type CreditPackPlan,
+  type ResetCard,
 } from '@/api/creditPacks'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -170,6 +236,8 @@ import { formatDateTimeToMinute } from '@/utils/format'
 // Manual grants show their source and retain any revocation marker in the
 // recipient's history. A balance purchase refreshes the wallet and allowances
 // even after an uncertain response, before the buyer can confirm another purchase.
+// Each active grant offers its own reset cards and the account's shared cards.
+// The confirmation shows which grants and lifetime counters the chosen card resets.
 
 const props = defineProps<{
   /** Checkout supplies even an empty list to skip fetching offers and displaying owned plans. */
@@ -183,7 +251,7 @@ const emit = defineEmits<{
 
 // Localized terms, purchase feedback and the current balance come from the account session.
 const { t, locale } = useI18n()
-const { amount, limit, groups } = useCreditPackDisplay()
+const { amount, quota, limit, groups } = useCreditPackDisplay()
 const auth = useAuthStore()
 const app = useAppStore()
 
@@ -199,6 +267,60 @@ const target = ref<CreditPackPlan | null>(null)
 const loading = ref(true)
 const buying = ref(false)
 const failed = ref(false)
+
+// Selection is separate from consumption so opening a card never spends it.
+const resetCards = ref<ResetCard[]>([])
+const cardChoices = ref<ResetCard[]>([])
+const selectedCard = ref<ResetCard | null>(null)
+const usingCard = ref(false)
+const resetDisabled = computed(
+  () => loading.value || failed.value || usingCard.value || buying.value,
+)
+
+// Each grant type has its own ID sequence. The server orders cards by expiry,
+// and shared cards stay in one list regardless of the number of active grants.
+const cardsByGrant = computed(() => {
+  const shared: ResetCard[] = []
+  const grants = {
+    subscription: new Map<number, ResetCard[]>(),
+    credit_pack: new Map<number, ResetCard[]>(),
+  }
+  for (const card of resetCards.value) {
+    if (card.kind === 'all') {
+      shared.push(card)
+      continue
+    }
+    const index = grants[card.kind]
+    const cards = index.get(card.grant_id)
+    if (cards) cards.push(card)
+    else index.set(card.grant_id, [card])
+  }
+  return { shared, ...grants }
+})
+
+// targetedCards looks up the active record, since renewals share a plan ID.
+function targetedCards(grant: UserSubscription | CreditPack) {
+  const kind = 'status' in grant ? 'subscription' : 'credit_pack'
+  return cardsByGrant.value[kind].get(grant.id) ?? []
+}
+
+// hasResetCard keeps the action visible at zero available credit. A grant
+// that has reached a period limit can still benefit from a reset while active.
+function hasResetCard(grant: UserSubscription | CreditPack) {
+  if (!cardsByGrant.value.shared.length && !targetedCards(grant).length) return false
+  if (grant.revoked_at || ('status' in grant && grant.status !== 'active')) return false
+  const now = Date.now()
+  return Date.parse(grant.starts_at) <= now && now < Date.parse(grant.expires_at)
+}
+
+// openReset offers the earliest expiring targeted card first. Account-wide
+// cards remain selectable, and their confirmation names the full scope even
+// when the user opens the dialog from an individual grant.
+function openReset(grant: UserSubscription | CreditPack) {
+  if (resetDisabled.value || !hasResetCard(grant)) return
+  cardChoices.value = [...targetedCards(grant), ...cardsByGrant.value.shared]
+  selectedCard.value = cardChoices.value[0]
+}
 
 // Each payment-setting or language change invalidates the previous offer request.
 // Late responses must not repopulate a disabled catalog or overwrite translated prices.
@@ -273,10 +395,47 @@ async function load() {
     const [catalog] = await Promise.all([getCreditPacks(), auth.refreshUser()])
     plans.value = catalog.plans
     packs.value = catalog.packs
+    resetCards.value = catalog.reset_cards ?? []
   } catch {
     failed.value = true
   } finally {
     loading.value = false
+  }
+}
+
+// cardTarget identifies one issued grant or the account's active holdings.
+function cardTarget(card: ResetCard) {
+  if (card.kind === 'all') return t('creditPacks.cardAll')
+  const type = t(card.kind === 'credit_pack' ? 'creditPacks.title' : 'creditPacks.standard')
+  return `${type} · ${card.plan_name} #${card.grant_id}`
+}
+
+// cardEffect shows the server-issued lifetime permission before the user confirms consumption.
+function cardEffect(card: ResetCard) {
+  if (card.kind === 'subscription') return t('creditPacks.cardRegular')
+  return t(card.reset_total ? 'creditPacks.cardFull' : 'creditPacks.cardWindows')
+}
+
+// redeemCard submits only the selected card ID. The catalog and subscription
+// list reload after either outcome because a lost response may follow a committed
+// reset. A rejected empty reset leaves the card available for another day.
+async function redeemCard() {
+  const card = selectedCard.value
+  if (!card || loading.value || failed.value || usingCard.value) return
+  usingCard.value = true
+  try {
+    const result = await useResetCard(card.id)
+    app.showSuccess(t('creditPacks.resetDone', { ...result }))
+  } catch (error) {
+    const reason = error && typeof error === 'object' && 'reason' in error ? error.reason : ''
+    if (reason === 'NO_RESETTABLE_USAGE') app.showError(t('creditPacks.noUsage'))
+    else if (reason === 'RESET_CARD_UNAVAILABLE') app.showError(t('creditPacks.cardUnavailable'))
+    else app.showError(t('creditPacks.cardFailed'))
+  } finally {
+    selectedCard.value = null
+    emit('refresh')
+    await load()
+    usingCard.value = false
   }
 }
 

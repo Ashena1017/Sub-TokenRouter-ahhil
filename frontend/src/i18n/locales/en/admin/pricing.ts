@@ -774,6 +774,20 @@ export default {
     cancelPending: 'Cancel',
     cancelPendingSubscription: 'Cancel Pending Subscription',
     resetQuota: 'Reset Quota',
+    resetAll: 'Reset All Quotas',
+    resetAllConfirm:
+      'Immediately reset daily, weekly and monthly subscription usage and daily and monthly pack usage for every active grant on the site? Filters and pagination do not apply. This cannot be undone.',
+    issueAll: 'Issue Cards Site-wide',
+    issueAllConfirm:
+      'Send one reset card to each user with an active grant, regardless of filters or pagination? Each card resets period usage on all grants active on that account at redemption.',
+    issueOne: 'Issue Reset Card',
+    issueOneConfirm: 'Send {user} a card to reset period usage? It applies only to "{plan}".',
+    cardValidity:
+      'Issuing a card leaves quotas unchanged. The recipient can use it once in My Subscriptions within one calendar month of issue.',
+    cardLifetime: 'Allow the card to clear lifetime pack usage and restore the full credit amount',
+    cardsIssued: 'Reset cards issued: {count}',
+    noCardsIssued: 'No eligible grants, or this request has already issued its cards.',
+    issueFailed: 'Could not confirm card issuance. Retry the request.',
     resetQuotaTitle: 'Reset Usage Quota',
     resetQuotaConfirm:
       "Reset the daily, weekly, and monthly usage quota for '{user}'? Usage will be zeroed and windows restarted from today.",

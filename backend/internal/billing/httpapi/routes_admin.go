@@ -55,6 +55,8 @@ func RegisterSubscriptionRoutes(admin *gin.RouterGroup, endpoint *AdminSubscript
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.bulk_assign.create"], endpoint.BulkAssign)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.extend.create"], endpoint.Extend)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.reset_quota.create"], endpoint.ResetQuota)
+		adminapi.Register(subscriptions, ManagementOperations["subscriptions.reset_all_quotas.create"], endpoint.ResetAllQuotas)
+		adminapi.Register(subscriptions, ManagementOperations["subscriptions.reset_cards.issue"], endpoint.IssueResetCards)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.revoke.create"], endpoint.Revoke)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.restore.create"], endpoint.Restore)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.delete"], endpoint.Revoke)

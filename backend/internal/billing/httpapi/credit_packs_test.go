@@ -30,6 +30,27 @@ type packStoreStub struct {
 	assignment billing.CreditPackAssignment
 	filter     billing.SubscriptionRecordFilter
 	managedID  int64
+	resets     []bool                 // Lifetime selection per reset.
+	issue      billing.ResetCardIssue // Requested card target.
+	cardID     int64                  // User-selected card identifier.
+}
+
+// ResetAllQuotas records whether the administrator also confirmed lifetime restoration.
+func (store *packStoreStub) ResetAllQuotas(_ context.Context, resetTotal bool) (billing.QuotaResetResult, error) {
+	store.resets = append(store.resets, resetTotal)
+	return billing.QuotaResetResult{Subscriptions: 2, CreditPacks: 3}, nil
+}
+
+// IssueResetCards captures the authenticated issuer and the requested grant identity.
+func (store *packStoreStub) IssueResetCards(_ context.Context, issuer int64, key string, input billing.ResetCardIssue) (int64, error) {
+	store.issuer, store.key, store.issue = issuer, key, input
+	return 1, nil
+}
+
+// UseResetCard records the owner and card submitted by the user handler.
+func (store *packStoreStub) UseResetCard(_ context.Context, userID, cardID int64) (billing.QuotaResetResult, error) {
+	store.buyer, store.cardID = userID, cardID
+	return billing.QuotaResetResult{CreditPacks: 1}, nil
 }
 
 // Assign captures the administrator and request key for assertions about grant source.
@@ -123,6 +144,62 @@ func TestCreditPackAdminHTTP(t *testing.T) {
 	require.Equal(t, []int64{2, 4}, store.plan.GroupIDs)
 	require.Equal(t, 7, store.plan.IssuanceLimit)
 	require.Zero(t, store.plan.Issued)
+}
+
+// TestCreditPackQuotaCommandsHTTP rejects ambiguous or unconfirmed commands.
+// Administrators supply a retry key, while users can confirm their own card
+// number but cannot supply another recipient or escalate the lifetime permission.
+func TestCreditPackQuotaCommandsHTTP(t *testing.T) {
+	for _, operation := range []string{"subscriptions.reset_all_quotas.create", "subscriptions.reset_cards.issue"} {
+		require.True(t, ManagementOperations[operation].Idempotent)
+		require.True(t, ManagementOperations[operation].Sensitive)
+	}
+	store := &packStoreStub{}
+	service := &billing.SubscriptionService{CreditPacks: &billing.CreditPacks{Store: store}}
+	admin := NewAdminSubscriptionHandler(service)
+	user := NewSubscriptionHandler(service)
+	request := func(endpoint gin.HandlerFunc, owner int64, key, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/quota", strings.NewReader(body))
+		ctx.Request.Header.Set("Idempotency-Key", key)
+		ctx.Params = gin.Params{{Key: "id", Value: "17"}}
+		if owner > 0 {
+			ctx.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: owner})
+		}
+		endpoint(ctx)
+		return recorder
+	}
+	const confirmed = `{"confirm":true}`
+	for _, endpoint := range []gin.HandlerFunc{admin.ResetAllQuotas, admin.IssueResetCards} {
+		require.Equal(t, 401, request(endpoint, 0, "retry", confirmed).Code)
+		require.Equal(t, 400, request(endpoint, 11, "retry", `{}`).Code)
+		require.Equal(t, 400, request(endpoint, 11, "retry", `{"confirm":true,"user_id":7}`).Code)
+	}
+	require.Equal(t, 400, request(admin.ResetAllQuotas, 11, "", confirmed).Code)
+	require.Empty(t, store.resets)
+	reset := request(admin.ResetAllQuotas, 11, "reset", confirmed)
+	require.Equal(t, 200, reset.Code)
+	require.Contains(t, reset.Body.String(), `"subscriptions":2,"credit_packs":3`)
+	require.Equal(t, []bool{false}, store.resets)
+	for _, invalid := range []string{
+		`{"confirm":true,"kind":"all","grant_id":17}`,
+		`{"confirm":true,"kind":"subscription","grant_id":17,"reset_total":true}`,
+		`{"confirm":true,"kind":"credit_pack"}`,
+	} {
+		require.Equal(t, 400, request(admin.IssueResetCards, 11, "issue", invalid).Code)
+	}
+	require.Zero(t, store.issuer)
+	require.Equal(t, 200, request(admin.IssueResetCards, 11, "issue", `{"kind":"credit_pack","grant_id":17,"confirm":true}`).Code)
+	require.Equal(t, int64(11), store.issuer)
+	require.Equal(t, "issue", store.key)
+	require.Equal(t, int64(17), store.issue.GrantID)
+	require.Equal(t, 401, request(user.UseResetCard, 0, "", confirmed).Code)
+	require.Equal(t, 400, request(user.UseResetCard, 77, "", `{"confirm":true,"reset_total":true}`).Code)
+	require.Zero(t, store.cardID)
+	require.Equal(t, 200, request(user.UseResetCard, 77, "", confirmed).Code)
+	require.Equal(t, int64(77), store.buyer)
+	require.Equal(t, int64(17), store.cardID)
 }
 
 // TestCreditPackManagementHTTP covers authenticated assignment and grant maintenance.

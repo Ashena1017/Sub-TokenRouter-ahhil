@@ -2,8 +2,8 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-          <div class="flex min-w-0 flex-1 flex-nowrap items-center gap-2">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="flex min-w-0 flex-1 basis-80 items-center gap-2">
             <div
               class="input-icon-wrap min-w-0 flex-1 sm:flex-none sm:w-64"
               data-filter-user-search
@@ -84,7 +84,7 @@
             </FilterDropdown>
           </div>
 
-          <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
             <button
               @click="refreshPage"
               :disabled="loading || plansLoading"
@@ -169,6 +169,24 @@
             >
               <Icon name="questionCircle" size="sm" />
             </button>
+            <button
+              type="button"
+              :disabled="resettingQuota"
+              class="btn btn-secondary whitespace-nowrap"
+              @click="openQuotaCommand('resetAll')"
+            >
+              <Icon name="refresh" size="sm" class="mr-2" />
+              {{ t('admin.subscriptions.resetAll') }}
+            </button>
+            <button
+              type="button"
+              :disabled="resettingQuota"
+              class="btn btn-secondary whitespace-nowrap"
+              @click="openQuotaCommand('issueAll')"
+            >
+              <Icon name="ticket" size="sm" class="mr-2" />
+              {{ t('admin.subscriptions.issueAll') }}
+            </button>
             <button @click="openAssignment" class="btn btn-primary whitespace-nowrap">
               <Icon name="plus" size="sm" class="mr-2" />
               {{ t('admin.subscriptions.assignSubscription') }}
@@ -232,12 +250,11 @@
             >
               <div class="flex flex-wrap justify-between gap-2">
                 <span
-                  >{{ t('creditPacks.used') }} {{ amount(row.used, 10) }} /
-                  {{ amount(row.total) }}</span
+                  >{{ t('creditPacks.used') }} {{ quota(row.used) }} / {{ quota(row.total) }}</span
                 >
                 <span
                   >{{ t('creditPacks.totalRemaining') }}
-                  {{ amount(Math.max(0, row.total - row.used), 10) }}</span
+                  {{ quota(Math.max(0, row.total - row.used)) }}</span
                 >
               </div>
               <div class="h-1.5 overflow-hidden rounded-full bg-surface-strong">
@@ -249,16 +266,16 @@
               </div>
               <div class="flex flex-wrap justify-between gap-2">
                 <span
-                  >{{ t('creditPacks.today') }} {{ amount(row.daily_usage_usd, 10) }} /
-                  {{ limit(row.daily_limit_usd) }}</span
+                  >{{ t('creditPacks.today') }} {{ quota(row.daily_usage_usd) }} /
+                  {{ limit(row.daily_limit_usd, quota) }}</span
                 >
                 <span
-                  >{{ t('creditPacks.month') }} {{ amount(row.monthly_usage_usd, 10) }} /
-                  {{ limit(row.monthly_limit_usd) }}</span
+                  >{{ t('creditPacks.month') }} {{ quota(row.monthly_usage_usd) }} /
+                  {{ limit(row.monthly_limit_usd, quota) }}</span
                 >
               </div>
               <p class="font-medium">
-                {{ t('creditPacks.available') }} {{ amount(row.available, 10) }}
+                {{ t('creditPacks.available') }} {{ quota(row.available) }}
                 <span v-if="row.status === 'active' && !row.available" class="badge badge-gray">
                   {{ t(row.used >= row.total ? 'creditPacks.exhausted' : 'creditPacks.capped') }}
                 </span>
@@ -278,9 +295,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    {{ formatSubscriptionBalance(row.daily_usage_usd) }}
+                    {{ quota(row.daily_usage_usd) }}
                     <span class="text-gray-400">/</span>
-                    {{ formatSubscriptionBalance(row.daily_limit_usd) }}
+                    {{ quota(row.daily_limit_usd) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.daily_window_start">
@@ -302,9 +319,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    {{ formatSubscriptionBalance(row.weekly_usage_usd) }}
+                    {{ quota(row.weekly_usage_usd) }}
                     <span class="text-gray-400">/</span>
-                    {{ formatSubscriptionBalance(row.weekly_limit_usd) }}
+                    {{ quota(row.weekly_limit_usd) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.weekly_window_start">
@@ -326,9 +343,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    {{ formatSubscriptionBalance(row.monthly_usage_usd) }}
+                    {{ quota(row.monthly_usage_usd) }}
                     <span class="text-gray-400">/</span>
-                    {{ formatSubscriptionBalance(row.monthly_limit_usd) }}
+                    {{ quota(row.monthly_limit_usd) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.monthly_window_start">
@@ -401,7 +418,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1 whitespace-nowrap">
               <button
                 v-if="row.status === 'active' || row.status === 'expired'"
                 @click="handleExtend(row)"
@@ -409,6 +426,16 @@
               >
                 <Icon name="calendar" size="sm" />
                 <span class="text-xs">{{ t('admin.subscriptions.adjust') }}</span>
+              </button>
+              <button
+                v-if="row.status === 'active'"
+                type="button"
+                :disabled="resettingQuota"
+                @click="openQuotaCommand(row)"
+                class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 disabled:opacity-50 dark:hover:text-white"
+              >
+                <Icon name="ticket" size="sm" />
+                <span class="text-xs">{{ t('admin.subscriptions.issueOne') }}</span>
               </button>
               <button
                 v-if="row.status === 'active'"
@@ -702,6 +729,39 @@
     />
 
     <ConfirmDialog
+      :show="quotaCommand !== null"
+      :title="quotaCommandTitle"
+      :message="quotaCommandMessage"
+      :danger="typeof quotaCommand === 'string'"
+      :loading="resettingQuota"
+      :confirm-text="quotaCommandTitle"
+      @confirm="confirmQuotaCommand"
+      @cancel="!resettingQuota && (quotaCommand = null)"
+    >
+      <p v-if="quotaCommand !== 'resetAll'" class="text-sm text-gray-600 dark:text-dark-300">
+        {{ t('admin.subscriptions.cardValidity') }}
+      </p>
+      <label
+        v-if="typeof quotaCommand === 'string' || quotaCommand?.kind === 'credit_pack'"
+        class="flex items-start gap-2 text-sm"
+      >
+        <input
+          v-model="includeLifetime"
+          type="checkbox"
+          class="checkbox"
+          :disabled="resettingQuota"
+        />
+        {{
+          t(
+            quotaCommand === 'resetAll'
+              ? 'creditPacks.resetTotal'
+              : 'admin.subscriptions.cardLifetime',
+          )
+        }}
+      </label>
+    </ConfirmDialog>
+
+    <ConfirmDialog
       :show="showResetQuotaConfirm"
       :title="t('admin.subscriptions.resetQuotaTitle')"
       :message="confirmationMessage(resettingSubscription, 'resetQuotaConfirm')"
@@ -848,15 +908,16 @@ import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import {
   assignCreditPack,
+  issueResetCards,
   listCreditPackPlans,
   listSubscriptionRecords,
   manageCreditPack,
+  resetAllQuotas,
   type SubscriptionRecord,
 } from '@/api/admin/creditPacks'
 import { creditPackError, type CreditPackPlan } from '@/api/creditPacks'
 import { useCreditPackDisplay } from '@/components/payment/useCreditPackDisplay'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
-import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import type { UserSubscription } from '@/api/subscriptions.types'
 import type { SubscriptionPlan } from '@/api/payment.types'
 import type { SimpleUser } from '@/api/admin/usage'
@@ -901,8 +962,7 @@ import {
 // operation feedback across subscription management controls.
 const { t } = useI18n()
 const appStore = useAppStore()
-const { formatBalanceAmount } = useBalanceDisplay()
-const { amount, limit, groups } = useCreditPackDisplay()
+const { amount, quota, limit, groups } = useCreditPackDisplay()
 
 // PlanOption holds the source-qualified selection and the matching issuance terms.
 interface PlanOption {
@@ -954,11 +1014,6 @@ const guideActionRows = computed(() => [
     desc: t('admin.subscriptions.guide.actions.revokeDesc'),
   },
 ])
-
-// formatSubscriptionBalance renders subscription usage with two fractional balance-unit
-// digits.
-const formatSubscriptionBalance = (value: number | null | undefined): string =>
-  formatBalanceAmount(value, { fractionDigits: 2 })
 
 // isPendingSubscription reports whether a selected subscription is awaiting activation.
 const isPendingSubscription = (subscription: UserSubscription | null): boolean =>
@@ -1215,6 +1270,31 @@ const resetTotal = ref(false)
 const extendingSubscription = ref<SubscriptionRecord | null>(null)
 const revokingSubscription = ref<SubscriptionRecord | null>(null)
 const restoringSubscription = ref<SubscriptionRecord | null>(null)
+
+// QuotaCommand keeps the two site-wide actions distinct from a targeted card issue.
+type QuotaCommand = 'resetAll' | 'issueAll' | SubscriptionRecord
+
+// The toolbar and row card buttons share this draft. A closed dialog has no target.
+const quotaCommand = ref<QuotaCommand | null>(null)
+const includeLifetime = ref(false)
+
+// quotaCommandTitle labels the pending action on both the heading and confirmation button.
+const quotaCommandTitle = computed(() => {
+  const action = typeof quotaCommand.value === 'string' ? quotaCommand.value : 'issueOne'
+  return t(`admin.subscriptions.${action}`)
+})
+
+// quotaCommandMessage identifies the recipient and grant on a targeted issue.
+// Both site-wide prompts explain their scope even when a single user is selected.
+const quotaCommandMessage = computed(() => {
+  const command = quotaCommand.value
+  if (!command) return ''
+  if (typeof command === 'string') return t(`admin.subscriptions.${command}Confirm`)
+  return t('admin.subscriptions.issueOneConfirm', {
+    user: command.email || `#${command.user_id}`,
+    plan: `${command.plan_name} #${command.id}`,
+  })
+})
 
 // Assignment requires user and plan identifiers plus validity days, while the
 // adjustment draft contains its requested duration.
@@ -1696,6 +1776,47 @@ const confirmRestore = async () => {
     console.error('Error restoring subscription:', error)
   } finally {
     submitting.value = false
+  }
+}
+
+// openQuotaCommand starts a new confirmation with lifetime restoration disabled.
+function openQuotaCommand(command: QuotaCommand) {
+  includeLifetime.value = false
+  quotaCommand.value = command
+}
+
+// confirmQuotaCommand keeps failures open for retry. An immediate reset reloads
+// the current page with its original filters. Issuing a card leaves displayed
+// usage intact until its recipient elects to spend it.
+async function confirmQuotaCommand() {
+  const command = quotaCommand.value
+  if (!command || resettingQuota.value) return
+  resettingQuota.value = true
+  try {
+    if (command === 'resetAll') {
+      const result = await resetAllQuotas(includeLifetime.value)
+      appStore.showSuccess(t('creditPacks.resetDone', { ...result }))
+      quotaCommand.value = null
+      await loadSubscriptions()
+    } else {
+      const { issued } = await issueResetCards(
+        command === 'issueAll' ? 'all' : command,
+        includeLifetime.value,
+      )
+      if (issued) appStore.showSuccess(t('admin.subscriptions.cardsIssued', { count: issued }))
+      else appStore.showError(t('admin.subscriptions.noCardsIssued'))
+      quotaCommand.value = null
+    }
+  } catch {
+    appStore.showError(
+      t(
+        command === 'resetAll'
+          ? 'admin.subscriptions.failedToResetQuota'
+          : 'admin.subscriptions.issueFailed',
+      ),
+    )
+  } finally {
+    resettingQuota.value = false
   }
 }
 

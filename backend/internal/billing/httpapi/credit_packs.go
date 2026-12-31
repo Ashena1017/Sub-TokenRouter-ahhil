@@ -14,9 +14,11 @@ import (
 // sales controls. The server derives ownership from the session and plan identity
 // from the route, leaving issuance and purchase counts under database control.
 
+// creditPackCatalog combines sale offers with the authenticated owner's holdings.
 type creditPackCatalog struct {
-	Plans []billing.CreditPackPlan `json:"plans"`
-	Packs []billing.CreditPack     `json:"packs"`
+	Plans      []billing.CreditPackPlan `json:"plans"`       // Available plan offers.
+	Packs      []billing.CreditPack     `json:"packs"`       // Historical and current grants.
+	ResetCards []billing.ResetCard      `json:"reset_cards"` // Unspent, unexpired reset cards.
 }
 
 type creditPackPlanRequest struct {
@@ -32,7 +34,9 @@ type creditPackID struct {
 	ID int64 `json:"id"`
 }
 
-// CreditPackCatalog returns sale terms and the authenticated user's own grants.
+// CreditPackCatalog returns sale terms, personal grants and unspent reset cards.
+// Each read uses the account from authentication, including cards for regular
+// subscriptions when no credit packs are on sale.
 // @project-doc docs/interfaces/http_api.md#credit_pack_api
 func (handler *SubscriptionHandler) CreditPackCatalog(ctx *gin.Context) {
 	subject, ok := authctx.GetAuthSubjectFromContext(ctx)
@@ -51,7 +55,12 @@ func (handler *SubscriptionHandler) CreditPackCatalog(ctx *gin.Context) {
 		response.ErrorFrom(ctx, err)
 		return
 	}
-	response.Success(ctx, creditPackCatalog{Plans: plans, Packs: packs})
+	cards, err := store.ResetCards(ctx.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(ctx, err)
+		return
+	}
+	response.Success(ctx, creditPackCatalog{Plans: plans, Packs: packs, ResetCards: cards})
 }
 
 func (handler *SubscriptionHandler) PurchaseCreditPack(ctx *gin.Context) {

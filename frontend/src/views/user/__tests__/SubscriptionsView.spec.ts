@@ -8,7 +8,7 @@ import { useAppStore } from '@/stores/app'
 import en from '@/i18n/locales/en'
 import SubscriptionsView from '../SubscriptionsView.vue'
 
-// SubscriptionsView.spec.ts checks the combined catalog, plan chains and self-service revocation
+// SubscriptionsView.spec.ts checks the combined catalog, reset cards and self-service revocation
 // through the production page. Real stores and routing surround mocked subscription
 // requests, while a controllable confirmation shell verifies eligibility, required
 // confirmation, and duplicate-submit prevention.
@@ -20,11 +20,12 @@ const mockGetActiveSubscriptions = vi.fn()
 const mockRevokeOwnSubscription = vi.fn()
 
 // The wallet and checkout can return overlapping identifiers and resolve in either order.
-const { getCreditPacks, getPlans } = vi.hoisted(() => ({
+const { getCreditPacks, getPlans, useResetCard } = vi.hoisted(() => ({
   getCreditPacks: vi.fn(),
   getPlans: vi.fn(),
+  useResetCard: vi.fn(),
 }))
-vi.mock('@/api/creditPacks', () => ({ getCreditPacks }))
+vi.mock('@/api/creditPacks', () => ({ getCreditPacks, useResetCard }))
 vi.mock('@/api/payment', () => ({ paymentAPI: { getPlans } }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { balance: 100 }, refreshUser: vi.fn() }),
@@ -37,6 +38,43 @@ vi.mock('@/api/subscriptions', () => ({
     revokeOwnSubscription: (...args: unknown[]) => mockRevokeOwnSubscription(...args),
   },
 }))
+
+// The purchased allowance shares its record number with a regular subscription.
+// Its counters retain more precision than the amounts on the page.
+const holding = {
+  id: 7,
+  plan_id: 32,
+  name: 'Starter',
+  group_names: [],
+  price: 5,
+  total: 30,
+  daily_limit: 5,
+  monthly_limit: 20,
+  used: 7.12345678,
+  daily_used: 1.0000789,
+  monthly_used: 6.7654321,
+  available: 3.9999211,
+  starts_at: '2020-01-01T00:00:00Z',
+  expires_at: '2099-01-01T00:00:00Z',
+}
+const regular = {
+  id: 7,
+  plan_id: 42,
+  plan: { name: 'Monthly' },
+  starts_at: holding.starts_at,
+  expires_at: holding.expires_at,
+  status: 'active',
+  daily_usage_usd: 0.002346,
+  daily_limit_usd: 10,
+}
+const targetedCard = {
+  id: 105,
+  kind: 'credit_pack',
+  grant_id: holding.id,
+  plan_name: holding.name,
+  reset_total: false,
+  expires_at: '2098-02-28T16:00:00Z',
+}
 
 // createTestI18n installs English labels for the subscription and confirmation
 // fixtures. The runtime compiles these messages, so assertions check the rendered
@@ -129,6 +167,7 @@ async function mountView(paymentEnabled = false) {
           template: `
             <div v-if="show" data-testid="revoke-dialog">
               <p data-testid="revoke-dialog-message">{{ message }}</p>
+              <slot />
               <button data-testid="revoke-dialog-confirm" :disabled="loading" @click="$emit('confirm')">{{ confirmText }}</button>
               <button data-testid="revoke-dialog-cancel" :disabled="loading" @click="$emit('cancel')">{{ cancelText }}</button>
             </div>
@@ -146,6 +185,144 @@ describe('SubscriptionsView', () => {
     getPlans.mockReset().mockResolvedValue({ data: [] })
     mockGetActiveSubscriptions.mockReset().mockResolvedValue([])
     mockRevokeOwnSubscription.mockReset()
+    useResetCard.mockReset()
+  })
+
+  // A card can be saved for later. Confirming it submits just the selected
+  // card number and reloads both subscription grants and the remaining cards.
+  it('spends a reset card only after the owner confirms it', async () => {
+    mockGetMySubscriptions.mockResolvedValue([regular])
+    getCreditPacks.mockResolvedValueOnce({
+      plans: [],
+      packs: [holding, { ...holding, id: 8 }],
+      reset_cards: [targetedCard],
+    })
+    useResetCard.mockResolvedValueOnce({ subscriptions: 0, credit_packs: 1 })
+    const page = await mountView()
+    await flushPromises()
+    expect(page.findAll('h2').map((heading) => heading.text())).toEqual([
+      'Purchased plans',
+      'Available plans',
+    ])
+    const [subscription, pack, otherPack] = page.findAll('article')
+    expect(subscription.text()).not.toContain('Use reset card')
+    expect(otherPack.text()).not.toContain('Use reset card')
+    const button = pack.get('header button')
+    expect(button.text()).toBe('Use reset card')
+    expect(button.element.nextElementSibling?.textContent).toContain('Available now $3.9999')
+    await button.trigger('click')
+    expect(page.get('[data-testid="revoke-dialog-message"]').text()).toContain('Starter #7')
+    expect(page.get('[data-testid="revoke-dialog"]').text()).toContain('Expires')
+    expect(page.find('input[type="radio"]').exists()).toBe(false)
+    await page.get('[data-testid="revoke-dialog-cancel"]').trigger('click')
+    expect(useResetCard).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await page.get('[data-testid="revoke-dialog-confirm"]').trigger('click')
+    await flushPromises()
+    expect(useResetCard).toHaveBeenCalledWith(105)
+    expect(useResetCard).toHaveBeenCalledTimes(1)
+    expect(mockGetMySubscriptions).toHaveBeenCalledTimes(2)
+    expect(page.text()).not.toContain('Use reset card')
+  })
+
+  // The plan has exhausted its daily allowance, and a shared card expires first.
+  // Both choices remain available, with the grant-specific card selected initially.
+  it('offers targeted cards first and refreshes every entry after spending a shared card', async () => {
+    const capped = { ...holding, daily_used: 5, available: 0 }
+    const shared = {
+      ...targetedCard,
+      id: 106,
+      kind: 'all',
+      grant_id: 0,
+      reset_total: true,
+      expires_at: '2097-01-01T00:00:00Z',
+    }
+    mockGetMySubscriptions.mockResolvedValue([regular])
+    getCreditPacks
+      .mockResolvedValueOnce({ plans: [], packs: [capped], reset_cards: [shared, targetedCard] })
+      .mockResolvedValue({ plans: [], packs: [holding], reset_cards: [targetedCard] })
+    useResetCard.mockResolvedValue({ subscriptions: 1, credit_packs: 1 })
+    const page = await mountView()
+    await flushPromises()
+    const [subscription, pack] = page.findAll('article')
+    expect(subscription.get('header button').text()).toBe('Use reset card')
+    expect(pack.text()).toContain('Period limit reached')
+    await pack.get('header button').trigger('click')
+    const choices = page.findAll<HTMLInputElement>('input[type="radio"]')
+    expect(choices).toHaveLength(2)
+    expect(choices[0].element.checked).toBe(true)
+    const message = page.get('[data-testid="revoke-dialog-message"]')
+    expect(message.text()).toContain('Starter #7')
+    await choices[1].setValue()
+    expect(message.text()).toContain('All my active plans')
+    expect(message.text()).toContain('restore the full credit amount')
+    expect(useResetCard).not.toHaveBeenCalled()
+    await page.get('[data-testid="revoke-dialog-confirm"]').trigger('click')
+    await flushPromises()
+    expect(useResetCard).toHaveBeenCalledWith(shared.id)
+    expect(subscription.find('header button').exists()).toBe(false)
+    expect(pack.get('header button').text()).toBe('Use reset card')
+  })
+
+  // A regular grant has the same ID as a credit pack. Its reset button follows
+  // the active record and must not appear on a queued renewal or the pack.
+  it('matches a regular card by active subscription record', async () => {
+    mockGetMySubscriptions.mockResolvedValue([
+      regular,
+      { ...regular, id: 8, plan_id: 43, status: 'pending' },
+    ])
+    getCreditPacks.mockResolvedValue({
+      plans: [],
+      packs: [holding],
+      reset_cards: [{ ...targetedCard, kind: 'subscription', plan_name: 'Monthly' }],
+    })
+    const page = await mountView()
+    await flushPromises()
+    expect(page.findAll('article header button')).toHaveLength(1)
+    await page.get('article header button').trigger('click')
+    expect(page.get('[data-testid="revoke-dialog-message"]').text()).toContain('Monthly #7')
+  })
+
+  // A shared card can restore a depleted grant while it is active. Revoked,
+  // future and expired grants have no usable quota windows and hide the action.
+  it('keeps exhausted grants eligible but hides reset actions outside their lifetime', async () => {
+    getCreditPacks.mockResolvedValue({
+      plans: [],
+      packs: [
+        { ...holding, used: holding.total, available: 0 },
+        { ...holding, id: 8, revoked_at: holding.starts_at, available: 0 },
+        { ...holding, id: 9, expires_at: '2021-01-01T00:00:00Z', available: 0 },
+        { ...holding, id: 10, starts_at: '2098-01-01T00:00:00Z', available: 0 },
+      ],
+      reset_cards: [{ ...targetedCard, kind: 'all', grant_id: 0, reset_total: true }],
+    })
+    const page = await mountView()
+    await flushPromises()
+    expect(page.findAll('article header button')).toHaveLength(1)
+    expect(page.get('article').text()).toContain('Used up')
+    expect(page.get('article').get('button').text()).toBe('Use reset card')
+  })
+
+  // Lifetime credit and the current period cover different consumption. Both
+  // grant types cap counters at four decimals, while sale prices keep their precision.
+  it('shows lifetime usage separately from remaining and period credit', async () => {
+    mockGetMySubscriptions.mockResolvedValue([regular])
+    getCreditPacks.mockResolvedValue({
+      plans: [{ ...holding, price: 5.12345678, validity_days: 30, issued: 1, purchased: 1 }],
+      packs: [holding],
+    })
+    const page = await mountView()
+    await flushPromises()
+    const [subscription, pack, offer] = page.findAll('article')
+    expect(subscription.text()).toContain('Lifetime quotaUnlimited')
+    expect(subscription.text()).toContain('$0.0023')
+    expect(pack.text()).toContain('Lifetime quotaUsed $7.1235 / $30.00')
+    expect(pack.text()).toContain('Remaining credit$22.8765')
+    expect(pack.text()).toContain('$1.0001 / $5.00')
+    expect(pack.text()).toContain('$6.7654 / $20.00')
+    expect(pack.text()).not.toMatch(/\$\d+\.\d{5}/)
+    expect(offer.text()).toContain('$5.12345678')
+    expect(page.find('article header button').exists()).toBe(false)
   })
 
   // Both catalogs have an offer and a holding with the same ID. One grid per task

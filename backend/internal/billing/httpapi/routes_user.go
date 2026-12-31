@@ -28,6 +28,7 @@ func RegisterUserRoutes(authenticated *gin.RouterGroup, redeemEndpoint *RedeemHa
 		subscriptions.GET("/summary", subscriptionEndpoint.GetSummary)
 		subscriptions.GET("/credit-packs", subscriptionEndpoint.CreditPackCatalog)
 		subscriptions.POST("/credit-packs/purchase", subscriptionEndpoint.PurchaseCreditPack)
+		subscriptions.POST("/reset-cards/:id/use", subscriptionEndpoint.UseResetCard)
 		subscriptions.POST("/:id/revoke", subscriptionEndpoint.Revoke)
 	}
 }

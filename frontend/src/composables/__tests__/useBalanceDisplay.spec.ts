@@ -10,6 +10,18 @@ import { useBalanceDisplay } from '../useBalanceDisplay'
 const WJ = '\u2060'
 
 describe('useBalanceDisplay symbol attachment', () => {
+  // The same formatter serves quota counters and USD costs. Capped amounts
+  // round at the requested precision, and fixed or automatic callers keep their digits.
+  it('limits variable precision without padding insignificant trailing digits', () => {
+    const { formatBalanceAmount, formatUsdAmount } = useBalanceDisplay({ unitSymbol: 'pts' })
+    expect(formatBalanceAmount(3.456789, { maximumFractionDigits: 4 })).toBe('pts3.4568')
+    expect(formatUsdAmount(0.000026, { maximumFractionDigits: 5 })).toBe('$0.00003')
+    expect(formatUsdAmount(0.125, { maximumFractionDigits: 5 })).toBe('$0.125')
+    expect(formatUsdAmount(2, { maximumFractionDigits: 5 })).toBe('$2.00')
+    expect(formatUsdAmount(0.00123)).toBe('$0.001230')
+    expect(formatUsdAmount(0.00123, { fractionDigits: 2, maximumFractionDigits: 5 })).toBe('$0.00')
+  })
+
   // An ASCII or currency-sign symbol already stays attached to digits in browsers. The
   // test protects the plain output, so default "$" deployments see no hidden characters.
   it('keeps ASCII and currency-sign symbols as plain text', () => {

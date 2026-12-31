@@ -25,8 +25,7 @@ const props = defineProps<{
 }>()
 
 /**
- * Translation and the USD formatter provide quota status hints and compact two-decimal amount
- * labels for this badge.
+ * Translation and the USD formatter provide quota status hints and compact spending labels.
  */
 const { t } = useI18n()
 const { formatUsdAmount } = useBalanceDisplay()
@@ -54,9 +53,9 @@ const tooltip = computed(() => {
 })
 
 /**
- * fmt formats a quota amount in USD with two fractional digits.
+ * fmt shows provider costs and limits in USD with up to five fractional digits.
  */
-const fmt = (v: number) => formatUsdAmount(v, { fractionDigits: 2 })
+const fmt = (value: number) => formatUsdAmount(value, { maximumFractionDigits: 5 })
 </script>
 
 <template>

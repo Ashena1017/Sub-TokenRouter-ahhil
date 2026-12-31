@@ -85,7 +85,7 @@ const chips = computed(() => {
     {
       key: 'cost',
       label: t('admin.providers.usageStats.cost'),
-      value: formatUsdAmount(props.stats.cost, { fractionDigits: 2 }),
+      value: formatUsdAmount(props.stats.cost, { maximumFractionDigits: 5 }),
       hint: hint('cost'),
     },
   ]

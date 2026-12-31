@@ -40,10 +40,39 @@ export interface CreditPack extends CreditPackTerms {
   available: number
 }
 
+// ResetCard carries the target and deadline chosen when the administrator issued it.
+export interface ResetCard {
+  id: number // Single-use card number.
+  kind: 'all' | 'subscription' | 'credit_pack' // Scope of this card.
+  grant_id: number // Zero for account-wide cards.
+  plan_name: string // Displayed target label.
+  reset_total: boolean // Restores lifetime credit.
+  issued_at: string // Inclusive issuance timestamp.
+  expires_at: string // Exclusive expiration timestamp.
+}
+
+// QuotaResetResult reports the number of updated grants from each catalog.
+export interface QuotaResetResult {
+  subscriptions: number // Regular subscriptions reset.
+  credit_packs: number // Credit packs reset.
+}
+
+// getCreditPacks loads offers, issued packs and the account's unspent reset cards.
 export async function getCreditPacks() {
-  const { data } = await apiClient.get<{ plans: CreditPackPlan[]; packs: CreditPack[] }>(
-    '/subscriptions/credit-packs',
-  )
+  const { data } = await apiClient.get<{
+    plans: CreditPackPlan[]
+    packs: CreditPack[]
+    reset_cards: ResetCard[]
+  }>('/subscriptions/credit-packs')
+  return data
+}
+
+// useResetCard confirms consumption of one card. The server resolves the recipient
+// from the session and reads the target and lifetime permission from that card.
+export async function useResetCard(id: number) {
+  const { data } = await apiClient.post<QuotaResetResult>(`/subscriptions/reset-cards/${id}/use`, {
+    confirm: true,
+  })
   return data
 }
 

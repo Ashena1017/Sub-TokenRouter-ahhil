@@ -32,7 +32,7 @@ import (
 // AdminSubscriptionHandler exposes administrator grant queries and
 // subscription maintenance through the service.
 type AdminSubscriptionHandler struct {
-	// Executor uses the app-bound coordinator for Extend replay handling. Bind
+	// Executor uses the app-bound coordinator for grant and quota commands. Bind
 	// before requests begin; an unbound fixture executes its callback directly
 	// using the executor's default TTL.
 	idempotencyhttp.Executor // administrator command replay execution
@@ -413,9 +413,9 @@ func (h *AdminSubscriptionHandler) ListByUser(c *gin.Context) {
 	response.Success(c, out)
 }
 
-// adminID returns the authentication subject's user ID or zero when absent. It
-// supplies assignment metadata only; administrator authorization is installed
-// by the route owner rather than checked by this helper.
+// adminID returns the authentication subject's user ID or zero when absent.
+// Assignment and quota commands take the issuer from this subject. The route
+// owner installs administrator authorization before dispatch.
 func adminID(c *gin.Context) int64 {
 	subject, ok := authctx.GetAuthSubjectFromContext(c)
 	if !ok {

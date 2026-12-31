@@ -425,6 +425,24 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		BrowserPath: "/admin/subscriptions",
 		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/:id/progress", []string{}, nil),
 	}),
+	"subscriptions.reset_all_quotas.create": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.reset_all_quotas.create", Module: "subscriptions", Title: "Reset all active quotas", TitleZH: "全站一键重置配额",
+		Description: "Reset usage windows for every active subscription and credit pack. Set confirm=true. " +
+			"Set reset_total=true to restore lifetime credit. Supply an idempotency_key and confirm in the browser.",
+		Method: "POST", Path: "/api/v1/admin/subscriptions/reset-all-quotas", Sensitive: true, Idempotent: true,
+		BrowserPath: "/admin/subscriptions",
+		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/reset-all-quotas", nil, (*resetAllRequest)(nil)),
+		Output:      adminapi.JSONResponse(billing.QuotaResetResult{}),
+	}),
+	"subscriptions.reset_cards.issue": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.reset_cards.issue", Module: "subscriptions", Title: "Issue quota reset cards", TitleZH: "发放订阅重置卡",
+		Description: "Issue one card per active owner (kind=all) or for one grant (kind=subscription or credit_pack and grant_id). " +
+			"Cards last one calendar month. Set confirm=true, supply an idempotency_key and confirm in the browser.",
+		Method: "POST", Path: "/api/v1/admin/subscriptions/reset-cards", Sensitive: true, Idempotent: true,
+		BrowserPath: "/admin/subscriptions",
+		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/reset-cards", nil, (*billing.ResetCardIssue)(nil)),
+		Output:      adminapi.JSONResponse(resetCardIssueResult{}),
+	}),
 	"subscriptions.reset_quota.create": adminapi.Define(adminapi.Operation{
 		ID:     "subscriptions.reset_quota.create",
 		Module: "subscriptions",
