@@ -256,8 +256,8 @@ import { formatDateTime, formatDateTimeToMinute } from '@/utils/format'
 // Manual grants show their source and retain any revocation marker in the
 // recipient's history. A balance purchase refreshes the wallet and allowances
 // even after an uncertain response, before the buyer can confirm another purchase.
-// Each active grant offers its own reset cards and the account's shared cards.
-// The confirmation shows which grants and lifetime counters the chosen card resets.
+// Each active grant offers the reset cards issued specifically for that grant.
+// The confirmation identifies the one grant and counters the chosen card resets.
 
 const props = defineProps<{
   /** Checkout supplies even an empty list to skip fetching offers and displaying owned plans. */
@@ -297,34 +297,31 @@ const resetDisabled = computed(
   () => loading.value || failed.value || usingCard.value || buying.value,
 )
 
-// Each grant type has its own ID sequence. The server orders cards by expiry,
-// and shared cards stay in one list regardless of the number of active grants.
+// Each grant type has its own ID sequence. Indexing by both catalog and grant
+// keeps cards for different holdings separate, including identical plan purchases.
 const cardsByGrant = computed(() => {
-  const shared: ResetCard[] = []
   const grants = {
     subscription: new Map<number, ResetCard[]>(),
     credit_pack: new Map<number, ResetCard[]>(),
   }
   for (const card of resetCards.value) {
-    if (card.kind === 'all') {
-      shared.push(card)
-      continue
-    }
     const index = grants[card.kind]
+    // Stale responses may contain historical shared cards. They cannot identify a
+    // single holding, so the selector excludes them instead of offering redemption.
+    if (!index || card.grant_id <= 0) continue
     const cards = index.get(card.grant_id)
     if (cards) cards.push(card)
     else index.set(card.grant_id, [card])
   }
-  return { shared, ...grants }
+  return grants
 })
 
 // applicableCards returns unexpired cards for an active grant. Reaching a
 // period limit can leave zero available credit while a reset is still useful.
-// Weekly cards require a weekly ceiling, including cards shared by the account.
-//
-// Both catalogs have their own ID sequences. Look up the grant in its own
-// catalog and place its cards first so the dialog defaults to a targeted card
-// before offering one that could reset other grants as well.
+// Weekly cards require a weekly ceiling. Catalog and grant ID jointly select
+// the cards, so using one holding never selects another holding's entitlement.
+// The browser hides cards for future, expired and revoked holdings; the server
+// independently rechecks both the card and grant before recording a reset.
 function applicableCards(grant: UserSubscription | CreditPack) {
   if (grant.revoked_at || ('status' in grant && grant.status !== 'active')) return []
   const now = Date.now()
@@ -332,14 +329,14 @@ function applicableCards(grant: UserSubscription | CreditPack) {
   const kind = 'status' in grant ? 'subscription' : 'credit_pack'
   const weeklyLimit = 'status' in grant ? grant.weekly_limit_usd : grant.weekly_limit
   const targeted = cardsByGrant.value[kind].get(grant.id) ?? []
-  return [...targeted, ...cardsByGrant.value.shared].filter(
+  return targeted.filter(
     (card) =>
       now < Date.parse(card.expires_at) && (card.card_type !== 'weekly' || (weeklyLimit ?? 0) > 0),
   )
 }
 
 // cardDeadlines puts the earliest expiry first on both kinds of purchased plan.
-// Sorting this grant's copy leaves the dialog's preference for targeted cards intact.
+// Sorting this grant's copy leaves the stored response order unchanged.
 function cardDeadlines(grant: UserSubscription | CreditPack) {
   return applicableCards(grant)
     .sort(
@@ -449,10 +446,8 @@ function cardName(card: ResetCard) {
   return t(card.card_type === 'weekly' ? 'creditPacks.weeklyCard' : 'creditPacks.fullCard')
 }
 
-// cardTarget identifies one issued grant or the account's active holdings.
+// cardTarget identifies the single issued grant bound to this card.
 function cardTarget(card: ResetCard) {
-  if (card.kind === 'all' && card.card_type === 'weekly') return t('creditPacks.cardAllWeekly')
-  if (card.kind === 'all') return t('creditPacks.cardAll')
   const type = t(card.kind === 'credit_pack' ? 'creditPacks.title' : 'creditPacks.standard')
   return `${type} · ${card.plan_name} #${card.grant_id}`
 }

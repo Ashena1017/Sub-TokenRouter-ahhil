@@ -26,8 +26,6 @@ export default {
   fullCard: 'Full plan reset card',
   weeklyEffect:
     'Reset weekly usage and start a new 7-day period. Daily, monthly and lifetime usage stay unchanged.',
-  cardAllWeekly: 'All my active plans with a weekly limit',
-  cardAll: 'All my active plans',
   cardRegular: 'Reset daily, weekly and monthly usage on this subscription.',
   cardWindows:
     'Reset daily, weekly and monthly usage and keep lifetime credit pack usage unchanged.',

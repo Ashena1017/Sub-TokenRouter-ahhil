@@ -92,6 +92,72 @@ func TestCreditPackWeeklyMigration(t *testing.T) {
 	require.ErrorContains(t, err, "weekly_card_no_lifetime")
 }
 
+// TestResetCardsPerGrantMigration splits unspent shared entitlements across
+// active grants while retaining original records. Card deadlines and grant
+// usage survive, and weekly cards exclude grants without a weekly limit.
+func TestResetCardsPerGrantMigration(t *testing.T) {
+	const filename = "364_subscription_quota_cards_per_grant.sql"
+	tx := historicalTx(t, filename)
+	ctx := t.Context()
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO users(id,email,password_hash) VALUES
+			(10001,'cards@test.local','fixture'),(10002,'empty@test.local','fixture');
+		INSERT INTO subscription_plans(id,name,price,validity_days) VALUES(101,'Regular',1,30);
+		INSERT INTO user_subscriptions(id,user_id,plan_id,status,starts_at,expires_at,daily_limit_usd,daily_usage_usd,weekly_limit_usd) VALUES
+			(101,10001,101,'active',now()-interval '1 day',now()+interval '30 days',5,1,6),
+			(102,10001,101,'pending',now()+interval '1 day',now()+interval '30 days',5,1,6);
+		INSERT INTO credit_pack_plans(id,name,price,total,daily_limit,monthly_limit,validity_days,purchase_limit,group_ids,issuance_limit,issued)
+			VALUES(101,'Packs',2,10,4,8,30,0,'{}',0,5);
+		INSERT INTO credit_packs(id,user_id,plan_id,revision,purchase_id,name,price,balance_after,total,daily_limit,weekly_limit,monthly_limit,
+			group_ids,starts_at,expires_at,day_start,month_start,used,daily_used,monthly_used)
+		SELECT n,10001,101,1,'pack-'||n,'Pack',2,5,10,4,CASE WHEN n=102 THEN 0 ELSE 6 END,8,
+			'{}',now()-interval '1 day',now()+interval '30 days',now(),now(),3,1,2
+		FROM generate_series(101,105) n;
+		UPDATE credit_packs SET expires_at=now()-interval '1 hour' WHERE id=103;
+		UPDATE credit_packs SET revoked_at=now() WHERE id=104;
+		UPDATE credit_packs SET starts_at=now()+interval '1 day' WHERE id=105;
+		INSERT INTO subscription_quota_cards(id,user_id,issued_by,issue_key,kind,grant_id,reset_total,card_type,issued_at,expires_at,used_at) VALUES
+			(201,10001,10001,'shared-full','all',NULL,true,'full',now()-interval '1 day',now()+interval '20 days',NULL),
+			(202,10001,10001,'shared-weekly','all',NULL,false,'weekly',now()-interval '1 day',now()+interval '20 days',NULL),
+			(203,10001,10001,'spent','all',NULL,true,'full',now()-interval '1 day',now()+interval '20 days',now()),
+			(204,10001,10001,'expired','all',NULL,true,'full',now()-interval '2 days',now()-interval '1 day',NULL),
+			(205,10001,10001,'targeted','credit_pack',101,true,'full',now()-interval '1 day',now()+interval '20 days',NULL),
+			(206,10002,10001,'no-active-grant','all',NULL,false,'full',now()-interval '1 day',now()+interval '20 days',NULL);`)
+	require.NoError(t, err)
+	upgrade, err := migrations.FS.ReadFile(filename)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(upgrade))
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards WHERE kind<>'all' AND issue_key='shared-full'`).Scan(&count))
+	require.Equal(t, 3, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards WHERE kind<>'all' AND issue_key='shared-weekly'`).Scan(&count))
+	require.Equal(t, 2, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards WHERE kind<>'all' AND issue_key IN ('shared-full','shared-weekly') AND
+		issued_at=now()-interval '1 day' AND expires_at=now()+interval '20 days' AND used_at IS NULL
+		AND reset_total=(kind='credit_pack' AND card_type='full')`).Scan(&count))
+	require.Equal(t, 5, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards WHERE kind='all'`).Scan(&count))
+	require.Equal(t, 5, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards WHERE id=203 AND used_at=now() AND reset_total`).Scan(&count))
+	require.Equal(t, 1, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards WHERE kind<>'all' AND issue_key IN ('spent','expired','no-active-grant')`).Scan(&count))
+	require.Zero(t, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM credit_packs WHERE used=3 AND daily_used=1 AND monthly_used=2`).Scan(&count))
+	require.Equal(t, 5, count)
+	// A duplicate copy of each migrated entitlement must be suppressed using
+	// the complete grant identity, even when one owner has several cards.
+	duplicate, err := tx.ExecContext(ctx, `INSERT INTO subscription_quota_cards
+		(user_id,issued_by,issue_key,kind,grant_id,reset_total,card_type,issued_at,expires_at)
+		SELECT user_id,issued_by,issue_key,kind,grant_id,reset_total,card_type,issued_at,expires_at
+		FROM subscription_quota_cards WHERE kind<>'all'
+		ON CONFLICT (issued_by,issue_key,user_id,kind,grant_id) DO NOTHING`)
+	require.NoError(t, err)
+	rows, err := duplicate.RowsAffected()
+	require.NoError(t, err)
+	require.Zero(t, rows)
+}
+
 // TestMigrationsRunner_ConcurrentInstancesSerializeOnSessionLock calls the
 // runner from two goroutines sharing the migrated fixture pool. It waits for
 // both calls and requires each result to succeed within its own context budget.

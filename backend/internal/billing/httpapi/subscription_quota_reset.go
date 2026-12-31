@@ -28,7 +28,7 @@ type resetAllRequest struct {
 	ResetTotal bool `json:"reset_total"`                // Restore lifetime credit.
 }
 
-// resetCardIssueResult reports how many recipients received a new card.
+// resetCardIssueResult reports the number of newly issued grant-specific cards.
 type resetCardIssueResult struct {
 	Issued int64 `json:"issued"` // Number of cards issued.
 }

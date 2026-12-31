@@ -48,12 +48,12 @@ export interface CreditPack extends CreditPackTerms {
 }
 
 // ResetCard carries the target and deadline set at issuance. The card type
-// selects the counters, and the grant kind identifies the plans it covers.
+// selects the counters, and the grant kind identifies its single target catalog.
 export interface ResetCard {
   id: number // Single-use card number.
-  card_type: 'weekly' | 'full'
-  kind: 'all' | 'subscription' | 'credit_pack' // Scope of this card.
-  grant_id: number // Zero for account-wide cards.
+  card_type: 'weekly' | 'full' // Granted period reset selection.
+  kind: 'subscription' | 'credit_pack' // Target grant catalog.
+  grant_id: number // Positive target grant identifier.
   plan_name: string // Displayed target label.
   reset_total: boolean // Restores lifetime credit.
   issued_at: string // Inclusive issuance timestamp.

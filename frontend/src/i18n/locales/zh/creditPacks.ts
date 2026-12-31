@@ -23,8 +23,6 @@ export default {
   weeklyCard: '周限重置卡',
   fullCard: '全套餐重置卡',
   weeklyEffect: '只清零周用量，从使用时刻重新计算 7 天。日、月和累计用量不变。',
-  cardAllWeekly: '我所有设有周限额的生效套餐',
-  cardAll: '我的所有生效套餐',
   cardRegular: '清零本订阅的日、周、月用量。',
   cardWindows: '清零日、周、月用量，保留额度套餐的累计用量。',
   cardFull: '清零日、周、月用量和额度套餐的累计用量，恢复全部专属额度。',

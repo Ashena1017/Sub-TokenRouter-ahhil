@@ -9,9 +9,9 @@ import (
 
 // subscription_quota_reset.go defines immediate resets and cards that let a
 // recipient choose when to reset usage. An administrator selects a particular
-// grant by its source and row number, or issues a card to every eligible owner.
+// grant by its source and row number, or issues one card for each eligible grant.
 // Weekly cards require a positive weekly limit. An account with several eligible
-// grants receives one card per site-wide issue.
+// grants receives a separate card for each one during site-wide issuance.
 //
 // Card redemption takes its scope from storage. The recipient can select a
 // card but cannot choose a different grant or add permission to restore
@@ -37,12 +37,13 @@ type QuotaResetResult struct {
 	CreditPacks   int64 `json:"credit_packs"`  // Credit packs reset.
 }
 
-// ResetCardIssue selects one active grant or every eligible owner. An omitted
+// ResetCardIssue selects one active grant or all eligible grants. An omitted
 // CardType requests a full card for callers that predate weekly resets.
 type ResetCardIssue struct {
 	Confirm  bool   `json:"confirm" binding:"required"` // Administrator confirmed issuance.
-	CardType string `json:"card_type,omitempty"`
-	// Kind and GrantID identify an issued row in one catalog. Only the all scope omits the row identifier and deduplicates recipients.
+	CardType string `json:"card_type,omitempty"`        // Requested period reset selection.
+	// Kind and GrantID select one issued row or every eligible row. The all
+	// scope omits GrantID; each resulting card still binds to one specific row.
 	Kind    string `json:"kind" binding:"required,oneof=all subscription credit_pack"` // Grant source or all.
 	GrantID int64  `json:"grant_id,omitempty"`                                         // Issued grant identifier.
 	// ResetTotal permits restoration of lifetime pack credit when the recipient spends the card.
@@ -50,12 +51,12 @@ type ResetCardIssue struct {
 }
 
 // ResetCard describes an available card in the authenticated owner's catalog.
-// CardType selects the counters and Kind identifies the affected grants.
+// CardType selects the counters and Kind identifies the target grant's catalog.
 type ResetCard struct {
-	ID         int64     `json:"id"` // Individual card identifier.
-	CardType   string    `json:"card_type"`
-	Kind       string    `json:"kind"`        // Grant source or all.
-	GrantID    int64     `json:"grant_id"`    // Zero for account-wide cards.
+	ID         int64     `json:"id"`          // Individual card identifier.
+	CardType   string    `json:"card_type"`   // Granted period reset selection.
+	Kind       string    `json:"kind"`        // Target grant catalog.
+	GrantID    int64     `json:"grant_id"`    // Positive target grant identifier.
 	PlanName   string    `json:"plan_name"`   // Target grant label.
 	ResetTotal bool      `json:"reset_total"` // Restores lifetime credit.
 	IssuedAt   time.Time `json:"issued_at"`   // Earliest redemption time.
@@ -68,11 +69,11 @@ type ResetCard struct {
 type QuotaResetRepository interface {
 	// ResetAllQuotas restarts every active grant's windows in one operation.
 	ResetAllQuotas(ctx context.Context, resetTotal bool) (QuotaResetResult, error)
-	// IssueResetCards records one card per distinct recipient of the command.
+	// IssueResetCards records one card per eligible grant selected by the command.
 	IssueResetCards(ctx context.Context, issuer int64, key string, input ResetCardIssue) (int64, error)
 	// ResetCards lists the owner's unspent cards in expiration order.
 	ResetCards(ctx context.Context, userID int64) ([]ResetCard, error)
-	// UseResetCard applies the stored scope only to the authenticated owner's grants.
+	// UseResetCard applies the stored selection to one authenticated owner's grant.
 	UseResetCard(ctx context.Context, userID, cardID int64) (QuotaResetResult, error)
 }
 

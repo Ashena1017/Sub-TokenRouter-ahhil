@@ -779,9 +779,9 @@ export default {
       'Immediately reset daily, weekly and monthly usage for every active subscription and credit pack on the site? Filters and pagination do not apply. This cannot be undone.',
     issueAll: 'Issue Cards Site-wide',
     issueAllConfirm:
-      'Send a full plan reset card to each user with an active plan, regardless of filters or pagination? Each card covers all plans active on that account at redemption.',
+      'Issue one full plan reset card for each active grant on the site? Each card resets its assigned grant. Users with several grants receive several cards, across all pages and filters.',
     issueAllWeeklyConfirm:
-      'Send a weekly reset card to each user with an active plan that has a weekly limit, regardless of filters or pagination? Each card covers all active plans with a weekly limit on that account at redemption.',
+      'Issue one weekly reset card for each active grant with a weekly limit on the site? Each card resets weekly usage for its assigned grant. Users with several eligible grants receive several cards, across all pages and filters.',
     issueOne: 'Issue Reset Card',
     issueOneConfirm: 'Send {user} a reset card for "{plan}"? It applies only to this grant.',
     cardType: 'Reset card type',

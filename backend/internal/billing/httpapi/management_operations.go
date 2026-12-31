@@ -436,8 +436,9 @@ var ManagementOperations = map[string]*adminapi.Operation{
 	}),
 	"subscriptions.reset_cards.issue": adminapi.Define(adminapi.Operation{
 		ID: "subscriptions.reset_cards.issue", Module: "subscriptions", Title: "Issue quota reset cards", TitleZH: "发放订阅重置卡",
-		Description: "Issue one card per active owner (kind=all) or for one grant (kind=subscription or credit_pack and grant_id). " +
-			"Cards last one calendar month. Set confirm=true, supply an idempotency_key and confirm in the browser.",
+		Description: "Issue one card per eligible active grant (kind=all) or for one grant (kind=subscription or credit_pack and grant_id). " +
+			"Each card resets its assigned grant. Cards last one calendar month. " +
+			"Set confirm=true, supply an idempotency_key and confirm in the browser.",
 		Method: "POST", Path: "/api/v1/admin/subscriptions/reset-cards", Sensitive: true, Idempotent: true,
 		BrowserPath: "/admin/subscriptions",
 		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/reset-cards", nil, (*billing.ResetCardIssue)(nil)),

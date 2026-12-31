@@ -21,8 +21,8 @@ import (
 // redemption deadline in the configured zone.
 
 // TestCreditPackQuotaResets issues site-wide and targeted cards across two
-// accounts. It checks recipient deduplication, month-end expiry, competing
-// claims, empty resets and the separate lifetime permission against stored usage.
+// accounts, including two purchases of the same plan. It checks per-grant
+// isolation, retry deduplication, expiry, competing claims and lifetime permission.
 func TestCreditPackQuotaResets(t *testing.T) {
 	ctx := t.Context()
 	zone := time.FixedZone("UTC+8", 8*60*60)
@@ -39,6 +39,8 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	})
 	require.NoError(t, err)
 	packID, err := service.Purchase(ctx, owner, billing.CreditPackPurchase{PlanID: planID, Revision: 1, PurchaseID: uuid.NewString()})
+	require.NoError(t, err)
+	secondPackID, err := service.Purchase(ctx, owner, billing.CreditPackPurchase{PlanID: planID, Revision: 1, PurchaseID: uuid.NewString()})
 	require.NoError(t, err)
 	assignment := billing.CreditPackAssignment{UserID: other, PlanID: planID, Revision: 1, ValidityDays: 45}
 	otherID, err := service.Assign(ctx, admin, uuid.NewString(), assignment)
@@ -70,38 +72,61 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	key := uuid.NewString()
 	issued, err := store.IssueResetCards(ctx, admin, key, batch)
 	require.NoError(t, err)
-	require.Equal(t, int64(2), issued)
+	require.Equal(t, int64(4), issued)
 	issued, err = store.IssueResetCards(ctx, admin, key, batch)
 	require.NoError(t, err)
 	require.Zero(t, issued)
+	var legacyCardID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO subscription_quota_cards
+		(user_id,issued_by,issue_key,kind,issued_at,expires_at)
+		VALUES($1,$2,$3,'all',$4,$5) RETURNING id`, owner, admin, uuid.NewString(), now, now.AddDate(0, 1, 0)).Scan(&legacyCardID))
+	_, err = store.UseResetCard(ctx, owner, legacyCardID)
+	require.ErrorIs(t, err, billing.ErrResetCardUnavailable)
 	cards, err := store.ResetCards(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, cards, 1)
-	require.Equal(t, billing.ResetCardFull, cards[0].CardType)
+	require.Len(t, cards, 3)
+	regularCard := resetCardFor(t, cards, "subscription", regular.ID)
+	packCard := resetCardFor(t, cards, "credit_pack", packID)
+	secondPackCard := resetCardFor(t, cards, "credit_pack", secondPackID)
+	require.NotEqual(t, packCard.ID, secondPackCard.ID)
+	require.Equal(t, billing.ResetCardFull, packCard.CardType)
 	deadline := time.Date(2299, 2, 28, 1, 5, 0, 0, zone)
-	require.True(t, deadline.Equal(cards[0].ExpiresAt))
-	_, err = store.UseResetCard(ctx, other, cards[0].ID)
+	require.True(t, deadline.Equal(packCard.ExpiresAt))
+	_, err = store.UseResetCard(ctx, other, packCard.ID)
 	require.ErrorIs(t, err, billing.ErrResetCardUnavailable)
+	result, err := store.UseResetCard(ctx, owner, packCard.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.QuotaResetResult{CreditPacks: 1}, result)
+	var valid bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT used=4 AND daily_used=0 AND monthly_used=0 FROM credit_packs WHERE id=$1`, packID).Scan(&valid))
+	require.True(t, valid)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_used=2 AND monthly_used=3 AND used=4 FROM credit_packs WHERE id=$1`, secondPackID).Scan(&valid))
+	require.True(t, valid)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd=3 FROM user_subscriptions WHERE id=$1`, regular.ID).Scan(&valid))
+	require.True(t, valid)
 	target := billing.ResetCardIssue{Confirm: true, Kind: "credit_pack", GrantID: packID, ResetTotal: true}
 	issued, err = store.IssueResetCards(ctx, admin, uuid.NewString(), target)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), issued)
 	cards, err = store.ResetCards(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, cards, 2)
-	require.Equal(t, packID, cards[1].GrantID)
-	require.Equal(t, "Test", cards[1].PlanName)
+	require.Len(t, cards, 3)
+	lifetimeCard := resetCardFor(t, cards, "credit_pack", packID)
+	require.True(t, lifetimeCard.ResetTotal)
+	require.Equal(t, "Test", lifetimeCard.PlanName)
 	results := make(chan error, 2)
+	// Two requests race for one stored card. Only the transaction that claims
+	// it may reset the target; the other must observe an unavailable card.
 	for range 2 {
 		go func() {
-			_, useErr := store.UseResetCard(ctx, owner, cards[1].ID)
+			_, useErr := store.UseResetCard(ctx, owner, lifetimeCard.ID)
 			results <- useErr
 		}()
 	}
 	first, second := <-results, <-results
 	require.True(t, first == nil && errors.Is(second, billing.ErrResetCardUnavailable) ||
 		second == nil && errors.Is(first, billing.ErrResetCardUnavailable), "%v, %v", first, second)
-	result, err := store.UseResetCard(ctx, owner, cards[0].ID)
+	result, err = store.UseResetCard(ctx, owner, regularCard.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1}, result)
 	issued, err = store.IssueResetCards(ctx, admin, uuid.NewString(), billing.ResetCardIssue{Confirm: true, Kind: "subscription", GrantID: regular.ID})
@@ -109,8 +134,9 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	require.Equal(t, int64(1), issued)
 	cards, err = store.ResetCards(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, cards, 1)
-	_, err = store.UseResetCard(ctx, owner, cards[0].ID)
+	require.Len(t, cards, 2)
+	emptyCard := resetCardFor(t, cards, "subscription", regular.ID)
+	_, err = store.UseResetCard(ctx, owner, emptyCard.ID)
 	require.ErrorIs(t, err, billing.ErrNoResettableUsage)
 	remaining, err := store.ResetCards(ctx, owner)
 	require.NoError(t, err)
@@ -119,8 +145,7 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	require.NoError(t, err)
 	result, err = store.ResetAllQuotas(ctx, false)
 	require.NoError(t, err)
-	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1, CreditPacks: 2}, result)
-	var valid bool
+	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1, CreditPacks: 3}, result)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd=0 AND weekly_usage_usd=0 AND monthly_usage_usd=0
 		AND daily_window_start=$2 AND weekly_window_start=$2 AND monthly_window_start=$2 FROM user_subscriptions WHERE id=$1`, regular.ID, day).Scan(&valid))
 	require.True(t, valid)
@@ -129,13 +154,20 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	require.True(t, valid)
 	result, err = store.ResetAllQuotas(ctx, true)
 	require.NoError(t, err)
-	require.Equal(t, int64(2), result.CreditPacks)
+	require.Equal(t, int64(3), result.CreditPacks)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT used=0 AND reset_epoch=2 AND total_reset_epoch=2 FROM credit_packs WHERE id=$1`, otherID).Scan(&valid))
 	require.True(t, valid)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT used=4 AND daily_used=2 AND reset_epoch=0 FROM credit_packs WHERE id=$1`, revoked).Scan(&valid))
 	require.True(t, valid)
+	lifetimeBatchKey := uuid.NewString()
+	issued, err = store.IssueResetCards(ctx, admin, lifetimeBatchKey, billing.ResetCardIssue{Confirm: true, Kind: "all", ResetTotal: true})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), issued)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT bool_and(reset_total=(kind='credit_pack'))
+		FROM subscription_quota_cards WHERE issued_by=$1 AND issue_key=$2`, admin, lifetimeBatchKey).Scan(&valid))
+	require.True(t, valid)
 	now = deadline
-	_, err = store.UseResetCard(ctx, owner, cards[0].ID)
+	_, err = store.UseResetCard(ctx, owner, emptyCard.ID)
 	require.ErrorIs(t, err, billing.ErrResetCardUnavailable)
 	cards, err = store.ResetCards(ctx, owner)
 	require.NoError(t, err)
@@ -143,7 +175,8 @@ func TestCreditPackQuotaResets(t *testing.T) {
 }
 
 // TestCreditPackWeeklyCards distinguishes card effects from grant scope. An
-// account with both grant kinds gets one weekly card, an uncapped owner none.
+// account with both grant kinds gets two independent weekly cards. An uncapped
+// owner receives none, and redeeming one card preserves the other grant's usage.
 func TestCreditPackWeeklyCards(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2301, 3, 16, 8, 0, 0, 0, time.UTC)
@@ -186,16 +219,23 @@ func TestCreditPackWeeklyCards(t *testing.T) {
 		Confirm: true, Kind: "all", CardType: billing.ResetCardWeekly,
 	})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), issued)
+	require.Equal(t, int64(2), issued)
 	cards, err := store.ResetCards(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, cards, 1)
-	require.Equal(t, billing.ResetCardWeekly, cards[0].CardType)
+	require.Len(t, cards, 2)
+	packCard := resetCardFor(t, cards, "credit_pack", packID)
+	regularCard := resetCardFor(t, cards, "subscription", regular.ID)
+	require.Equal(t, billing.ResetCardWeekly, packCard.CardType)
 	now = now.Add(time.Hour)
-	result, err := store.UseResetCard(ctx, owner, cards[0].ID)
+	result, err := store.UseResetCard(ctx, owner, packCard.ID)
 	require.NoError(t, err)
-	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1, CreditPacks: 1}, result)
+	require.Equal(t, billing.QuotaResetResult{CreditPacks: 1}, result)
 	var valid bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd=1 AND weekly_usage_usd=2 AND monthly_usage_usd=3 FROM user_subscriptions WHERE id=$1`, regular.ID).Scan(&valid))
+	require.True(t, valid)
+	result, err = store.UseResetCard(ctx, owner, regularCard.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1}, result)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd=1 AND weekly_usage_usd=0 AND monthly_usage_usd=3
 		AND daily_window_start=$2 AND weekly_window_start=$3 AND monthly_window_start=$2 FROM user_subscriptions WHERE id=$1`, regular.ID, day, now).Scan(&valid))
 	require.True(t, valid)
@@ -208,12 +248,31 @@ func TestCreditPackWeeklyCards(t *testing.T) {
 	require.NoError(t, err)
 	cards, err = store.ResetCards(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, cards, 1)
-	require.Equal(t, billing.ResetCardFull, cards[0].CardType)
-	result, err = store.UseResetCard(ctx, owner, cards[0].ID)
+	require.Len(t, cards, 2)
+	packCard = resetCardFor(t, cards, "credit_pack", packID)
+	regularCard = resetCardFor(t, cards, "subscription", regular.ID)
+	require.Equal(t, billing.ResetCardFull, packCard.CardType)
+	result, err = store.UseResetCard(ctx, owner, packCard.ID)
 	require.NoError(t, err)
-	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1, CreditPacks: 1}, result)
+	require.Equal(t, billing.QuotaResetResult{CreditPacks: 1}, result)
+	result, err = store.UseResetCard(ctx, owner, regularCard.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1}, result)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_used=0 AND weekly_used=0 AND monthly_used=0 AND used=4
 		AND weekly_reset_epoch=2 AND reset_epoch=1 FROM credit_packs WHERE id=$1`, packID).Scan(&valid))
 	require.True(t, valid)
+}
+
+// resetCardFor finds a card by its complete grant identity. Missing targets
+// fail the calling test immediately so later assertions never redeem an
+// unrelated card through an accidental slice position.
+func resetCardFor(t *testing.T, cards []billing.ResetCard, kind string, grantID int64) billing.ResetCard {
+	t.Helper()
+	for _, card := range cards {
+		if card.Kind == kind && card.GrantID == grantID {
+			return card
+		}
+	}
+	t.Fatalf("no card for %s grant %d", kind, grantID)
+	return billing.ResetCard{}
 }

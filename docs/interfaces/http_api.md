@@ -337,9 +337,10 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 - 管理员：`POST /api/v1/admin/subscriptions/credit-packs/assign` 提交 `user_id`、`plan_id`、`revision` 和 `validity_days`（1 至 36500）。请求头 `Idempotency-Key` 使用与 `purchase_id` 相同的字符和长度限制，重试复用原键。成功返回份额 `{id}`，管理员身份取自认证上下文。
 - 管理员：`POST /api/v1/admin/subscriptions/credit-packs/:id/manage` 使用份额编号和 `Idempotency-Key`。`action=validity` 携带目标剩余天数 `days`（1 至 36500），`action=reset` 可携带 `reset_total=true` 同时清零累计用量，`action=revoke|restore` 撤销或恢复。成功返回份额 `{id}`。
 - 管理员：`POST /api/v1/admin/subscriptions/reset-all-quotas` 立即重置全站生效套餐。请求体为 `{"confirm":true,"reset_total":false}`，返回更新份数 `{subscriptions,credit_packs}`。`reset_total=true` 同时清零额度套餐累计用量。
-- 管理员：`POST /api/v1/admin/subscriptions/reset-cards` 提交 `confirm=true`、`kind` 和可选的 `card_type`、`reset_total`，返回新增卡数 `{issued}`。`kind=all` 按持有人去重；`kind=subscription|credit_pack` 必须指定已发放份额的 `grant_id`。
+- 管理员：`POST /api/v1/admin/subscriptions/reset-cards` 提交 `confirm=true`、`kind` 和可选的 `card_type`、`reset_total`，返回新增卡数 `{issued}`。`kind=all` 给每份符合条件的生效套餐各发一张专用卡；`kind=subscription|credit_pack` 必须指定已发放份额的 `grant_id`。同一发卡命令按持有人、套餐种类及份额编号去重。
 - `card_type` 默认为 `full`（全套餐）。`weekly`（周限）只适用于设有周限额的生效套餐。周限卡和定向常规订阅卡均不允许 `reset_total=true`。发卡与全站重置均要求 `Idempotency-Key`，拒绝列表筛选参数，重试同一命令时复用原键。
-- 用户 JWT：`POST /api/v1/subscriptions/reset-cards/:id/use` 只提交 `{"confirm":true}`，返回 `{subscriptions,credit_packs}`。`409 RESET_CARD_UNAVAILABLE` 表示卡片不可用，`409 NO_RESETTABLE_USAGE` 表示没有可恢复的用量，卡片仍可保留。
+- 可用卡的 `kind` 为 `subscription|credit_pack`，`grant_id` 为绑定份额的正整数编号。`all` 只用于发卡请求，历史共享卡不会出现在可用列表中。
+- 用户 JWT：`POST /api/v1/subscriptions/reset-cards/:id/use` 只提交 `{"confirm":true}`，返回 `{subscriptions,credit_packs}`，成功时只会有一份被重置。`409 RESET_CARD_UNAVAILABLE` 表示卡片不可用，包含历史共享卡编号；`409 NO_RESETTABLE_USAGE` 表示绑定套餐没有可恢复的用量，卡片仍可保留。
 - 销售条款：`name`、`price`、`total`、`daily_limit`、`weekly_limit`、`monthly_limit`、`validity_days`、`purchase_limit`、`issuance_limit`、`group_ids`、`enabled`。金额最多 8 位小数，有效期为 1 至 36500 天。
 - `weekly_limit` 为每 168 小时的额度上限，`0` 表示不限。参见[额度套餐](../domains/payments_and_entitlements.md#credit_packs)和[周期额度窗口](../domains/payments_and_entitlements.md#subscription_quota_windows)。
 - `400`：`CREDIT_PACK_INVALID` 参数无效、`CREDIT_PACK_GROUP` 分组无效、`INSUFFICIENT_BALANCE` 可用余额不足。`409`：`CREDIT_PACK_SOLD_OUT` 售罄、`CREDIT_PACK_LIMIT` 触及个人限购、`CREDIT_PACK_CHANGED` 版本或购买标识冲突、已下架、分组已失效或新上限低于已发行量。发生冲突后重新读取套餐。

@@ -235,30 +235,38 @@ describe('SubscriptionsView', () => {
     expect(page.text()).not.toContain('Use reset card')
   })
 
-  // The plan has exhausted its daily allowance, and a shared card expires first.
-  // Both choices remain available, with the grant-specific card selected initially.
-  it('offers targeted cards first and refreshes every entry after spending a shared card', async () => {
+  // Several grants receive independent cards in one issue. Redeeming the
+  // earliest card for one pack leaves the other grants' cards available.
+  it('keeps cards separate for each grant and spends the selected pack card', async () => {
     const capped = { ...holding, daily_used: 5, available: 0 }
-    const shared = {
+    const earlier = {
       ...targetedCard,
       id: 106,
-      kind: 'all',
-      grant_id: 0,
       reset_total: true,
       expires_at: '2097-01-01T00:00:00Z',
     }
+    const otherCard = { ...targetedCard, id: 107, grant_id: 8 }
+    const regularCard = { ...targetedCard, id: 108, kind: 'subscription', plan_name: 'Monthly' }
     mockGetMySubscriptions.mockResolvedValue([regular])
     getCreditPacks
-      .mockResolvedValueOnce({ plans: [], packs: [capped], reset_cards: [shared, targetedCard] })
-      .mockResolvedValue({ plans: [], packs: [holding], reset_cards: [targetedCard] })
-    useResetCard.mockResolvedValue({ subscriptions: 1, credit_packs: 1 })
+      .mockResolvedValueOnce({
+        plans: [],
+        packs: [capped, { ...holding, id: 8 }],
+        reset_cards: [earlier, targetedCard, otherCard, regularCard],
+      })
+      .mockResolvedValue({
+        plans: [],
+        packs: [holding, { ...holding, id: 8 }],
+        reset_cards: [targetedCard, otherCard, regularCard],
+      })
+    useResetCard.mockResolvedValue({ subscriptions: 0, credit_packs: 1 })
     const page = await mountView()
     await flushPromises()
-    const [subscription, pack] = page.findAll('article')
+    const [subscription, pack, otherPack] = page.findAll('article')
     expect(subscription.get('header button').text()).toBe('Use reset card')
     expect(pack.text()).toContain('Period limit reached')
     expect(pack.findAll('time').map((entry) => entry.attributes('datetime'))).toEqual([
-      shared.expires_at,
+      earlier.expires_at,
       targetedCard.expires_at,
     ])
     await pack.get('header button').trigger('click')
@@ -267,33 +275,36 @@ describe('SubscriptionsView', () => {
     expect(choices[0].element.checked).toBe(true)
     const message = page.get('[data-testid="revoke-dialog-message"]')
     expect(message.text()).toContain('Starter #7')
-    await choices[1].setValue()
-    expect(message.text()).toContain('All my active plans')
     expect(message.text()).toContain('restore the full credit amount')
+    expect(message.text()).not.toContain('Monthly')
     expect(useResetCard).not.toHaveBeenCalled()
     await page.get('[data-testid="revoke-dialog-confirm"]').trigger('click')
     await flushPromises()
-    expect(useResetCard).toHaveBeenCalledWith(shared.id)
-    expect(subscription.find('header button').exists()).toBe(false)
+    expect(useResetCard).toHaveBeenCalledWith(earlier.id)
+    expect(subscription.find('header button').exists()).toBe(true)
+    expect(otherPack.find('header button').exists()).toBe(true)
     expect(pack.get('header button').text()).toBe('Use reset card')
   })
 
-  // A shared weekly card expires before the targeted full card. Both active
-  // catalogs show exact deadlines, while uncapped grants and expired cards stay out.
+  // Separate weekly cards share a deadline across two catalogs. Each is shown
+  // on its own grant, while uncapped grants and expired cards stay out.
   it('lists weekly deadlines on eligible plans before confirmation and explains the selected scope', async () => {
     const weekly = {
       ...targetedCard,
       id: 106,
-      kind: 'all',
       card_type: 'weekly',
-      grant_id: 0,
       expires_at: '2097-01-10T04:05:23Z',
     }
     mockGetMySubscriptions.mockResolvedValue([{ ...regular, weekly_limit_usd: 8 }])
     getCreditPacks.mockResolvedValue({
       plans: [],
       packs: [holding, { ...holding, id: 8, weekly_limit: 0, weekly_reset_at: undefined }],
-      reset_cards: [weekly, targetedCard, { ...weekly, id: 107, expires_at: holding.starts_at }],
+      reset_cards: [
+        weekly,
+        targetedCard,
+        { ...weekly, id: 107, expires_at: holding.starts_at },
+        { ...weekly, id: 108, kind: 'subscription', plan_name: 'Monthly' },
+      ],
     })
     const page = await mountView()
     await flushPromises()
@@ -309,9 +320,24 @@ describe('SubscriptionsView', () => {
     await subscription.get('header button').trigger('click')
     const dialog = page.get('[data-testid="revoke-dialog"]')
     expect(dialog.text()).toContain('Weekly reset card')
-    expect(dialog.text()).toContain('All my active plans with a weekly limit')
+    expect(dialog.text()).toContain('Monthly #7')
     expect(dialog.text()).toContain('Daily, monthly and lifetime usage stay unchanged')
     expect(dialog.text()).toContain(formatDateTime(weekly.expires_at))
+    expect(useResetCard).not.toHaveBeenCalled()
+  })
+
+  // A stale response may still include an old shared card. Neither grant
+  // offers it, so a cached identifier cannot initiate a broad reset.
+  it('hides historical shared cards from every grant', async () => {
+    mockGetMySubscriptions.mockResolvedValue([regular])
+    getCreditPacks.mockResolvedValue({
+      plans: [],
+      packs: [holding],
+      reset_cards: [{ ...targetedCard, kind: 'all', grant_id: 0 }],
+    })
+    const page = await mountView()
+    await flushPromises()
+    expect(page.findAll('article header button')).toHaveLength(0)
     expect(useResetCard).not.toHaveBeenCalled()
   })
 
@@ -334,7 +360,7 @@ describe('SubscriptionsView', () => {
     expect(page.get('[data-testid="revoke-dialog-message"]').text()).toContain('Monthly #7')
   })
 
-  // A shared card can restore a depleted grant while it is active. Revoked,
+  // A targeted card can restore a depleted grant while it is active. Revoked,
   // future and expired grants have no usable quota windows and hide the action.
   it('keeps exhausted grants eligible but hides reset actions outside their lifetime', async () => {
     getCreditPacks.mockResolvedValue({
@@ -345,7 +371,7 @@ describe('SubscriptionsView', () => {
         { ...holding, id: 9, expires_at: '2021-01-01T00:00:00Z', available: 0 },
         { ...holding, id: 10, starts_at: '2098-01-01T00:00:00Z', available: 0 },
       ],
-      reset_cards: [{ ...targetedCard, kind: 'all', grant_id: 0, reset_total: true }],
+      reset_cards: [{ ...targetedCard, reset_total: true }],
     })
     const page = await mountView()
     await flushPromises()

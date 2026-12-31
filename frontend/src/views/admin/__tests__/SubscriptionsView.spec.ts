@@ -240,7 +240,8 @@ describe('administrator subscription records', () => {
     )
     expect(post.mock.calls[0][2]).toEqual(post.mock.calls[1][2])
     await toolbar.find((button) => button.text() === '全站发卡')!.trigger('click')
-    expect(page.get('[role="dialog"]').text()).toContain('每人发一张')
+    expect(page.get('[role="dialog"]').text()).toContain('每份生效套餐各发一张')
+    expect(page.get('[role="dialog"]').text()).toContain('每张卡仅重置绑定的那份套餐')
     post.mockResolvedValueOnce({ data: { issued: 2 } })
     await page.get('[role="dialog"] input[type=checkbox]').setValue(true)
     await page.get('[role="dialog"] .btn-danger').trigger('click')
@@ -292,7 +293,7 @@ describe('administrator subscription records', () => {
 
   // Switching card types must clear lifetime permission for either scope.
   // Opening the next issue starts with a full card and no extra permission.
-  it('issues weekly cards for a specific pack and for eligible accounts site-wide', async () => {
+  it('issues weekly cards for a specific pack and for eligible grants site-wide', async () => {
     const page = mountPage()
     await flushPromises()
     post.mockResolvedValue({ data: { issued: 1 } })
@@ -309,7 +310,8 @@ describe('administrator subscription records', () => {
       await dialog.get('[value=full]').setValue()
       expect(dialog.get<HTMLInputElement>('[type=checkbox]').element.checked).toBe(false)
       await dialog.get('[value=weekly]').setValue()
-      if (action === siteWide) expect(dialog.text()).toContain('每人发一张周限重置卡')
+      if (action === siteWide)
+        expect(dialog.text()).toContain('每份设有周限额的生效套餐各发一张周限重置卡')
       await dialog.get(action === siteWide ? '.btn-danger' : '.btn-primary').trigger('click')
       await flushPromises()
       expect(post).toHaveBeenLastCalledWith(
