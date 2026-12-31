@@ -850,7 +850,8 @@ func (r *Store) usageStatsScope(ctx context.Context, filters usage.UsageLogFilte
 // selects empty/all or one recognized detail. Their failures become empty lists,
 // with non-cancellation errors logged, while summary failure aborts the
 // response. Pool queries execute concurrently and transaction executors
-// serially; returned provider cost stays allocated even when zero.
+// serially; returned provider cost stays allocated even when zero. Balance
+// revenue is separate from prepaid quota consumption for profit calculations.
 func (r *Store) getStatsWithFilters(ctx context.Context, filters usage.UsageLogFilters, includeRawEndpointDetails bool) (*usage.UsageStats, error) {
 	source, where, args, scopeErr := r.usageStatsScope(ctx, filters)
 	if scopeErr != nil {
@@ -868,7 +869,9 @@ func (r *Store) getStatsWithFilters(ctx context.Context, filters usage.UsageLogF
 			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
 			COALESCE(SUM(COALESCE(provider_stats_cost, total_cost) * COALESCE(provider_rate_multiplier, 1)), 0) as total_provider_cost,
 			COALESCE(AVG(duration_ms), 0) as avg_duration_ms,
-			COUNT(*) FILTER (WHERE system_usage->>'cost_state' IN ('unknown','partial'))
+			COUNT(*) FILTER (WHERE system_usage->>'cost_state' IN ('unknown','partial')),
+			COALESCE(SUM(usage_balance_revenue(actual_cost, balance_amount_usd,
+				subscription_amount_usd, billing_allocations, billing_type)), 0)
 		FROM %s
 		%s
 	`, source, where)
@@ -917,6 +920,7 @@ func (r *Store) getStatsWithFilters(ctx context.Context, filters usage.UsageLogF
 			&totalProviderCost,
 			&stats.AverageDurationMs,
 			&stats.IncompleteCostRequests,
+			&stats.TotalBalanceCost,
 		)
 	}
 	// Inbound details can fail independently of summary totals. Retain an empty

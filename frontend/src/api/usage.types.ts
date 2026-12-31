@@ -93,12 +93,18 @@ export interface UsageLog {
   cache_creation_cost: number // Cache creation cost.
   cache_read_cost: number // Cache read cost.
   total_cost: number // Standard billing amount.
-  actual_cost: number // Actual charged amount.
+  actual_cost: number // Recorded fee excluding credit-pack consumption.
+  // Funding amounts retain committed deductions even when the recorded fee excludes
+  // prepaid quota. Older records may have no split and use their billing category.
+  balance_amount_usd?: number // Account balance deduction amount.
+  subscription_amount_usd?: number // Combined pack and subscription deductions.
+  // Allocations identify each consumed grant; credit-pack IDs and subscription IDs
+  // belong to separate namespaces and must be displayed with their source type.
   billing_allocations?: {
-    type: 'credit_pack' | 'subscription' | 'balance'
-    amount_usd: number
-    credit_pack_id?: number
-    subscription_id?: number
+    type: 'credit_pack' | 'subscription' | 'balance' // Recorded funding source kind.
+    amount_usd: number // Committed source deduction amount.
+    credit_pack_id?: number // Consumed credit-pack grant identifier.
+    subscription_id?: number // Consumed user subscription identifier.
   }[]
   rate_multiplier: number // Applied billing multiplier.
   long_context_billing_applied: boolean // Long-context pricing activation.

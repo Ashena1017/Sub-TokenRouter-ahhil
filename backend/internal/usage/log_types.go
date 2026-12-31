@@ -374,6 +374,9 @@ type UsageStats struct {
 	TotalTokens              int64   `json:"total_tokens"`                       // combined general token total
 	TotalCost                float64 `json:"total_cost"`                         // standard cost total USD
 	TotalActualCost          float64 `json:"total_actual_cost"`                  // user charge total USD
+	// TotalBalanceCost includes wallet-funded charges and recorded pack purchase
+	// revenue. Nil means retained rollups lack enough evidence to recover the split.
+	TotalBalanceCost *float64 `json:"total_balance_cost"`
 	// TotalProviderCost exposes provider cost when the supplying reader
 	// populates it. User HTTP statistics clear this pointer before encoding
 	// their response.

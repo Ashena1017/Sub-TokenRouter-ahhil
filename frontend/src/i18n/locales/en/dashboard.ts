@@ -508,6 +508,12 @@ export default {
     incompleteCosts: '{count} requests have incomplete costs',
     providerCost: 'Cost',
     profit: 'Profit',
+    balanceRevenue: 'Balance revenue',
+    fundingBalance: 'Balance',
+    fundingCreditPack: 'Pack',
+    fundingSubscription: 'Subscription',
+    fundingAmount: '{amount} ({source})',
+    fundingSeparator: '; ',
     actualDescription:
       'The amount actually charged to the user. Calculated with the group multiplier and any user-specific multiplier, and used to deduct user balance or subscription quota.',
     providerCostDescription:

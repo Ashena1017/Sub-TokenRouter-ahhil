@@ -345,24 +345,17 @@
 
         <template #cell-cost="{ row }">
           <div class="flex items-center gap-1.5">
-            <div class="space-y-0.5 text-sm">
+            <!-- Positive prepaid deductions add a package row and source labels. Balance-only charges show their amount, with administrator provider costs on the following line. -->
+            <div class="space-y-0.5 text-sm tabular-nums">
               <div class="flex items-center gap-1.5">
                 <span
-                  v-if="row.system_usage?.cost_state === 'unknown'"
-                  class="text-gray-500 dark:text-gray-400"
-                >
-                  {{ t('usage.costUnknown') }}
-                </span>
-                <!-- System costs and customer charges share amount styling while retaining their recorded USD or configured balance unit. -->
-                <span
-                  v-else
-                  class="font-medium text-green-600 dark:text-green-400"
-                  :title="row.system_usage ? t('usage.providerCost') : undefined"
+                  class="whitespace-nowrap font-medium text-green-600 dark:text-green-400"
+                  data-testid="usage-balance-charge"
                 >
                   {{
-                    row.system_usage
-                      ? formatDetailedUsdAmount(providerBilled(row))
-                      : formatDetailedBalance(row.actual_cost)
+                    hasPackageCharge(row)
+                      ? formatFundingPart(fundingBreakdown(row)[0])
+                      : formatDetailedBalance(fundingBreakdown(row)[0].amount)
                   }}
                 </span>
                 <!-- The recorded surcharge marker explains the long-context charge beside its amount. -->
@@ -374,22 +367,26 @@
                   >{{ t('usage.longContextSurcharge') }}</span
                 >
               </div>
-              <div v-if="hasCreditPack(row)" class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t('creditPacks.title') }}
+              <div
+                v-if="hasPackageCharge(row)"
+                class="whitespace-nowrap text-gray-600 dark:text-gray-300"
+                data-testid="usage-package-charge"
+              >
+                {{ formatPackageCharge(row) }}
               </div>
               <div
-                v-if="row.system_usage?.cost_state === 'partial'"
-                class="text-xs text-gray-500 dark:text-gray-400"
+                v-if="showProviderBilling"
+                class="whitespace-nowrap text-orange-500 dark:text-orange-400"
+                data-testid="usage-provider-cost"
               >
-                {{ t('usage.costPartial') }}
-              </div>
-              <div
-                v-else-if="
-                  !row.system_usage && showProviderBilling && row.provider_rate_multiplier != null
-                "
-                class="text-xs text-orange-500 dark:text-orange-400"
-              >
-                A {{ formatDetailedUsdAmount(providerBilled(row)) }}
+                {{
+                  row.system_usage?.cost_state === 'unknown'
+                    ? t('usage.costUnknown')
+                    : formatDetailedUsdAmount(providerBilled(row))
+                }}
+                <span v-if="row.system_usage?.cost_state === 'partial'">
+                  {{ t('usage.costPartial') }}
+                </span>
               </div>
             </div>
             <!-- Cost details -->
@@ -1015,34 +1012,17 @@
                 formatDetailedUsdAmount(tooltipData?.total_cost)
               }}</span>
             </div>
-            <div class="flex items-center justify-between gap-6">
-              <span class="text-gray-400">{{ t('usage.userBilled') }}</span>
-              <span class="font-semibold text-green-400">{{
-                formatDetailedBalance(tooltipData?.actual_cost)
-              }}</span>
-            </div>
-            <template v-if="tooltipData && hasCreditPack(tooltipData)">
+            <template v-if="tooltipData && !tooltipData.system_usage">
               <div
-                v-for="(source, index) in tooltipData.billing_allocations"
-                :key="index"
+                v-for="source in fundingBreakdown(tooltipData)"
+                :key="`${source.type}:${source.id ?? ''}`"
                 class="flex items-center justify-between gap-6"
               >
                 <span class="text-gray-400">
-                  {{
-                    t(
-                      source.type === 'credit_pack'
-                        ? 'creditPacks.title'
-                        : source.type === 'subscription'
-                          ? 'creditPacks.standard'
-                          : 'creditPacks.balance',
-                    )
-                  }}
-                  <template v-if="source.credit_pack_id || source.subscription_id"
-                    >#{{ source.credit_pack_id ?? source.subscription_id }}</template
-                  >
+                  {{ fundingLabel(source) }}
                 </span>
-                <span class="font-medium text-white">{{
-                  formatDetailedBalance(source.amount_usd)
+                <span class="font-medium text-green-400">{{
+                  formatDetailedBalance(source.amount)
                 }}</span>
               </div>
             </template>
@@ -1267,6 +1247,10 @@ import type { Column } from '@/components/common/table/types'
 // columns and visibility flags determine which details are exposed; user billing
 // and provider charges use their own amount formatters. Recorded billing flags
 // identify applied long-context surcharges beside the charged amounts.
+// Funding allocations retain prepaid consumption separately from balance charges.
+// Positive package deductions use separate balance and package rows with source
+// labels. Balance-only charges show one unlabeled amount, and administrators
+// receive a provider-cost row after the customer charges.
 //
 // Floating cost, token, and timing panels render outside table cells to escape
 // scrolling-container clipping. Their row identities are checked after Vue updates before
@@ -1564,8 +1548,91 @@ const tooltipRef = ref<HTMLElement | null>(null)
 const tooltipPosition = ref<TooltipPosition>({ x: 0, y: 0, arrowY: 0, placement: 'overlay' })
 const tooltipData = ref<AdminUsageLog | null>(null)
 
-function hasCreditPack(row: AdminUsageLog) {
-  return row.billing_allocations?.some((source) => source.type === 'credit_pack')
+// FundingPart identifies one source and its displayed deduction amount.
+interface FundingPart {
+  type: 'balance' | 'credit_pack' | 'subscription' // Recorded funding source kind.
+  id?: number // Grant identifier within its source kind.
+  amount: number // Amount in the configured balance unit.
+}
+
+// fundingBreakdown reconstructs displayed deductions from committed funding evidence.
+// Balance always comes first, including zero, and each grant retains its source type
+// and identifier so equally numbered packs and subscriptions cannot merge. Recorded
+// allocations take precedence over summary fields because actual_cost excludes pack
+// consumption. Rows predating allocation storage use split totals when present, then
+// their original billing category. A legacy subscription without an identifier remains
+// unnamed rather than being assigned to a current entitlement.
+// @project-doc docs/domains/routing_and_billing.md#usage_settlement
+function fundingBreakdown(row: AdminUsageLog): [FundingPart, ...FundingPart[]] {
+  const balance: FundingPart = { type: 'balance', amount: 0 }
+  const parts = new Map<string, FundingPart>()
+  if (row.billing_allocations?.length) {
+    for (const source of row.billing_allocations) {
+      if (source.type === 'balance') {
+        balance.amount += source.amount_usd
+        continue
+      }
+      if (source.amount_usd <= 0) continue
+      const id = source.type === 'credit_pack' ? source.credit_pack_id : source.subscription_id
+      const key = `${source.type}:${id ?? ''}`
+      const existing = parts.get(key)
+      if (existing) existing.amount += source.amount_usd
+      else parts.set(key, { type: source.type, id, amount: source.amount_usd })
+    }
+    return [balance, ...parts.values()]
+  }
+
+  // Older records lack allocation identities. Their stored split still identifies cash,
+  // while the billing category distinguishes legacy all-balance and all-subscription fees.
+  const hasSplit = (row.balance_amount_usd ?? 0) !== 0 || (row.subscription_amount_usd ?? 0) !== 0
+  balance.amount = hasSplit
+    ? (row.balance_amount_usd ?? 0)
+    : row.billing_type === 1
+      ? 0
+      : row.actual_cost
+  const quota = hasSplit
+    ? (row.subscription_amount_usd ?? 0)
+    : row.billing_type === 1
+      ? row.actual_cost
+      : 0
+  if (quota > 0) {
+    return [balance, { type: 'subscription', id: row.subscription_id ?? undefined, amount: quota }]
+  }
+  return [balance]
+}
+
+// fundingLabel translates a source kind and appends its recorded grant identifier.
+// Missing identifiers omit the suffix; credit packs and ordinary subscriptions use
+// distinct labels because their numeric identifiers belong to independent tables.
+function fundingLabel(source: FundingPart): string {
+  const key =
+    source.type === 'credit_pack'
+      ? 'usage.fundingCreditPack'
+      : source.type === 'subscription'
+        ? 'usage.fundingSubscription'
+        : 'usage.fundingBalance'
+  return `${t(key)}${source.id == null ? '' : `#${source.id}`}`
+}
+
+// formatFundingPart pairs a six-decimal deduction with its translated source label.
+function formatFundingPart(source: FundingPart): string {
+  return t('usage.fundingAmount', {
+    amount: formatDetailedBalance(source.amount),
+    source: fundingLabel(source),
+  })
+}
+
+// hasPackageCharge reports whether recorded funding includes a positive prepaid deduction.
+function hasPackageCharge(row: AdminUsageLog): boolean {
+  return fundingBreakdown(row).length > 1
+}
+
+// formatPackageCharge keeps each consumed grant on the package cost line. Rows
+// without prepaid deductions return an empty string; the caller omits their
+// package line using hasPackageCharge.
+function formatPackageCharge(row: AdminUsageLog): string {
+  const packages = fundingBreakdown(row).slice(1)
+  return packages.map(formatFundingPart).join(t('usage.fundingSeparator'))
 }
 
 // showUsageRate follows the group recorded for this request. When that group

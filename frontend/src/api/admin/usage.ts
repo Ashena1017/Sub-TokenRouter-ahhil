@@ -38,6 +38,9 @@ export interface AdminUsageStatsResponse {
   total_tokens: number // Combined token count.
   total_cost: number // Recorded total cost.
   total_actual_cost: number // Total actual cost.
+  // A missing or null balance total means retained historical rollups cannot
+  // establish the funding split; clients must distinguish it from known zero revenue.
+  total_balance_cost?: number | null
   total_provider_cost: number // Total provider cost.
   average_duration_ms: number // Average duration milliseconds.
   // Rates count matching requests and input/output tokens in the preceding

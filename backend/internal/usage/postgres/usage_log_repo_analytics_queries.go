@@ -93,7 +93,7 @@ func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters usage.UsageLogFilte
 		user_id, billing_user_id, team_id, api_key_id, group_id, requested_model,
 		request_type, stream, billing_type, billing_mode, platform, inbound_endpoint, request_source,
 		total_requests, input_tokens, output_tokens, cache_creation_tokens,
-		cache_read_tokens, total_cost, actual_cost, provider_cost,
+		cache_read_tokens, total_cost, actual_cost, balance_cost, provider_cost,
 		total_duration_ms, duration_count, incomplete_cost_requests`
 	parts := make([]string, 0, 4)
 	if useDaily {
@@ -117,6 +117,8 @@ func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters usage.UsageLogFilte
 			CASE WHEN ul.request_source = 'credit_pack_purchase' THEN 0 ELSE 1 END,
 			ul.input_tokens, ul.output_tokens, ul.cache_creation_tokens,
 			ul.cache_read_tokens, ul.total_cost, ul.actual_cost,
+			usage_balance_revenue(ul.actual_cost, ul.balance_amount_usd,
+				ul.subscription_amount_usd, ul.billing_allocations, ul.billing_type),
 			COALESCE(ul.provider_stats_cost, ul.total_cost) * COALESCE(ul.provider_rate_multiplier, 1),
 			COALESCE(ul.duration_ms, 0), CASE WHEN ul.duration_ms IS NULL THEN 0 ELSE 1 END,
 			CASE WHEN ul.system_usage->>'cost_state' IN ('unknown','partial') THEN 1 ELSE 0 END
@@ -225,7 +227,11 @@ func (r *Store) getUsageStatsFromAnalytics(ctx context.Context, filters usage.Us
 
 // scanUsageStatsFromAnalyticsQuery executes query and aggregates the combined
 // totals into UsageStats. SQL scan errors return nil so callers can discard the
-// partial attempt.
+// partial attempt. Any unknown historical balance total makes profit unavailable;
+// an empty selection returns a known zero balance total.
+// Known zero revenue therefore remains distinct from archived data that cannot
+// establish a funding split. Duration still uses its observed sample count, and
+// all other totals remain available when balance revenue is unknown.
 func (r *Store) scanUsageStatsFromAnalyticsQuery(ctx context.Context, query usageAnalyticsQuery) (*usage.UsageStats, error) {
 	stats := &usage.UsageStats{}
 	var totalDuration, durationCount int64
@@ -238,12 +244,15 @@ func (r *Store) scanUsageStatsFromAnalyticsQuery(ctx context.Context, query usag
 			COALESCE(SUM(cache_creation_tokens), 0), COALESCE(SUM(cache_read_tokens), 0),
 			COALESCE(SUM(total_cost), 0), COALESCE(SUM(actual_cost), 0),
 			COALESCE(SUM(provider_cost), 0), COALESCE(SUM(total_duration_ms), 0),
-			COALESCE(SUM(duration_count), 0), COALESCE(SUM(incomplete_cost_requests), 0)
+			COALESCE(SUM(duration_count), 0), COALESCE(SUM(incomplete_cost_requests), 0),
+			CASE WHEN COUNT(*) FILTER (WHERE balance_cost IS NULL) = 0
+				THEN COALESCE(SUM(balance_cost), 0) END
 		FROM combined `+query.where, query.args,
 		&stats.TotalRequests, &stats.TotalInputTokens, &stats.TotalOutputTokens,
 		&stats.TotalCacheTokens, &stats.TotalCacheCreationTokens, &stats.TotalCacheReadTokens,
 		&stats.TotalCost, &stats.TotalActualCost, &totalProviderCost,
 		&totalDuration, &durationCount, &stats.IncompleteCostRequests,
+		&stats.TotalBalanceCost,
 	)
 	if err != nil {
 		return nil, err

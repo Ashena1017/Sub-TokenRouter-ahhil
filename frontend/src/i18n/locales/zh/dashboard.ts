@@ -484,6 +484,12 @@ export default {
     incompleteCosts: '{count} 个请求的费用不完整',
     providerCost: '成本',
     profit: '利润',
+    balanceRevenue: '余额收入',
+    fundingBalance: '余额',
+    fundingCreditPack: '套餐',
+    fundingSubscription: '订阅',
+    fundingAmount: '{amount}（{source}）',
+    fundingSeparator: '；',
     actualDescription:
       '用户实际消耗的费用。按分组倍率和用户专属倍率计算，用于扣减用户余额或订阅配额。',
     providerCostDescription:

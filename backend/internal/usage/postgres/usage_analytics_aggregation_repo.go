@@ -16,7 +16,8 @@ import (
 // through the supplied watermark. Cleanup uses an inclusive end and rescans
 // that complete final hour, retaining surviving requests outside the deletion
 // range. Daily rows are rebuilt from hourly sums with matching dimension
-// identities and nonnull-duration counts.
+// identities and nonnull-duration counts. Balance revenue has its own metric,
+// separating wallet charges and purchases from consumption of prepaid quota.
 //
 // Rebuilding replaces rows before inserting current data so empty or changed
 // dimension groups disappear. A *sql.DB creates a transaction around those
@@ -172,7 +173,7 @@ func (r *AggregationStore) aggregateUsageAnalyticsRangeInTx(ctx context.Context,
 			requested_model, request_type, stream, billing_type, billing_mode,
 			platform, inbound_endpoint, request_source, total_requests, input_tokens, output_tokens,
 			cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
-			provider_cost, total_duration_ms, duration_count, incomplete_cost_requests,
+			provider_cost, total_duration_ms, duration_count, incomplete_cost_requests, balance_cost,
 			ttft_sum_ms, ttft_sample_count, tps_sum, tps_sample_count, computed_at
 		)
 		SELECT
@@ -189,6 +190,8 @@ func (r *AggregationStore) aggregateUsageAnalyticsRangeInTx(ctx context.Context,
 			COALESCE(SUM(COALESCE(ul.duration_ms, 0)), 0),
 			COUNT(ul.duration_ms),
 			COUNT(*) FILTER (WHERE ul.system_usage->>'cost_state' IN ('unknown','partial')),
+			COALESCE(SUM(usage_balance_revenue(ul.actual_cost, ul.balance_amount_usd,
+				ul.subscription_amount_usd, ul.billing_allocations, ul.billing_type)), 0),
 			COALESCE(SUM(metrics.ttft_ms), 0), COUNT(metrics.ttft_ms),
 			COALESCE(SUM(metrics.tps), 0), COUNT(metrics.tps),
 			NOW()
@@ -267,7 +270,8 @@ func (r *AggregationStore) RebuildUsageAnalyticsDailyRange(ctx context.Context, 
 // clears groups that no longer exist in the hourly source.
 //
 // The insert keeps every stored dimension and adds requests, tokens, costs,
-// duration sums, and duration counts across hours. Empty days remain empty
+// duration sums, and duration counts across hours. Balance revenue remains
+// unknown if any included hour lacks its funding split. Empty days remain empty
 // after deletion. Query errors stop replacement before later work, leaving
 // rollback or partial-commit handling to the supplied executor's owner.
 func (r *AggregationStore) rebuildUsageAnalyticsDailyRangeInTx(ctx context.Context, dayStart, dayEnd time.Time) error {
@@ -285,7 +289,7 @@ func (r *AggregationStore) rebuildUsageAnalyticsDailyRangeInTx(ctx context.Conte
 			requested_model, request_type, stream, billing_type, billing_mode,
 			platform, inbound_endpoint, request_source, total_requests, input_tokens, output_tokens,
 			cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
-			provider_cost, total_duration_ms, duration_count, incomplete_cost_requests, computed_at
+			provider_cost, total_duration_ms, duration_count, incomplete_cost_requests, balance_cost, computed_at
 		)
 		SELECT
 			(bucket_start AT TIME ZONE 'UTC')::date,
@@ -294,7 +298,8 @@ func (r *AggregationStore) rebuildUsageAnalyticsDailyRangeInTx(ctx context.Conte
 			platform, inbound_endpoint, request_source,
 			SUM(total_requests), SUM(input_tokens), SUM(output_tokens),
 			SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost),
-			SUM(actual_cost), SUM(provider_cost), SUM(total_duration_ms), SUM(duration_count), SUM(incomplete_cost_requests), NOW()
+			SUM(actual_cost), SUM(provider_cost), SUM(total_duration_ms), SUM(duration_count), SUM(incomplete_cost_requests),
+			CASE WHEN COUNT(*) FILTER (WHERE balance_cost IS NULL) = 0 THEN SUM(balance_cost) END, NOW()
 		FROM usage_analytics_hourly
 		WHERE bucket_start >= $1 AND bucket_start < $2
 		GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
