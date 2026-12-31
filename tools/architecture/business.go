@@ -88,7 +88,7 @@ var (
 		"backup":                {Tests: "infra/postgres"},
 		"backup/httpapi":        {Tests: "identity"},
 		"billing":               {Tests: "gateway/provider/modelidentity modelcatalog/provider routing routing/testkit server/httpx testutil/sqlite upstream/grok"},
-		"billing/httpapi":       {Production: "audit/httpapi idempotency/httpapi"},
+		"billing/httpapi":       {Production: "audit/httpapi idempotency idempotency/httpapi"},
 		"billing/postgres":      {Tests: "testutil/sqlite"},
 		"billing/testkit":       {Production: "gateway/provider gateway/provider/modelidentity modelcatalog/provider routing routing/testkit"},
 		"creative":              {Production: "gateway/image protocol protocol/codec/images upstream", Tests: "apikey billing/testkit config gateway/completion gateway/provider/modelidentity identity modelcatalog/testkit moderation provider provider/provider"},

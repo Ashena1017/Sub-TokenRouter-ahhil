@@ -1,7 +1,9 @@
 package architecture
 
 // exceptions.go limits capabilities that would violate a package's normal
-// boundary. Project paths are relative to the backend module. All paths are exact.
+// boundary. Project paths are relative to the backend module, while external
+// dependencies use complete import paths. Exact file and test-package matches
+// restrict each permission to the code that needs it.
 
 var (
 	// These tests require real stores, SDK clients, or transaction participants.
@@ -43,6 +45,7 @@ var (
 		"internal/routing/httpapi":                  "github.com/tidwall/gjson",
 		"internal/search":                           "internal/search/provider",
 		"internal/server/middleware":                "internal/protocol/systemone github.com/tidwall/gjson",
+		"internal/site/httpapi":                     "golang.org/x/image/webp",
 		"internal/upstream/anthropic":               "github.com/imroc/req/v3 internal/protocol/convert internal/protocol/ir",
 		"internal/usage/httpapi/admin":              "database/sql",
 	}
@@ -80,6 +83,9 @@ var (
 		"internal/provider/provider/system_usage_stream.go":    "github.com/tidwall/gjson",
 		"internal/provider/provider/system_usage_transport.go": "github.com/tidwall/gjson",
 		"internal/provider/provider/upstream_health.go":        "github.com/tidwall/gjson",
+		// The logo converter owns WebP encoding. Other site code consumes its asset
+		// output, so granting the encoder to the whole package would hide extra encoders.
+		"internal/site/logo.go": "github.com/HugoSmits86/nativewebp",
 		// Image bounds and converted response handling each have a single owner.
 		"internal/upstream/image_bytes.go":                  "golang.org/x/image/webp",
 		"internal/upstream/anthropic/response_converted.go": "internal/protocol/convert",
