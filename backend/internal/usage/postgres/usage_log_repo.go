@@ -435,7 +435,7 @@ func (r *Store) GetDashboardPublicStats(ctx context.Context, start, end time.Tim
 func usageRankingQueryParts(sortBy usage.UsageRankingSortBy) (eligibility, orderBy string) {
 	switch usage.NormalizeUsageRankingSortBy(string(sortBy)) {
 	case usage.UsageRankingSortByRequests:
-		return "COUNT(*) > 0", "requests DESC, total_tokens DESC, actual_cost DESC, user_id ASC"
+		return "COUNT(*) FILTER (WHERE u.request_source <> 'credit_pack_purchase') > 0", "requests DESC, total_tokens DESC, actual_cost DESC, user_id ASC"
 	case usage.UsageRankingSortByActualCost:
 		return "COALESCE(SUM(u.actual_cost), 0) > 0", "actual_cost DESC, total_tokens DESC, requests DESC, user_id ASC"
 	default:
@@ -470,7 +470,7 @@ func (r *Store) GetUsageRanking(ctx context.Context, startTime, endTime time.Tim
 		WITH user_usage AS (
 			SELECT
 				COALESCE(u.billing_user_id, u.user_id) as user_id,
-				COUNT(*) as requests,
+				COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 				COALESCE(SUM(u.input_tokens), 0) as input_tokens,
 				COALESCE(SUM(u.output_tokens), 0) as output_tokens,
 				COALESCE(SUM(u.cache_creation_tokens), 0) as cache_creation_tokens,
@@ -688,7 +688,8 @@ func (r *Store) StopUsageBatchers() {
 }
 
 // appendRequestSourceCondition adds a parameterized source restriction to SQL.
-// Empty source retains all records; system selects every internal source without
+// Empty source retains all records; user includes purchases, and system selects
+// internal model work. Purchases remain independently selectable without
 // mixing that classification with the transport-oriented request_type column.
 // Specific internal sources include the partial-index predicate explicitly so
 // PostgreSQL generic prepared plans can use the system source/time index.
@@ -697,11 +698,12 @@ func appendRequestSourceCondition(conditions []string, args []any, source, prefi
 		return conditions, args
 	}
 	if source == "system" {
-		return append(conditions, prefix+"request_source <> 'user'"), args
+		return append(conditions, prefix+"request_source NOT IN ('user', 'credit_pack_purchase')"), args
 	}
-	if source != usage.SourceUser {
-		conditions = append(conditions, prefix+"request_source <> 'user'")
+	if source == usage.SourceUser {
+		return append(conditions, prefix+"request_source IN ('user', 'credit_pack_purchase')"), args
 	}
+	conditions = append(conditions, prefix+"request_source <> 'user'")
 	conditions = append(conditions, fmt.Sprintf("%srequest_source = $%d", prefix, len(args)+1))
 	return conditions, append(args, source)
 }

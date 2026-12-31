@@ -51,7 +51,7 @@ func (r *Store) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time
 	query := fmt.Sprintf(`
 		WITH top_keys AS (
 			SELECT api_key_id
-			FROM (SELECT * FROM usage_logs WHERE request_source = 'user') usage_logs
+			FROM (SELECT * FROM usage_logs WHERE request_source IN ('user', 'credit_pack_purchase')) usage_logs
 			WHERE created_at >= $1 AND created_at < $2
 			GROUP BY api_key_id
 			ORDER BY SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) DESC
@@ -61,9 +61,9 @@ func (r *Store) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time
 			TO_CHAR(u.created_at, '%s') as date,
 			u.api_key_id,
 			COALESCE(k.name, '') as key_name,
-			COUNT(*) as requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 			COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) as tokens
-		FROM (SELECT * FROM usage_logs WHERE request_source = 'user') u
+		FROM (SELECT * FROM usage_logs WHERE request_source IN ('user', 'credit_pack_purchase')) u
 		LEFT JOIN api_keys k ON u.api_key_id = k.id
 		WHERE u.api_key_id IN (SELECT api_key_id FROM top_keys)
 		  AND u.created_at >= $4 AND u.created_at < $5
@@ -121,7 +121,7 @@ func (r *Store) GetUserUsageTrend(ctx context.Context, startTime, endTime time.T
 	query := fmt.Sprintf(`
 		WITH top_users AS (
 			SELECT COALESCE(billing_user_id, user_id) AS user_id
-			FROM (SELECT * FROM usage_logs WHERE request_source = 'user') usage_logs
+			FROM (SELECT * FROM usage_logs WHERE request_source IN ('user', 'credit_pack_purchase')) usage_logs
 			WHERE created_at >= $1 AND created_at < $2
 			-- 团队成员使用团队 Key 时，Top 用户应按付款主体合并用量。
 			GROUP BY COALESCE(billing_user_id, user_id)
@@ -133,11 +133,11 @@ func (r *Store) GetUserUsageTrend(ctx context.Context, startTime, endTime time.T
 			COALESCE(u.billing_user_id, u.user_id) AS user_id,
 			COALESCE(us.email, '') as email,
 			COALESCE(us.username, '') as username,
-			COUNT(*) as requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 			COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) as tokens,
 			COALESCE(SUM(u.total_cost), 0) as cost,
 			COALESCE(SUM(u.actual_cost), 0) as actual_cost
-		FROM (SELECT * FROM usage_logs WHERE request_source = 'user') u
+		FROM (SELECT * FROM usage_logs WHERE request_source IN ('user', 'credit_pack_purchase')) u
 		LEFT JOIN users us ON COALESCE(u.billing_user_id, u.user_id) = us.id
 		WHERE COALESCE(u.billing_user_id, u.user_id) IN (SELECT user_id FROM top_users)
 		  AND u.created_at >= $4 AND u.created_at < $5
@@ -201,9 +201,9 @@ func (r *Store) GetUserSpendingRanking(ctx context.Context, startTime, endTime t
 				COALESCE(us.email, '') as email,
 				COALESCE(us.username, '') as username,
 				COALESCE(SUM(u.actual_cost), 0) as actual_cost,
-				COUNT(*) as requests,
+				COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 				COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) as tokens
-			FROM (SELECT * FROM usage_logs WHERE request_source = 'user') u
+			FROM (SELECT * FROM usage_logs WHERE request_source IN ('user', 'credit_pack_purchase')) u
 			LEFT JOIN users us ON COALESCE(u.billing_user_id, u.user_id) = us.id
 			WHERE u.created_at >= $1 AND u.created_at < $2
 			-- 排行按付款主体归属，团队成员使用团队 Key 时计入团队 Owner。
@@ -358,7 +358,7 @@ func (r *Store) getUsageTrendWithFilters(ctx context.Context, startTime, endTime
 	query := fmt.Sprintf(`
 		SELECT
 			TO_CHAR(created_at, '%s') as date,
-			COUNT(*) as requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 			COALESCE(SUM(input_tokens), 0) as input_tokens,
 			COALESCE(SUM(output_tokens), 0) as output_tokens,
 			COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens,
@@ -602,7 +602,7 @@ func (r *Store) getModelStatsWithFiltersBySource(ctx context.Context, startTime,
 	query := fmt.Sprintf(`
 		SELECT
 			%s as model,
-			COUNT(*) as requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 			COALESCE(SUM(input_tokens), 0) as input_tokens,
 			COALESCE(SUM(output_tokens), 0) as output_tokens,
 			COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens,
@@ -737,7 +737,7 @@ func (r *Store) getGroupStatsWithFilters(ctx context.Context, startTime, endTime
 		SELECT
 			COALESCE(ul.group_id, 0) as group_id,
 			`+postgresinfra.LocalizedTextExpression(ctx, "g.localization", "display_name", "COALESCE(g.name, '')")+` as group_name,
-			COUNT(*) as requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) as total_tokens,
 			COALESCE(SUM(ul.total_cost), 0) as cost,
 			COALESCE(SUM(ul.actual_cost), 0) as actual_cost,
@@ -856,7 +856,7 @@ func (r *Store) GetUserBreakdownStats(ctx context.Context, startTime, endTime ti
 		SELECT
 			COALESCE(ul.billing_user_id, ul.user_id, 0) as user_id,
 			COALESCE(u.email, '') as email,
-			COUNT(*) as requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as requests,
 			COALESCE(SUM(ul.input_tokens), 0) as input_tokens,
 			COALESCE(SUM(ul.output_tokens), 0) as output_tokens,
 			COALESCE(SUM(ul.cache_creation_tokens + ul.cache_read_tokens), 0) as cache_tokens,
@@ -867,7 +867,7 @@ func (r *Store) GetUserBreakdownStats(ctx context.Context, startTime, endTime ti
 		FROM usage_logs ul
 		LEFT JOIN users u ON u.id = COALESCE(ul.billing_user_id, ul.user_id)
 		WHERE ul.created_at >= $1 AND ul.created_at < $2
-		  AND ul.request_source = 'user'
+		  AND ul.request_source IN ('user', 'credit_pack_purchase')
 	`
 	args := []any{startTime, endTime}
 

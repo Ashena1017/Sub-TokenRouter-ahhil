@@ -215,7 +215,8 @@
 
         <template #cell-tokens="{ row }">
           <!-- Image usage displays image counts and billing dimensions. -->
-          <div v-if="isImageUsage(row)" class="flex items-center gap-1.5">
+          <span v-if="row.request_source === 'credit_pack_purchase'">-</span>
+          <div v-else-if="isImageUsage(row)" class="flex items-center gap-1.5">
             <Icon name="modalityImage" size="sm" class="h-4 w-4 text-indigo-500" />
             <!-- The image count provides the mobile card label's text baseline. -->
             <span class="self-baseline font-medium text-gray-900 dark:text-white"
@@ -1052,7 +1053,7 @@
               >
                 <span class="text-gray-400">{{ t('usage.providerMultiplier') }}</span>
                 <span class="font-semibold text-blue-400"
-                  >{{ formatMultiplier(tooltipData?.provider_rate_multiplier ?? 1) }}x</span
+                  >{{ formatMultiplier(tooltipData?.provider_rate_multiplier ?? 1, 6) }}x</span
                 >
               </div>
               <div class="flex items-center justify-between gap-6">
@@ -1794,9 +1795,11 @@ const calculateTooltipPosition = (anchorRect: DOMRect, tooltipRect: DOMRect): To
 }
 
 // getRequestTypeLabel translates the resolved canonical request mode, including live and
-// cyber requests. Unknown modes use the unknown label after the shared resolver interprets
+// cyber requests. Purchase events use their own label; unknown modes are resolved from
 // legacy stream fields.
 const getRequestTypeLabel = (row: AdminUsageLog): string => {
+  if (row.request_source === 'credit_pack_purchase')
+    return t('admin.usage.requestSources.credit_pack_purchase')
   const requestType = resolveUsageRequestType(row)
   if (requestType === 'cyber') return t('usage.cyber')
   if (requestType === 'live') return t('usage.live')
@@ -1807,9 +1810,11 @@ const getRequestTypeLabel = (row: AdminUsageLog): string => {
 }
 
 // getRequestTypeBadgeClass selects colors for the resolved request mode. Unknown modes use
-// an amber badge, keeping unsupported or incomplete historical mode values visible as a
+// an amber badge, while purchase events use the neutral badge. This keeps unknown modes a
 // distinct display state.
 const getRequestTypeBadgeClass = (row: AdminUsageLog): string => {
+  if (row.request_source === 'credit_pack_purchase')
+    return 'bg-surface-badge text-gray-800 dark:text-dark-100'
   const requestType = resolveUsageRequestType(row)
   if (requestType === 'cyber') return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
   if (requestType === 'live')

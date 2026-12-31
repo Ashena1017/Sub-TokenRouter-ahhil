@@ -24,13 +24,15 @@ import (
 // request dimensions without preserving credentials or task payloads.
 
 // Request sources classify the owner of model work independently of streaming
-// transport, billing mode, and the model dimension used by analytics.
+// transport, billing mode, and the model dimension used by analytics. Purchase
+// events belong to customers but contribute revenue rather than model requests.
 const (
-	SourceUser          = "user"           // authenticated customer model request
-	SourceGroupProbe    = "group_probe"    // automatic group availability request
-	SourceProviderTest  = "provider_test"  // administrator initiated provider test
-	SourceScheduledTest = "scheduled_test" // scheduled provider connectivity test
-	SourceQuotaProbe    = "quota_probe"    // inference used for quota observation
+	SourceCreditPackPurchase = "credit_pack_purchase" // paid allowance purchase event
+	SourceUser               = "user"                 // authenticated customer model request
+	SourceGroupProbe         = "group_probe"          // automatic group availability request
+	SourceProviderTest       = "provider_test"        // administrator initiated provider test
+	SourceScheduledTest      = "scheduled_test"       // scheduled provider connectivity test
+	SourceQuotaProbe         = "quota_probe"          // inference used for quota observation
 )
 
 // SystemUsage retains nonfinancial attribution and the completeness of one
@@ -107,7 +109,7 @@ func InFlightRequestFromContext(ctx context.Context) InFlightRequest {
 // Unknown strings are rejected without trimming or case normalization.
 func ValidRequestSource(source string) bool {
 	switch source {
-	case "", "all", "system", SourceUser, SourceGroupProbe, SourceProviderTest, SourceScheduledTest, SourceQuotaProbe:
+	case "", "all", "system", SourceUser, SourceCreditPackPurchase, SourceGroupProbe, SourceProviderTest, SourceScheduledTest, SourceQuotaProbe:
 		return true
 	default:
 		return false

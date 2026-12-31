@@ -531,7 +531,8 @@ export default {
     requestSource: '请求来源',
     sourcesAll: '全部请求',
     requestSources: {
-      user: '用户请求',
+      credit_pack_purchase: '套餐购买',
+      user: '用户记录',
       system: '系统请求',
       group_probe: '分组探针',
       provider_test: '手动提供商测试',

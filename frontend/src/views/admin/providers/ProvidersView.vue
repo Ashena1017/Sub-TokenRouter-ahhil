@@ -479,7 +479,7 @@
             </template>
             <template #cell-rate_multiplier="{ row }">
               <span class="text-sm font-mono text-gray-700 dark:text-gray-300">
-                {{ (row.rate_multiplier ?? 1).toFixed(2) }}x
+                {{ formatMultiplier(row.rate_multiplier ?? 1, 6) }}x
               </span>
             </template>
             <template #cell-priority="{ row }">
@@ -802,7 +802,7 @@ import ProviderPriorityCell from '@/views/admin/providers/operations/ProviderPri
 import ProviderCapacityCell from '@/views/admin/providers/table/ProviderCapacityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { formatDateTime, formatRelativeTime } from '@/utils/format'
+import { formatDateTime, formatRelativeTime, formatMultiplier } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'

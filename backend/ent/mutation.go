@@ -49677,9 +49677,22 @@ func (m *UsageLogMutation) OldProviderID(ctx context.Context) (v int64, err erro
 	return oldValue.ProviderID, nil
 }
 
+// ClearProviderID clears the value of the "provider_id" field.
+func (m *UsageLogMutation) ClearProviderID() {
+	m.provider = nil
+	m.clearedFields[usagelog.FieldProviderID] = struct{}{}
+}
+
+// ProviderIDCleared returns if the "provider_id" field was cleared in this mutation.
+func (m *UsageLogMutation) ProviderIDCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldProviderID]
+	return ok
+}
+
 // ResetProviderID resets all changes to the "provider_id" field.
 func (m *UsageLogMutation) ResetProviderID() {
 	m.provider = nil
+	delete(m.clearedFields, usagelog.FieldProviderID)
 }
 
 // SetPlatform sets the "platform" field.
@@ -52567,7 +52580,7 @@ func (m *UsageLogMutation) ClearProvider() {
 
 // ProviderCleared reports if the "provider" edge to the Provider entity was cleared.
 func (m *UsageLogMutation) ProviderCleared() bool {
-	return m.clearedprovider
+	return m.ProviderIDCleared() || m.clearedprovider
 }
 
 // ProviderIDs returns the "provider" edge IDs in the mutation.
@@ -53982,6 +53995,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldAPIKeyID) {
 		fields = append(fields, usagelog.FieldAPIKeyID)
 	}
+	if m.FieldCleared(usagelog.FieldProviderID) {
+		fields = append(fields, usagelog.FieldProviderID)
+	}
 	if m.FieldCleared(usagelog.FieldBillingKey) {
 		fields = append(fields, usagelog.FieldBillingKey)
 	}
@@ -54097,6 +54113,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldAPIKeyID:
 		m.ClearAPIKeyID()
+		return nil
+	case usagelog.FieldProviderID:
+		m.ClearProviderID()
 		return nil
 	case usagelog.FieldBillingKey:
 		m.ClearBillingKey()

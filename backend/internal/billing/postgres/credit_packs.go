@@ -132,7 +132,9 @@ func (store *CreditPackStore) Assign(ctx context.Context, adminID int64, key str
 // validity adjustment. The plan lock then serializes the global issuance check
 // across recipients. A paid grant requires a successful debit and counts prior
 // purchases across all revisions. A manual grant skips both steps and stores
-// its issuer together with the issued terms in the same transaction.
+// its issuer together with the issued terms in the same transaction. The
+// credit_pack_purchase_usage_after_insert database trigger records paid purchases
+// in usage_logs; a failed event insertion rolls back the debit and issued grant.
 func (store *CreditPackStore) issue(ctx context.Context, userID int64, input billing.CreditPackPurchase, adminID int64, overrideDays int) (int64, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {

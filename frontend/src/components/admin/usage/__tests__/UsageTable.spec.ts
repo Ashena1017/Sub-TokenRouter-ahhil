@@ -64,6 +64,7 @@ const messages: Record<string, string> = {
   'usage.original': 'Original',
   'usage.userBilled': 'User billed',
   'usage.providerBilled': 'Provider billed',
+  'admin.usage.requestSources.credit_pack_purchase': 'Package purchase',
   'usage.imageUnit': ' images',
   'usage.imageCount': 'Image count',
   'usage.imageBillingSize': 'Billing size',
@@ -275,6 +276,73 @@ it('用量分组徽章优先显示译文，缺少展示名称时使用业务名�
 describe('admin UsageTable request ID column', () => {
   beforeEach(() => {
     clipboardMocks.copyToClipboard.mockReset().mockResolvedValue(true)
+  })
+
+  // A paid purchase has revenue but no upstream execution. Its row identifies
+  // the purchase and renders the charged amount alongside zero provider expense.
+  it('renders purchase revenue and zero provider cost', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            request_source: 'credit_pack_purchase',
+            actual_cost: 100,
+            total_cost: 0,
+            provider_stats_cost: 0,
+          },
+        ],
+        columns: [],
+        showProviderBilling: true,
+      },
+      global: {
+        stubs: {
+          DataTable: {
+            props: ['data'],
+            template:
+              '<div v-for="row in data" :key="row.request_id"><slot name="cell-stream" :row="row" /><div class="cost-cell"><slot name="cell-cost" :row="row" /></div></div>',
+          },
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+    expect(wrapper.text()).toContain('Package purchase')
+    expect(wrapper.get('.cost-cell').text()).toContain('$100.000000')
+    expect(wrapper.get('.cost-cell').text()).toContain('A $0.000000')
+    wrapper.unmount()
+  })
+
+  // Prepaid consumption keeps provider expense separate from the zero customer
+  // fee. Rendering applies six-place rates and keeps a configured zero rate free.
+  it.each([
+    [0.123456, '$0.493824'],
+    [0.000001, '$0.000004'],
+    [0, '$0.000000'],
+  ])('renders prepaid expense at provider rate %s', (rate, expected) => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            actual_cost: 0,
+            total_cost: 2,
+            provider_stats_cost: 4,
+            provider_rate_multiplier: rate,
+          },
+        ],
+        columns: [],
+        showProviderBilling: true,
+      },
+      global: {
+        stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true },
+      },
+    })
+    const cost = wrapper.get('.cost-cell').text()
+    expect(cost).toContain('$0.000000')
+    expect(cost).toContain(`A ${expected}`)
+    wrapper.unmount()
   })
 
   // A complete request identifier appears in a rendered usage row. The test protects the

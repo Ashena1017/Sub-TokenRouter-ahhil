@@ -230,7 +230,7 @@ func TestUsageRankingQueryPartsFollowSelectedMetric(t *testing.T) {
 		{
 			name:                 "requests",
 			sortBy:               usage.UsageRankingSortByRequests,
-			rawEligibility:       "COUNT(*) > 0",
+			rawEligibility:       "COUNT(*) FILTER (WHERE u.request_source <> 'credit_pack_purchase') > 0",
 			analyticsEligibility: "SUM(total_requests)",
 			orderBy:              "requests DESC, total_tokens DESC, actual_cost DESC, user_id ASC",
 		},

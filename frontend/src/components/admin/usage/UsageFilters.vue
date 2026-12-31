@@ -645,17 +645,23 @@ const activeFilterCount = computed(
 )
 
 // requestSourceOptions separates customer usage from the internal model work recorded
-// by probes and tests. The empty option retains the administrator's complete view.
+// by probes and tests, with a separate purchase selector. The empty option includes all records.
 const requestSourceOptions = computed(() =>
   withOptionIcons(
     [
       { value: null, label: t('admin.usage.sourcesAll') },
-      ...['user', 'system', 'group_probe', 'provider_test', 'scheduled_test', 'quota_probe'].map(
-        (value) => ({
-          value,
-          label: t(`admin.usage.requestSources.${value}`),
-        }),
-      ),
+      ...[
+        'user',
+        'credit_pack_purchase',
+        'system',
+        'group_probe',
+        'provider_test',
+        'scheduled_test',
+        'quota_probe',
+      ].map((value) => ({
+        value,
+        label: t(`admin.usage.requestSources.${value}`),
+      })),
     ],
     REQUEST_SOURCE_ICONS,
   ),

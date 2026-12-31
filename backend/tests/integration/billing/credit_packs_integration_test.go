@@ -24,6 +24,63 @@ import (
 // on PostgreSQL. Each scenario isolates its buyers and plans in the shared
 // database and checks the persisted balances and usage after the commands.
 
+// TestCreditPackPurchaseUsageAtomicity rejects a purchase event at persistence.
+// The wallet, grant, and issuance counter roll back together; a later retry
+// succeeds once, while an administrative assignment adds no purchase revenue.
+func TestCreditPackPurchaseUsageAtomicity(t *testing.T) {
+	ctx := t.Context()
+	store := billingpostgres.NewCreditPackStore(integrationDB, timezone.NewCalendar(time.UTC))
+	service := billing.CreditPacks{Store: store}
+	userID, _ := packBuyer(t, 500)
+	planID, err := service.Save(ctx, billing.CreditPackPlan{
+		CreditPackTerms: billing.CreditPackTerms{Name: "Atomic purchase", Price: 100, Total: 200},
+		ValidityDays:    30, Enabled: true,
+	})
+	require.NoError(t, err)
+	purchase := billing.CreditPackPurchase{PlanID: planID, Revision: 1, PurchaseID: uuid.NewString()}
+	// A database check fails inside the purchase trigger, after the wallet debit.
+	// Restrict it to this buyer and remove it even if an assertion interrupts the case.
+	constraint := fmt.Sprintf("ALTER TABLE usage_logs ADD CONSTRAINT reject_purchase_fixture CHECK (request_source <> 'credit_pack_purchase' OR user_id <> %d) NOT VALID", userID)
+	_, err = integrationDB.ExecContext(ctx, constraint)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, cleanupErr := integrationDB.ExecContext(context.Background(), "ALTER TABLE usage_logs DROP CONSTRAINT IF EXISTS reject_purchase_fixture")
+		require.NoError(t, cleanupErr)
+	})
+	_, err = service.Purchase(ctx, userID, purchase)
+	require.Error(t, err)
+	var balance float64
+	var issued, grants, records int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance,
+    (SELECT issued FROM credit_pack_plans WHERE id=$2),
+    (SELECT count(*) FROM credit_packs WHERE user_id=$1),
+    (SELECT count(*) FROM usage_logs WHERE user_id=$1)
+FROM users WHERE id=$1`, userID, planID).Scan(&balance, &issued, &grants, &records))
+	require.Equal(t, 500.0, balance)
+	require.Zero(t, issued)
+	require.Zero(t, grants)
+	require.Zero(t, records)
+	_, err = integrationDB.ExecContext(ctx, "ALTER TABLE usage_logs DROP CONSTRAINT reject_purchase_fixture")
+	require.NoError(t, err)
+	grant, err := service.Purchase(ctx, userID, purchase)
+	require.NoError(t, err)
+	repeated, err := service.Purchase(ctx, userID, purchase)
+	require.NoError(t, err)
+	require.Equal(t, grant, repeated)
+	_, err = store.Assign(ctx, userID, uuid.NewString(), billing.CreditPackAssignment{
+		UserID: userID, PlanID: planID, Revision: 1, ValidityDays: 30,
+	})
+	require.NoError(t, err)
+	var revenue, cost float64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*),sum(actual_cost),sum(provider_stats_cost)
+FROM usage_logs WHERE user_id=$1`, userID).Scan(&records, &revenue, &cost))
+	require.Equal(t, 1, records)
+	require.Equal(t, 100.0, revenue)
+	require.Zero(t, cost)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, userID).Scan(&balance))
+	require.Equal(t, 400.0, balance)
+}
+
 func packBuyer(t *testing.T, balance float64) (int64, int64) {
 	t.Helper()
 	var userID, keyID int64

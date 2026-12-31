@@ -460,7 +460,8 @@ func (r *Store) getUserDashboardStatsFromAnalytics(ctx context.Context, userID i
 				  AND $2 > 0 AND team_id = $2 AND user_id <> $1
 				UNION ALL
 				SELECT
-					1, input_tokens, output_tokens,
+					CASE WHEN request_source = 'credit_pack_purchase' THEN 0 ELSE 1 END,
+					input_tokens, output_tokens,
 					cache_creation_tokens, cache_read_tokens,
 					total_cost, actual_cost, COALESCE(duration_ms, 0),
 					CASE WHEN duration_ms IS NULL THEN 0 ELSE 1 END
@@ -470,7 +471,8 @@ func (r *Store) getUserDashboardStatsFromAnalytics(ctx context.Context, userID i
 				    OR (created_at >= $7 AND created_at < $4))
 				UNION ALL
 				SELECT
-					1, input_tokens, output_tokens,
+					CASE WHEN request_source = 'credit_pack_purchase' THEN 0 ELSE 1 END,
+					input_tokens, output_tokens,
 					cache_creation_tokens, cache_read_tokens,
 					total_cost, actual_cost, COALESCE(duration_ms, 0),
 					CASE WHEN duration_ms IS NULL THEN 0 ELSE 1 END
@@ -572,10 +574,10 @@ func (r *Store) getPerformanceStatsForScope(ctx context.Context, userID, teamID 
 	err := infrapostgres.ScanSingleRow(ctx, r.sql, `
 		WITH scoped AS (
 			SELECT input_tokens, output_tokens FROM usage_logs
-			WHERE user_id = $1 AND created_at >= $3
+			WHERE user_id = $1 AND created_at >= $3 AND request_source = 'user'
 			UNION ALL
 			SELECT input_tokens, output_tokens FROM usage_logs
-			WHERE $2 > 0 AND team_id = $2 AND user_id <> $1 AND created_at >= $3
+			WHERE $2 > 0 AND team_id = $2 AND user_id <> $1 AND created_at >= $3 AND request_source = 'user'
 		)
 		SELECT COUNT(*), COALESCE(SUM(input_tokens + output_tokens), 0) FROM scoped
 	`, []any{userID, teamID, time.Now().Add(-5 * time.Minute)}, &requests, &tokens)

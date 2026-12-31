@@ -150,6 +150,7 @@ func (r *AggregationStore) aggregateUsageAnalyticsRange(ctx context.Context, sta
 // The shared dimension expression gives raw readers and stored rows the same
 // legacy normalization. duration_count counts nonnull values separately from
 // the duration sum. Daily rebuilding includes dates containing replaced hours,
+// excluding purchase events from request counts while summing their fees, and
 // using the instant before the exclusive hourEnd to avoid adding an untouched
 // next date.
 func (r *AggregationStore) aggregateUsageAnalyticsRangeInTx(ctx context.Context, hourStart, hourEnd, scanEnd time.Time, rebuildDaily bool) error {
@@ -177,7 +178,7 @@ func (r *AggregationStore) aggregateUsageAnalyticsRangeInTx(ctx context.Context,
 		SELECT
 			date_trunc('hour', ul.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',
 `+usageAnalyticsRawDimensionsSQL+`
-			COUNT(*),
+			COUNT(*) FILTER (WHERE ul.request_source <> 'credit_pack_purchase'),
 			COALESCE(SUM(ul.input_tokens), 0),
 			COALESCE(SUM(ul.output_tokens), 0),
 			COALESCE(SUM(ul.cache_creation_tokens), 0),

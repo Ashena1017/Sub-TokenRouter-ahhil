@@ -547,7 +547,8 @@ export default {
     requestSource: 'Request source',
     sourcesAll: 'All requests',
     requestSources: {
-      user: 'User request',
+      credit_pack_purchase: 'Package purchase',
+      user: 'User records',
       system: 'System request',
       group_probe: 'Group probe',
       provider_test: 'Manual provider test',

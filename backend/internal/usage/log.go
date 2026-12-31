@@ -51,8 +51,8 @@ type UsageLog struct {
 	// historical payer identity to the acting user.
 	BillingUserID int64  // paying user identifier
 	TeamID        *int64 // optional team identifier
-	APIKeyID      int64  // used key or zero for system
-	ProviderID    int64  // execution provider identifier
+	APIKeyID      int64  // zero for system or purchases
+	ProviderID    int64  // execution provider or zero for purchases
 	// Platform retains the execution platform recorded at completion; reports
 	// use this stored value after provider or group configuration changes.
 	Platform string // stored execution platform
@@ -126,8 +126,10 @@ type UsageLog struct {
 	OutputCost        float64 // standard output cost USD
 	CacheCreationCost float64 // cache creation cost USD
 	CacheReadCost     float64 // cache read cost USD
-	// TotalCost records the standard cost, ActualCost records user charges, and
-	// the subscription and balance amounts describe funding allocation. Provider
+	// TotalCost records the standard cost. On persisted rows, ActualCost records
+	// purchase revenue or request fees excluding prepaid credit-pack funding;
+	// before insertion, completion carries the full settlement amount. The
+	// subscription and balance amounts describe funding allocation. Provider
 	// cost reports separately use ProviderStatsCost and ProviderRateMultiplier.
 	TotalCost             float64 // standard total cost USD
 	ActualCost            float64 // user charged amount USD

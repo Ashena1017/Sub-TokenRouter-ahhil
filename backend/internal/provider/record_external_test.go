@@ -41,3 +41,27 @@ func TestProvider_BillingRateMultiplier_NegativeFallsBackToOne(t *testing.T) {
 	a := provider.Record{RateMultiplier: &v}
 	require.Equal(t, 1.0, a.BillingRateMultiplier())
 }
+
+// TestProvider_BillingRateMultiplier_SixDecimals reads rates through the public
+// record decoder. Billing retains six decimal places, rounds excess precision,
+// and keeps the smallest supported positive rate distinct from zero.
+func TestProvider_BillingRateMultiplier_SixDecimals(t *testing.T) {
+	for _, test := range []struct {
+		input string  // serialized provider rate
+		want  float64 // effective billing rate
+	}{
+		{"0.123456", 0.123456},
+		{"0.000001", 0.000001},
+		{"1.234567", 1.234567},
+		{"0.1234564", 0.123456},
+		{"0.1234565", 0.123457},
+		{"0.0000004", 0},
+		{"0", 0},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			var record provider.Record
+			require.NoError(t, json.Unmarshal([]byte(`{"RateMultiplier":`+test.input+`}`), &record))
+			require.Equal(t, test.want, record.BillingRateMultiplier())
+		})
+	}
+}

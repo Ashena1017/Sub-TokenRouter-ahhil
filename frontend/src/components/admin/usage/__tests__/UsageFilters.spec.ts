@@ -343,7 +343,8 @@ describe('UsageFilters — user search dropdown', () => {
         locale === 'zh'
           ? [
               '全部请求',
-              '用户请求',
+              '用户记录',
+              '套餐购买',
               '系统请求',
               '分组探针',
               '手动提供商测试',
@@ -352,7 +353,8 @@ describe('UsageFilters — user search dropdown', () => {
             ]
           : [
               'All requests',
-              'User request',
+              'User records',
+              'Package purchase',
               'System request',
               'Group probe',
               'Manual provider test',

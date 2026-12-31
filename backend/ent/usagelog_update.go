@@ -205,6 +205,12 @@ func (_u *UsageLogUpdate) SetNillableProviderID(v *int64) *UsageLogUpdate {
 	return _u
 }
 
+// ClearProviderID clears the value of the "provider_id" field.
+func (_u *UsageLogUpdate) ClearProviderID() *UsageLogUpdate {
+	_u.mutation.ClearProviderID()
+	return _u
+}
+
 // SetPlatform sets the "platform" field.
 func (_u *UsageLogUpdate) SetPlatform(v string) *UsageLogUpdate {
 	_u.mutation.SetPlatform(v)
@@ -1437,9 +1443,6 @@ func (_u *UsageLogUpdate) check() error {
 			return &ValidationError{Name: "video_resolution", err: fmt.Errorf(`ent: validator failed for field "UsageLog.video_resolution": %w`, err)}
 		}
 	}
-	if _u.mutation.ProviderCleared() && len(_u.mutation.ProviderIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "UsageLog.provider"`)
-	}
 	return nil
 }
 
@@ -2156,6 +2159,12 @@ func (_u *UsageLogUpdateOne) SetNillableProviderID(v *int64) *UsageLogUpdateOne 
 	if v != nil {
 		_u.SetProviderID(*v)
 	}
+	return _u
+}
+
+// ClearProviderID clears the value of the "provider_id" field.
+func (_u *UsageLogUpdateOne) ClearProviderID() *UsageLogUpdateOne {
+	_u.mutation.ClearProviderID()
 	return _u
 }
 
@@ -3403,9 +3412,6 @@ func (_u *UsageLogUpdateOne) check() error {
 		if err := usagelog.VideoResolutionValidator(v); err != nil {
 			return &ValidationError{Name: "video_resolution", err: fmt.Errorf(`ent: validator failed for field "UsageLog.video_resolution": %w`, err)}
 		}
-	}
-	if _u.mutation.ProviderCleared() && len(_u.mutation.ProviderIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "UsageLog.provider"`)
 	}
 	return nil
 }

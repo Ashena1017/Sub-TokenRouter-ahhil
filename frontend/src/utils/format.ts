@@ -377,13 +377,13 @@ export function formatCacheTokens(tokens: number): string {
 }
 
 /**
- * formatMultiplier renders a multiplier with up to four fractional digits and at
- * least two for values at or above 0.0001. Smaller values use two significant
- * digits through toPrecision, including negative inputs.
+ * formatMultiplier renders a multiplier with the requested four or six fractional
+ * digits and at least two places. Smaller values use two significant digits;
+ * provider callers select six places to match stored cost and quota precision.
  */
-export function formatMultiplier(val: number): string {
-  if (val < 0.0001) return val.toPrecision(2)
-  return val.toFixed(4).replace(/(\.\d{2}\d*?)0+$/, '$1')
+export function formatMultiplier(val: number, digits: 4 | 6 = 4): string {
+  if (val < 10 ** -digits) return val.toPrecision(2)
+  return val.toFixed(digits).replace(/(\.\d{2}\d*?)0+$/, '$1')
 }
 
 /**

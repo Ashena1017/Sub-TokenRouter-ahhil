@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -249,7 +250,9 @@ func (r *Record) IsActive() bool {
 
 // BillingRateMultiplier returns the multiplier used for provider-side costs.
 // Nil records, missing multipliers, and negative values select one; a
-// configured zero remains valid and produces zero provider charges.
+// configured zero remains valid and produces zero provider charges. Rounding
+// to six fractional digits matches database precision, including a pending
+// configuration edit that has not yet been reloaded from storage.
 func (r *Record) BillingRateMultiplier() float64 {
 	if r == nil || r.RateMultiplier == nil {
 		return 1.0
@@ -257,7 +260,8 @@ func (r *Record) BillingRateMultiplier() float64 {
 	if *r.RateMultiplier < 0 {
 		return 1.0
 	}
-	return *r.RateMultiplier
+	// Match NUMERIC(12,6) before publishing cost and quota snapshots.
+	return math.Round(*r.RateMultiplier*1_000_000) / 1_000_000
 }
 
 // EffectiveLoadFactor returns the scheduling load divisor for this provider.

@@ -468,21 +468,21 @@ func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*usage
 	var totalDuration, durationCount int64
 	usageStatsQuery := `
 		WITH scoped AS (
-			SELECT created_at, input_tokens, output_tokens, cache_creation_tokens,
+			SELECT request_source, created_at, input_tokens, output_tokens, cache_creation_tokens,
 			       cache_read_tokens, total_cost, actual_cost, duration_ms
 			FROM usage_logs WHERE user_id = $1
 			UNION ALL
-			SELECT created_at, input_tokens, output_tokens, cache_creation_tokens,
+			SELECT request_source, created_at, input_tokens, output_tokens, cache_creation_tokens,
 			       cache_read_tokens, total_cost, actual_cost, duration_ms
 			FROM usage_logs
 			WHERE $2 > 0 AND team_id = $2 AND user_id <> $1
 		)
 		SELECT
-			COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase'), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
 			COALESCE(SUM(cache_creation_tokens), 0), COALESCE(SUM(cache_read_tokens), 0),
 			COALESCE(SUM(total_cost), 0), COALESCE(SUM(actual_cost), 0),
 			COALESCE(SUM(COALESCE(duration_ms, 0)), 0), COUNT(duration_ms),
-			COUNT(*) FILTER (WHERE created_at >= $3),
+			COUNT(*) FILTER (WHERE created_at >= $3 AND request_source <> 'credit_pack_purchase'),
 			COALESCE(SUM(input_tokens) FILTER (WHERE created_at >= $3), 0),
 			COALESCE(SUM(output_tokens) FILTER (WHERE created_at >= $3), 0),
 			COALESCE(SUM(cache_creation_tokens) FILTER (WHERE created_at >= $3), 0),
@@ -518,7 +518,7 @@ func (r *Store) GetUserDashboardStats(ctx context.Context, userID int64) (*usage
 
 	// Recent-rate rows use a separate lower time bound from retained totals,
 	// keeping the short-window scan independent of the dashboard's all-time row
-	// count.
+	// count. Purchases contribute fees but have no request or latency sample.
 	var rpm, tpm int64
 	loadPerformanceStats := func(queryCtx context.Context) error {
 		var performanceErr error

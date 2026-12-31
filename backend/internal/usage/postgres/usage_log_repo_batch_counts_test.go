@@ -9,13 +9,14 @@ import (
 )
 
 // TestBatchUserCountsUsesExplicitBoundsAndPreservesZeroRows verifies the counter query independently of charge-only reporting.
-// The SQL uses both range endpoints without a positive-cost predicate and retains zero observations for requested actors with no matching usage.
+// The SQL excludes purchase events, uses both range endpoints, and retains zero
+// observations for requested actors with no matching model usage.
 func TestBatchUserCountsUsesExplicitBoundsAndPreservesZeroRows(t *testing.T) {
 	db, mock := newSQLMock(t)
 	store := &Store{sql: db}
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
-	mock.ExpectQuery(`(?s)SELECT user_id,COUNT\(\*\),.*FROM usage_logs WHERE user_id=ANY\(\$1\) AND created_at >= \$2 AND created_at < \$3 GROUP BY user_id`).WithArgs("{1,2}", start, end).
+	mock.ExpectQuery(`(?s)SELECT user_id,COUNT\(\*\) FILTER \(WHERE request_source <> 'credit_pack_purchase'\),.*FROM usage_logs WHERE user_id=ANY\(\$1\) AND created_at >= \$2 AND created_at < \$3 GROUP BY user_id`).WithArgs("{1,2}", start, end).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "requests", "tokens"}).AddRow(1, 3, 24))
 	values, err := store.GetBatchUserUsageCounts(t.Context(), []int64{1, 1, -1, 2}, start, end)
 	require.NoError(t, err)

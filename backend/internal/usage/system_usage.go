@@ -49,7 +49,7 @@ type SystemRecorder struct {
 // provider spending without implying the entire request cost is known.
 // @project-doc docs/domains/routing_and_billing.md#system_model_cost
 func (r *SystemRecorder) Record(ctx context.Context, row *UsageLog, providerType string) error {
-	if row == nil || row.SystemUsage == nil || !ValidRequestSource(row.RequestSource) || row.RequestSource == "" || row.RequestSource == "system" || row.RequestSource == "all" || row.RequestSource == SourceUser {
+	if row == nil || row.SystemUsage == nil || !ValidRequestSource(row.RequestSource) || row.RequestSource == "" || row.RequestSource == "system" || row.RequestSource == "all" || row.RequestSource == SourceUser || row.RequestSource == SourceCreditPackPurchase {
 		return errors.New("invalid system usage observation")
 	}
 	if r == nil || r.Save == nil {
@@ -81,6 +81,11 @@ func (r *SystemRecorder) Record(ctx context.Context, row *UsageLog, providerType
 		}
 	}
 	r.price(writeCtx, row)
+	// A captured zero multiplier establishes zero provider expense even when
+	// missing model prices or measurements leave the unmultiplied base unknown.
+	if row.ProviderRateMultiplier != nil && *row.ProviderRateMultiplier == 0 {
+		row.SystemUsage.CostState = "calculated"
+	}
 	var err error
 	for attempt := range 3 {
 		if err = r.Save(writeCtx, row, providerType); err == nil {

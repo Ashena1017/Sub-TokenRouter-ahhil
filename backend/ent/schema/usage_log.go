@@ -19,6 +19,8 @@ import (
 // and funding facts for statistics and audits. User-side funding amounts can
 // differ from the provider pricing base, and separate request and billing
 // identifiers keep query correlation distinct from financial deduplication.
+// Paid pack purchase events carry user attribution and a price snapshot, with
+// nullable provider and API-key identities because no model request occurs.
 
 // UsageLog declares historical request attribution, measured usage, and calculated billing facts.
 type UsageLog struct {
@@ -58,8 +60,9 @@ func (UsageLog) Fields() []ent.Field {
 		field.Int64("team_id").Optional().Nillable(),
 		// Authenticated request key.
 		field.Int64("api_key_id").Optional().Nillable(),
-		// Selected execution provider.
-		field.Int64("provider_id"),
+		// Purchase events have no provider; model execution rows require one
+		// through the database source-attribution constraint.
+		field.Int64("provider_id").Optional(),
 		// platform snapshots the execution platform so later provider changes
 		// do not rewrite historical attribution. The generated default is unknown;
 		// repository insertion normalizes supplied reporting platform values.
@@ -211,11 +214,12 @@ func (UsageLog) Fields() []ent.Field {
 
 		// provider_rate_multiplier snapshots the provider cost multiplier. Usage
 		// statistics treat historical null values as one, independently of the
-		// user-side amounts recorded in the funding fields.
+		// user-side amounts recorded in the funding fields. Six fractional digits
+		// match the provider configuration used for quota accounting.
 		field.Float("provider_rate_multiplier").
 			Optional().
 			Nillable().
-			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}),
+			SchemaType(map[string]string{dialect.Postgres: "decimal(12,6)"}),
 
 		// Legacy funding category: zero for balance, one for subscription.
 		field.Int8("billing_type").
@@ -317,7 +321,6 @@ func (UsageLog) Edges() []ent.Edge {
 		edge.From("provider", Provider.Type).
 			Ref("usage_logs").
 			Field("provider_id").
-			Required().
 			Unique(),
 		edge.From("group", Group.Type).
 			Ref("usage_logs").

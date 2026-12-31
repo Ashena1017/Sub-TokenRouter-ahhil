@@ -140,6 +140,14 @@ func (_c *UsageLogCreate) SetProviderID(v int64) *UsageLogCreate {
 	return _c
 }
 
+// SetNillableProviderID sets the "provider_id" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableProviderID(v *int64) *UsageLogCreate {
+	if v != nil {
+		_c.SetProviderID(*v)
+	}
+	return _c
+}
+
 // SetPlatform sets the "platform" field.
 func (_c *UsageLogCreate) SetPlatform(v string) *UsageLogCreate {
 	_c.mutation.SetPlatform(v)
@@ -1019,9 +1027,6 @@ func (_c *UsageLogCreate) check() error {
 			return &ValidationError{Name: "request_source", err: fmt.Errorf(`ent: validator failed for field "UsageLog.request_source": %w`, err)}
 		}
 	}
-	if _, ok := _c.mutation.ProviderID(); !ok {
-		return &ValidationError{Name: "provider_id", err: errors.New(`ent: missing required field "UsageLog.provider_id"`)}
-	}
 	if _, ok := _c.mutation.Platform(); !ok {
 		return &ValidationError{Name: "platform", err: errors.New(`ent: missing required field "UsageLog.platform"`)}
 	}
@@ -1181,9 +1186,6 @@ func (_c *UsageLogCreate) check() error {
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "UsageLog.created_at"`)}
-	}
-	if len(_c.mutation.ProviderIDs()) == 0 {
-		return &ValidationError{Name: "provider", err: errors.New(`ent: missing required edge "UsageLog.provider"`)}
 	}
 	return nil
 }
@@ -1747,6 +1749,12 @@ func (u *UsageLogUpsert) SetProviderID(v int64) *UsageLogUpsert {
 // UpdateProviderID sets the "provider_id" field to the value that was provided on create.
 func (u *UsageLogUpsert) UpdateProviderID() *UsageLogUpsert {
 	u.SetExcluded(usagelog.FieldProviderID)
+	return u
+}
+
+// ClearProviderID clears the value of the "provider_id" field.
+func (u *UsageLogUpsert) ClearProviderID() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldProviderID)
 	return u
 }
 
@@ -2928,6 +2936,13 @@ func (u *UsageLogUpsertOne) SetProviderID(v int64) *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) UpdateProviderID() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateProviderID()
+	})
+}
+
+// ClearProviderID clears the value of the "provider_id" field.
+func (u *UsageLogUpsertOne) ClearProviderID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearProviderID()
 	})
 }
 
@@ -4434,6 +4449,13 @@ func (u *UsageLogUpsertBulk) SetProviderID(v int64) *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) UpdateProviderID() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateProviderID()
+	})
+}
+
+// ClearProviderID clears the value of the "provider_id" field.
+func (u *UsageLogUpsertBulk) ClearProviderID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearProviderID()
 	})
 }
 

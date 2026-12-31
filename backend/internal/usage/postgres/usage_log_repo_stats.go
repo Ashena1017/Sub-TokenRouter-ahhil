@@ -31,7 +31,8 @@ import (
 // summaries can recover from analytics to a complete raw scan and tolerate
 // individual endpoint-detail failures. The chosen SQL executor determines
 // concurrent versus serial dispatch, and duration averages count either all rows
-// or observed values at the owning entry point.
+// or observed values at the owning entry point. Purchase events add revenue
+// while contributing zero model requests and no latency sample.
 
 // GetProviderWindowStatsPair returns two provider summaries starting at their
 // supplied instants. Both starts are inclusive with no upper bound, so
@@ -71,7 +72,7 @@ func (r *Store) GetProviderWindowStatsPair(ctx context.Context, id int64, firstS
 func (r *Store) GetUserStatsAggregated(ctx context.Context, userID int64, startTime, endTime time.Time) (*usage.UsageStats, error) {
 	query := `
 		SELECT
-			COUNT(*) as total_requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as total_requests,
 			COALESCE(SUM(input_tokens), 0) as total_input_tokens,
 			COALESCE(SUM(output_tokens), 0) as total_output_tokens,
 			COALESCE(SUM(cache_creation_tokens + cache_read_tokens), 0) as total_cache_tokens,
@@ -79,7 +80,7 @@ func (r *Store) GetUserStatsAggregated(ctx context.Context, userID int64, startT
 			COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as total_cost,
 			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
-			COALESCE(AVG(COALESCE(duration_ms, 0)), 0) as avg_duration_ms
+			COALESCE(AVG(COALESCE(duration_ms, 0)) FILTER (WHERE request_source <> 'credit_pack_purchase'), 0) as avg_duration_ms
 		FROM usage_logs
 		WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
 	`
@@ -197,7 +198,7 @@ func (r *Store) GetProviderStatsAggregated(ctx context.Context, providerID int64
 func (r *Store) GetModelStatsAggregated(ctx context.Context, modelName string, startTime, endTime time.Time) (*usage.UsageStats, error) {
 	query := fmt.Sprintf(`
 		SELECT
-			COUNT(*) as total_requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as total_requests,
 			COALESCE(SUM(input_tokens), 0) as total_input_tokens,
 			COALESCE(SUM(output_tokens), 0) as total_output_tokens,
 			COALESCE(SUM(cache_creation_tokens + cache_read_tokens), 0) as total_cache_tokens,
@@ -205,7 +206,7 @@ func (r *Store) GetModelStatsAggregated(ctx context.Context, modelName string, s
 			COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as total_cost,
 			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
-			COALESCE(AVG(COALESCE(duration_ms, 0)), 0) as avg_duration_ms
+			COALESCE(AVG(COALESCE(duration_ms, 0)) FILTER (WHERE request_source <> 'credit_pack_purchase'), 0) as avg_duration_ms
 		FROM usage_logs
 		WHERE %s = $1 AND created_at >= $2 AND created_at < $3
 	`, rawUsageLogModelColumn)
@@ -242,13 +243,13 @@ func (r *Store) GetDailyStatsAggregated(ctx context.Context, userID int64, start
 		SELECT
 			-- 使用应用时区分组，避免数据库会话时区导致日边界偏移。
 			TO_CHAR(created_at AT TIME ZONE $4, 'YYYY-MM-DD') as date,
-			COUNT(*) as total_requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as total_requests,
 			COALESCE(SUM(input_tokens), 0) as total_input_tokens,
 			COALESCE(SUM(output_tokens), 0) as total_output_tokens,
 			COALESCE(SUM(cache_creation_tokens + cache_read_tokens), 0) as total_cache_tokens,
 			COALESCE(SUM(total_cost), 0) as total_cost,
 			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
-			COALESCE(AVG(COALESCE(duration_ms, 0)), 0) as avg_duration_ms
+			COALESCE(AVG(COALESCE(duration_ms, 0)) FILTER (WHERE request_source <> 'credit_pack_purchase'), 0) as avg_duration_ms
 		FROM usage_logs
 		WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
 		GROUP BY 1
@@ -731,7 +732,7 @@ func resolveEndpointColumn(endpointType string) string {
 func (r *Store) GetGlobalStats(ctx context.Context, startTime, endTime time.Time) (*usage.UsageStats, error) {
 	query := `
 		SELECT
-			COUNT(*) as total_requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as total_requests,
 			COALESCE(SUM(input_tokens), 0) as total_input_tokens,
 			COALESCE(SUM(output_tokens), 0) as total_output_tokens,
 			COALESCE(SUM(cache_creation_tokens + cache_read_tokens), 0) as total_cache_tokens,
@@ -857,7 +858,7 @@ func (r *Store) getStatsWithFilters(ctx context.Context, filters usage.UsageLogF
 	}
 	query := fmt.Sprintf(`
 		SELECT
-			COUNT(*) as total_requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') as total_requests,
 			COALESCE(SUM(input_tokens), 0) as total_input_tokens,
 			COALESCE(SUM(output_tokens), 0) as total_output_tokens,
 			COALESCE(SUM(cache_creation_tokens + cache_read_tokens), 0) as total_cache_tokens,
@@ -1037,7 +1038,7 @@ func (r *Store) getEndpointStatsByColumnWithFilters(ctx context.Context, endpoin
 	query := fmt.Sprintf(`
 		SELECT
 			COALESCE(NULLIF(TRIM(%s), ''), 'unknown') AS endpoint,
-			COUNT(*) AS requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') AS requests,
 			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS total_tokens,
 			COALESCE(SUM(total_cost), 0) as cost,
 			COALESCE(SUM(actual_cost), 0) as actual_cost
@@ -1141,7 +1142,7 @@ func (r *Store) getEndpointPathStatsWithFilters(ctx context.Context, startTime, 
 				' -> ',
 				COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown')
 			) AS endpoint,
-			COUNT(*) AS requests,
+			COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase') AS requests,
 			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS total_tokens,
 			COALESCE(SUM(total_cost), 0) as cost,
 			COALESCE(SUM(actual_cost), 0) as actual_cost

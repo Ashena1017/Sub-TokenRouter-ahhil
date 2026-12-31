@@ -22,7 +22,8 @@ import (
 // The combined source supplies both actor and payer identities, enabling
 // owner-visible user scopes and billing-user rankings to answer different
 // questions. Query builders keep timestamp, date, dimension, timezone, and limit
-// parameters in one ordered list. Report readers return an eligibility flag
+// parameters in one ordered list. Purchase rows contribute fees and zero model
+// requests in both raw and aggregated sources. Report readers return an eligibility flag
 // separately from errors so callers can distinguish unavailable aggregation from
 // a failed attempt, and ranking totals are computed before row limits to retain
 // the full eligible population.
@@ -113,7 +114,8 @@ func buildUsageAnalyticsQueryFromWindowWithOwnedTeam(filters usage.UsageLogFilte
 		SELECT
 			ul.created_at AS occurred_at,
 `+usageAnalyticsRawDimensionsSQL+`
-			1, ul.input_tokens, ul.output_tokens, ul.cache_creation_tokens,
+			CASE WHEN ul.request_source = 'credit_pack_purchase' THEN 0 ELSE 1 END,
+			ul.input_tokens, ul.output_tokens, ul.cache_creation_tokens,
 			ul.cache_read_tokens, ul.total_cost, ul.actual_cost,
 			COALESCE(ul.provider_stats_cost, ul.total_cost) * COALESCE(ul.provider_rate_multiplier, 1),
 			COALESCE(ul.duration_ms, 0), CASE WHEN ul.duration_ms IS NULL THEN 0 ELSE 1 END,

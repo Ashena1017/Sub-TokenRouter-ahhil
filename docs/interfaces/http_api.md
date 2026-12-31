@@ -327,6 +327,8 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 <a id="credit_pack_api"></a>
 ### 额度套餐接口
 
+付费购买成功后会产生 `request_source=credit_pack_purchase` 的使用记录，`model` 为套餐名称，`actual_cost` 为实付价格，成本为 0，`api_key_id` 和 `provider_id` 为 `null`。用户和管理员的使用记录均返回 `request_source`；`user` 来源筛选包含购买事件，购买事件可单独筛选。
+
 - 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans`、本人所有份额 `packs` 和未使用的有效重置卡 `reset_cards`。`issued` 包含购买和管理员分配，`purchased` 只计本人付费购买。网关 `/v1/usage` 的 `source` 描述常规订阅或余额，套餐详情以此接口为准。
 - `packs` 每项包含生效、到期时间和 `used`、`daily_used`、`weekly_used`、`monthly_used`、`available`。有周限额的未撤销份额在下次周刷新早于到期时返回 `weekly_reset_at`。手动分配返回 `granted=true` 和 `price=0`，撤销后返回 `revoked_at` 和 `available=0`。
 - `reset_cards` 按到期时间升序排列，每项包含 `id`、`card_type`、`kind`、`grant_id`、`plan_name`、`issued_at`、`expires_at` 和 `reset_total`。

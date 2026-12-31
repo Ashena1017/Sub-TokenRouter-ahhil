@@ -706,7 +706,8 @@ func (r *Store) loadSubscriptions(ctx context.Context, ids []int64) (map[int64]*
 // retains nonblank stored display text or uses model for history. Allocation
 // JSON errors abort decoding, while malformed image-size JSON yields nil
 // metadata. BillingKey is absent from this SELECT and remains empty in decoded
-// rows.
+// rows. Nullable purchase provider IDs become zero in memory and are exposed
+// as null by the HTTP mapper; relation hydration leaves their provider absent.
 func scanUsageLog(scanner interface {
 	// Scan fills positional destinations from the reader's row representation.
 	// The implementation owns conversion rules and errors, which scanUsageLog
@@ -720,7 +721,7 @@ func scanUsageLog(scanner interface {
 		billingUserID             sql.NullInt64
 		teamID                    sql.NullInt64
 		apiKeyID                  sql.NullInt64
-		providerID                int64
+		providerID                sql.NullInt64
 		requestID                 sql.NullString
 		model                     string
 		requestedModel            sql.NullString
@@ -884,7 +885,7 @@ func scanUsageLog(scanner interface {
 		UserID:                    userID.Int64,
 		BillingUserID:             billingUserID.Int64,
 		APIKeyID:                  apiKeyID.Int64,
-		ProviderID:                providerID,
+		ProviderID:                providerID.Int64,
 		Platform:                  platform,
 		Model:                     model,
 		RequestedModel:            coalesceTrimmedString(requestedModel, model),

@@ -18,6 +18,7 @@ import (
 // GetBatchUserUsageCounts aggregates one bounded interval for distinct positive actor IDs.
 // Missing usage remains a zero-valued requested entry. Empty normalized input
 // returns immediately, and nonempty queries reject absent or reversed time bounds.
+// Purchase events contribute no model request to these actor counters.
 func (r *Store) GetBatchUserUsageCounts(ctx context.Context, ids []int64, start, end time.Time) (map[int64]usage.BatchUserUsageCounts, error) {
 	selected := normalizePositiveInt64IDs(ids)
 	result := make(map[int64]usage.BatchUserUsageCounts, len(selected))
@@ -30,7 +31,7 @@ func (r *Store) GetBatchUserUsageCounts(ctx context.Context, ids []int64, start,
 	for _, id := range selected {
 		result[id] = usage.BatchUserUsageCounts{UserID: id}
 	}
-	rows, err := r.sql.QueryContext(ctx, `SELECT user_id,COUNT(*),
+	rows, err := r.sql.QueryContext(ctx, `SELECT user_id,COUNT(*) FILTER (WHERE request_source <> 'credit_pack_purchase'),
 COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens),0)
 FROM usage_logs WHERE user_id=ANY($1) AND created_at >= $2 AND created_at < $3 GROUP BY user_id`, pq.Array(selected), start, end)
 	if err != nil {

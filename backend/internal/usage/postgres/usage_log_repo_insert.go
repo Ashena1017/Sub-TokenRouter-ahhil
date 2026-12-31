@@ -1139,7 +1139,10 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq infrapostgres.Executor
 // unencodable allocations, while optional image metadata can become SQL NULL.
 // Most pointer values are dereferenced into nullable scalars, but provider
 // multiplier, provider cost, and response mismatch remain pointers in args.
-// Callers keep them stable until the SQL consumer finishes.
+// Callers keep them stable until the SQL consumer finishes. The database
+// usage_credit_pack_revenue_before_insert trigger derives the stored fee from
+// committed allocations, excluding prepaid pack usage while retaining the
+// provider-cost columns. The supplied row still carries its settlement amount.
 func prepareUsageLogInsert(log *usage.UsageLog) usageLogInsertPrepared {
 	createdAt := log.CreatedAt
 	if createdAt.IsZero() {

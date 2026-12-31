@@ -25,13 +25,14 @@ import (
 // UsageLog carries regular-user request details and charged usage values for
 // HTTP encoding.
 type UsageLog struct {
-	ID         int64  `json:"id"`                // usage row identifier
-	UserID     *int64 `json:"user_id"`           // acting user identifier
-	TeamID     *int64 `json:"team_id,omitempty"` // optional team identifier omitted when nil
-	APIKeyID   *int64 `json:"api_key_id"`        // used key identifier
-	ProviderID int64  `json:"provider_id"`       // execution provider identifier
-	Platform   string `json:"platform"`          // stored execution platform
-	RequestID  string `json:"request_id"`        // local diagnostic request identifier
+	RequestSource string `json:"request_source"`    // customer, purchase, or system source
+	ID            int64  `json:"id"`                // usage row identifier
+	UserID        *int64 `json:"user_id"`           // acting user identifier
+	TeamID        *int64 `json:"team_id,omitempty"` // optional team identifier omitted when nil
+	APIKeyID      *int64 `json:"api_key_id"`        // used key identifier
+	ProviderID    *int64 `json:"provider_id"`       // absent for purchase events
+	Platform      string `json:"platform"`          // stored execution platform
+	RequestID     string `json:"request_id"`        // local diagnostic request identifier
 	// Model is the client display name selected by FromUsage. Nonempty
 	// RequestedModel wins; historical records with an empty display name use
 	// their stored Model.
@@ -126,9 +127,8 @@ type UsageLog struct {
 // AdminUsageLog carries usage details with administrator model, provider-cost
 // and timing observations.
 type AdminUsageLog struct {
-	RequestSource string             `json:"request_source"`         // recorded customer or system source
-	SystemUsage   *usage.SystemUsage `json:"system_usage,omitempty"` // optional internal execution evidence
-	UsageLog                         // embedded regular usage response
+	SystemUsage *usage.SystemUsage `json:"system_usage,omitempty"` // optional internal execution evidence
+	UsageLog                       // embedded regular usage response
 
 	// DetailedTiming is joined by the administrator handler from http.access
 	// observations. Nil leaves the timing object omitted when lookup finds no

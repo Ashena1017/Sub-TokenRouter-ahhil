@@ -46,11 +46,12 @@ func usageLogFromServiceUser(l *usage.UsageLog, language ...string) UsageLog {
 	}
 	cacheTotal, cache5m, cache1h, cache30m, cache12h, _ := resolveDTOCacheWrite(l)
 	return UsageLog{
+		RequestSource:             l.EffectiveRequestSource(),
 		ID:                        l.ID,
 		UserID:                    positiveUsageID(l.UserID),
 		TeamID:                    l.TeamID,
 		APIKeyID:                  positiveUsageID(l.APIKeyID),
-		ProviderID:                l.ProviderID,
+		ProviderID:                positiveUsageID(l.ProviderID),
 		Platform:                  l.Platform,
 		RequestID:                 l.RequestID,
 		Model:                     requestedModel,
@@ -160,7 +161,6 @@ func FromUsageAdmin(l *usage.UsageLog) *AdminUsageLog {
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
 	_, _, _, _, _, anomaly := resolveDTOCacheWrite(l)
 	return &AdminUsageLog{
-		RequestSource:          l.EffectiveRequestSource(),
 		SystemUsage:            l.SystemUsage,
 		UsageLog:               usageLog,
 		DetailedTiming:         TimingFromUsage(l),

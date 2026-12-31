@@ -188,7 +188,7 @@
                   v-model.number="rateMultiplier"
                   type="number"
                   min="0"
-                  step="0.001"
+                  step="0.000001"
                   class="input"
                   aria-labelledby="bulk-edit-rate-multiplier-label"
                 />

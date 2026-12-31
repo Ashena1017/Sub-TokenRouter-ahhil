@@ -10,6 +10,21 @@ import { formatMultiplier } from '../format'
 
 describe('formatMultiplier', () => {
   /**
+   * Provider rates use all six stored decimal places, including the smallest positive
+   * rate. Formatting keeps those values visible and represents free providers as zero.
+   */
+  it.each([
+    [0.123456, '0.123456'],
+    [0.000001, '0.000001'],
+    [1.234567, '1.234567'],
+    [0.12, '0.12'],
+    [1, '1.00'],
+    [0, '0.0'],
+  ])('renders provider multiplier %s with six-place precision', (value, expected) => {
+    expect(formatMultiplier(value, 6)).toBe(expected)
+  })
+
+  /**
    * Multipliers contain meaningful third and fourth fractional digits. Formatting keeps
    * those digits so small billing rates remain distinguishable after the shared
    * multiplier display conversion.

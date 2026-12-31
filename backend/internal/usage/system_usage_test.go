@@ -39,6 +39,45 @@ type systemDeepSeekCatalog struct {
 	systemPriceCatalog
 }
 
+// TestSystemRecorderZeroMultiplierCostState supplies missing and incomplete
+// pricing evidence to a free provider. Saved observations remain known zero
+// expense, while the captured multiplier and customer funding stay zero.
+func TestSystemRecorderZeroMultiplierCostState(t *testing.T) {
+	for _, test := range []struct {
+		model string // selected catalog model
+		state string // measured usage completeness
+	}{
+		{"paid", "complete"},
+		{"paid", "partial"},
+		{"paid", "missing"},
+		{"missing", "complete"},
+	} {
+		t.Run(test.model+test.state, func(t *testing.T) {
+			zero := 0.0
+			row := &UsageLog{
+				RequestID: "zero-rate", RequestSource: SourceProviderTest,
+				ProviderID: 1, Model: test.model, InputTokens: 10,
+				ProviderRateMultiplier: &zero, CreatedAt: time.Now(),
+				SystemUsage: &SystemUsage{Outcome: "success", UsageState: test.state},
+			}
+			saved := false
+			recorder := &SystemRecorder{
+				Calculator: billing.NewCalculator(systemPriceCatalog{}, billing.CalculatorOptions{}),
+				Save: func(_ context.Context, got *UsageLog, _ string) error {
+					saved = true
+					require.Equal(t, "calculated", got.SystemUsage.CostState)
+					require.NotNil(t, got.ProviderRateMultiplier)
+					require.Zero(t, *got.ProviderRateMultiplier)
+					require.Zero(t, got.ActualCost)
+					return nil
+				},
+			}
+			require.NoError(t, recorder.Record(t.Context(), row, "apikey"))
+			require.True(t, saved)
+		})
+	}
+}
+
 // GetModelPricing returns nil only for missing and an explicit zero-price card
 // for free. Every other fixture name receives the same nonzero input and output
 // rates so tests can distinguish model policy from arithmetic.

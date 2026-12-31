@@ -59,6 +59,7 @@ export type ImageSizeBreakdown = Record<string, number>
 
 // UsageLog records request identity, token consumption, and the user's billing result.
 export interface UsageLog {
+  request_source?: string // Customer, package purchase, or internal request source.
   // Platform snapshot of the executing provider; historical records receive this value
   // during migration.
   platform: string // Upstream service platform.
@@ -188,7 +189,6 @@ export interface UsageLogProviderSummary {
 // AdminUsageLog extends user usage records with upstream identity and provider billing
 // observations.
 export interface AdminUsageLog extends UsageLog {
-  request_source?: string // Customer or internal request source.
   cache_write_anomaly?: CacheWriteAnomaly | null // Administrator cache-write discrepancy details.
   protocol_conversion?: ProtocolConversion | null // Administrator protocol transformation diagnostics.
   system_usage?: {

@@ -246,7 +246,8 @@ func usageExportHeaders(scope, locale, balanceUnit string) []string {
 
 // fillUserRow populates the 19 user-facing CSV columns in w.recordBuf.
 // The rate cell stays empty for hidden groups and for records whose group
-// ID cannot be resolved. Ungrouped records keep their original multiplier.
+// ID cannot be resolved. Ungrouped records keep their recorded multiplier,
+// and paid pack events use a purchase label in the request category column.
 func (w *usageExportCSVWriter) fillUserRow(log *UsageLog) {
 	keyName := ""
 	if log.APIKey != nil {
@@ -259,6 +260,9 @@ func (w *usageExportCSVWriter) fillUserRow(log *UsageLog) {
 	w.recordBuf[4] = sanitizeSpreadsheetCell(optionalString(log.InboundEndpoint))
 	w.recordBuf[5] = sanitizeSpreadsheetCell(optionalString(log.IPAddress))
 	w.recordBuf[6] = formatRequestTypeLabel(log.EffectiveRequestType(), w.locale)
+	if log.EffectiveRequestSource() == SourceCreditPackPurchase {
+		w.recordBuf[6] = formatRequestSourceLabel(SourceCreditPackPurchase, w.locale)
+	}
 	w.recordBuf[7] = formatBillingModeLabel(displayBillingMode(log), w.locale)
 	w.recordBuf[8] = strconv.Itoa(log.InputTokens)
 	w.recordBuf[9] = strconv.Itoa(log.OutputTokens)
@@ -328,6 +332,9 @@ func (w *usageExportCSVWriter) fillAdminRow(log *UsageLog) {
 	w.recordBuf[11] = sanitizeSpreadsheetCell(optionalString(log.InboundEndpoint))
 	w.recordBuf[12] = sanitizeSpreadsheetCell(optionalString(log.UpstreamEndpoint))
 	w.recordBuf[13] = formatRequestTypeLabel(log.EffectiveRequestType(), w.locale)
+	if log.EffectiveRequestSource() == SourceCreditPackPurchase {
+		w.recordBuf[13] = formatRequestSourceLabel(SourceCreditPackPurchase, w.locale)
+	}
 	w.recordBuf[14] = strconv.Itoa(log.InputTokens)
 	w.recordBuf[15] = strconv.Itoa(log.OutputTokens)
 	w.recordBuf[16] = strconv.Itoa(log.CacheReadTokens)
@@ -550,6 +557,11 @@ func formatTimingModeLabel(perf *timing.Performance, locale string) string {
 func formatRequestSourceLabel(source, locale string) string {
 	isEN := locale == UsageExportLocaleEN
 	switch source {
+	case SourceCreditPackPurchase:
+		if isEN {
+			return "Package purchase"
+		}
+		return "套餐购买"
 	case "system":
 		if isEN {
 			return "System request"

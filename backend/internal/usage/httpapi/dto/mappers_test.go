@@ -18,6 +18,32 @@ import (
 // concrete TTL buckets, and restricts anomaly and outbound diagnostics to
 // administrator responses.
 
+// TestUsagePurchaseDTO retains purchase provenance and paid revenue for both
+// audiences. A purchase has no execution provider or API key, and its
+// administrator cost fields remain explicitly zero.
+func TestUsagePurchaseDTO(t *testing.T) {
+	zero, one := 0.0, 1.0
+	row := &usage.UsageLog{
+		UserID: 7, BillingUserID: 7, RequestID: "credit-pack-purchase:12",
+		RequestSource: usage.SourceCreditPackPurchase, Model: "Paid pack",
+		ActualCost: 100, BalanceAmountUSD: 100, ProviderStatsCost: &zero,
+		ProviderRateMultiplier: &one,
+	}
+	admin := FromUsageAdmin(row)
+	for _, got := range []*UsageLog{FromUsage(row), &admin.UsageLog} {
+		require.Equal(t, usage.SourceCreditPackPurchase, got.RequestSource)
+		require.Equal(t, 100.0, got.ActualCost)
+		require.Zero(t, got.TotalCost)
+		require.Nil(t, got.APIKeyID)
+		require.Nil(t, got.ProviderID)
+		encoded, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.Contains(t, string(encoded), `"request_source":"credit_pack_purchase"`)
+	}
+	require.NotNil(t, admin.ProviderStatsCost)
+	require.Zero(t, *admin.ProviderStatsCost)
+}
+
 // TestUsageLogFromService_AverageSpeedUsesStoredAttempt restores a buffered stream's
 // persisted observations. User and administrator responses expose the same rounded
 // TPS, while historical rows without timing retain an explicit JSON null.
