@@ -14,6 +14,27 @@ import (
 // ManagementOperations supplies stable permission identities and parameter descriptions
 // for this module. Registrars mount these descriptions together with existing HTTP handlers.
 var ManagementOperations = map[string]*adminapi.Operation{
+	"subscriptions.credit_packs.list": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.credit_packs.list", Module: "subscriptions", Title: "List credit pack plans", TitleZH: "查询额度套餐",
+		Description: "List all credit pack plans, their current terms, sale status and cumulative issuance.",
+		Method:      "GET", Path: "/api/v1/admin/subscriptions/credit-packs", ReadOnly: true,
+		BrowserPath: "/admin/orders/plans?tab=credit-packs", Input: adminapi.Arguments("/api/v1/admin/subscriptions/credit-packs", nil, nil),
+		Output: adminapi.JSONResponse([]billing.CreditPackPlan{}),
+	}),
+	"subscriptions.credit_packs.create": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.credit_packs.create", Module: "subscriptions", Title: "Create a credit pack plan", TitleZH: "创建额度套餐",
+		Description: "Create a plan for purchases with wallet funds. Zero limits mean unlimited. Requires browser confirmation.",
+		Method:      "POST", Path: "/api/v1/admin/subscriptions/credit-packs", Sensitive: true,
+		BrowserPath: "/admin/orders/plans?tab=credit-packs", Input: adminapi.Arguments("/api/v1/admin/subscriptions/credit-packs", nil, (*creditPackPlanRequest)(nil)),
+		Output: adminapi.JSONResponse(creditPackID{}),
+	}),
+	"subscriptions.credit_packs.update": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.credit_packs.update", Module: "subscriptions", Title: "Edit a credit pack plan", TitleZH: "编辑额度套餐",
+		Description: "Replace the terms at the supplied revision for future purchases. Existing packs retain their terms. Requires browser confirmation.",
+		Method:      "PUT", Path: "/api/v1/admin/subscriptions/credit-packs/:id", Sensitive: true,
+		BrowserPath: "/admin/orders/plans?tab=credit-packs", Input: adminapi.Arguments("/api/v1/admin/subscriptions/credit-packs/:id", nil, (*creditPackPlanRequest)(nil)),
+		Output: adminapi.JSONResponse(creditPackID{}),
+	}),
 	"payment.plans.create": adminapi.Define(adminapi.Operation{
 		ID:     "payment.plans.create",
 		Module: "payment",

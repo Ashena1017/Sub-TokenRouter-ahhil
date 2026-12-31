@@ -221,7 +221,7 @@ describe('Dashboard subscription usage', () => {
 
   // The first request fails and a subsequent response contains only
   // a queued grant. Both states must keep contact information and shortcuts
-  // available without a misleading quota summary or a disabled payment link.
+  // available for code redemption and plan management while hiding the quota summary.
   it('retains the original layout after failure and for pending-only accounts', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const fetch = vi
@@ -236,7 +236,8 @@ describe('Dashboard subscription usage', () => {
     await wrapper.get('[data-refresh]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="subscription-summary"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="purchase-quick-action"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="purchase-quick-action"]').text()).toContain('充值/兑换')
+    expect(wrapper.get('[data-testid="subscriptions-quick-action"]').text()).toContain('我的订阅')
     expect(wrapper.findAll('h2').map((h) => h.text())).toEqual(['快捷操作', '联系我们'])
   })
 

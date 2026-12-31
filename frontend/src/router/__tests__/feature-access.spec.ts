@@ -17,7 +17,7 @@ interface FeatureRouteCase {
 // featureRoutes pairs each registered feature destination with the public
 // setting that gates it and the redirect used when that feature is disabled.
 const featureRoutes: FeatureRouteCase[] = [
-  { path: '/purchase', flag: 'payment_enabled', target: '/dashboard', isAdmin: false },
+  { path: '/subscribe', flag: 'payment_enabled', target: '/dashboard', isAdmin: false },
   { path: '/admin/orders', flag: 'payment_enabled', target: '/admin/dashboard', isAdmin: true },
   {
     path: '/admin/risk-control',
@@ -50,6 +50,44 @@ beforeEach(async () => {
 })
 
 describe('feature route guard', () => {
+  /**
+   * Bookmarks and payment providers can still return to the former combined checkout.
+   * The subscription page receives the renewal and provider fields, but not the old tab.
+   */
+  it.each([
+    ['/purchase?tab=subscription&plan=7', { plan: '7' }],
+    ['/purchase?tab=subscription&group=3', { group: '3' }],
+    ['/purchase?order_type=subscription&plan_id=7', { order_type: 'subscription', plan_id: '7' }],
+    ['/purchase?plan_id=7&wechat_resume=1', { plan_id: '7', wechat_resume: '1' }],
+  ] as const)('routes %s to the plan checkout', async (path, query) => {
+    const { navigation, next } = runGuard(path)
+    await navigation
+    expect(next).toHaveBeenCalledExactlyOnceWith({
+      path: '/subscribe',
+      query,
+      hash: '',
+      replace: true,
+    })
+  })
+
+  /**
+   * Online payments are disabled for the site. The combined recharge entry still
+   * accepts codes, and both old redemption URLs target the form on that page.
+   */
+  it('keeps redemption independent of online payment access', async () => {
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: false }
+    const { navigation, next } = runGuard('/purchase')
+    await navigation
+    expect(next).toHaveBeenCalledExactlyOnceWith()
+    for (const path of ['/redeem', '/purchase/redeem']) {
+      expect(getRouter().resolve(path).matched[0].redirect).toEqual({
+        path: '/purchase',
+        hash: '#redeem',
+      })
+    }
+  })
+
   // The first purchase navigation arrives before public settings are available.
   // Navigation waits for the pending settings request and uses the enabled
   // response when it arrives.

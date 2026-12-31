@@ -93,6 +93,12 @@ export interface UsageLog {
   cache_read_cost: number // Cache read cost.
   total_cost: number // Standard billing amount.
   actual_cost: number // Actual charged amount.
+  billing_allocations?: {
+    type: 'credit_pack' | 'subscription' | 'balance'
+    amount_usd: number
+    credit_pack_id?: number
+    subscription_id?: number
+  }[]
   rate_multiplier: number // Applied billing multiplier.
   long_context_billing_applied: boolean // Long-context pricing activation.
   billing_type: number // Recorded billing category.

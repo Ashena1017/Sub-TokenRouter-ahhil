@@ -70,7 +70,7 @@ sudo systemctl reload caddy
 
 站点名称保存在数据库设置中。新环境在管理员设置中将站点名称及其各语言文本设为 `SuperAHHil`，对应 `site_name` 和 `site_texts.site_name`。
 
-兑换码购买入口需要启用购买功能，并填写各语言购买地址，对应 `purchase_subscription_enabled` 和 `site_texts.purchase_subscription_url`。SuperAHHil 使用的公开地址是 `https://catfk.com/shop/EQSRAM2D`。同时检查支付功能与菜单设置，使用户能进入“充值/订阅”页面。兑换码由管理员创建，外部商店交付兑换码，用户再到站内兑换。
+兑换码购买入口需要启用购买功能，并填写各语言购买地址，对应 `purchase_subscription_enabled` 和 `site_texts.purchase_subscription_url`。SuperAHHil 使用的公开地址是 `https://catfk.com/shop/EQSRAM2D`。开启支付功能后，用户可在「充值/兑换」的兑换区打开商店。商店交付管理员创建的兑换码，用户回到原页面即可兑换。关闭在线支付不影响兑换已有的码。
 
 私信入口是 `/messages`。OpenAI 提供商在“编辑提供商 → 请求与协议”中选择 Client Class，未设置时为“不限”。Codex 分类使用入站 User-Agent 和 Originator，可伪造的请求头不能代替身份认证。
 

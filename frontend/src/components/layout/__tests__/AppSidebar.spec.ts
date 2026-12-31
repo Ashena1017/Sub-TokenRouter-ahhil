@@ -28,6 +28,7 @@ import type { PluginUI } from '@/api/plugins.types'
 const state = vi.hoisted(() => ({
   plugins: [] as PluginUI[], // Accepted plugin contribution fixtures.
   isAdmin: false, // Administrator navigation fixture switch.
+  path: '/dashboard', // Current account route.
   collapsed: false, // Sidebar width fixture switch.
   scrollTop: 0, // Remembered navigation scroll offset.
   settings: {} as Record<string, boolean>, // Public navigation feature flags.
@@ -35,7 +36,7 @@ const state = vi.hoisted(() => ({
   closeMobile: vi.fn(), // Shared mobile-drawer close observation.
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/dashboard', fullPath: '/dashboard' }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ path: state.path, fullPath: state.path }) }))
 vi.mock('@/stores/plugins', () => ({ usePluginsStore: () => ({ plugins: state.plugins }) }))
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
@@ -78,6 +79,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   state.plugins = []
   state.isAdmin = false
+  state.path = '/dashboard'
   state.collapsed = false
   state.scrollTop = 0
   state.settings = {}
@@ -336,11 +338,30 @@ describe('AppSidebar navigation', () => {
     expect(paths).toContain('/team')
     expect(paths).toContain('/creative')
     expect(paths).toContain('/usage-ranking')
-    expect(paths).not.toContain('/purchase')
+    expect(paths).toContain('/purchase')
+    expect(paths).not.toContain('/subscribe')
     expect(paths).not.toContain('/orders')
     expect(paths).not.toContain('/affiliate')
     expect(paths).not.toContain('/admin/risk-control')
   })
+})
+
+/**
+ * Both account roles reach checkout through My Subscriptions. The shared entry stays
+ * highlighted during payment, and the sidebar has one destination for each account task.
+ */
+it.each([false, true])('groups subscription checkout for administrator=%s', (isAdmin) => {
+  state.isAdmin = isAdmin
+  state.path = '/subscribe'
+  state.settings = { payment_enabled: true }
+  const sidebar = mountSidebar()
+  expect(sidebar.get('[to="/purchase"]').text()).toContain('nav.recharge')
+  expect(sidebar.find('[to="/subscribe"]').exists()).toBe(false)
+  expect(sidebar.get('[to="/subscriptions"]').text()).toContain('nav.mySubscriptions')
+  expect(sidebar.get('[to="/subscriptions"]').classes()).toContain('sidebar-link-active')
+  expect(sidebar.find('[to="/orders"]').exists()).toBe(true)
+  expect(sidebar.find('[to="/redeem"]').exists()).toBe(false)
+  expect(sidebar.find('[to="/purchase/redeem"]').exists()).toBe(false)
 })
 
 // Different plugins declare tied priorities and both user and administrator menus.

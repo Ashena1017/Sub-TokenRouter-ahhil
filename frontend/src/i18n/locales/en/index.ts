@@ -8,6 +8,7 @@ import requests from './requests'
 import pelican from './pelican'
 import channelMonitor from './channelMonitor'
 import identityGroups from './identityGroups'
+import creditPacks from './creditPacks'
 import plugins from './plugins'
 
 // index.ts assembles the English interface catalog from domain dictionaries and
@@ -16,6 +17,7 @@ import plugins from './plugins'
 // retained if domain modules define the same key.
 
 export default {
+  creditPacks,
   identityGroups,
   channelMonitor,
   pelican,

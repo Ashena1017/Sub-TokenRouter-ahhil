@@ -43,6 +43,9 @@ func RegisterSubscriptionRoutes(admin *gin.RouterGroup, endpoint *AdminSubscript
 	subscriptions := admin.Group("/subscriptions")
 	{
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.list"], endpoint.List)
+		adminapi.Register(subscriptions, ManagementOperations["subscriptions.credit_packs.list"], endpoint.CreditPackPlans)
+		adminapi.Register(subscriptions, ManagementOperations["subscriptions.credit_packs.create"], endpoint.SaveCreditPackPlan)
+		adminapi.Register(subscriptions, ManagementOperations["subscriptions.credit_packs.update"], endpoint.SaveCreditPackPlan)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.get"], endpoint.GetByID)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.progress.list"], endpoint.GetProgress)
 		adminapi.Register(subscriptions, ManagementOperations["subscriptions.assign.create"], endpoint.Assign)

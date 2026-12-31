@@ -1,6 +1,9 @@
 <template>
   <AppLayout>
-    <template #page-heading-actions>
+    <template v-if="regularPlansEnabled" #page-heading-meta>
+      <SubscriptionTabs v-model="showPacks" />
+    </template>
+    <template v-if="!showPacks" #page-heading-actions>
       <div class="flex items-center justify-end gap-2">
         <button
           class="btn btn-secondary shrink-0 btn-icon"
@@ -16,7 +19,8 @@
         </button>
       </div>
     </template>
-    <TablePageLayout>
+    <CreditPacksPanel v-if="showPacks" />
+    <TablePageLayout v-else>
       <template #table>
         <DataTable
           column-order-storage-key="admin-payment-plans-column-order"
@@ -110,8 +114,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI } from '@/api/admin/payment'
 import type { AdminPaymentConfig } from '@/api/admin/payment'
@@ -124,13 +129,14 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/table/DataTable.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import SubscriptionTabs from '@/components/payment/SubscriptionTabs.vue'
 import PlanEditDialog from './PlanEditDialog.vue'
 import { currencySymbol } from '@/utils/payment/currency'
 
-// AdminPaymentPlansView.vue lists subscription plans and coordinates editing, sale
-// availability, and deletion. Plan prices use each plan's currency with USD for legacy
-// empty values, while optional payment configuration supplies the edit dialog's conversion
-// preview.
+// AdminPaymentPlansView.vue manages regular subscriptions and wallet-funded credit
+// packs. The selected tab lives in the URL so administrators can reopen the catalog
+// they were editing. Sites with payments disabled can still sell packs for balance.
+// Regular prices use each plan's currency with USD for legacy empty values.
 
 // t resolves the locale labels used by payment controls, validation messages, and
 // displayed order information.
@@ -138,6 +144,19 @@ const { t } = useI18n()
 // appStore provides page feedback for completed operations and request failures while
 // handlers retain their local view state.
 const appStore = useAppStore()
+const route = useRoute()
+const router = useRouter()
+const CreditPacksPanel = defineAsyncComponent(() => import('../CreditPacksPanel.vue'))
+const regularPlansEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false)
+const showPacks = computed({
+  get: () => !regularPlansEnabled.value || route.query.tab === 'credit-packs',
+  set: (selected: boolean) => {
+    void router.replace({
+      query: { ...route.query, tab: selected ? 'credit-packs' : undefined },
+      hash: route.hash,
+    })
+  },
+})
 
 // planCurrencySymbol resolves the symbol for a plan's configured currency code. An empty
 // or absent code is interpreted as USD for legacy plan prices displayed in the management
@@ -293,8 +312,17 @@ async function handleDeletePlan() {
   }
 }
 
-onMounted(() => {
-  void loadPaymentConfig()
-  loadPlans()
-})
+watch(
+  showPacks,
+  (selected) => {
+    if (selected) {
+      showPlanDialog.value = false
+      showDeletePlanDialog.value = false
+      return
+    }
+    void loadPaymentConfig()
+    void loadPlans()
+  },
+  { immediate: true },
+)
 </script>

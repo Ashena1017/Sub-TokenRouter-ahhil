@@ -882,12 +882,12 @@ func (s *Eligibility) CheckBillingEligibility(ctx context.Context, user *UserSum
 			if !IsSubscriptionQuotaExceeded(err) {
 				return err
 			}
-			if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
+			if err := s.checkBalanceEligibility(ctx, user.ID, billingMode, group); err != nil {
 				return err
 			}
 		}
 	} else {
-		if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
+		if err := s.checkBalanceEligibility(ctx, user.ID, billingMode, group); err != nil {
 			return err
 		}
 	}
@@ -989,7 +989,7 @@ func (s *Eligibility) BalanceBelowEligibilityThreshold(balance float64) bool {
 // this funding check. Cache and direct/coalesced storage behavior come from
 // GetUserBalance; subscription-only paths bypassing balance skip these outcome
 // callbacks altogether.
-func (s *Eligibility) checkBalanceEligibility(ctx context.Context, userID int64) error {
+func (s *Eligibility) checkBalanceEligibility(ctx context.Context, userID int64, mode string, group *GroupSnapshot) error {
 	balance, err := s.GetUserBalance(ctx, userID)
 	if err != nil {
 		if s.circuitBreaker != nil {
@@ -1003,10 +1003,34 @@ func (s *Eligibility) checkBalanceEligibility(ctx context.Context, userID int64)
 	}
 
 	if s.BalanceBelowEligibilityThreshold(balance) {
+		if mode == APIKeyBillingModeAuto && group != nil {
+			packs, err := s.availableCreditPacks(ctx, userID, group.ID)
+			if err != nil {
+				return err
+			}
+			if len(packs) > 0 {
+				return nil
+			}
+		}
 		return ErrInsufficientBalance
 	}
 
 	return nil
+}
+
+func (s *Eligibility) availableCreditPacks(ctx context.Context, userID, groupID int64) ([]CreditPack, error) {
+	if s == nil || s.options == nil || userID <= 0 || groupID <= 0 {
+		return nil, nil
+	}
+	reader := s.options().CreditPacks
+	if reader == nil {
+		return nil, nil
+	}
+	packs, err := reader.AvailableCreditPacks(ctx, userID, groupID)
+	if err != nil {
+		return nil, ErrBillingServiceUnavailable.WithCause(err)
+	}
+	return packs, nil
 }
 
 // newBillingCircuitBreaker returns nil when disabled or initializes a closed

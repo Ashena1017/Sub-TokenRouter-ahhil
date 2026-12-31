@@ -27,8 +27,8 @@ const PREFETCH_ADJACENCY: Record<string, string[]> = {
 
   '/dashboard': ['/keys'],
   '/keys': ['/dashboard', '/usage'],
-  '/usage': ['/keys', '/redeem'],
-  '/redeem': ['/usage', '/profile'],
+  '/usage': ['/keys', '/purchase'],
+  '/purchase': ['/usage', '/profile'],
   '/profile': ['/dashboard', '/keys'],
 }
 

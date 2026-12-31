@@ -32,6 +32,7 @@ var billingAssemblyProviders = wire.NewSet(
 	provideBillingPriceResolver,
 	provideSubscriptionExpiry,
 	provideBillingPlans,
+	billingpostgres.NewCreditPackStore,
 	wire.Bind(new(billinghttpapi.RedeemAdministrator), new(*billing.RedeemAdmin)),
 	provideRedeemAdministration,
 	provideBalanceAdjuster,

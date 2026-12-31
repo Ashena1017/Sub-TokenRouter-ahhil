@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-4">
     <!-- Preset amounts use a button grid under the section heading supplied by the parent. -->
-    <div class="grid grid-cols-3 gap-2 sm:grid-cols-5">
+    <div class="grid grid-cols-3 gap-2">
       <button
         v-for="amt in filteredAmounts"
         :key="amt"

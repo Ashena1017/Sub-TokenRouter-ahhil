@@ -15,7 +15,7 @@
 - [关键业务接口约定](#关键业务接口约定)：
   - [身份登录与 One Tap](#身份登录与-one-tap)、[API Key 结算策略](#api-key-结算策略)、[API Key 凭据轮换](#api_key_rotation)。
   - [Codex 模型发现](#codex_model_discovery)、[分组协议、价格与路由策略](#分组协议价格与路由策略)、[提供商管理、测试与调度诊断](#提供商管理测试与调度诊断)、[创作台接口与管理设置](#创作台接口与管理设置)。
-  - [支付管理恢复](#payment_admin_recovery)、[用户专属充值倍率与下单校验](#personal_recharge_multiplier_api)、[订阅自助撤销](#subscription_self_revoke_api)、[使用记录后台导出与统计筛选](#usage_export_tasks_api)。
+  - [支付管理恢复](#payment_admin_recovery)、[用户专属充值倍率与下单校验](#personal_recharge_multiplier_api)、[额度套餐接口](#credit_pack_api)、[订阅自助撤销](#subscription_self_revoke_api)、[使用记录后台导出与统计筛选](#usage_export_tasks_api)。
   - [公告接口](#announcement_api)、[社交分享封面](#social_share_image)、[站点页面](#site_pages)、[备份与系统维护](#备份与系统维护)、[SystemOne 与 MCP OAuth 入口](#systemone-与-mcp-oauth-入口)。
 - [面板命令幂等](#write_idempotency)：幂等键构成、重放、冲突和存储故障策略。
 - [响应、错误与性能计时](#response_errors)：面板 envelope、协议错误格式与 `usage_logs.timings` 指标口径。
@@ -175,7 +175,7 @@ RequestLogger
 
 | 字段 | 规则 |
 | --- | --- |
-| `billing_mode`、`preferred_subscription_id` | `billing_mode` 支持 `auto`、`subscription`、`balance`。省略或 `auto` 时先扣订阅、不足由余额补足；`balance` 清除指定订阅；`subscription` 须指定当前付款主体（个人为本人，团队为 Team Owner）的有效订阅。 |
+| `billing_mode`、`preferred_subscription_id` | `billing_mode` 支持 `auto`、`subscription`、`balance`。省略或 `auto` 时依次使用额度套餐、常规订阅和余额；`balance` 清除指定订阅；`subscription` 须指定当前付款主体（个人为本人，团队为 Team Owner）的有效常规订阅。 |
 | `fast_mode_policy` | 取值 `follow_request`、`force_on`、`force_ultrafast`、`force_off`。创建省略或空串默认 `follow_request`；更新省略保留原值，传空串恢复 `follow_request`。详见 [Fast 与 Ultra Fast 策略](openai_upstream.md#openai_fast_policy)。 |
 | `quota`、`rate_limit_5h`、`rate_limit_1d`、`rate_limit_7d` | 有限、非负、小于 `1e12` 的 USD 数值（适配 `DECIMAL(20,8)`）；`0` 表示不限额。 |
 | `expires_in_days`、`expires_at` | 创建省略 `expires_in_days` 永不过期，提供须大于 0；更新传空 `expires_at` 清除到期时间，合法 RFC3339 设置到期点。 |
@@ -277,7 +277,7 @@ RequestLogger
 
 普通 Key 需要绑定一个可用的分组。历史上没有绑定分组的 Key，字符串仍然保留，调用前需要先绑定；系统没有不经过分组的调度入口。`fallback_when_group_unavailable` 只能回退到管理员配置的回退分组，目标分组要重新检查权限、模型、协议、团队和订阅范围。
 
-`POST /api/v1/keys` 和 `PUT /api/v1/keys/{id}` 接受 `billing_mode`（`auto`、`subscription`、`balance`）和可空的 `preferred_subscription_id`。省略模式或使用 `auto` 时，先用订阅，不足的部分由余额补足；`balance` 会清除指定的订阅；`subscription` 需要指定当前付款主体的一份有效订阅。
+`POST /api/v1/keys` 和 `PUT /api/v1/keys/{id}` 接受 `billing_mode`（`auto`、`subscription`、`balance`）和可空的 `preferred_subscription_id`。省略模式或使用 `auto` 时，先用适用的额度套餐，再用常规订阅，不足的部分由余额补足；`balance` 会清除指定的订阅；`subscription` 需要指定当前付款主体的一份有效常规订阅。后两种模式均跳过额度套餐。
 
 个人 Key 的付款主体是本人，团队 Key 的付款主体是 Team Owner。
 
@@ -323,6 +323,15 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 | `GET /api/v1/payment/checkout-info` | 需用户 JWT，返回 `subscription_usd_to_cny_rate`、`min_amount`、`max_amount`、`balance_recharge_multiplier`、`default_balance_recharge_multiplier` 与可空 `user_balance_recharge_multiplier` |
 | `order_type` | 省略或空串表 `balance`，其余仅接受 `subscription`，未知值返回 `INVALID_CHECKOUT_ORDER_TYPE` |
 | 折算与到账金额 | 正数本金折算为零返回 `INVALID_AMOUNT`；余额到账舍入为零、非有限或 `>= 1e12` 返回 `INVALID_CREDITED_AMOUNT` |
+
+<a id="credit_pack_api"></a>
+### 额度套餐接口
+
+- 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans` 和本人已购份额 `packs`。每个计划包含已发行量 `issued` 和本人累计购买量 `purchased`。已购份额包含生效、到期时间和 `used`、`daily_used`、`monthly_used`、`available`。网关 `/v1/usage` 的 `source` 仍描述常规订阅或余额；套餐详情以此接口为准。
+- 用户 JWT：`POST /api/v1/subscriptions/credit-packs/purchase` 提交 `plan_id`、`revision` 和 `purchase_id`，成功返回 `{id}`，指向已购份额。`purchase_id` 为 8 至 128 个 ASCII 字母、数字或 `._:-`。重试同一次购买须复用相同的三个值；另购一份使用新标识。服务端从身份和锁定的计划读取付款人、价格与条款。
+- 管理员：`GET /api/v1/admin/subscriptions/credit-packs` 包含已下架计划。`POST` 同一路径创建计划，`PUT /api/v1/admin/subscriptions/credit-packs/:id` 携带最新 `revision` 替换条款，两者返回计划 `{id}`。
+- 销售条款：`name`、`price`、`total`、`daily_limit`、`monthly_limit`、`validity_days`、`purchase_limit`、`issuance_limit`、`group_ids`、`enabled`。金额最多 8 位小数，有效期为 1 至 36500 天。限额和限购规则见[额度套餐](../domains/payments_and_entitlements.md#credit_packs)。
+- `400`：`CREDIT_PACK_INVALID` 参数无效、`CREDIT_PACK_GROUP` 分组无效、`INSUFFICIENT_BALANCE` 可用余额不足。`409`：`CREDIT_PACK_SOLD_OUT` 售罄、`CREDIT_PACK_LIMIT` 触及个人限购、`CREDIT_PACK_CHANGED` 版本或购买标识冲突、已下架、分组已失效或新上限低于已发行量。发生冲突后重新读取套餐。
 
 <a id="subscription_self_revoke_api"></a>
 ### 订阅自助撤销

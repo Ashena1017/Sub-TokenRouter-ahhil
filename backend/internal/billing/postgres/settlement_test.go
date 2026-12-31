@@ -181,6 +181,9 @@ func TestReserveUsageBillingBatchImageBilling_UsesBalanceRateAfterPartialSubscri
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	mock.ExpectQuery(`FROM credit_packs p .* FOR UPDATE OF p`).
+		WithArgs(int64(42), now, sqlmock.AnyArg(), sqlmock.AnyArg(), "{7}").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`(?s)SELECT\s+id,\s+plan_id,.*FROM user_subscriptions.*FOR UPDATE`).
 		WithArgs(int64(42), billing.SubscriptionStatusActive, billing.SubscriptionStatusPending, nil, int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{

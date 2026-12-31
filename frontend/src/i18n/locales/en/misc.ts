@@ -262,22 +262,21 @@ export default {
     dockerRecreate: 'Recreate the container',
   },
   purchase: {
-    title: 'Recharge / Subscription',
-    description: 'Top up your balance or subscribe to a plan',
+    title: 'Top Up / Redeem',
+    description: 'Top up online or redeem a code',
+    subscriptionDescription: 'Choose a plan and confirm payment',
     openInNewTab: 'Open in new tab',
     notEnabledTitle: 'Feature not enabled',
-    notEnabledDesc:
-      'The administrator has not enabled the recharge/subscription entry. Please contact admin.',
-    notConfiguredTitle: 'Recharge / Subscription URL not configured',
-    notConfiguredDesc:
-      'The administrator enabled the entry but has not configured a recharge/subscription URL. Please contact admin.',
+    notEnabledDesc: 'Online top-ups are disabled. Please contact the administrator.',
+    notConfiguredTitle: 'Top-up URL not configured',
+    notConfiguredDesc: 'Ask the administrator to configure the top-up URL.',
     buyRedeemCode: 'Buy redemption codes',
     redeemCodeDescription:
       'Buy a code from the shop, then return here to redeem your balance or subscription.',
     redeemPurchasedCode: 'Already have a code? Redeem it',
     shopEnabled: 'Show the redemption code shop',
     shopHint:
-      'Show a shop link on the Recharge / Subscription page. The shop must sell codes issued by this site. Enable payments to make the page accessible.',
+      'Show a shop link in the Redeem section of Top Up / Redeem when payments are enabled. The shop must sell codes issued by this site.',
     shopUrl: 'Redemption code shop URL',
   },
   customPage: {
@@ -317,7 +316,7 @@ export default {
   },
   userSubscriptions: {
     title: 'My Subscriptions',
-    description: 'View your subscription plans and usage',
+    description: 'Check usage, renew or buy a plan',
     noActiveSubscriptions: 'No Active Subscriptions',
     failedToLoad: 'Failed to load subscriptions',
     status: {
@@ -591,7 +590,7 @@ export default {
     },
   },
   payment: {
-    title: 'Recharge / Subscription',
+    title: 'Top Up',
     amountLabel: 'Amount',
     paymentAmount: 'Payment Amount',
     creditedBalance: 'Credited Balance',
@@ -734,10 +733,9 @@ export default {
     rechargeAccount: 'Recharge Account',
     activeSubscription: 'Active Subscription',
     noActiveSubscription: 'No active subscription',
-    tabTopUp: 'Pay-as-you-go',
-    tabSubscribe: 'Subscribe',
+    onlineTopUp: 'Online top-up',
     noPlans: 'No subscription plans available',
-    notAvailable: 'Top-up is currently unavailable',
+    notAvailable: 'Online top-ups are currently unavailable',
     confirmSubscription: 'Confirm Subscription',
     confirmCancel: 'Are you sure you want to cancel this order?',
     amountTooLow: 'Minimum amount is {min}',

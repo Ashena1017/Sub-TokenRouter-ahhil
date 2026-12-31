@@ -62,6 +62,7 @@ type AuthorizationSubscriptions interface {
 
 // APIKeyAuthorizationOptions configures authentication and binding of the authorized key to the request.
 type APIKeyAuthorizationOptions struct {
+	CreditPacks billing.CreditPackReader
 	// Authentication supplies credential readers and observation callbacks. The
 	// constructors copy these options and select the protocol-specific Google flag.
 	Authentication keyhttp.AuthenticationOptions
@@ -243,6 +244,17 @@ func newAPIKeyAuthorization(apiKeyService *apikey.APIKeyService, subscriptionSer
 		// Publish that checked object so later billing uses the subscription admission validated.
 		if !skipBilling {
 			checked, failure := admission.CheckConsumption(c.Request.Context(), admission.ConsumptionInput{Status: apiKey.Status, Limits: apiKey, Balance: apiKey.User.Balance, Subscription: subscription}, subscriptionService)
+			if failure != nil && failure.Kind == admission.InsufficientBalance && options.CreditPacks != nil &&
+				apikey.APIKeyEffectiveBillingMode(apiKey) == billing.APIKeyBillingModeAuto {
+				packs, err := options.CreditPacks.AvailableCreditPacks(c.Request.Context(), apiKey.User.ID, creditPackGroups(c, apiKey)...)
+				if err != nil {
+					renderer.abort(c, http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", "Failed to read credit packs")
+					return
+				}
+				if len(packs) > 0 {
+					failure = nil
+				}
+			}
 			if failure != nil {
 				switch failure.Kind {
 				case admission.KeyQuotaExceeded:
@@ -297,6 +309,23 @@ func newAPIKeyAuthorization(apiKeyService *apikey.APIKeyService, subscriptionSer
 		finishAuth()
 		c.Next()
 	}
+}
+
+// creditPackGroups uses a single selected group for consumption. A composite
+// model listing has no selected prefix, so it can use any mapped group for
+// this funding check. Model visibility still follows the group's access rules.
+func creditPackGroups(ctx *gin.Context, key *apikey.APIKey) []int64 {
+	if key.GroupID != nil {
+		return []int64{*key.GroupID}
+	}
+	if !key.IsComposite || !IsCompositeKeyModelListEndpoint(ctx.Request.Method, ctx.Request.URL.Path) {
+		return nil
+	}
+	groups := make([]int64, 0, len(key.CompositeGroups))
+	for _, binding := range key.CompositeGroups {
+		groups = append(groups, binding.GroupID)
+	}
+	return groups
 }
 
 // AbortAPIKeyQuotaError rejects exhausted key quota using the endpoint's error shape.

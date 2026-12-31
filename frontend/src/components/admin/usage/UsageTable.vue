@@ -373,6 +373,9 @@
                   >{{ t('usage.longContextSurcharge') }}</span
                 >
               </div>
+              <div v-if="hasCreditPack(row)" class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('creditPacks.title') }}
+              </div>
               <div
                 v-if="row.system_usage?.cost_state === 'partial'"
                 class="text-xs text-gray-500 dark:text-gray-400"
@@ -1017,6 +1020,31 @@
                 formatDetailedBalance(tooltipData?.actual_cost)
               }}</span>
             </div>
+            <template v-if="tooltipData && hasCreditPack(tooltipData)">
+              <div
+                v-for="(source, index) in tooltipData.billing_allocations"
+                :key="index"
+                class="flex items-center justify-between gap-6"
+              >
+                <span class="text-gray-400">
+                  {{
+                    t(
+                      source.type === 'credit_pack'
+                        ? 'creditPacks.title'
+                        : source.type === 'subscription'
+                          ? 'creditPacks.standard'
+                          : 'creditPacks.balance',
+                    )
+                  }}
+                  <template v-if="source.credit_pack_id || source.subscription_id"
+                    >#{{ source.credit_pack_id ?? source.subscription_id }}</template
+                  >
+                </span>
+                <span class="font-medium text-white">{{
+                  formatDetailedBalance(source.amount_usd)
+                }}</span>
+              </div>
+            </template>
             <!-- Provider billing (separated from user billing) -->
             <template v-if="showProviderBilling">
               <div
@@ -1534,6 +1562,10 @@ const tooltipReady = ref(false)
 const tooltipRef = ref<HTMLElement | null>(null)
 const tooltipPosition = ref<TooltipPosition>({ x: 0, y: 0, arrowY: 0, placement: 'overlay' })
 const tooltipData = ref<AdminUsageLog | null>(null)
+
+function hasCreditPack(row: AdminUsageLog) {
+  return row.billing_allocations?.some((source) => source.type === 'credit_pack')
+}
 
 // showUsageRate follows the group recorded for this request. When that group
 // cannot be resolved, only administrators can see the historical rate.

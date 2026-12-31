@@ -70,6 +70,9 @@ func newGatewayAuthorization(keys *apikey.APIKeyService, subscriptions *billing.
 	var reader gatewayhttp.AuthorizationSubscriptions
 	if subscriptions != nil {
 		reader = subscriptions
+		if subscriptions.CreditPacks != nil {
+			options.CreditPacks = subscriptions.CreditPacks.Store
+		}
 	}
 	nativeKeys := keys
 	if google {

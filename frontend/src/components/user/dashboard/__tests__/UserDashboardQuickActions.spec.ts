@@ -10,8 +10,7 @@ import UserDashboardQuickActions from '../UserDashboardQuickActions.vue'
 // availability. It checks visible destinations and navigation while the app store supplies
 // deterministic public payment settings for each scenario, including changes after mount.
 
-// Router spies capture shortcut navigation while the
-// app store controls payment-entry visibility in each scenario.
+// Router spies capture shortcut navigation while the app store controls the recharge description.
 const routerPush = vi.fn()
 
 vi.mock('vue-router', () => ({
@@ -32,26 +31,27 @@ describe('UserDashboardQuickActions', () => {
     vi.clearAllMocks()
   })
 
-  // Public settings initially omit payment availability and later enable it. The test
-  // protects conditional purchase visibility and verifies that its action navigates to the
-  // purchase page.
-  it('仅在支付系统启用时展示购买入口并跳转到购买页', async () => {
+  // Online payment becomes available after mount. Both shortcuts keep their destinations
+  // while recharge starts advertising online payment alongside code redemption.
+  it('保留充值兑换和我的订阅入口，支付开关只改变充值说明', async () => {
     const appStore = useAppStore()
     const wrapper = mount(UserDashboardQuickActions)
 
-    expect(wrapper.find('[data-testid="purchase-quick-action"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="purchase-quick-action"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/purchase')
+    expect(wrapper.text()).toContain('redeem.description')
+    await wrapper.get('[data-testid="subscriptions-quick-action"]').trigger('click')
+    expect(routerPush).toHaveBeenLastCalledWith('/subscriptions')
 
     appStore.cachedPublicSettings = {
       payment_enabled: true,
     } as PublicSettings
     await nextTick()
 
-    const purchaseAction = wrapper.find('[data-testid="purchase-quick-action"]')
-    expect(purchaseAction.exists()).toBe(true)
-
-    await purchaseAction.trigger('click')
-
-    expect(routerPush).toHaveBeenCalledWith('/purchase')
+    expect(wrapper.text()).toContain('purchase.description')
+    expect(wrapper.text()).not.toContain('nav.buySubscription')
+    await wrapper.get('[data-testid="subscriptions-quick-action"]').trigger('click')
+    expect(routerPush).toHaveBeenLastCalledWith('/subscriptions')
     wrapper.unmount()
   })
 })

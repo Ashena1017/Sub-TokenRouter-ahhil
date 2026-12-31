@@ -14,7 +14,7 @@ import type { PluginAudience } from '@/api/plugins.types'
 //
 // Lists are translated and filtered reactively from public settings, administrator
 // settings, and accepted plugin descriptions. Administrator-only switches such as Ops
-// monitoring and payment plans come from the administrator settings store, which the
+// monitoring and payment orders come from the administrator settings store, which the
 // caller is responsible for fetching; until it loads, those entries stay hidden.
 
 // NavItem represents a destination or collapsible group in console navigation.
@@ -69,8 +69,7 @@ export function useNavigationItems(): NavigationItems {
   // is false. An unloaded or omitted setting keeps the entry visible.
   const flagUsageRankingAccess = () =>
     isPublicFeatureEnabled(appStore.cachedPublicSettings?.usage_ranking_enabled, true)
-  // flagPaymentAccess hides personal billing destinations until public settings explicitly
-  // enable payment, preventing unconfigured entries from flashing during bootstrap.
+  // flagPaymentAccess gates order history. Subscriptions and code redemption also work when payments are off.
   const flagPaymentAccess = () =>
     isPublicFeatureEnabled(appStore.cachedPublicSettings?.payment_enabled, false)
   // flagAffiliateAccess keeps affiliate navigation hidden unless public settings explicitly
@@ -132,21 +131,13 @@ export function useNavigationItems(): NavigationItems {
       { path: '/pelican-showcase', label: t('pelican.title'), icon: 'creative' as const },
       { path: '/usage', label: t('nav.usage'), icon: 'chart' as const },
       { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: 'creditCard' as const },
-      ...(flagPaymentAccess()
-        ? [
-            {
-              path: '/purchase',
-              label: t('nav.buySubscription'),
-              icon: 'recharge' as const,
-            },
-            {
-              path: '/orders',
-              label: t('nav.myOrders'),
-              icon: 'orderList' as const,
-            },
-          ]
-        : []),
-      { path: '/redeem', label: t('nav.redeem'), icon: 'gift' as const },
+      { path: '/purchase', label: t('nav.recharge'), icon: 'recharge' as const },
+      {
+        path: '/orders',
+        label: t('nav.myOrders'),
+        icon: 'orderList' as const,
+        featureFlag: flagPaymentAccess,
+      },
       ...(flagAffiliateAccess()
         ? [
             {
@@ -227,17 +218,11 @@ export function useNavigationItems(): NavigationItems {
             label: t('nav.userSubscriptions'),
             icon: 'users' as const,
           },
-          // Payment settings control plan management while user subscription management
-          // remains available in the same administrator group.
-          ...(adminSettingsStore.paymentEnabled
-            ? [
-                {
-                  path: '/admin/orders/plans',
-                  label: t('nav.paymentPlans'),
-                  icon: 'creditCard' as const,
-                },
-              ]
-            : []),
+          {
+            path: '/admin/orders/plans',
+            label: t('nav.paymentPlans'),
+            icon: 'creditCard' as const,
+          },
         ],
       },
       { path: '/admin/providers', label: t('nav.providers'), icon: 'globe' as const },

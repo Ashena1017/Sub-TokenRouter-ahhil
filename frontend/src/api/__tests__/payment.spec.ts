@@ -19,7 +19,7 @@ vi.mock('@/api/client', () => ({
 import { paymentAPI } from '@/api/payment'
 
 /**
- * payment.spec.ts checks public payment lookup payloads used by return flows.
+ * payment.spec.ts checks authenticated offers and public payment lookup payloads.
  * Separate cases retain legacy trade-number verification and signed resume-token
  * resolution, with mocked POST calls inspecting the endpoint and field used for
  * each lookup.
@@ -31,6 +31,16 @@ describe('payment api', () => {
     post.mockReset()
     get.mockResolvedValue({ data: {} })
     post.mockResolvedValue({ data: {} })
+  })
+
+  /**
+   * My Subscriptions needs offers before a buyer chooses a payment method. The list
+   * request carries the caller's cancellation signal and leaves checkout uninitialized.
+   */
+  it('loads cancellable sale offers from the plan listing', async () => {
+    const { signal } = new AbortController()
+    await paymentAPI.getPlans(signal)
+    expect(get).toHaveBeenCalledExactlyOnceWith('/payment/plans', { signal })
   })
 
   /**

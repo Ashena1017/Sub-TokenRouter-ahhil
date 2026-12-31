@@ -3,7 +3,6 @@ package admission
 import (
 	"context"
 	"errors"
-	"math"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
@@ -126,19 +125,7 @@ func (g *ChatCostGuard) CheckAndHold(ctx context.Context, input ChatCostGuardInp
 	if input.Key.Group != nil {
 		req.GroupRateMultiplier = &input.Key.Group.RateMultiplier
 	}
-	estimatedCost := req.EstimatedCharge()
-	if cfg.MaxRequestCost > 0 && estimatedCost > cfg.MaxRequestCost {
-		handle.Release(ctx)
-		return rejectChatCost(billing.ErrRequestCostLimitExceeded, input.Key, estimatedCost, cfg)
-	}
-	if g.holds == nil || estimatedCost <= 0 || math.IsNaN(estimatedCost) || math.IsInf(estimatedCost, 0) {
-		// Clear any hold left by an earlier failover attempt when this attempt is
-		// free or no hold manager is configured.
-		handle.SetHolds(ctx, nil)
-		return nil
-	}
-
-	lease, err := g.holds.Acquire(ctx, req)
+	lease, estimatedCost, err := g.holds.AcquireWithLimit(ctx, req, cfg.MaxRequestCost)
 	if err != nil {
 		handle.Release(ctx)
 		return rejectChatCost(err, input.Key, estimatedCost, cfg)

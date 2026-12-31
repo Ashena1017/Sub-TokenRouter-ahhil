@@ -79,9 +79,6 @@ export default {
     generateNewKey: 'Generate a new API key',
     viewUsage: 'View Usage',
     checkDetailedLogs: 'Check detailed usage logs',
-    purchasePlanOrRecharge: 'Purchase a plan or add balance',
-    redeemCode: 'Redeem Code',
-    addBalanceWithCode: 'Add balance with a code',
   },
   groups: {
     subscription: 'Sub',
@@ -207,7 +204,7 @@ export default {
         balance: 'Balance only',
       },
       modeHints: {
-        auto: 'Use available subscription allowance first and charge any remainder to the balance.',
+        auto: 'Use eligible credit packs first, then subscriptions, then the account balance.',
         subscription:
           'Use only the selected subscription. Its plan limits which groups you can choose.',
         balance: 'Charge all requests to the balance.',

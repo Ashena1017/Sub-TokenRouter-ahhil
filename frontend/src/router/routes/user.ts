@@ -107,15 +107,12 @@ export const userRoutes: RouteRecordRaw[] = [
   },
   {
     path: '/redeem',
+    redirect: { path: '/purchase', hash: '#redeem' },
+  },
+  {
+    path: '/purchase/redeem',
     name: 'Redeem',
-    component: () => import('@/views/user/RedeemView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: false,
-      title: 'Redeem Code',
-      titleKey: 'redeem.title',
-      descriptionKey: 'redeem.description',
-    },
+    redirect: { path: '/purchase', hash: '#redeem' },
   },
   {
     path: '/affiliate',
@@ -156,14 +153,27 @@ export const userRoutes: RouteRecordRaw[] = [
   },
   {
     path: '/purchase',
+    name: 'Recharge',
+    component: () => import('@/views/user/PaymentView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Top Up / Redeem',
+      titleKey: 'nav.recharge',
+      descriptionKey: 'purchase.description',
+    },
+  },
+  {
+    path: '/subscribe',
     name: 'PurchaseSubscription',
     component: () => import('@/views/user/PaymentView.vue'),
+    props: { key: 'subscribe' },
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
       title: 'Purchase Subscription',
       titleKey: 'nav.buySubscription',
-      descriptionKey: 'purchase.description',
+      descriptionKey: 'purchase.subscriptionDescription',
       requiresPayment: true,
     },
   },

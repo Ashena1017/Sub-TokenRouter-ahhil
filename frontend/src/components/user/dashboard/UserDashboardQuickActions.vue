@@ -57,7 +57,6 @@
       </button>
 
       <button
-        v-if="paymentEnabled"
         data-testid="purchase-quick-action"
         @click="router.push('/purchase')"
         class="group flex w-full items-center gap-3 rounded-control bg-surface-subtle p-3 text-left transition duration-normal hover:bg-surface-hover"
@@ -65,14 +64,14 @@
         <div
           class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-rose-100 transition-transform group-hover:scale-105 dark:bg-rose-900/30"
         >
-          <Icon name="creditCard" size="md" class="text-rose-600 dark:text-rose-400" />
+          <Icon name="recharge" size="md" class="text-rose-600 dark:text-rose-400" />
         </div>
         <div class="min-w-0 flex-1">
           <p class="text-sm font-medium text-gray-900 dark:text-dark-50">
-            {{ t('nav.buySubscription') }}
+            {{ t('nav.recharge') }}
           </p>
           <p class="text-xs text-gray-500 dark:text-dark-400">
-            {{ t('dashboard.purchasePlanOrRecharge') }}
+            {{ t(paymentEnabled ? 'purchase.description' : 'redeem.description') }}
           </p>
         </div>
         <Icon
@@ -84,20 +83,21 @@
       </button>
 
       <button
-        @click="router.push('/redeem')"
+        data-testid="subscriptions-quick-action"
+        @click="router.push('/subscriptions')"
         class="group flex w-full items-center gap-3 rounded-control bg-surface-subtle p-3 text-left transition duration-normal hover:bg-surface-hover"
       >
         <div
           class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-amber-100 transition-transform group-hover:scale-105 dark:bg-amber-900/30"
         >
-          <Icon name="gift" size="md" class="text-amber-600 dark:text-amber-400" />
+          <Icon name="layers" size="md" class="text-amber-600 dark:text-amber-400" />
         </div>
         <div class="min-w-0 flex-1">
           <p class="text-sm font-medium text-gray-900 dark:text-dark-50">
-            {{ t('dashboard.redeemCode') }}
+            {{ t('nav.mySubscriptions') }}
           </p>
           <p class="text-xs text-gray-500 dark:text-dark-400">
-            {{ t('dashboard.addBalanceWithCode') }}
+            {{ t('userSubscriptions.description') }}
           </p>
         </div>
         <Icon
@@ -119,16 +119,14 @@ import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 
 // UserDashboardQuickActions.vue provides compact links to account tasks from the
-// dashboard. Public payment settings determine purchase visibility, while the remaining
-// entries lead to the key, usage, and redemption pages. Every shortcut navigates through
-// the application router using the current account session.
+// dashboard. The recharge shortcut also opens code redemption when online payment is
+// disabled. My Subscriptions includes balance purchases regardless of that setting.
 
-// Router, translations, and availability stores supply destinations and feature visibility
+// Router, translations, and availability stores supply destinations and descriptions
 // for the dashboard shortcut buttons.
 const router = useRouter()
 const { t } = useI18n()
 const appStore = useAppStore()
-// paymentEnabled shows the purchase shortcut only after public settings report payment
-// enabled; unavailable settings keep it hidden.
+// paymentEnabled limits the recharge description to codes until online payment is available.
 const paymentEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled === true)
 </script>

@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n, type MessageContext } from 'vue-i18n'
-import RedeemView from '../RedeemView.vue'
+import RedeemPanel from '../RedeemPanel.vue'
 import zh from '@/i18n/locales/zh/dashboard'
 import en from '@/i18n/locales/en/dashboard'
 import { mockMotionEnvironment } from '@/__tests__/helpers/motion'
 
-// RedeemView.spec.ts checks redemption success, failure, refresh coordination, and focus
-// behavior through the production page. Controlled mutation and refresh promises distinguish
+// RedeemPanel.spec.ts checks redemption success, failure, refresh coordination, and focus
+// behavior through the production panel. Controlled mutation and refresh promises distinguish
 // granted benefits from later summary failures, while actual locale entries and the
 // celebration component verify messages, sequence timing, and disposal.
 
@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
     showError: vi.fn(),
     showWarning: vi.fn(),
     showSuccess: vi.fn(),
-    cachedPublicSettings: { balance_unit_symbol: '积分 ' },
+    cachedPublicSettings: { balance_unit_symbol: '积分 ', payment_enabled: true },
   },
 }))
 
@@ -39,9 +39,6 @@ vi.mock('@/stores/subscriptions', () => ({
   }),
 }))
 vi.mock('@/i18n', () => ({ getLocale: () => 'zh-CN' }))
-vi.mock('@/components/layout/AppLayout.vue', () => ({
-  default: { template: '<main><slot /></main>' },
-}))
 
 // wrapper retains the attached page for shared teardown, including cases that deliberately
 // unmount while a mutation is still pending.
@@ -68,11 +65,11 @@ function testMessages(messages: {
   }
 }
 
-// mountView mounts an attached redemption page with the selected locale and controlled
+// mountView mounts an attached redemption panel with the selected locale and controlled
 // stores. It flushes initial requests before returning, and shared teardown releases the
 // wrapper and restores timer or motion mocks.
 async function mountView(locale = 'zh') {
-  wrapper = mount(RedeemView, {
+  wrapper = mount(RedeemPanel, {
     attachTo: document.body,
     global: {
       plugins: [
@@ -85,7 +82,7 @@ async function mountView(locale = 'zh') {
       ],
       stubs: {
         transition: true,
-        AppLayout: { template: '<main><slot /></main>' },
+        ContentSkeleton: true,
         Icon: true,
         BalanceIcon: true,
         Pagination: true,
@@ -109,6 +106,7 @@ async function submit(code = 'GIFT-CODE') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.app.cachedPublicSettings.payment_enabled = true
   mockMotionEnvironment()
   mocks.redeem.mockReset().mockResolvedValue({ type: 'balance', value: 12.5 })
   mocks.getHistory.mockReset().mockResolvedValue({ items: [], total: 0 })
@@ -121,6 +119,16 @@ afterEach(() => {
   wrapper = undefined
   vi.restoreAllMocks()
   vi.useRealTimers()
+})
+
+/**
+ * Redemption owns its history request and input regardless of online payment settings.
+ */
+it.each([true, false])('在线支付开启状态为 %s 时仍可输入兑换码', async (enabled) => {
+  mocks.app.cachedPublicSettings.payment_enabled = enabled
+  const page = await mountView()
+  expect(page.find('#code').exists()).toBe(true)
+  expect(mocks.getHistory).toHaveBeenCalledOnce()
 })
 
 describe('兑换成功反馈', () => {

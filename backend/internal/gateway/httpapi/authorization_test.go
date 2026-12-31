@@ -45,6 +45,17 @@ type authTestSubscriptions struct {
 	refreshed *billing.UserSubscription
 }
 
+type authTestPacks struct{}
+
+func (authTestPacks) AvailableCreditPacks(_ context.Context, userID int64, groupIDs ...int64) ([]billing.CreditPack, error) {
+	for _, groupID := range groupIDs {
+		if userID == 12 && groupID == 5 {
+			return []billing.CreditPack{{ID: 42, Available: 1}}, nil
+		}
+	}
+	return nil, nil
+}
+
 // ReserveRequest records admission and returns the configured reservation result.
 // The fixed wait is one and a half seconds so the HTTP assertion can verify
 // upward rounding of Retry-After for either protocol's limit error.
@@ -216,6 +227,42 @@ func (s *authTestSubscriptions) EnsureWindowMaintenance(_ context.Context, sub *
 // billingContext.Available after subscription checks, and allow exhausted or
 // expired ordinary keys to read existing GET /v1/videos/:id tasks.
 func TestAPIKeyAuthorizationParityAndVideoReadBypass(t *testing.T) {
+	t.Run("zero balance requires auto mode and pack coverage", func(t *testing.T) {
+		for _, test := range []struct {
+			mode    string
+			groupID int64
+			status  int
+		}{
+			{billing.APIKeyBillingModeAuto, 5, http.StatusOK},
+			{billing.APIKeyBillingModeAuto, 6, http.StatusForbidden},
+			{billing.APIKeyBillingModeBalance, 5, http.StatusForbidden},
+		} {
+			repo := &authTestKeyRepo{key: &apikey.APIKey{
+				ID: 4, Key: "sk-pack", Status: apikey.StatusAPIKeyActive, UserID: 12, BillingMode: test.mode,
+				GroupID: &test.groupID, Group: &routing.Group{ID: test.groupID, Status: routing.StatusActive, Hydrated: true},
+				User: &identity.User{ID: 12, Status: identity.StatusActive, Role: "user"},
+			}}
+			keys := apikey.NewAPIKeyService(repo, nil, nil, nil, nil, &gatewayLimitCache{}, nil)
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			ctx.Request.Header.Set("Authorization", "Bearer sk-pack")
+			NewAPIKeyAuthorization(keys, &authTestSubscriptions{}, APIKeyAuthorizationOptions{CreditPacks: authTestPacks{}})(ctx)
+			keys.Stop()
+			require.Equal(t, test.status, recorder.Code, recorder.Body.String())
+		}
+	})
+	t.Run("only composite model lists check all mappings", func(t *testing.T) {
+		key := &apikey.APIKey{IsComposite: true, CompositeGroups: []apikey.APIKeyCompositeGroup{{GroupID: 4}, {GroupID: 5}}}
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		require.Equal(t, []int64{4, 5}, creditPackGroups(ctx, key))
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		require.Empty(t, creditPackGroups(ctx, key))
+		key.GroupID = &key.CompositeGroups[0].GroupID
+		require.Equal(t, []int64{4}, creditPackGroups(ctx, key))
+	})
+
 	t.Run("google rejects unbound ordinary key before funding or RPM", func(t *testing.T) {
 		repo := &authTestKeyRepo{key: &apikey.APIKey{
 			ID:     1,

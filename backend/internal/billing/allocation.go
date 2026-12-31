@@ -7,9 +7,10 @@ package billing
 // terms so fulfillment can grant the recorded duration and quotas after
 // the current plan configuration has changed.
 
-// Funding-source labels distinguish subscription quota from wallet balance
+// Funding-source labels distinguish packs, subscription quota and wallet balance
 // when settlement persists allocations or task capture reads recorded holds.
 const (
+	BillingAllocationTypeCreditPack   BillingAllocationType = "credit_pack"
 	BillingAllocationTypeSubscription BillingAllocationType = "subscription" // subscription quota funding
 	BillingAllocationTypeBalance      BillingAllocationType = "balance"      // user wallet funding
 )
@@ -34,10 +35,14 @@ type SubscriptionPlanSnapshot struct {
 // BillingAllocationType names the source consumed by one recorded funding allocation.
 type BillingAllocationType string
 
-// BillingAllocation retains a source charge or hold and its optional subscription identity.
+// BillingAllocation retains a charge or hold. Pack anchors are Unix seconds at
+// local midnight, used to reverse only counters from the reserved windows.
 type BillingAllocation struct {
-	Type      BillingAllocationType `json:"type"`       // recorded funding source
-	AmountUSD float64               `json:"amount_usd"` // USD source charge
+	CreditPackID int64                 `json:"credit_pack_id,omitempty"`
+	PackDay      int64                 `json:"pack_day,omitempty"`
+	PackMonth    int64                 `json:"pack_month,omitempty"`
+	Type         BillingAllocationType `json:"type"`       // recorded funding source
+	AmountUSD    float64               `json:"amount_usd"` // USD source charge
 	// BaseAmountUSD and RateMultiplier retain source-specific pricing
 	// details for task snapshots. AmountUSD is the charged or reserved
 	// quantity. Capture uses recorded rates when the command has snapshot
@@ -51,4 +56,13 @@ type BillingAllocation struct {
 	// source and amount.
 	SubscriptionID *int64 `json:"subscription_id,omitempty"` // funded user subscription
 	PlanID         *int64 `json:"plan_id,omitempty"`         // funded subscription plan
+}
+
+func (allocation BillingAllocation) IsQuotaHold() bool {
+	return allocation.AmountUSD > 0 && ((allocation.Type == BillingAllocationTypeSubscription && allocation.SubscriptionID != nil) ||
+		(allocation.Type == BillingAllocationTypeCreditPack && allocation.CreditPackID > 0))
+}
+
+func (allocation BillingAllocation) shouldRelease(amount float64) bool {
+	return amount > taskCostEpsilon || (allocation.Type == BillingAllocationTypeCreditPack && amount > 0)
 }

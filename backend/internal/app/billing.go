@@ -60,15 +60,21 @@ func provideKeyUsageStore(db *sql.DB) *billingpostgres.KeyUsageStore {
 // caches. It captures options at assembly time and supplies tracked maintenance
 // callbacks; runtime lifecycle hooks start and drain the service's cache
 // workers separately.
-func provideBillingEligibility(cache billing.BillingCache, users *identitypostgres.UserStore, keys *billingpostgres.KeyUsageStore, cfg *config.Config, tasks *lifecycle.Tasks, calendar timezone.Calendar) *billing.Eligibility {
+func provideBillingEligibility(cache billing.BillingCache, users *identitypostgres.UserStore, keys *billingpostgres.KeyUsageStore, cfg *config.Config, tasks *lifecycle.Tasks, calendar timezone.Calendar, packs *billingpostgres.CreditPackStore) *billing.Eligibility {
 	options := billingEligibilityOptions(cfg, calendar)
+	options.CreditPacks = packs
 	return billing.NewEligibility(cache, billingIdentityUsers{Repository: users}, keys, func() billing.EligibilityOptions { return options }, logging.LegacyPrintf, func(name string, fn func()) { tasks.Go(name, fn) })
 }
 
 // provideBillingSubscriptions binds subscription mutations and localized group
 // reads to the shared calendar.
-func provideBillingSubscriptions(groups *routingpostgres.GroupStore, repo billing.UserSubscriptionRepository, client *dbent.Client, calendar timezone.Calendar) *billing.SubscriptionService {
-	return billing.NewSubscriptionService(billingGroups{Repository: groups}, repo, billingpostgres.NewSubscriptionMutations(client), billing.DateRuntime{Now: time.Now, Calendar: &calendar})
+func provideBillingSubscriptions(groups *routingpostgres.GroupStore, repo billing.UserSubscriptionRepository, client *dbent.Client, calendar timezone.Calendar, packs *billingpostgres.CreditPackStore, eligibility *billing.Eligibility, auth apikey.APIKeyAuthCacheInvalidator) *billing.SubscriptionService {
+	service := billing.NewSubscriptionService(billingGroups{Repository: groups}, repo, billingpostgres.NewSubscriptionMutations(client), billing.DateRuntime{Now: time.Now, Calendar: &calendar})
+	service.CreditPacks = &billing.CreditPacks{Store: packs, Invalidate: func(ctx context.Context, userID int64) {
+		_ = eligibility.InvalidateUserBalance(ctx, userID)
+		auth.InvalidateAuthCacheByUserID(ctx, userID)
+	}}
+	return service
 }
 
 // provideSettlementStore binds funds persistence and task participants to the

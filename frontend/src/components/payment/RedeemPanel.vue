@@ -1,224 +1,206 @@
 <template>
-  <AppLayout fit-viewport>
-    <!-- Keep the main content stretched within the flex-column layout. Narrow screens stack redemption, history, and subscriptions; wide screens reserve the left column for benefits and let history scroll across both rows. -->
-    <div
-      class="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[22.5rem_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)]"
-    >
-      <section data-testid="redeem-panel" class="card p-4 sm:p-6">
-        <UserIdentityBenefits class="mb-4" />
-        <div class="flex flex-col gap-4">
-          <RedeemCelebration
-            :sequence="celebration?.sequence ?? 0"
-            :title="celebration?.title ?? ''"
-            :detail="celebration?.detail ?? ''"
-          >
-            <dl class="grid grid-cols-2 gap-4">
-              <div>
-                <dt class="text-xs font-medium text-gray-500 dark:text-dark-400">
-                  {{ t('redeem.currentBalance') }}
-                </dt>
-                <dd class="mt-1 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
-                  {{ formatBalanceAmount(user?.balance, { fractionDigits: 2 }) }}
-                </dd>
-              </div>
-              <div>
-                <dt class="text-xs font-medium text-gray-500 dark:text-dark-400">
-                  {{ t('redeem.concurrency') }}
-                </dt>
-                <dd class="mt-1 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
-                  {{ user?.concurrency || 0 }}
-                  <span class="text-sm font-normal text-gray-500 dark:text-dark-400">{{
-                    t('redeem.requests')
-                  }}</span>
-                </dd>
-              </div>
-            </dl>
-          </RedeemCelebration>
-          <RechargeBreakdown :snapshot="lastRecharge" />
-
-          <!-- Medium widths place input and submit beside each other; the narrower wide-layout column stacks them again. -->
-          <form
-            ref="redeemForm"
-            class="flex flex-col gap-3 border-t border-gray-100 pt-4 dark:border-dark-700 sm:flex-row lg:flex-col"
-            @submit.prevent="handleRedeem"
-          >
-            <label for="code" class="sr-only">{{ t('redeem.redeemCodeLabel') }}</label>
-            <div class="input-icon-wrap min-w-0 flex-1">
-              <div class="input-icon">
-                <Icon name="gift" size="md" class="text-gray-400 dark:text-dark-500" />
-              </div>
-              <input
-                id="code"
-                ref="codeInput"
-                v-model="redeemCode"
-                type="text"
-                required
-                autocomplete="off"
-                spellcheck="false"
-                :placeholder="t('redeem.redeemCodePlaceholder')"
-                :disabled="submitting"
-                class="input input-has-icon"
-              />
+  <div class="min-w-0 space-y-4">
+    <section data-testid="redeem-panel" class="card p-4 sm:p-6">
+      <div class="flex flex-col gap-4">
+        <RedeemCelebration
+          :sequence="celebration?.sequence ?? 0"
+          :title="celebration?.title ?? ''"
+          :detail="celebration?.detail ?? ''"
+        >
+          <dl class="grid grid-cols-2 gap-4">
+            <div>
+              <dt class="text-xs font-medium text-gray-500 dark:text-dark-400">
+                {{ t('redeem.currentBalance') }}
+              </dt>
+              <dd class="mt-1 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ formatBalanceAmount(user?.balance, { fractionDigits: 2 }) }}
+              </dd>
             </div>
-            <button
-              type="submit"
-              :disabled="!redeemCode || submitting"
-              class="btn btn-primary w-full sm:w-auto sm:px-6 lg:w-full"
-            >
-              <Icon
-                v-if="submitting"
-                name="loader"
-                size="sm"
-                :animate-on-hover="false"
-                class="animate-spin"
-              />
-              {{ submitting ? t('redeem.redeeming') : t('redeem.redeemButton') }}
-            </button>
-          </form>
-        </div>
-      </section>
+            <div>
+              <dt class="text-xs font-medium text-gray-500 dark:text-dark-400">
+                {{ t('redeem.concurrency') }}
+              </dt>
+              <dd class="mt-1 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ user?.concurrency || 0 }}
+                <span class="text-sm font-normal text-gray-500 dark:text-dark-400">{{
+                  t('redeem.requests')
+                }}</span>
+              </dd>
+            </div>
+          </dl>
+        </RedeemCelebration>
+        <RechargeBreakdown :snapshot="lastRecharge" />
 
-      <!-- Separators divide recent activity while rows share the card padding on narrow screens. -->
-      <section
-        data-testid="redeem-history"
-        class="card flex min-w-0 flex-col overflow-hidden lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0"
-      >
-        <div class="card-header mx-4 py-3 sm:mx-6 sm:py-4">
-          <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-            {{ t('redeem.recentActivity') }}
-          </h2>
-        </div>
-
-        <div class="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-          <!-- Initial loading uses a skeleton; pagination dims existing rows to retain their occupied space while another page loads. -->
-          <ContentSkeleton
-            v-if="loadingHistory && history.length === 0"
-            variant="list"
-            :rows="4"
-            class="p-6"
-          />
-
-          <ul
-            v-else-if="history.length > 0"
-            :class="[
-              'divide-y divide-black/6 px-4 transition-opacity dark:divide-dark-700 sm:px-6',
-              loadingHistory ? 'opacity-60' : '',
-            ]"
-          >
-            <li
-              v-for="item in history"
-              :key="item.id"
-              class="flex items-center gap-3 py-3 sm:gap-4"
-            >
-              <div
-                :class="[
-                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-compact',
-                  getHistoryTone(item).bg,
-                ]"
-              >
-                <BalanceIcon
-                  v-if="isBalanceType(item.type)"
-                  size="sm"
-                  :class="getHistoryTone(item).text"
-                />
-                <Icon
-                  v-else-if="isSubscriptionType(item.type)"
-                  name="badge"
-                  size="sm"
-                  :class="getHistoryTone(item).text"
-                />
-                <Icon v-else name="bolt" size="sm" :class="getHistoryTone(item).text" />
-              </div>
-
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-sm font-medium text-gray-900 dark:text-white">
-                  {{ getHistoryItemTitle(item) }}
-                </p>
-                <p
-                  class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-gray-500 dark:text-dark-400"
-                >
-                  <span v-if="item.used_at" class="shrink-0">{{
-                    formatDateTime(item.used_at)
-                  }}</span>
-                  <template v-if="getHistoryItemMeta(item)">
-                    <span v-if="item.used_at" aria-hidden="true">·</span>
-                    <span
-                      :class="['truncate', isAdjustment(item.type) ? '' : 'font-mono']"
-                      :title="getHistoryItemMeta(item)"
-                    >
-                      {{ getHistoryItemMeta(item) }}
-                    </span>
-                  </template>
-                </p>
-              </div>
-
-              <div
-                :class="[
-                  'max-w-64 shrink-0 text-right text-sm font-semibold tabular-nums',
-                  getHistoryTone(item).text,
-                ]"
-              >
-                {{ formatHistoryValue(item) }}
-                <RechargeBreakdown :snapshot="item.recharge_snapshot" class="mt-2" />
-              </div>
-            </li>
-          </ul>
-
-          <div v-else class="empty-state lg:h-full">
-            <Icon name="clock" size="lg" class="empty-state-icon" />
-            <p class="empty-state-title">
-              {{ t('redeem.historyWillAppear') }}
-            </p>
+        <form
+          ref="redeemForm"
+          class="flex flex-col gap-3 border-t border-gray-100 pt-4 dark:border-dark-700 sm:flex-row"
+          @submit.prevent="handleRedeem"
+        >
+          <label for="code" class="sr-only">{{ t('redeem.redeemCodeLabel') }}</label>
+          <div class="input-icon-wrap min-w-0 flex-1">
+            <div class="input-icon">
+              <Icon name="gift" size="md" class="text-gray-400 dark:text-dark-500" />
+            </div>
+            <input
+              id="code"
+              ref="codeInput"
+              v-model="redeemCode"
+              type="text"
+              required
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="t('redeem.redeemCodePlaceholder')"
+              :disabled="submitting"
+              class="input input-has-icon"
+            />
           </div>
-        </div>
+          <button
+            type="submit"
+            :disabled="!redeemCode || submitting"
+            class="btn btn-primary w-full sm:w-auto sm:px-6"
+          >
+            <Icon
+              v-if="submitting"
+              name="loader"
+              size="sm"
+              :animate-on-hover="false"
+              class="animate-spin"
+            />
+            {{ submitting ? t('redeem.redeeming') : t('redeem.redeemButton') }}
+          </button>
+        </form>
+      </div>
+    </section>
 
-        <Pagination
-          v-if="historyTotal > HISTORY_PAGE_SIZE"
-          class="shrink-0"
-          :total="historyTotal"
-          :page="historyPage"
-          :page-size="HISTORY_PAGE_SIZE"
-          :show-page-size-selector="false"
-          @update:page="fetchHistory"
+    <!-- Separators divide recent activity while rows share the card padding on narrow screens. -->
+    <section data-testid="redeem-history" class="card min-w-0 overflow-hidden">
+      <div class="card-header mx-4 py-3 sm:mx-6 sm:py-4">
+        <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+          {{ t('redeem.recentActivity') }}
+        </h2>
+      </div>
+
+      <div class="lg:max-h-96 lg:overflow-y-auto">
+        <!-- Initial loading uses a skeleton; pagination dims existing rows to retain their occupied space while another page loads. -->
+        <ContentSkeleton
+          v-if="loadingHistory && history.length === 0"
+          variant="list"
+          :rows="4"
+          class="p-6"
         />
-      </section>
 
-      <!-- Subscriptions fill the remaining wide-layout space below redemption and follow history in the narrow document layout. -->
-      <section
-        data-testid="redeem-subscriptions"
-        class="card flex min-w-0 flex-col overflow-hidden lg:col-start-1 lg:row-start-2 lg:min-h-0"
-      >
-        <div class="card-header mx-4 flex items-center justify-between gap-4 py-3 sm:mx-6 sm:py-4">
-          <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-            {{ t('subscriptionProgress.title') }}
-          </h2>
-          <router-link to="/subscriptions" class="shrink-0 text-sm text-link">
-            {{ t('subscriptionProgress.viewAll') }}
-          </router-link>
-        </div>
+        <ul
+          v-else-if="history.length > 0"
+          :class="[
+            'divide-y divide-black/6 px-4 transition-opacity dark:divide-dark-700 sm:px-6',
+            loadingHistory ? 'opacity-60' : '',
+          ]"
+        >
+          <li
+            v-for="item in history"
+            :key="item.id"
+            class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3 sm:gap-x-4"
+          >
+            <div
+              :class="[
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-compact',
+                getHistoryTone(item).bg,
+              ]"
+            >
+              <BalanceIcon
+                v-if="isBalanceType(item.type)"
+                size="sm"
+                :class="getHistoryTone(item).text"
+              />
+              <Icon
+                v-else-if="isSubscriptionType(item.type)"
+                name="badge"
+                size="sm"
+                :class="getHistoryTone(item).text"
+              />
+              <Icon v-else name="bolt" size="sm" :class="getHistoryTone(item).text" />
+            </div>
 
-        <SubscriptionUsageList
-          v-if="activeSubscriptions.length > 0"
-          class="px-4 sm:px-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
-          :subscriptions="activeSubscriptions"
-          item-class="border-b border-black/6 py-3 last:border-b-0 dark:border-dark-700"
-        />
-        <div v-else class="empty-state empty-state-compact lg:flex-1">
-          <Icon name="creditCard" size="lg" class="empty-state-icon" />
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-sm font-medium text-gray-900 dark:text-white">
+                {{ getHistoryItemTitle(item) }}
+              </p>
+              <p
+                class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-500 dark:text-dark-400"
+              >
+                <span v-if="item.used_at" class="shrink-0">{{ formatDateTime(item.used_at) }}</span>
+                <template v-if="getHistoryItemMeta(item)">
+                  <span
+                    :class="['break-all', isAdjustment(item.type) ? '' : 'font-mono']"
+                    :title="getHistoryItemMeta(item)"
+                  >
+                    {{ getHistoryItemMeta(item) }}
+                  </span>
+                </template>
+              </p>
+            </div>
+
+            <div
+              :class="[
+                'max-w-[45%] break-words text-right text-sm font-semibold tabular-nums',
+                getHistoryTone(item).text,
+              ]"
+            >
+              {{ formatHistoryValue(item) }}
+            </div>
+            <RechargeBreakdown :snapshot="item.recharge_snapshot" class="basis-full break-words" />
+          </li>
+        </ul>
+
+        <div v-else class="empty-state empty-state-compact">
+          <Icon name="clock" size="lg" class="empty-state-icon" />
           <p class="empty-state-title">
-            {{ t('subscriptionProgress.noSubscriptions') }}
+            {{ t('redeem.historyWillAppear') }}
           </p>
         </div>
-      </section>
-    </div>
-  </AppLayout>
+      </div>
+
+      <Pagination
+        v-if="historyTotal > HISTORY_PAGE_SIZE"
+        class="shrink-0"
+        :total="historyTotal"
+        :page="historyPage"
+        :page-size="HISTORY_PAGE_SIZE"
+        :show-page-size-selector="false"
+        @update:page="fetchHistory"
+      />
+    </section>
+
+    <section data-testid="redeem-subscriptions" class="card min-w-0 overflow-hidden">
+      <div class="card-header mx-4 flex items-center justify-between gap-4 py-3 sm:mx-6 sm:py-4">
+        <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+          {{ t('subscriptionProgress.title') }}
+        </h2>
+        <router-link to="/subscriptions" class="shrink-0 text-sm text-link">
+          {{ t('subscriptionProgress.viewAll') }}
+        </router-link>
+      </div>
+
+      <SubscriptionUsageList
+        v-if="activeSubscriptions.length > 0"
+        class="px-4 sm:px-6 lg:max-h-96 lg:overflow-y-auto"
+        :subscriptions="activeSubscriptions"
+        item-class="border-b border-black/6 py-3 last:border-b-0 dark:border-dark-700"
+      />
+      <div v-else class="empty-state empty-state-compact">
+        <Icon name="creditCard" size="lg" class="empty-state-icon" />
+        <p class="empty-state-title">
+          {{ t('subscriptionProgress.noSubscriptions') }}
+        </p>
+      </div>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
 import ContentSkeleton from '@/components/common/ContentSkeleton.vue'
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
-import UserIdentityBenefits from '@/components/common/UserIdentityBenefits.vue'
 import RechargeBreakdown from '@/components/payment/RechargeBreakdown.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -226,7 +208,6 @@ import { useSubscriptionStore } from '@/stores/subscriptions'
 import { redeemAPI } from '@/api/redeem'
 import type { RedeemCode } from '@/api/redeem.types'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import BalanceIcon from '@/components/common/BalanceIcon.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SubscriptionUsageList from '@/components/common/SubscriptionUsageList.vue'
@@ -235,7 +216,7 @@ import RedeemCelebration from '@/components/user/RedeemCelebration.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { formatDateTime } from '@/utils/format'
 
-// RedeemView.vue redeems benefit codes and displays account benefits alongside paginated
+// RedeemPanel.vue redeems benefit codes and displays account benefits alongside paginated
 // redemption history. Successful redemption produces its own sequence-tagged message from
 // the returned benefit, while profile, history, and subscription refreshes run afterward and
 // can fail independently.
@@ -254,7 +235,7 @@ const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
 const { formatBalanceAmount } = useBalanceDisplay()
 
-// user exposes the shared profile used by the balance and concurrency summary beside the
+// user exposes the shared profile used by the balance and concurrency summary above the
 // redemption form.
 const user = computed(() => authStore.user)
 
@@ -521,7 +502,7 @@ onBeforeUnmount(() => {
 onMounted(() => {
   fetchHistory()
   subscriptionStore.fetchActiveSubscriptions().catch((error) => {
-    console.error('Failed to load subscriptions on redeem page:', error)
+    console.error('Failed to load subscriptions for redemption:', error)
   })
 })
 </script>

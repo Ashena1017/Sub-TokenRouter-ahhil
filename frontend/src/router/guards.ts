@@ -13,8 +13,8 @@ import { applyDocumentTitle } from './title'
 // before authentication and role checks. Public settings are fetched for protected
 // feature routes when their availability is still unknown.
 //
-// Loaded false feature flags redirect to the appropriate dashboard or settings page,
-// while failed settings reads leave fail-open features accessible. Affiliate access
+// Disabled checkout leaves code redemption available through the recharge entry. Other
+// disabled features redirect to the appropriate dashboard or settings page. Affiliate access
 // also triggers public-settings preloading and remains fail-close until explicitly true.
 // Backend mode derives its allowed paths from route meta.allowedInBackendMode, matching
 // general destinations with a slash boundary, callbacks exactly, and pending routes only
@@ -109,6 +109,18 @@ export function installRouteGuards(router: Router): void {
       return
     }
 
+    if (
+      to.name === 'Recharge' &&
+      (to.query.tab === 'subscription' ||
+        to.query.order_type === 'subscription' ||
+        Number(to.query.plan_id) > 0)
+    ) {
+      const query = { ...to.query }
+      delete query.tab
+      next({ path: '/subscribe', query, hash: to.hash, replace: true })
+      return
+    }
+
     const isAuthForm = to.name === 'Login' || to.name === 'Register'
     await Promise.all([
       loadRouteLocaleMessages(to.path),
@@ -151,14 +163,15 @@ export function installRouteGuards(router: Router): void {
     }
     // Initial navigation can precede the shell settings read, so feature routes await
     // settings before evaluating availability.
-    const requiresPublicFeature =
+    const needsPublicSettings =
+      to.name === 'Recharge' ||
       to.meta.requiresPayment ||
       to.meta.requiresRiskControl ||
       to.meta.requiresTeam ||
       to.meta.requiresUsageRanking ||
       to.meta.requiresCreative ||
       to.meta.requiresAffiliate
-    if (requiresPublicFeature && !appStore.publicSettingsLoaded) {
+    if (needsPublicSettings && !appStore.publicSettingsLoaded) {
       try {
         await appStore.fetchPublicSettings()
       } catch (error) {

@@ -316,8 +316,10 @@ function handleMenuItemClick(itemPath: string) {
   }
 }
 
-// isActive matches a destination or one of its slash-delimited descendants.
+// isActive groups subscription checkout with My Subscriptions, including renewals
+// opened from saved links. Other pages match their own path or a descendant.
 function isActive(path: string): boolean {
+  if (route.path === '/subscribe') return path === '/subscriptions'
   return route.path === path || route.path.startsWith(path + '/')
 }
 

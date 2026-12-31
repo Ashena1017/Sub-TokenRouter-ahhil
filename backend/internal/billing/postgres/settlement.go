@@ -477,7 +477,7 @@ func (r *SettlementStore) claimUsageBillingRequest(ctx context.Context, tx *sql.
 	return true, nil
 }
 
-// Reserve applies a task's subscription-first reservation, wallet hold, task
+// Reserve applies a task's ordered quota reservations, wallet hold, task
 // funding metadata and allowance reservation through the selected scope
 // factory. Nil commands return an empty result. Command normalization precedes
 // transaction work; computed hold changes are published after the owned
@@ -498,7 +498,7 @@ func (r *SettlementStore) Capture(ctx context.Context, cmd *billing.TaskFundsCom
 	})
 }
 
-// Release returns a task's recorded subscription and wallet reservations and
+// Release returns a task's recorded pack, subscription and wallet holds and
 // updates its allowance flag through the selected scope factory. The task
 // owner supplies the original reserve key; an absent hold claim makes the
 // funding refund an empty result.
@@ -1303,8 +1303,9 @@ func usageBillingNullableFloat64Ptr(v sql.NullFloat64) *float64 {
 	return &v.Float64
 }
 
-// allocateUsageBillingSubscriptions locks eligible payer subscriptions in
-// expiry, start and ID order and applies billing's ordered allocation plan.
+// allocateUsageBillingSubscriptions first allocates eligible packs for auto
+// funding. Regular subscriptions cover the remaining basis in expiry, start
+// and ID order, and the caller prices any shortfall at the wallet rate.
 // The caller locks the payer first and supplies a normalized command. Balance
 // mode or a nonpositive basis skips this query; an optional preferred ID
 // narrows the eligible rows.
@@ -1324,7 +1325,21 @@ func allocateUsageBillingSubscriptions(ctx context.Context, tx *sql.Tx, cmd *bil
 	if !querySubscriptions {
 		return amountUSD, 0, nil, nil
 	}
+	remaining, packAmount, packs, err := allocateCreditPacks(ctx, tx, cmd, now, amountUSD)
+	if err != nil || remaining <= 0 {
+		return remaining, packAmount, packs, err
+	}
+	uncovered := *cmd
+	if billing.UsesBaseAmount(cmd) {
+		uncovered.BaseAmountUSD = remaining
+	} else {
+		uncovered.BillableAmountUSD = remaining
+	}
+	remaining, subscriptionAmount, grants, err := allocateRegularSubscriptions(ctx, tx, &uncovered, now)
+	return remaining, packAmount + subscriptionAmount, append(packs, grants...), err
+}
 
+func allocateRegularSubscriptions(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBillingCommand, now time.Time) (float64, float64, []billing.BillingAllocation, error) {
 	query := `
 		SELECT
 			id,
@@ -1785,13 +1800,14 @@ func releaseUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billin
 	return releaseUsageBillingTaskFrozenBalance(ctx, tx, cmd.UserID, balanceAmount)
 }
 
-// releaseTaskSubscriptionAllocations refunds positive subscription entries
-// with present IDs for the command's payer. Nil commands skip work, as do
+// releaseTaskSubscriptionAllocations refunds positive pack and subscription
+// holds with IDs for the command's payer. Nil commands skip work, as do
 // other allocation types, missing IDs and nonpositive amounts. It processes
 // supplied order in the caller's transaction; zero matched rows return
 // ErrSubscriptionNotFound.
 //
-// Each current positive-limit window decreases only when its interval contains
+// Packs match their stored window anchors. Each regular subscription window
+// decreases only when its interval contains
 // ReservedAt, and usage clamps at zero. The ID/payer predicate permits refunds
 // after soft deletion or status changes, while a later window retains its own
 // usage. A later entry failure can follow earlier refunds, so the transaction
@@ -1805,6 +1821,12 @@ func releaseTaskSubscriptionAllocations(ctx context.Context, tx *sql.Tx, cmd *bi
 	// the database session calendar across offset changes; later windows retain
 	// their own usage when the reservation lies outside those intervals.
 	for _, allocation := range allocations {
+		if allocation.Type == billing.BillingAllocationTypeCreditPack && allocation.IsQuotaHold() {
+			if err := releaseCreditPack(ctx, tx, cmd.UserID, allocation); err != nil {
+				return err
+			}
+			continue
+		}
 		if allocation.Type != billing.BillingAllocationTypeSubscription || allocation.SubscriptionID == nil || allocation.AmountUSD <= 0 {
 			continue
 		}
@@ -1875,7 +1897,7 @@ func taskBillingResultForCommand(cmd *billing.TaskFundsCommand, operation taskAl
 		return result
 	}
 	for _, allocation := range cmd.SubscriptionHoldAllocations {
-		if allocation.Type == billing.BillingAllocationTypeSubscription && allocation.AmountUSD > 0 {
+		if (allocation.Type == billing.BillingAllocationTypeSubscription || allocation.Type == billing.BillingAllocationTypeCreditPack) && allocation.AmountUSD > 0 {
 			result.SubscriptionAmountUSD += allocation.AmountUSD
 			result.BillingAllocations = append(result.BillingAllocations, allocation)
 		}

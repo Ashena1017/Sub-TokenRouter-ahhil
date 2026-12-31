@@ -392,7 +392,6 @@ export const adminRoutes: RouteRecordRaw[] = [
       title: 'Subscription Plans',
       titleKey: 'nav.paymentPlans',
       descriptionKey: 'payment.admin.plansPageDesc',
-      requiresPayment: true,
     },
   },
 ]

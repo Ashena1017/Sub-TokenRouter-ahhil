@@ -29,12 +29,15 @@ const routes: RouteRecordRaw[] = [...publicRoutes, ...userRoutes, ...adminRoutes
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
-  // scrollBehavior restores the browser's saved position when available. New
-  // navigation starts at the top of the page, so route changes do not inherit
-  // the previous page's scroll offset.
-  scrollBehavior(_to, _from, savedPosition) {
+  // Restore history first. In-page links can scroll to the existing redemption form;
+  // a fresh checkout page aligns the same target after the lazy panel mounts.
+  scrollBehavior(to, from, savedPosition) {
     if (savedPosition) {
       return savedPosition
+    }
+    if (to.name === 'Recharge' && to.hash === '#redeem') {
+      if (from.name === 'Recharge') document.getElementById('redeem')?.scrollIntoView()
+      return false
     }
     return { top: 0 }
   },

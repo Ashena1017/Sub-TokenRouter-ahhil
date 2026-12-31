@@ -20,6 +20,7 @@ type Observe func(component, format string, args ...any)
 // EligibilityOptions provides date helpers and funding-precheck configuration
 // for one getter observation.
 type EligibilityOptions struct {
+	CreditPacks CreditPackReader
 	// Dates supplies cache-drop timestamps and the subscription-precheck
 	// calendar. Several eligibility/window decisions still use independent
 	// wall-clock helpers, so this value does not replace every clock.

@@ -148,13 +148,17 @@ describe('AppHeader controls', () => {
     [{ team_enabled: false, payment_enabled: false, affiliate_enabled: false }, []],
     [
       { team_enabled: true, payment_enabled: true, affiliate_enabled: true },
-      ['/team', '/purchase', '/orders', '/affiliate'],
+      ['/team', '/orders', '/affiliate'],
     ],
   ])('filters optional account links for %j', async (settings, expected) => {
     state.settings = settings
     const wrapper = await openUserMenu()
     const paths = wrapper.findAll('router-link-stub').map((link) => link.attributes('to'))
-    for (const path of ['/team', '/purchase', '/orders', '/affiliate']) {
+    expect(paths).toContain('/purchase')
+    expect(paths).toContain('/subscriptions')
+    expect(paths).not.toContain('/subscribe')
+    expect(paths).not.toContain('/redeem')
+    for (const path of ['/team', '/orders', '/affiliate']) {
       expect(paths.includes(path), path).toBe(expected.includes(path))
     }
   })

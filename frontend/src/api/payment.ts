@@ -3,6 +3,7 @@ import { buildApiUrl } from './url'
 import { getLocale } from '@/i18n'
 import type {
   PaymentConfig,
+  SubscriptionPlan,
   CheckoutInfoResponse,
   CreateOrderRequest,
   CreateOrderResult,
@@ -49,6 +50,14 @@ export const paymentAPI = {
    */
   getCheckoutInfo() {
     return apiClient.get<CheckoutInfoResponse>('/payment/checkout-info')
+  },
+
+  /**
+   * getPlans requests localized offers without initializing checkout. The caller can
+   * cancel a pending catalog read when the language or payment setting changes.
+   */
+  getPlans(signal: AbortSignal) {
+    return apiClient.get<SubscriptionPlan[]>('/payment/plans', { signal })
   },
 
   /**

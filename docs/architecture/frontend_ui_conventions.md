@@ -74,7 +74,7 @@
 | --- | --- | --- |
 | 普通模式 | `min-h-screen` | 保留页头与标准内边距，页面随内容滚动 |
 | `full-viewport` | 满幅锁定 | `.app-main` 无内边距，用于全屏工作区 |
-| `fit-viewport` | `lg` 起 `h-full min-h-0` | 保留页头与内边距，根容器用 `lg:flex-1 lg:min-h-0` 由卡片内部滚动（如兑换页历史列表）；窄屏自然滚动 |
+| `fit-viewport` | `lg` 起 `h-full min-h-0` | 保留页头与内边距，根容器用 `lg:flex-1 lg:min-h-0` 由卡片内部滚动；窄屏自然滚动 |
 | `fit-viewport="all"` | 全断点动态视口 | 保留页头与内边距，用于自定义页面；iframe 和 Markdown 在卡片内滚动，避免仅设 `min-h-screen` 导致 iframe 退回 150px |
 
 各业务页面内部的栅格分栏、卡片先后与表格列构成由对应 `.vue` 视图自描述，不在本文逐页登记；跨页面共享的摘要解析（如联系信息 `utils/contactInfo.ts`、公告首段摘要 `components/announcements/announcementDisplay.ts`）直接复用对应模块。

@@ -8,6 +8,7 @@ import requests from './requests'
 import pelican from './pelican'
 import channelMonitor from './channelMonitor'
 import identityGroups from './identityGroups'
+import creditPacks from './creditPacks'
 
 // base.ts assembles the English ordinary-page catalog from domain dictionaries and
 // shared legal and localization messages. Named request and administrator
@@ -15,6 +16,7 @@ import identityGroups from './identityGroups'
 // retained if domain modules define the same key.
 
 export default {
+  creditPacks,
   identityGroups,
   channelMonitor,
   pelican,

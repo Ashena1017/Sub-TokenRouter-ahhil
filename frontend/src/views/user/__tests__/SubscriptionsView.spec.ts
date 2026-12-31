@@ -3,9 +3,12 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import type { PublicSettings } from '@/api/settings.types'
+import { useAppStore } from '@/stores/app'
+import en from '@/i18n/locales/en'
 import SubscriptionsView from '../SubscriptionsView.vue'
 
-// SubscriptionsView.spec.ts checks plan-chain grouping and self-service revocation
+// SubscriptionsView.spec.ts checks the combined catalog, plan chains and self-service revocation
 // through the production page. Real stores and routing surround mocked subscription
 // requests, while a controllable confirmation shell verifies eligibility, required
 // confirmation, and duplicate-submit prevention.
@@ -15,6 +18,17 @@ import SubscriptionsView from '../SubscriptionsView.vue'
 const mockGetMySubscriptions = vi.fn()
 const mockGetActiveSubscriptions = vi.fn()
 const mockRevokeOwnSubscription = vi.fn()
+
+// The wallet and checkout can return overlapping identifiers and resolve in either order.
+const { getCreditPacks, getPlans } = vi.hoisted(() => ({
+  getCreditPacks: vi.fn(),
+  getPlans: vi.fn(),
+}))
+vi.mock('@/api/creditPacks', () => ({ getCreditPacks }))
+vi.mock('@/api/payment', () => ({ paymentAPI: { getPlans } }))
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ user: { balance: 100 }, refreshUser: vi.fn() }),
+}))
 
 vi.mock('@/api/subscriptions', () => ({
   default: {
@@ -33,10 +47,14 @@ function createTestI18n() {
     locale: 'en',
     messages: {
       en: {
+        creditPacks: en.creditPacks,
         payment: {
+          ...en.payment,
           renewNow: 'Renew now',
         },
         common: {
+          refresh: 'Refresh',
+          loading: 'Loading',
           today: 'Today',
           tomorrow: 'Tomorrow',
           cancel: 'Cancel',
@@ -84,13 +102,17 @@ function createTestI18n() {
 // mountView creates isolated stores, locale, and an initialized memory router before
 // mounting the production subscription page. The confirmation stub preserves visibility,
 // busy state, and emitted confirm or cancel actions.
-async function mountView() {
+async function mountView(paymentEnabled = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
+  useAppStore().cachedPublicSettings = { payment_enabled: paymentEnabled } as PublicSettings
   const i18n = createTestI18n()
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [
+      { path: '/', component: { template: '<div />' } },
+      { path: '/subscribe', component: { template: '<div />' } },
+    ],
   })
   await router.push('/')
   await router.isReady()
@@ -99,7 +121,7 @@ async function mountView() {
     global: {
       plugins: [pinia, i18n, router],
       stubs: {
-        AppLayout: { template: '<div><slot /></div>' },
+        AppLayout: { template: '<div><slot name="page-heading-actions"/><slot /></div>' },
         Icon: { template: '<span />' },
         ConfirmDialog: {
           props: ['show', 'title', 'message', 'confirmText', 'cancelText', 'danger', 'loading'],
@@ -119,9 +141,131 @@ async function mountView() {
 
 describe('SubscriptionsView', () => {
   beforeEach(() => {
-    mockGetMySubscriptions.mockReset()
+    mockGetMySubscriptions.mockReset().mockResolvedValue([])
+    getCreditPacks.mockReset().mockResolvedValue({ plans: [], packs: [] })
+    getPlans.mockReset().mockResolvedValue({ data: [] })
     mockGetActiveSubscriptions.mockReset().mockResolvedValue([])
     mockRevokeOwnSubscription.mockReset()
+  })
+
+  // Both catalogs have an offer and a holding with the same ID. One grid per task
+  // keeps all four cards visible, while online selection goes to the matching checkout.
+  it('combines owned and available plans without type tabs', async () => {
+    const plan = {
+      id: 7,
+      name: 'Monthly',
+      features: [],
+      price: 20,
+      validity_days: 30,
+      validity_unit: 'day',
+    }
+    const pack = {
+      ...plan,
+      name: 'Starter',
+      group_names: [],
+      total: 30,
+      daily_limit: 0,
+      monthly_limit: 0,
+      purchase_limit: 0,
+      issuance_limit: 0,
+      issued: 1,
+      purchased: 1,
+    }
+    mockGetMySubscriptions.mockResolvedValue([
+      {
+        id: 7,
+        plan_id: 7,
+        plan,
+        status: 'active',
+        starts_at: '2026-12-01T00:00:00Z',
+        expires_at: '2027-12-01T00:00:00Z',
+      },
+    ])
+    getPlans.mockResolvedValue({ data: [plan] })
+    getCreditPacks.mockResolvedValue({
+      plans: [pack],
+      packs: [
+        {
+          ...pack,
+          available: 30,
+          used: 0,
+          daily_used: 0,
+          monthly_used: 0,
+          expires_at: '2027-12-01T00:00:00Z',
+        },
+      ],
+    })
+    const wrapper = await mountView(true)
+    await flushPromises()
+    expect(wrapper.find('[role=tablist]').exists()).toBe(false)
+    expect(wrapper.findAll('h2').map((title) => title.text())).toEqual([
+      'Purchased plans',
+      'Available plans',
+    ])
+    const sections = wrapper.findAll('section')
+    expect(sections).toHaveLength(2)
+    for (const section of sections) {
+      expect(section.get('.grid').classes()).toEqual(
+        expect.arrayContaining(['grid-cols-1', 'sm:grid-cols-2', 'xl:grid-cols-3']),
+      )
+      const cards = section.findAll('article')
+      expect(cards).toHaveLength(2)
+      expect(cards[0].element.parentElement).toBe(cards[1].element.parentElement)
+      expect(cards[0].text()).toContain('Monthly')
+      expect(cards[1].text()).toContain('Starter')
+    }
+    expect(sections[1].text()).toContain('Buy with balance')
+    await sections[1].get('article button').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value.fullPath).toBe('/subscribe?plan=7')
+    wrapper.unmount()
+  })
+
+  // The site disables payments before an offer request completes. Its response must
+  // not bring back online offers or interfere with the account's wallet catalog.
+  it('discards late offers after payments are disabled', async () => {
+    const pending = Promise.withResolvers<{ data: { id: number; name: string }[] }>()
+    getPlans.mockReturnValue(pending.promise)
+    const wrapper = await mountView(true)
+    const signal = getPlans.mock.calls[0][0] as AbortSignal
+    useAppStore().cachedPublicSettings = { payment_enabled: false } as PublicSettings
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ data: [{ id: 12, name: 'Stale offer' }] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale offer')
+    expect(wrapper.text()).toContain('No plans are on sale right now.')
+    expect(getCreditPacks).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  // A site with payments disabled still offers wallet purchases. Users should not see
+  // a checkout request, a type selector or an empty message for the other catalog.
+  it('allows balance offers even when online payment is disabled', async () => {
+    getCreditPacks.mockResolvedValue({
+      plans: [
+        {
+          id: 1,
+          name: 'Starter',
+          price: 5,
+          total: 10,
+          validity_days: 30,
+          group_names: [],
+          issued: 0,
+          purchased: 0,
+          daily_limit: 0,
+          monthly_limit: 0,
+        },
+      ],
+      packs: [],
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(getPlans).not.toHaveBeenCalled()
+    expect(wrapper.get('article button').text()).toBe('Buy with balance')
+    expect(wrapper.find('[role=tab]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('No active subscriptions')
+    wrapper.unmount()
   })
 
   // Active and pending records share one plan while another plan has its own active record.

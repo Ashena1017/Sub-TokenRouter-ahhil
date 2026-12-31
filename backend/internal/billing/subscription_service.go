@@ -126,6 +126,7 @@ type SubscriptionTransactions interface {
 // dependencies remain caller-owned; construction starts no worker, and the
 // expiry service owns periodic status/reminder scanning.
 type SubscriptionService struct {
+	CreditPacks *CreditPacks
 	// groupRepo may be nil for ID-only enrichment. Lookup failures and nil
 	// results likewise retain group identity while leaving its displayed name
 	// empty.

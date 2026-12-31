@@ -832,11 +832,12 @@ export function usePaymentCheckout(inputs: CheckoutInputs) {
    * restorePayment applies a valid stored order after checkout methods are loaded. WeChat
    * resume parameters clear the previous snapshot before parsing, giving the authorization
    * return its own order identity. A supplied route token must match the stored entry, and
-   * invalid or expired entries are removed. Accepted recovery replaces the waiting state
+   * invalid or expired entries are removed. Without a return token, each checkout page
+   * leaves orders of the other type in storage. Accepted recovery replaces the waiting state
    * and chooses a known alias or configured custom method; an unrecognized restored method
    * leaves the existing selection unchanged while the recovered order remains displayed.
    */
-  function restorePayment() {
+  function restorePayment(pageOrderType: OrderType) {
     if (typeof window !== 'undefined') {
       if (hasWechatResumeQuery(route.query)) {
         removeRecoverySnapshot()
@@ -852,6 +853,7 @@ export function usePaymentCheckout(inputs: CheckoutInputs) {
         { resumeToken: routeResumeToken },
       )
       if (restored) {
+        if (!routeResumeToken && restored.orderType !== pageOrderType) return
         paymentState.value = restored
         paymentPhase.value = 'paying'
         const restoredMethod =

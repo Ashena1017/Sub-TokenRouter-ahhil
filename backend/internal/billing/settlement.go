@@ -24,9 +24,9 @@ import (
 //
 // Tasks retain their reservation sources for later capture. Legacy snapshots
 // spend held monetary amounts; versioned snapshots convert completed base
-// dollars through each recorded source rate. Subscription entries are consumed
-// in their supplied order. Unused portions become release records above the
-// monetary tolerance. Capture normally caps balance coverage at the hold;
+// dollars through each recorded source rate. Pack and subscription holds are
+// consumed in their supplied order. Unused pack credit returns at counter
+// precision. Capture normally caps balance coverage at the hold;
 // tasks accepting excess completed usage explicitly charge the wallet difference.
 // These calculations return plans for storage to apply in its transaction;
 // command normalization itself mutates caller-owned data.
@@ -182,9 +182,8 @@ type UsageBillingApplyResult struct {
 	QuotaState            *ProviderQuotaState // optional updated provider quota
 	SubscriptionAmountUSD float64             // USD
 	BalanceAmountUSD      float64             // USD
-	// BillingAllocations lists subscription sources before any positive balance
-	// charge. Each returned record retains its pricing detail only when requested
-	// during allocation.
+	// BillingAllocations lists pack and subscription charges before any balance
+	// charge. SubscriptionAmountUSD sums both kinds of quota funding.
 	BillingAllocations []BillingAllocation // ordered committed funding records
 	// EffectiveRateMultiplier is the combined billed amount divided by a positive
 	// BaseAmountUSD. Legacy monetary allocation leaves this optional factor
@@ -328,10 +327,9 @@ type TaskCapturePlan struct {
 	ActualAmountUSD       float64 // USD
 	SubscriptionAmountUSD float64 // USD
 	BalanceAmountUSD      float64 // USD
-	// BillingAllocations retains consumed sources in their supplied subscription
-	// order before balance, while SubscriptionReleases records unused positive
-	// subscription holds above taskCostEpsilon. Returned subscription and plan ID
-	// pointers are cloned.
+	// BillingAllocations retains quota sources in reservation order before the
+	// wallet. SubscriptionReleases includes unused credit pack holds and unused
+	// regular subscription holds above taskCostEpsilon.
 	BillingAllocations   []BillingAllocation // retained ordered funding records
 	SubscriptionReleases []BillingAllocation // unused subscription hold records
 }
@@ -657,7 +655,7 @@ func EffectiveTaskBalanceHoldAmount(cmd *TaskFundsCommand) float64 {
 }
 
 // TotalTaskHoldAmount sums the effective balance hold and positive
-// subscription-type allocation amounts, returning zero for nil input. Callers
+// pack and subscription amounts, returning zero for nil input. Callers
 // supply finite reservation data; this calculation does not require IDs on
 // entries whose amounts contribute to the total.
 //
@@ -672,7 +670,7 @@ func TotalTaskHoldAmount(cmd *TaskFundsCommand) float64 {
 	}
 	total := EffectiveTaskBalanceHoldAmount(cmd)
 	for _, allocation := range cmd.SubscriptionHoldAllocations {
-		if allocation.Type == BillingAllocationTypeSubscription && allocation.AmountUSD > 0 {
+		if (allocation.Type == BillingAllocationTypeSubscription || allocation.Type == BillingAllocationTypeCreditPack) && allocation.AmountUSD > 0 {
 			total += allocation.AmountUSD
 		}
 	}
@@ -685,9 +683,9 @@ func TotalTaskHoldAmount(cmd *TaskFundsCommand) float64 {
 // per-source base capture; other inputs use nonnegative ActualAmount as the
 // monetary target.
 //
-// Legacy capture visits positive subscription entries with IDs in supplied
-// order, keeping each amount up to the remaining charge and recording its
-// unused part above taskCostEpsilon. TaskOverageChargeBalance assigns the entire
+// Legacy capture visits identified pack and subscription holds in supplied
+// order. It releases unused pack credit at storage precision and unused
+// subscription amounts above taskCostEpsilon. TaskOverageChargeBalance assigns the entire
 // remaining charge to balance while preserving the original wallet hold.
 // Otherwise excess beyond that hold and tolerance returns
 // ErrTaskSettlementCostExceedsHold; accepted residuals within tolerance can make
@@ -705,7 +703,7 @@ func PlanTaskCapture(cmd *TaskFundsCommand) (*TaskCapturePlan, error) {
 	actualAmount := math.Max(cmd.ActualAmount, 0)
 	remaining := actualAmount
 	for _, allocation := range cmd.SubscriptionHoldAllocations {
-		if allocation.Type != BillingAllocationTypeSubscription || allocation.AmountUSD <= 0 || allocation.SubscriptionID == nil {
+		if !allocation.IsQuotaHold() {
 			continue
 		}
 		// Consume these stored monetary holds in input order. Earlier subscription
@@ -718,10 +716,7 @@ func PlanTaskCapture(cmd *TaskFundsCommand) (*TaskCapturePlan, error) {
 			plan.SubscriptionAmountUSD += kept
 			remaining -= kept
 		}
-		// Emit unused monetary releases above taskCostEpsilon, so sub-tolerance
-		// residue is not refunded through an additional source update in the capture
-		// plan.
-		if released := allocation.AmountUSD - kept; released > taskCostEpsilon {
+		if released := allocation.AmountUSD - kept; allocation.shouldRelease(released) {
 			plan.SubscriptionReleases = append(plan.SubscriptionReleases, CloneBillingAllocation(allocation, released))
 		}
 	}
@@ -749,8 +744,8 @@ func PlanTaskCapture(cmd *TaskFundsCommand) (*TaskCapturePlan, error) {
 // planTaskBaseAmountCapture allocates nonnegative completed base cost through
 // the reservation's recorded source rates. Its caller supplies a nonnil
 // versioned command with positive BaseAmountUSD. SettlementRateScale
-// multiplies each subscription allocation rate; a nonpositive selected rate
-// skips that entry, including its release calculation.
+// multiplies each allocation rate. A nonpositive rate releases a pack hold
+// in full and skips a regular subscription hold.
 //
 // Positive-rate entries consume base in supplied order up to their held
 // monetary amount and produce cloned retained IDs and unused monetary releases
@@ -766,14 +761,14 @@ func planTaskBaseAmountCapture(cmd *TaskFundsCommand) (*TaskCapturePlan, error) 
 	remainingBase := math.Max(cmd.ActualBaseAmountUSD, 0)
 	settlementScale := math.Max(cmd.SettlementRateScale, 0)
 	for _, allocation := range cmd.SubscriptionHoldAllocations {
-		if allocation.Type != BillingAllocationTypeSubscription || allocation.AmountUSD <= 0 || allocation.SubscriptionID == nil {
+		if !allocation.IsQuotaHold() {
 			continue
 		}
 		rate := allocation.RateMultiplier * settlementScale
-		// A nonpositive scaled subscription rate bypasses both retention and refund
-		// calculation for this entry. The input hold remains outside this capture
-		// plan's releases.
 		if rate <= 0 {
+			if allocation.Type == BillingAllocationTypeCreditPack {
+				plan.SubscriptionReleases = append(plan.SubscriptionReleases, allocation)
+			}
 			continue
 		}
 		// Translate remaining base dollars into this source's scaled monetary rate,
@@ -788,10 +783,7 @@ func planTaskBaseAmountCapture(cmd *TaskFundsCommand) (*TaskCapturePlan, error) 
 			plan.SubscriptionAmountUSD += kept
 			remainingBase -= kept / rate
 		}
-		// Emit unused monetary releases above taskCostEpsilon, so sub-tolerance
-		// residue is not refunded through an additional source update in the capture
-		// plan.
-		if released := allocation.AmountUSD - kept; released > taskCostEpsilon {
+		if released := allocation.AmountUSD - kept; allocation.shouldRelease(released) {
 			plan.SubscriptionReleases = append(plan.SubscriptionReleases, CloneBillingAllocation(allocation, released))
 		}
 	}
@@ -863,13 +855,12 @@ func CloneBillingAllocations(values []BillingAllocation) []BillingAllocation {
 	return out
 }
 
-// SubscriptionHoldAllocations filters positive subscription allocations that
-// carry a nonnil subscription ID and returns independent copies with cloned
-// identity pointers. Non-subscription entries and zero-amount rows are omitted.
+// SubscriptionHoldAllocations copies the identifiable subscription and credit
+// pack holds for later capture or release. Wallet holds are stored separately.
 func SubscriptionHoldAllocations(values []BillingAllocation) []BillingAllocation {
 	out := make([]BillingAllocation, 0, len(values))
 	for _, v := range values {
-		if v.Type == BillingAllocationTypeSubscription && v.AmountUSD > 0 && v.SubscriptionID != nil {
+		if v.IsQuotaHold() {
 			out = append(out, CloneBillingAllocation(v, v.AmountUSD))
 		}
 	}

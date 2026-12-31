@@ -79,9 +79,6 @@ export default {
     generateNewKey: '生成新的 API 密钥',
     viewUsage: '查看使用记录',
     checkDetailedLogs: '查看详细的使用日志',
-    purchasePlanOrRecharge: '购买套餐或充值余额',
-    redeemCode: '兑换码',
-    addBalanceWithCode: '使用兑换码充值',
   },
   groups: {
     subscription: '订阅',
@@ -199,7 +196,7 @@ export default {
         balance: '仅使用余额',
       },
       modeHints: {
-        auto: '优先使用可用的订阅额度，不足部分从余额扣除。',
+        auto: '先使用匹配分组的额度套餐，再用常规订阅，最后扣账户余额。',
         subscription: '只使用所选订阅的额度，可选分组受该订阅限制。',
         balance: '请求费用全部从余额扣除。',
       },

@@ -5,6 +5,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import PaymentView from '../PaymentView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/utils/payment/paymentFlow'
 import { formatPaymentAmount } from '@/utils/payment/currency'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import PaymentStatusPanel from '@/components/payment/PaymentStatusPanel.vue'
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
@@ -15,9 +16,9 @@ import { RouterLink } from 'vue-router'
 import type { PublicSettings } from '@/api/settings.types'
 
 /**
- * PaymentView.spec.ts checks purchase selection, fee previews, authorization resume, and order
- * launch through the mounted checkout page. API, store, bridge, and router doubles keep
- * billing and browser navigation isolated while exercising the page-private controllers.
+ * PaymentView.spec.ts checks balance purchases, plan selection, fee previews, authorization
+ * resume, and order launch through the mounted checkout page. API, store, bridge, and router
+ * doubles isolate billing and browser navigation while exercising the page-private controllers.
  */
 
 // The transition stub retains payment content for component assertions; browser transition
@@ -67,6 +68,11 @@ if (!window.localStorage) {
 // Hoisted route, account, gateway, and feedback doubles are reset per scenario so mounted checkout and its controllers share one deterministic test context.
 const routeState = vi.hoisted(() => ({
   path: '/purchase',
+  hash: '',
+  /** name matches the real route record selected by the fixture path. */
+  get name() {
+    return this.path === '/subscribe' ? 'PurchaseSubscription' : 'Recharge'
+  },
   query: {} as Record<string, unknown>,
 }))
 
@@ -88,17 +94,26 @@ const showError = vi.hoisted(() => vi.fn())
 const showInfo = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
 const getCheckoutInfo = vi.hoisted(() => vi.fn())
+const getCreditPacks = vi.hoisted(() => vi.fn())
+const purchaseCreditPack = vi.hoisted(() => vi.fn())
+const showSuccess = vi.hoisted(() => vi.fn())
 const bridgeInvoke = vi.hoisted(() => vi.fn())
 const translate = vi.hoisted(() => vi.fn((key: string) => key))
 const publicSettingsState = vi.hoisted(() => ({
-  value: null as Pick<
-    PublicSettings,
-    'purchase_subscription_enabled' | 'purchase_subscription_url'
+  value: null as Partial<
+    Pick<
+      PublicSettings,
+      'purchase_subscription_enabled' | 'purchase_subscription_url' | 'payment_enabled'
+    >
   > | null,
 }))
 
 beforeEach(() => {
+  routeState.hash = ''
   publicSettingsState.value = null
+  getCreditPacks.mockReset().mockResolvedValue({ plans: [], packs: [] })
+  purchaseCreditPack.mockReset().mockResolvedValue({ id: 31 })
+  showSuccess.mockReset()
 })
 
 vi.mock('vue-router', async () => {
@@ -152,7 +167,14 @@ vi.mock('@/stores/app', () => ({
     showError,
     showInfo,
     showWarning,
+    showSuccess,
   }),
+}))
+
+vi.mock('@/api/creditPacks', () => ({ getCreditPacks, purchaseCreditPack }))
+
+vi.mock('@/api/redeem', () => ({
+  redeemAPI: { getHistory: vi.fn().mockResolvedValue({ items: [], total: 0 }) },
 }))
 
 vi.mock('@/api/payment', () => ({
@@ -385,10 +407,10 @@ function oauthOrderFixture() {
  */
 async function mountSubscriptionConfirm(
   options: Parameters<typeof checkoutInfoWithPlansFixture>[0] = {},
-  query: Record<string, unknown> = { tab: 'subscription', group: '3' },
+  query: Record<string, unknown> = { group: '3' },
 ) {
   vi.useRealTimers()
-  routeState.path = '/purchase'
+  routeState.path = '/subscribe'
   routeState.query = query
   routerReplace.mockReset().mockResolvedValue(undefined)
   routerPush.mockReset().mockResolvedValue(undefined)
@@ -429,14 +451,18 @@ async function mountSubscriptionConfirm(
 }
 
 /**
- * mountSubscriptionPlanList mounts the requested number of plans with subscription
- * browsing active. It waits for checkout loading so responsive-layout assertions inspect
- * the rendered plan collection rather than loading placeholders.
+ * mountCheckoutPage opens the requested route with a funded account and regular plans.
+ * It waits for the lazy subscription catalog so assertions cover both payment methods after their
+ * independent requests finish.
  */
-async function mountSubscriptionPlanList(planCount: number) {
+async function mountCheckoutPage(
+  path: '/purchase' | '/subscribe',
+  planCount = 0,
+  checkout: Partial<CheckoutInfoResponse> | Error = {},
+) {
   vi.useRealTimers()
-  routeState.path = '/purchase'
-  routeState.query = { tab: 'subscription' }
+  routeState.path = path
+  routeState.query = {}
   routerReplace.mockReset().mockResolvedValue(undefined)
   routerPush.mockReset().mockResolvedValue(undefined)
   routerResolve.mockClear()
@@ -445,7 +471,7 @@ async function mountSubscriptionPlanList(planCount: number) {
   authUserState.value = {
     username: 'demo-user',
     email: 'buyer@example.com',
-    balance: 0,
+    balance: 100,
   }
   activeSubscriptionsState.value = []
   fetchActiveSubscriptions.mockReset().mockResolvedValue(undefined)
@@ -458,7 +484,9 @@ async function mountSubscriptionPlanList(planCount: number) {
     id: index + 1,
     name: `Plan ${index + 1}`,
   }))
-  getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({ plans }))
+  getCheckoutInfo.mockReset()
+  if (checkout instanceof Error) getCheckoutInfo.mockRejectedValue(checkout)
+  else getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ ...checkout, plans }))
   bridgeInvoke.mockReset()
   window.localStorage.clear()
   ;(
@@ -472,9 +500,12 @@ async function mountSubscriptionPlanList(planCount: number) {
   const wrapper = shallowMount(PaymentView, {
     global: {
       stubs: {
+        SubscriptionCatalog: false,
+        CreditPackPlanCard: false,
+        RedeemPanel: false,
         MotionTransition: motionTransitionStub,
         AppLayout: {
-          template: '<div><slot /></div>',
+          template: '<div><slot name="page-heading-actions" /><slot /></div>',
         },
         Teleport: true,
         Transition: false,
@@ -482,31 +513,29 @@ async function mountSubscriptionPlanList(planCount: number) {
     },
   })
   await flushPromises()
+  await vi.dynamicImportSettled()
   await flushPromises()
   return wrapper
 }
 
 describe('PaymentView external redemption code shop', () => {
-  it('opens the configured shop safely and links back to redemption without creating an order', async () => {
+  it('opens the configured shop safely beside the code form without creating an order', async () => {
     publicSettingsState.value = {
       purchase_subscription_enabled: true,
       purchase_subscription_url: ' https://shop.example.com/codes ',
     }
-    const wrapper = await mountSubscriptionPlanList(3)
+    const wrapper = await mountCheckoutPage('/purchase', 3)
     const shop = wrapper.get('[data-testid="redeem-shop"]')
     const purchaseLink = shop.get('a')
     expect(purchaseLink.attributes('href')).toBe('https://shop.example.com/codes')
     expect(purchaseLink.attributes('target')).toBe('_blank')
     expect(purchaseLink.attributes('rel')).toBe('noopener noreferrer')
     expect(purchaseLink.text()).toContain('purchase.buyRedeemCode')
-    expect(shop.findComponent(RouterLink).props('to')).toBe('/redeem')
-    expect(shop.findComponent(RouterLink).element.parentElement).toBe(
-      purchaseLink.element.parentElement,
-    )
-    expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(3)
-    const view = wrapper.vm as unknown as { activeTab: string }
-    view.activeTab = 'recharge'
-    await flushPromises()
+    expect(wrapper.get('#redeem').element.contains(shop.element)).toBe(true)
+    expect(wrapper.get('#redeem').find('#code').exists()).toBe(true)
+    expect(wrapper.findComponent(RouterLink).props('to')).toBe('/purchase#redeem')
+    expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(0)
+    expect(getCreditPacks).not.toHaveBeenCalled()
     expect(wrapper.findComponent(AmountInput).exists()).toBe(true)
     purchaseLink.element.addEventListener('click', (event) => event.preventDefault())
     await purchaseLink.trigger('click')
@@ -522,7 +551,7 @@ describe('PaymentView external redemption code shop', () => {
     { purchase_subscription_enabled: true, purchase_subscription_url: '//shop.example.com' },
   ])('hides an unavailable or unsafe shop: %j', async (settings) => {
     publicSettingsState.value = settings
-    const wrapper = await mountSubscriptionPlanList(0)
+    const wrapper = await mountCheckoutPage('/purchase')
     expect(wrapper.find('[data-testid="redeem-shop"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -532,12 +561,15 @@ describe('PaymentView external redemption code shop', () => {
       purchase_subscription_enabled: true,
       purchase_subscription_url: 'https://shop.example.com/codes',
     }
-    const wrapper = await mountSubscriptionPlanList(0)
+    const wrapper = await mountCheckoutPage('/purchase')
     expect(wrapper.find('[data-testid="redeem-shop"]').exists()).toBe(true)
+    await wrapper.get('#code').setValue('KEEP-CODE')
     const view = wrapper.vm as unknown as { paymentPhase: string }
     view.paymentPhase = 'paying'
     await flushPromises()
     expect(wrapper.find('[data-testid="redeem-shop"]').exists()).toBe(false)
+    expect(wrapper.find('[role=tablist]').exists()).toBe(false)
+    expect((wrapper.get('#code').element as HTMLInputElement).value).toBe('KEEP-CODE')
     wrapper.unmount()
   })
 
@@ -562,42 +594,87 @@ describe('PaymentView external redemption code shop', () => {
   })
 })
 
-describe('PaymentView 横向切换', () => {
-  // Checkout fields are edited before moving between recharge and subscription tabs. Input
-  // within a tab must keep its panel identity, and returning must retain amount and billing
-  // drafts.
-  it('同一页签输入不重建面板，往返切换保留已填金额和账单信息', async () => {
-    const wrapper = await mountSubscriptionPlanList(3)
-    const view = wrapper.vm as unknown as {
-      activeTab: 'recharge' | 'subscription' // selected purchase page tab
-
-      amount: number | null // selected purchase amount
-
-      billingInfo: {
-        name: string // entered billing name text
-      } // editable Stripe billing fields
+describe('PaymentView checkout destinations', () => {
+  /** A bookmarked code form can mount after the router has already finished navigation. */
+  it('scrolls a direct redemption link to the mounted form', async () => {
+    const original = Element.prototype.scrollIntoView
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    routeState.hash = '#redeem'
+    try {
+      const wrapper = await mountCheckoutPage('/purchase')
+      expect(scroll.mock.contexts).toContain(wrapper.get('#redeem').element)
+      wrapper.unmount()
+    } finally {
+      Element.prototype.scrollIntoView = original
     }
-    view.activeTab = 'recharge'
-    await flushPromises()
-    const panel = wrapper.get('.purchase-viewport > div').element
-    view.amount = 123
-    view.billingInfo.name = 'Kai'
-    await flushPromises()
-    expect(wrapper.get('.purchase-viewport > div').element).toBe(panel)
+  })
 
-    view.activeTab = 'subscription'
-    await flushPromises()
-    expect(wrapper.get('.purchase-viewport').attributes('style')).toContain(
-      '--purchase-direction: 1',
-    )
-    view.activeTab = 'recharge'
-    await flushPromises()
-    expect(wrapper.get('.purchase-viewport').attributes('style')).toContain(
-      '--purchase-direction: -1',
-    )
-    expect(view.amount).toBe(123)
-    expect(view.billingInfo.name).toBe('Kai')
-    expect(createOrder).not.toHaveBeenCalled()
+  /** A failed checkout request must not take the independent code form down with it. */
+  it('keeps the code form usable when online checkout fails to load', async () => {
+    const wrapper = await mountCheckoutPage('/purchase', 0, new Error('Checkout unavailable'))
+    expect(showError).toHaveBeenCalledOnce()
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(false)
+    await wrapper.get('#code').setValue('VALID-CODE')
+    expect(wrapper.get('#redeem button[type=submit]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  /**
+   * An administrator can disable balance payments while selling regular subscriptions.
+   * The same page still accepts codes and never opens the subscription catalog.
+   */
+  it.each([false, true])(
+    'keeps code redemption visible with top-ups disabled: %s',
+    async (disabled) => {
+      const wrapper = await mountCheckoutPage('/purchase', 3, { balance_disabled: disabled })
+      expect(wrapper.find('[role=tablist]').exists()).toBe(false)
+      expect(
+        wrapper.get('#redeem').element.parentElement?.classList.contains('lg:grid-cols-2'),
+      ).toBe(true)
+      expect(wrapper.find('#redeem #code').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="redeem-history"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="redeem-subscriptions"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="checkout-summary"]').exists()).toBe(!disabled)
+      expect(wrapper.findComponent(AmountInput).exists()).toBe(!disabled)
+      expect(wrapper.findComponent(SubscriptionPlanCard).exists()).toBe(false)
+      expect(getCreditPacks).not.toHaveBeenCalled()
+      expect(createOrder).not.toHaveBeenCalled()
+      wrapper.unmount()
+    },
+  )
+
+  /** With site payments disabled the code form works without a checkout or shop request. */
+  it('skips checkout and displays only redemption when payments are off', async () => {
+    publicSettingsState.value = {
+      payment_enabled: false,
+      purchase_subscription_enabled: true,
+      purchase_subscription_url: 'https://shop.example.com/codes',
+    }
+    const wrapper = await mountCheckoutPage('/purchase')
+    expect(getCheckoutInfo).not.toHaveBeenCalled()
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="redeem-shop"]').exists()).toBe(false)
+    expect(wrapper.find('#redeem #code').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  /**
+   * The store link belongs to recharge even when the shop sells subscription codes.
+   * Browsing subscription offers must not show a recharge form or a redemption shortcut.
+   */
+  it('shows only subscription offers on the subscription page', async () => {
+    publicSettingsState.value = {
+      purchase_subscription_enabled: true,
+      purchase_subscription_url: 'https://shop.example.com/codes',
+    }
+    const wrapper = await mountCheckoutPage('/subscribe', 2)
+    expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(2)
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(false)
+    expect(wrapper.find('#redeem').exists()).toBe(false)
+    expect(wrapper.find('[role=tablist]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="redeem-shop"]').exists()).toBe(false)
+    expect(getCreditPacks).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
 })
@@ -648,7 +725,7 @@ describe('PaymentView subscription plan group matching', () => {
           group_ids: [],
         },
       },
-      { tab: 'subscription', group: 'invalid' },
+      { group: 'invalid' },
     )
 
     expect(
@@ -661,11 +738,86 @@ describe('PaymentView subscription plan group matching', () => {
   })
 })
 
+describe('PaymentView credit packs', () => {
+  /** The pack shares a numeric ID with the first regular plan to exercise separate purchase paths. */
+  const packPlan = {
+    id: 1,
+    name: 'Balance pack',
+    price: 50,
+    total: 60,
+    validity_days: 30,
+    daily_limit: 5,
+    monthly_limit: 60,
+    group_ids: [3],
+    group_names: ['OpenAI'],
+    purchase_limit: 3,
+    purchased: 0,
+    issuance_limit: 0,
+    issued: 0,
+    revision: 2,
+    enabled: true,
+  }
+
+  /**
+   * The subscription page can offer only packs or both kinds of plans. Buying a pack
+   * requires confirmation and refreshes the catalog without starting an external order.
+   */
+  it.each([0, 1])('offers wallet purchases alongside %i regular plans', async (count) => {
+    getCreditPacks.mockResolvedValue({ plans: [packPlan], packs: [{ id: 30 }] })
+    const wrapper = await mountCheckoutPage('/subscribe', count, count ? {} : { methods: {} })
+    expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(count)
+    expect(wrapper.text()).toContain('Balance pack')
+    expect(wrapper.text()).not.toContain('payment.noPlans')
+    expect(wrapper.text()).not.toContain('creditPacks.owned')
+    const buy = wrapper.get('article button')
+    expect(buy.text()).toBe('creditPacks.buy')
+    await buy.trigger('click')
+    expect(purchaseCreditPack).not.toHaveBeenCalled()
+    const dialog = wrapper.getComponent({ name: 'SubscriptionCatalog' }).getComponent(ConfirmDialog)
+    expect(dialog.props('show')).toBe(true)
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(purchaseCreditPack).toHaveBeenCalledExactlyOnceWith(packPlan)
+    expect(showSuccess).toHaveBeenCalledWith('creditPacks.success')
+    expect(getCreditPacks).toHaveBeenCalledTimes(2)
+    expect(createOrder).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  /**
+   * Neither catalog lists a plan. A single empty state should cover both catalogs,
+   * without advertising the credit pack shop on its own.
+   */
+  it('shows one empty state when both catalogs are empty', async () => {
+    const wrapper = await mountCheckoutPage('/subscribe')
+    expect(wrapper.text()).toContain('payment.noPlans')
+    expect(wrapper.text()).not.toContain('creditPacks.empty')
+    wrapper.unmount()
+  })
+
+  /**
+   * The pack request fails independently of checkout. Buyers still see regular plans
+   * and can retry the pack request without reloading the payment page.
+   */
+  it('keeps regular plans visible while retrying a failed pack request', async () => {
+    getCreditPacks.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await mountCheckoutPage('/subscribe', 1)
+    expect(wrapper.get('[role=alert]').text()).toBe('creditPacks.failed')
+    expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(1)
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('creditPacks.failed')
+    expect(wrapper.text()).not.toContain('payment.noPlans')
+    expect(getCreditPacks).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+})
+
 describe('PaymentView subscription plan grid', () => {
   // The subscription catalog contains several different plan counts. Its grid must retain
   // mobile, tablet, and desktop classes so added plans do not change the responsive layout rule.
   it.each([3, 4, 6])('为 %i 个套餐保留移动端、平板和桌面端响应式网格', async (planCount) => {
-    const wrapper = await mountSubscriptionPlanList(planCount)
+    const wrapper = await mountCheckoutPage('/subscribe', planCount)
     const cards = wrapper.findAllComponents(SubscriptionPlanCard)
 
     expect(cards).toHaveLength(planCount)
@@ -842,6 +994,41 @@ describe('PaymentView payment recovery', () => {
         } // optional browser WeChat bridge
       }
     ).WeixinJSBridge = undefined
+  })
+
+  /**
+   * A pending order belongs to the other checkout page. Opening this page should
+   * show its own choices and leave the stored payment available on the original page.
+   */
+  it.each([
+    ['/subscribe', 'balance'],
+    ['/purchase', 'subscription'],
+  ])('does not restore an unrelated order on %s', async (path, orderType) => {
+    routeState.path = path
+    getCheckoutInfo.mockResolvedValue(checkoutInfoWithPlansFixture())
+    const snapshot = JSON.stringify({
+      orderId: 17,
+      amount: 50,
+      payAmount: 50,
+      orderType,
+      qrCode: 'qr',
+      expiresAt: '2099-01-01T00:00:00Z',
+      paymentType: 'wxpay',
+      paymentMode: 'qr',
+      payUrl: '',
+      clientSecret: '',
+      resumeToken: '',
+      createdAt: Date.now(),
+    })
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, snapshot)
+    const wrapper = shallowMount(PaymentView, {
+      global: { stubs: { AppLayout: { template: '<main><slot /></main>' } } },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent(PaymentStatusPanel).exists()).toBe(false)
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(path === '/purchase')
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBe(snapshot)
+    wrapper.unmount()
   })
 
   // Local recovery belongs to an administrator-defined EasyPay method. After dismissing its
@@ -1366,8 +1553,8 @@ describe('PaymentView Stripe billing form', () => {
 
 describe('PaymentView duplicate subscription notice', () => {
   beforeEach(() => {
-    routeState.path = '/purchase'
-    routeState.query = { tab: 'subscription' }
+    routeState.path = '/subscribe'
+    routeState.query = {}
     routerReplace.mockReset().mockResolvedValue(undefined)
     routerPush.mockReset().mockResolvedValue(undefined)
     routerResolve.mockClear()
@@ -1410,19 +1597,19 @@ describe('PaymentView duplicate subscription notice', () => {
     await flushPromises()
 
     await wrapper
-      .getComponent({ name: 'SubscriptionPlanCard' })
+      .getComponent({ name: 'SubscriptionCatalog' })
       .vm.$emit('select', checkoutInfoWithPlansFixture().data.plans[0])
     await flushPromises()
 
     const dialog = wrapper.getComponent({ name: 'ConfirmDialog' })
     expect(dialog.props('show')).toBe(true)
     expect(dialog.props('title')).toBe('payment.duplicatePlan.title')
-    expect(wrapper.findAllComponents({ name: 'SubscriptionPlanCard' })).toHaveLength(1)
+    expect(wrapper.findAllComponents({ name: 'SubscriptionCatalog' })).toHaveLength(1)
 
     await dialog.vm.$emit('confirm')
     await flushPromises()
 
-    expect(wrapper.findAllComponents({ name: 'SubscriptionPlanCard' })).toHaveLength(0)
+    expect(wrapper.findAllComponents({ name: 'SubscriptionCatalog' })).toHaveLength(0)
     expect(wrapper.text()).toContain('payment.createOrder')
   })
 })

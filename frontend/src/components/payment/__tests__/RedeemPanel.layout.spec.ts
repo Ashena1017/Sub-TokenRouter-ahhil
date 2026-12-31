@@ -9,14 +9,13 @@ import {
   parseVue,
 } from '@/__tests__/helpers/sourceSyntax'
 
-// RedeemView.layout.spec.ts verifies the redemption page's responsive grid and
-// content placement through parsed elements. Desktop history owns a scrollable
-// card, subscriptions occupy the second left-hand row, and the page presents
-// redemption actions with their account history.
+// RedeemPanel.layout.spec.ts checks the order of the code form, history, and active
+// subscriptions in a single column. The column fits beside online checkout and keeps
+// pagination outside the scrollable history list.
 
 // Element ownership and parsed expressions identify the rendered regions while
 // allowing source formatting to change independently of responsive layout rules.
-const view = parseVue('views/user/RedeemView.vue')
+const view = parseVue('components/payment/RedeemPanel.vue')
 
 // templateExpressions collects interpolation and directive expressions from the
 // template ownership tree. Recursing through element children includes visible
@@ -34,31 +33,21 @@ function templateExpressions(children: NonNullable<typeof view.template>['childr
   })
 }
 
-describe('RedeemView responsive layout', () => {
-  // Desktop redemption fills the application viewport and gives history its own scroll area.
-  // Pagination stays inside the history card while its rows use dividing lines.
-  it('locks the desktop viewport and keeps history inside its own card', () => {
-    const layout = view.elements.find((element) => element.tag === 'AppLayout')!
-    expect(attribute(layout, 'fit-viewport')).toBe('')
-    const grid = layout.children.find((child) => child.type === 1)!
-    expect(grid.type).toBe(1)
-    if (grid.type !== 1) throw new Error('Missing redemption grid')
-    expect(classes(grid)).toEqual(
-      expect.arrayContaining([
-        'grid',
-        'gap-4',
-        'lg:min-h-0',
-        'lg:flex-1',
-        'lg:grid-cols-[22.5rem_minmax(0,1fr)]',
-        'lg:grid-rows-[auto_minmax(0,1fr)]',
-      ]),
-    )
+describe('RedeemPanel responsive layout', () => {
+  // The combined page owns the shell and account benefits. History scrolls independently
+  // on desktop, while the form and subscriptions retain their natural order.
+  it('stacks the redemption cards and keeps pagination outside the history list', () => {
+    expect(
+      view.elements.some((element) => ['AppLayout', 'UserIdentityBenefits'].includes(element.tag)),
+    ).toBe(false)
+    expect(
+      view.elements
+        .filter((element) => element.tag === 'section')
+        .map((element) => attribute(element, 'data-testid')),
+    ).toEqual(['redeem-panel', 'redeem-history', 'redeem-subscriptions'])
     const history = view.elements.find(
       (element) => attribute(element, 'data-testid') === 'redeem-history',
     )!
-    expect(classes(history)).toEqual(
-      expect.arrayContaining(['lg:col-start-2', 'lg:row-span-2', 'lg:row-start-1', 'lg:min-h-0']),
-    )
     expect(
       history.children.some(
         (child) => child.type === 1 && classes(child).includes('lg:overflow-y-auto'),
@@ -78,14 +67,13 @@ describe('RedeemView responsive layout', () => {
     )
   })
 
-  // Active subscriptions occupy the remaining left column below redemption on desktop.
-  // The card delegates subscription rows to the same reusable list component used elsewhere.
-  it('shows active subscriptions below the redeem panel on wide screens', () => {
+  // The subscription card links to the full catalog and reuses the account usage list.
+  it('keeps the subscription list and link to all plans', () => {
     const subscriptions = view.elements.find(
       (element) => attribute(element, 'data-testid') === 'redeem-subscriptions',
     )!
-    expect(classes(subscriptions)).toEqual(
-      expect.arrayContaining(['lg:col-start-1', 'lg:row-start-2', 'lg:min-h-0']),
+    expect(view.elements.some((element) => attribute(element, 'to') === '/subscriptions')).toBe(
+      true,
     )
     expect(
       subscriptions.children.some(
