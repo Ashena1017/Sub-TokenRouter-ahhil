@@ -13,11 +13,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// Model diagnostics read persistent configured providers even while their
-// transient health windows prevent execution. A grouped, allowlisted provider
-// remains visible for its configured model, while a missing model, absent
-// group, or administratively disabled provider produces the tested diagnostic
-// distinctions.
+// gateway_selection_integration_test.go checks persistent model diagnostics
+// while transient provider health windows prevent execution. A grouped,
+// allowlisted provider remains visible for its configured model. Missing
+// models, absent groups and administratively disabled providers produce
+// distinct diagnostic results.
 
 // NewModelAvailabilityForTest uses production diagnostic assembly with the
 // persistent provider store in this scenario.
@@ -50,7 +50,7 @@ func TestModelAvailabilityUsesPersistentProviderStore(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.client.ProviderGroup.Create().SetProviderID(row.ID).SetGroupID(group.ID).Save(ctx)
 	require.NoError(t, err)
-	store := NewProviderStoreForTest(f.client, f.db, nil)
+	store := NewProviderStoreForTest(f.client, f.db, nil, provideSchedulerSharedState(nil, nil))
 	diagnoser := NewModelAvailabilityForTest(store, nil)
 	t.Run("configured_cooling_provider", func(t *testing.T) {
 		result := diagnoser.Compatible.DiagnoseModelAvailabilityForPlatform(ctx, &group.ID, "public-known", capability.PlatformOpenAI)

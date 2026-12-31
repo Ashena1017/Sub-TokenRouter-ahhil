@@ -14,10 +14,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// Configuration edits must not overwrite quota consumption accumulated after an
-// execution target was read. The persistent scenario checks copied credentials,
-// a declared name-only edit, and an outer Ent transaction whose uncommitted
-// name is visible through its participant and disappears after rollback.
+// gateway_provider_store_integration_test.go verifies that configuration edits
+// retain quota consumption accumulated after an execution target was read. The
+// persistent scenario checks copied credentials, a declared name-only edit,
+// and an outer Ent transaction whose uncommitted name is visible through its
+// participant and disappears after rollback.
 
 // NewExecutionProviderStoreForTest uses production store assembly for
 // persistent provider and funding-state scenarios.
@@ -31,7 +32,7 @@ var NewExecutionProviderStoreForTest = provideExecutionProviderStore
 func TestExecutionStoreUsesNativeStateAndOuterTransaction(t *testing.T) {
 	f := newDatabaseFixture(t)
 	ctx := t.Context()
-	data := NewProviderStoreForTest(f.client, f.db, nil)
+	data := NewProviderStoreForTest(f.client, f.db, nil, provideSchedulerSharedState(nil, nil))
 	store := NewExecutionProviderStoreForTest(data)
 	row, err := f.client.Provider.Create().SetName("execution-store").SetPlatform(capability.PlatformOpenAI).SetType(capability.ProviderTypeAPIKey).SetCredentials(map[string]any{"api_key": "fixture-key"}).SetExtra(map[string]any{"quota_limit": 100.0, "quota_used": 0.0}).Save(ctx)
 	require.NoError(t, err)
