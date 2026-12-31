@@ -14,6 +14,31 @@ import (
 // ManagementOperations supplies stable permission identities and parameter descriptions
 // for this module. Registrars mount these descriptions together with existing HTTP handlers.
 var ManagementOperations = map[string]*adminapi.Operation{
+	"subscriptions.records.list": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.records.list", Module: "subscriptions", Title: "List user grants", TitleZH: "查询用户订阅和额度套餐",
+		Description: "List regular subscriptions and credit packs on one page. Pair plan_id with kind (subscription or credit_pack).",
+		Method:      "GET", Path: "/api/v1/admin/subscriptions/records", ReadOnly: true, Response: "json",
+		BrowserPath: "/admin/subscriptions",
+		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/records", []string{"page", "page_size", "kind", "plan_id", "user_id", "status", "sort_by", "sort_order"}, nil),
+	}),
+	"subscriptions.credit_packs.assign": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.credit_packs.assign", Module: "subscriptions", Title: "Assign a credit pack", TitleZH: "分配额度套餐",
+		Description: "Issue a free grant against the global issuance limit. The recipient keeps their personal purchase allowance. Supply an idempotency_key and confirm in the browser.",
+		Method:      "POST", Path: "/api/v1/admin/subscriptions/credit-packs/assign", Sensitive: true,
+		Idempotent:  true,
+		BrowserPath: "/admin/subscriptions",
+		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/credit-packs/assign", nil, (*billing.CreditPackAssignment)(nil)),
+		Output:      adminapi.JSONResponse(creditPackID{}),
+	}),
+	"subscriptions.credit_packs.manage": adminapi.Define(adminapi.Operation{
+		ID: "subscriptions.credit_packs.manage", Module: "subscriptions", Title: "Manage an issued credit pack", TitleZH: "管理用户额度套餐",
+		Description: "Set remaining validity, reset counters, revoke or restore an issued pack. A full reset also clears lifetime usage. Supply an idempotency_key and confirm in the browser.",
+		Method:      "POST", Path: "/api/v1/admin/subscriptions/credit-packs/:id/manage", Sensitive: true,
+		Idempotent:  true,
+		BrowserPath: "/admin/subscriptions",
+		Input:       adminapi.Arguments("/api/v1/admin/subscriptions/credit-packs/:id/manage", nil, (*billing.CreditPackChange)(nil)),
+		Output:      adminapi.JSONResponse(creditPackID{}),
+	}),
 	"subscriptions.credit_packs.list": adminapi.Define(adminapi.Operation{
 		ID: "subscriptions.credit_packs.list", Module: "subscriptions", Title: "List credit pack plans", TitleZH: "查询额度套餐",
 		Description: "List all credit pack plans, their current terms, sale status and cumulative issuance.",

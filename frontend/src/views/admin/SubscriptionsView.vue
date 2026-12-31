@@ -74,7 +74,7 @@
                   @change="applyFilters"
                 />
               </FilterField>
-              <FilterField :label="t('admin.subscriptions.form.group')" icon="badge">
+              <FilterField :label="t('payment.admin.planName')" icon="badge">
                 <FilterOptions
                   v-model="filters.plan_id"
                   :options="planOptions"
@@ -86,8 +86,8 @@
 
           <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
             <button
-              @click="loadSubscriptions"
-              :disabled="loading"
+              @click="refreshPage"
+              :disabled="loading || plansLoading"
               class="btn btn-secondary shrink-0 btn-icon"
               :title="t('common.refresh')"
             >
@@ -169,7 +169,7 @@
             >
               <Icon name="questionCircle" size="sm" />
             </button>
-            <button @click="showAssignModal = true" class="btn btn-primary whitespace-nowrap">
+            <button @click="openAssignment" class="btn btn-primary whitespace-nowrap">
               <Icon name="plus" size="sm" class="mr-2" />
               {{ t('admin.subscriptions.assignSubscription') }}
             </button>
@@ -180,6 +180,7 @@
       <template #table>
         <DataTable
           column-order-storage-key="admin-subscriptions-column-order"
+          :row-key="recordKey"
           :columns="columns"
           :data="subscriptions"
           :loading="loading"
@@ -190,36 +191,80 @@
         >
           <template #cell-user="{ row }">
             <div class="flex items-center gap-2">
-              <UserAvatar
-                :avatar-url="row.user?.avatar_url || ''"
-                :user-id="row.user_id"
-                :alt="row.user?.email || ''"
-                size-class="h-8 w-8"
-              />
+              <UserAvatar :user-id="row.user_id" :alt="row.email" size-class="h-8 w-8" />
 
-              <!-- The 32-pixel line matches the avatar height while the text baseline remains available for mobile-card label alignment. -->
-              <span class="self-baseline font-medium leading-8 text-gray-900 dark:text-white">
+              <span
+                class="max-w-32 whitespace-normal break-all font-medium leading-5 text-gray-900 dark:text-white 2xl:max-w-48"
+              >
                 {{
                   userColumnMode === 'email'
-                    ? row.user?.email || t('admin.redeem.userPrefix', { id: row.user_id })
-                    : row.user?.username || '-'
+                    ? row.email || t('admin.redeem.userPrefix', { id: row.user_id })
+                    : row.username || '-'
                 }}
               </span>
             </div>
           </template>
 
           <template #cell-group="{ row }">
-            <span v-if="row.plan" class="text-sm font-medium text-gray-900 dark:text-white">
-              {{ row.plan.name }}
-            </span>
-            <span v-else-if="row.plan_id" class="text-sm font-medium text-gray-900 dark:text-white">
-              {{ `Plan #${row.plan_id}` }}
-            </span>
-            <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
+            <div class="space-y-1">
+              <p
+                class="max-w-40 whitespace-normal break-words font-medium text-gray-900 dark:text-white"
+                >{{ row.plan_name || `#${row.plan_id}` }}</p
+              >
+              <p class="text-xs text-gray-500 dark:text-dark-400">
+                {{ t(row.kind === 'credit_pack' ? 'creditPacks.title' : 'creditPacks.standard') }}
+                #{{ row.id }}
+              </p>
+              <p v-if="row.kind === 'credit_pack'" class="text-xs text-gray-500 dark:text-dark-400">
+                {{
+                  row.assigned_by
+                    ? t('creditPacks.issuer', { id: row.assigned_by })
+                    : t('creditPacks.paid')
+                }}
+              </p>
+            </div>
           </template>
 
           <template #cell-usage="{ row }">
-            <div class="min-w-[280px] space-y-2">
+            <div
+              v-if="row.kind === 'credit_pack'"
+              class="min-w-0 space-y-2 whitespace-normal text-xs tabular-nums md:min-w-60"
+            >
+              <div class="flex flex-wrap justify-between gap-2">
+                <span
+                  >{{ t('creditPacks.used') }} {{ amount(row.used, 10) }} /
+                  {{ amount(row.total) }}</span
+                >
+                <span
+                  >{{ t('creditPacks.totalRemaining') }}
+                  {{ amount(Math.max(0, row.total - row.used), 10) }}</span
+                >
+              </div>
+              <div class="h-1.5 overflow-hidden rounded-full bg-surface-strong">
+                <div
+                  class="h-full rounded-full"
+                  :class="getProgressClass(row.used, row.total)"
+                  :style="{ width: getProgressWidth(row.used, row.total) }"
+                />
+              </div>
+              <div class="flex flex-wrap justify-between gap-2">
+                <span
+                  >{{ t('creditPacks.today') }} {{ amount(row.daily_usage_usd, 10) }} /
+                  {{ limit(row.daily_limit_usd) }}</span
+                >
+                <span
+                  >{{ t('creditPacks.month') }} {{ amount(row.monthly_usage_usd, 10) }} /
+                  {{ limit(row.monthly_limit_usd) }}</span
+                >
+              </div>
+              <p class="font-medium">
+                {{ t('creditPacks.available') }} {{ amount(row.available, 10) }}
+                <span v-if="row.status === 'active' && !row.available" class="badge badge-gray">
+                  {{ t(row.used >= row.total ? 'creditPacks.exhausted' : 'creditPacks.capped') }}
+                </span>
+              </p>
+            </div>
+            <div v-else class="min-w-0 space-y-2 md:min-w-60">
               <div v-if="row.daily_limit_usd" class="usage-row">
                 <div class="flex items-center gap-2">
                   <span class="usage-label">{{ t('admin.subscriptions.daily') }}</span>
@@ -304,8 +349,14 @@
             </div>
           </template>
 
-          <template #cell-expires_at="{ value }">
+          <template #cell-expires_at="{ value, row }">
             <div v-if="value">
+              <div
+                v-if="row.kind === 'credit_pack'"
+                class="text-xs text-gray-500 dark:text-dark-400"
+              >
+                {{ t('creditPacks.starts', { date: formatDateTimeToMinute(row.starts_at) }) }}
+              </div>
               <span
                 class="text-sm"
                 :class="
@@ -362,7 +413,7 @@
               <button
                 v-if="row.status === 'active'"
                 @click="handleResetQuota(row)"
-                :disabled="resettingQuota && resettingSubscription?.id === row.id"
+                :disabled="resettingQuota"
                 class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-orange-50 hover:text-orange-600 dark:hover:bg-orange-900/20 dark:hover:text-orange-400 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Icon name="refresh" size="sm" />
@@ -392,7 +443,7 @@
               :title="t('admin.subscriptions.noSubscriptionsYet')"
               :description="t('admin.subscriptions.assignFirstSubscription')"
               :action-text="t('admin.subscriptions.assignSubscription')"
-              @action="showAssignModal = true"
+              @action="openAssignment"
             />
           </template>
         </DataTable>
@@ -479,16 +530,47 @@
         <div>
           <label class="input-label">{{ t('payment.admin.planName') }}</label>
           <Select
-            v-model="assignForm.plan_id"
+            v-model="assignForm.planKey"
             :options="subscriptionPlanOptions"
+            :disabled="plansLoading || submitting"
             :placeholder="t('admin.announcements.form.selectPackages')"
+            @change="usePlanDuration"
           />
-          <p class="input-hint">{{ t('admin.announcements.form.selectPackages') }}</p>
+          <p v-if="plansFailed" role="alert" class="input-hint">{{
+            t('creditPacks.loadFailed')
+          }}</p>
+          <div
+            v-if="selectedPack"
+            class="mt-2 space-y-1 rounded-control bg-surface-subtle p-3 text-xs"
+          >
+            <p
+              >{{ t('creditPacks.total') }}: {{ amount(selectedPack.total) }} ·
+              {{
+                t('creditPacks.issued', {
+                  count: selectedPack.issued,
+                  total: selectedPack.issuance_limit || t('creditPacks.unlimited'),
+                })
+              }}</p
+            >
+            <p
+              >{{ t('creditPacks.daily') }}: {{ limit(selectedPack.daily_limit) }} ·
+              {{ t('creditPacks.monthly') }}: {{ limit(selectedPack.monthly_limit) }}</p
+            >
+            <p>{{ t('creditPacks.groups') }}: {{ groups(selectedPack.group_names) }}</p>
+            <p class="font-medium">{{ t('creditPacks.assignHint') }}</p>
+          </div>
         </div>
         <div>
           <label class="input-label">{{ t('admin.subscriptions.form.validityDays') }}</label>
-          <input v-model.number="assignForm.validity_days" type="number" min="1" class="input" />
-          <p class="input-hint">{{ t('admin.subscriptions.validityHint') }}</p>
+          <input
+            v-model.number="assignForm.validity_days"
+            type="number"
+            min="1"
+            max="36500"
+            required
+            class="input"
+          />
+          <p v-if="!selectedPack" class="input-hint">{{ t('admin.subscriptions.validityHint') }}</p>
         </div>
       </form>
       <template #footer>
@@ -499,7 +581,13 @@
           <button
             type="submit"
             form="assign-subscription-form"
-            :disabled="submitting"
+            :disabled="
+              submitting ||
+              plansLoading ||
+              !assignForm.user_id ||
+              !selectedPlan ||
+              selectedPlan.disabled
+            "
             class="btn btn-primary"
           >
             <Icon
@@ -531,9 +619,12 @@
           <p class="text-sm text-gray-600 dark:text-gray-400">
             {{ t('admin.subscriptions.adjustingFor') }}
             <span class="font-medium text-gray-900 dark:text-white">{{
-              extendingSubscription.user?.email
+              extendingSubscription.email
             }}</span>
           </p>
+          <p class="mt-1 text-sm"
+            >{{ extendingSubscription.plan_name }} #{{ extendingSubscription.id }}</p
+          >
           <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
             {{ t('admin.subscriptions.currentExpiration') }}:
             <span class="font-medium text-gray-900 dark:text-white">
@@ -561,6 +652,7 @@
               v-model.number="extendForm.days"
               type="number"
               min="1"
+              max="36500"
               required
               class="input text-center"
               :placeholder="t('admin.subscriptions.adjustDaysPlaceholder')"
@@ -593,6 +685,7 @@
       :confirm-text="revokeDialogConfirmText"
       :cancel-text="t('common.cancel')"
       :danger="true"
+      :loading="submitting"
       @confirm="confirmRevoke"
       @cancel="showRevokeDialog = false"
     />
@@ -600,9 +693,8 @@
     <ConfirmDialog
       :show="showRestoreDialog"
       :title="t('admin.subscriptions.restoreSubscription')"
-      :message="
-        t('admin.subscriptions.restoreConfirm', { user: restoringSubscription?.user?.email })
-      "
+      :message="confirmationMessage(restoringSubscription, 'restoreConfirm')"
+      :loading="submitting"
       :confirm-text="t('admin.subscriptions.restore')"
       :cancel-text="t('common.cancel')"
       @confirm="confirmRestore"
@@ -612,14 +704,21 @@
     <ConfirmDialog
       :show="showResetQuotaConfirm"
       :title="t('admin.subscriptions.resetQuotaTitle')"
-      :message="
-        t('admin.subscriptions.resetQuotaConfirm', { user: resettingSubscription?.user?.email })
-      "
+      :message="confirmationMessage(resettingSubscription, 'resetQuotaConfirm')"
+      :loading="resettingQuota"
       :confirm-text="t('admin.subscriptions.resetQuota')"
       :cancel-text="t('common.cancel')"
       @confirm="confirmResetQuota"
       @cancel="showResetQuotaConfirm = false"
-    />
+    >
+      <label
+        v-if="resettingSubscription?.kind === 'credit_pack'"
+        class="flex items-center gap-2 text-sm"
+      >
+        <input v-model="resetTotal" type="checkbox" class="checkbox" :disabled="resettingQuota" />
+        {{ t('creditPacks.resetTotal') }}
+      </label>
+    </ConfirmDialog>
 
     <teleport to="body">
       <MotionTransition name="modal">
@@ -664,7 +763,7 @@
               </ol>
               <div class="ml-8 mt-2">
                 <router-link
-                  to="/admin/groups"
+                  to="/admin/orders/plans"
                   @click="showGuideModal = false"
                   class="inline-flex items-center gap-1 text-sm font-medium text-link"
                 >
@@ -747,6 +846,15 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import {
+  assignCreditPack,
+  listCreditPackPlans,
+  listSubscriptionRecords,
+  manageCreditPack,
+  type SubscriptionRecord,
+} from '@/api/admin/creditPacks'
+import { creditPackError, type CreditPackPlan } from '@/api/creditPacks'
+import { useCreditPackDisplay } from '@/components/payment/useCreditPackDisplay'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import type { UserSubscription } from '@/api/subscriptions.types'
@@ -781,7 +889,9 @@ import {
 // the toolbar filter or the assignment dialog, with separate search drafts and debounce
 // timers. Column visibility and user-label preferences are stored in browser storage.
 //
-// Quota labels combine subscription expiry with daily, weekly, or fixed thirty-day
+// Plan selections and row keys include the source because the two catalogs can
+// reuse IDs. Pack usage follows the server's calendar and lifetime counters.
+// Regular quota labels combine subscription expiry with daily, weekly, or fixed thirty-day
 // window lengths. When another complete window cannot fit before expiry, the display
 // shows quota ending at subscription expiry. One-time daily quotas use expiry directly.
 // List replacement checks the current request controller, while the separate plan and
@@ -792,15 +902,36 @@ import {
 const { t } = useI18n()
 const appStore = useAppStore()
 const { formatBalanceAmount } = useBalanceDisplay()
+const { amount, limit, groups } = useCreditPackDisplay()
 
-// PlanOption describes a subscription choice with its numeric identifier and optional
-// description.
+// PlanOption holds the source-qualified selection and the matching issuance terms.
 interface PlanOption {
-  value: number // selected plan identifier
+  value: string // source-qualified plan identifier
+  id: number // numeric plan identifier
+  pack?: CreditPackPlan // terms for pack assignments
+  disabled?: boolean // no remaining issuance slots
   label: string // displayed option label
   description: string | null // optional plan description
   // Additional option metadata accepted by the shared select component.
   [key: string]: unknown
+}
+
+// recordKey separates equal numeric grant IDs in the table's row cache.
+const recordKey = (row: SubscriptionRecord) => `${row.kind}:${row.id}`
+
+// confirmationMessage identifies the exact pack and recipient on sensitive
+// actions. Regular subscriptions retain their own cancellation and reset wording.
+function confirmationMessage(
+  row: SubscriptionRecord | null,
+  action: 'revokeConfirm' | 'restoreConfirm' | 'resetQuotaConfirm',
+) {
+  if (!row) return ''
+  const user = row.email || `#${row.user_id}`
+  if (row.kind === 'credit_pack') {
+    const key = action === 'resetQuotaConfirm' ? 'resetConfirm' : action
+    return t(`creditPacks.${key}`, { user, name: `${row.plan_name} #${row.id}` })
+  }
+  return t(`admin.subscriptions.${action}`, { user })
 }
 
 // showGuideModal controls the explanatory dialog, and guideActionRows supplies
@@ -849,10 +980,11 @@ const revokeDialogTitle = computed(() =>
 )
 
 const revokeDialogMessage = computed(() => {
-  const key = isPendingSubscription(revokingSubscription.value)
-    ? 'admin.subscriptions.cancelPendingConfirm'
-    : 'admin.subscriptions.revokeConfirm'
-  return t(key, { user: revokingSubscription.value?.user?.email })
+  const row = revokingSubscription.value
+  if (row?.kind === 'subscription' && isPendingSubscription(row)) {
+    return t('admin.subscriptions.cancelPendingConfirm', { user: row.email })
+  }
+  return confirmationMessage(row, 'revokeConfirm')
 })
 
 const revokeDialogConfirmText = computed(() =>
@@ -1008,8 +1140,11 @@ const statusOptions = computed<FilterOption[]>(() => [
 
 // Subscription rows and plan choices load separately; abortController identifies the
 // replaceable main-list request and its loading state.
-const subscriptions = ref<UserSubscription[]>([])
+const subscriptions = ref<SubscriptionRecord[]>([])
 const plans = ref<SubscriptionPlan[]>([])
+const packPlans = ref<CreditPackPlan[]>([])
+const plansLoading = ref(false)
+const plansFailed = ref(false)
 const loading = ref(false)
 let abortController: AbortController | null = null
 
@@ -1031,10 +1166,10 @@ const showUserDropdown = ref(false)
 const selectedUser = ref<SimpleUser | null>(null)
 let userSearchTimeout: ReturnType<typeof setTimeout> | null = null
 
-// List conditions default to active status; empty plan/status and a null user
-// identifier represent unselected filters.
+// Start with the full grant history so expired and revoked purchases remain
+// visible until the administrator chooses a specific status.
 const filters = reactive({
-  status: 'active', // configured lifecycle status
+  status: '', // optional lifecycle status
   plan_id: '', // selected plan identifier
   user_id: null as number | null, // selected user identifier
 })
@@ -1074,17 +1209,18 @@ const showRevokeDialog = ref(false)
 const showRestoreDialog = ref(false)
 const showResetQuotaConfirm = ref(false)
 const submitting = ref(false)
-const resettingSubscription = ref<UserSubscription | null>(null)
+const resettingSubscription = ref<SubscriptionRecord | null>(null)
 const resettingQuota = ref(false)
-const extendingSubscription = ref<UserSubscription | null>(null)
-const revokingSubscription = ref<UserSubscription | null>(null)
-const restoringSubscription = ref<UserSubscription | null>(null)
+const resetTotal = ref(false)
+const extendingSubscription = ref<SubscriptionRecord | null>(null)
+const revokingSubscription = ref<SubscriptionRecord | null>(null)
+const restoringSubscription = ref<SubscriptionRecord | null>(null)
 
 // Assignment requires user and plan identifiers plus validity days, while the
 // adjustment draft contains its requested duration.
 const assignForm = reactive({
   user_id: null as number | null, // selected user identifier
-  plan_id: null as number | null, // selected plan identifier
+  planKey: null as string | null, // selected catalog and plan
   validity_days: 30, // assigned validity days
 })
 
@@ -1092,20 +1228,46 @@ const extendForm = reactive({
   days: 30, // requested validity days
 })
 
-// Plan-filter options use string identifiers, and subscriptionPlanOptions supplies
-// numeric identifiers for the assignment control and its descriptions.
-const planOptions = computed(() => [
-  { value: '', label: t('admin.announcements.form.selectPackages') },
-  ...plans.value.map((plan) => ({ value: plan.id.toString(), label: plan.name })),
-])
-
-const subscriptionPlanOptions = computed<PlanOption[]>(() =>
-  plans.value.map((plan) => ({
-    value: plan.id,
-    label: plan.name,
+// The picker includes unlisted plans for manual grants. Sold-out offers stay
+// visible in the filter because historical recipients may still hold them.
+const subscriptionPlanOptions = computed<PlanOption[]>(() => [
+  ...plans.value.map((plan) => ({
+    value: `subscription:${plan.id}`,
+    id: plan.id,
+    label: `${plan.name} · ${t('creditPacks.standard')}`,
     description: plan.description,
   })),
+  ...packPlans.value.map((pack) => {
+    const disabled = pack.issuance_limit > 0 && pack.issued >= pack.issuance_limit
+    const state = disabled
+      ? t('creditPacks.soldOut')
+      : !pack.enabled
+        ? t('creditPacks.disabled')
+        : ''
+    return {
+      value: `credit_pack:${pack.id}`,
+      id: pack.id,
+      label: [pack.name, t('creditPacks.title'), state].filter(Boolean).join(' · '),
+      description: t('creditPacks.validity', { days: pack.validity_days }),
+      disabled,
+      pack,
+    }
+  }),
+])
+const planOptions = computed(() => [
+  { value: '', label: t('admin.announcements.form.selectPackages') },
+  ...subscriptionPlanOptions.value.map(({ value, label }) => ({ value, label })),
+])
+const selectedPlan = computed(() =>
+  subscriptionPlanOptions.value.find((option) => option.value === assignForm.planKey),
 )
+const selectedPack = computed(() => selectedPlan.value?.pack)
+
+// usePlanDuration starts each pack assignment with its configured duration.
+// Switching back to a regular subscription restores the assignment dialog default.
+function usePlanDuration() {
+  assignForm.validity_days = selectedPack.value?.validity_days ?? 30
+}
 
 // applyFilters requests the first subscription page using the current conditions.
 const applyFilters = () => {
@@ -1131,19 +1293,19 @@ const loadSubscriptions = async () => {
 
   loading.value = true
   try {
-    const response = await adminAPI.subscriptions.list(
-      pagination.page,
-      pagination.page_size,
+    const [kind, id] = filters.plan_id.split(':')
+    const response = await listSubscriptionRecords(
       {
-        status: (filters.status as any) || undefined,
-        plan_id: filters.plan_id ? parseInt(filters.plan_id) : undefined,
+        page: pagination.page,
+        page_size: pagination.page_size,
+        status: filters.status || undefined,
+        kind: kind === 'credit_pack' || kind === 'subscription' ? kind : undefined,
+        plan_id: id ? Number(id) : undefined,
         user_id: filters.user_id || undefined,
         sort_by: sortState.sort_by,
         sort_order: sortState.sort_order,
       },
-      {
-        signal,
-      },
+      signal,
     )
     // Publish rows only while this request still owns the list, because a later
     // reload may have replaced its controller.
@@ -1169,18 +1331,35 @@ const loadSubscriptions = async () => {
   }
 }
 
-// loadPlans populates subscription plan choices from the payment administration
-// endpoint. Failures are logged and retain current choices, allowing the independently
-// loaded subscription table to continue displaying its rows.
+// loadPlans fetches the two catalogs independently. An unavailable payment
+// catalog must not prevent an administrator from granting credit packs. A
+// failed source contributes no choices so the dialog cannot submit stale terms.
+// Opening the picker while a refresh is running reuses that request. The picker
+// stays disabled until both promises settle, keeping each choice paired with
+// the revision and issuance count from the same response.
 const loadPlans = async () => {
-  try {
-    const response = await adminAPI.payment.getPlans()
-    plans.value = response.data || []
-  } catch (error) {
-    // A plan lookup failure leaves the current options available and permits the
-    // independently fetched subscription list to remain usable.
-    console.error('Error loading plans:', error)
-  }
+  if (plansLoading.value) return
+  plansLoading.value = true
+  const [regular, packs] = await Promise.allSettled([
+    adminAPI.payment.getPlans(),
+    listCreditPackPlans(),
+  ])
+  plans.value = regular.status === 'fulfilled' ? (regular.value.data ?? []) : []
+  packPlans.value = packs.status === 'fulfilled' ? (packs.value ?? []) : []
+  plansFailed.value = regular.status === 'rejected' || packs.status === 'rejected'
+  plansLoading.value = false
+}
+
+// openAssignment reloads capacity before allowing a plan to be selected.
+function openAssignment() {
+  showAssignModal.value = true
+  void loadPlans()
+}
+
+// refreshPage requests current inventory alongside the visible grant page.
+function refreshPage() {
+  void loadSubscriptions()
+  void loadPlans()
 }
 
 // debounceSearchFilterUsers replaces the pending toolbar-user lookup with a delayed
@@ -1247,42 +1426,42 @@ const clearFilterUser = () => {
   applyFilters()
 }
 
-// debounceSearchUsers replaces the assignment-user lookup timer with a delayed search.
-// The timer is separate from toolbar filtering and is cleared during unmount to prevent
-// queued dialog searches after teardown.
+// debounceSearchUsers clears the recipient immediately when editing starts.
+// Waiting for the search timer would allow the old account to receive a grant
+// while the administrator was already looking for a different recipient.
 const debounceSearchUsers = () => {
+  selectedUser.value = null
+  assignForm.user_id = null
+  userSearchResults.value = []
+  showUserDropdown.value = true
   if (userSearchTimeout) {
     clearTimeout(userSearchTimeout)
   }
   userSearchTimeout = setTimeout(searchUsers, 300)
 }
 
-// searchUsers resolves the assignment keyword into selectable user suggestions. Editing
-// a selected email clears the assigned user identifier; empty keywords or request
-// failures clear results while leaving the draft available.
+// searchUsers publishes suggestions for the current assignment keyword. A
+// response from an earlier search can arrive after the administrator has
+// started typing a different address or closed the dialog. Only a matching
+// keyword in an open form can expose those suggestions for selection. A
+// failed lookup leaves the recipient unset, so typing an address alone can
+// never select an account for issuance.
 const searchUsers = async () => {
   const keyword = userSearchKeyword.value.trim()
-
-  // Clear the assigned user identifier after the selected email changes so the form
-  // cannot submit an identity hidden by edited search text.
-  if (selectedUser.value && keyword !== selectedUser.value.email) {
-    selectedUser.value = null
-    assignForm.user_id = null
-  }
-
-  if (!keyword) {
-    userSearchResults.value = []
-    return
-  }
+  if (!keyword || !showAssignModal.value) return
 
   userSearchLoading.value = true
   try {
-    userSearchResults.value = await adminAPI.usage.searchUsers(keyword)
+    const results = await adminAPI.usage.searchUsers(keyword)
+    if (
+      showAssignModal.value &&
+      keyword === userSearchKeyword.value.trim() &&
+      !selectedUser.value
+    ) {
+      userSearchResults.value = results
+    }
   } catch (error) {
-    // Failed user searches clear suggestions so stale results cannot be presented as
-    // matches for the newly entered search keyword.
     console.error('Failed to search users:', error)
-    userSearchResults.value = []
   } finally {
     userSearchLoading.value = false
   }
@@ -1338,7 +1517,7 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 const closeAssignModal = () => {
   showAssignModal.value = false
   assignForm.user_id = null
-  assignForm.plan_id = null
+  assignForm.planKey = null
   assignForm.validity_days = 30
   selectedUser.value = null
   userSearchKeyword.value = ''
@@ -1346,34 +1525,57 @@ const closeAssignModal = () => {
   showUserDropdown.value = false
 }
 
-// handleAssignSubscription validates a selected user, plan, and positive validity
-// duration. Successful assignment closes and resets the dialog before reloading the
-// list; failures retain the draft and release submission feedback.
+// handleAssignSubscription resolves the selected catalog entry before starting
+// a write. Pack assignment includes the displayed revision and routes to the
+// free issuance endpoint. A matching numeric ID in the regular catalog cannot
+// select that plan. A rejected revision or exhausted inventory clears the
+// selection so the operator must inspect fresh terms. An ambiguous failure
+// keeps the draft for an idempotent retry.
 const handleAssignSubscription = async () => {
+  if (submitting.value || plansLoading.value) return
+  const choice = selectedPlan.value
   if (!assignForm.user_id) {
     appStore.showError(t('admin.subscriptions.pleaseSelectUser'))
     return
   }
-  if (!assignForm.plan_id) {
+  if (!choice || choice.disabled) {
     appStore.showError(t('admin.announcements.form.selectPackages'))
     return
   }
-  if (!assignForm.validity_days || assignForm.validity_days < 1) {
+  if (
+    !Number.isInteger(assignForm.validity_days) ||
+    assignForm.validity_days < 1 ||
+    assignForm.validity_days > 36500
+  ) {
     appStore.showError(t('admin.subscriptions.validityDaysRequired'))
     return
   }
 
   submitting.value = true
   try {
-    await adminAPI.subscriptions.assign({
-      user_id: assignForm.user_id,
-      plan_id: assignForm.plan_id,
-      validity_days: assignForm.validity_days,
-    })
+    if (choice.pack) {
+      await assignCreditPack(assignForm.user_id, choice.pack, assignForm.validity_days)
+    } else {
+      await adminAPI.subscriptions.assign({
+        user_id: assignForm.user_id,
+        plan_id: choice.id,
+        validity_days: assignForm.validity_days,
+      })
+    }
     appStore.showSuccess(t('admin.subscriptions.subscriptionAssigned'))
     closeAssignModal()
-    loadSubscriptions()
+    pagination.page = 1
+    refreshPage()
   } catch (error: any) {
+    if (choice.pack) {
+      const message = creditPackError(error)
+      appStore.showError(t(message))
+      if (message === 'creditPacks.changed' || message === 'creditPacks.soldOut') {
+        assignForm.planKey = null
+        void loadPlans()
+      }
+      return
+    }
     appStore.showError(error.response?.data?.detail || t('admin.subscriptions.failedToAssign'))
     console.error('Error assigning subscription:', error)
   } finally {
@@ -1384,7 +1586,7 @@ const handleAssignSubscription = async () => {
 // handleExtend selects a subscription and opens its validity editor with calculated
 // target days. Future subscriptions use their own start as the duration anchor,
 // while active subscriptions begin from remaining time.
-const handleExtend = (subscription: UserSubscription) => {
+const handleExtend = (subscription: SubscriptionRecord) => {
   extendingSubscription.value = subscription
   extendForm.days = getTargetValidityDays(subscription)
   showExtendModal.value = true
@@ -1400,7 +1602,8 @@ const closeExtendModal = () => {
 // requires a selected subscription; success closes the dialog and reloads, while
 // failure leaves the selected draft available.
 const handleExtendSubscription = async () => {
-  if (!extendingSubscription.value) return
+  const row = extendingSubscription.value
+  if (!row || submitting.value) return
 
   if (!Number.isFinite(extendForm.days) || extendForm.days < 1) {
     appStore.showError(t('admin.subscriptions.validityDaysRequired'))
@@ -1409,9 +1612,11 @@ const handleExtendSubscription = async () => {
 
   submitting.value = true
   try {
-    await adminAPI.subscriptions.extend(extendingSubscription.value.id, {
-      days: extendForm.days,
-    })
+    if (row.kind === 'credit_pack') {
+      await manageCreditPack(row.id, { action: 'validity', days: extendForm.days })
+    } else {
+      await adminAPI.subscriptions.extend(row.id, { days: extendForm.days })
+    }
     appStore.showSuccess(t('admin.subscriptions.subscriptionAdjusted'))
     closeExtendModal()
     loadSubscriptions()
@@ -1425,7 +1630,7 @@ const handleExtendSubscription = async () => {
 
 // handleRevoke selects a subscription and opens its cancellation or revocation
 // confirmation.
-const handleRevoke = (subscription: UserSubscription) => {
+const handleRevoke = (subscription: SubscriptionRecord) => {
   revokingSubscription.value = subscription
   showRevokeDialog.value = true
 }
@@ -1434,11 +1639,17 @@ const handleRevoke = (subscription: UserSubscription) => {
 // status. Success clears the confirmation target and reloads the list; errors retain
 // the target and display the request failure.
 const confirmRevoke = async () => {
-  if (!revokingSubscription.value) return
+  const row = revokingSubscription.value
+  if (!row || submitting.value) return
 
-  const pending = isPendingSubscription(revokingSubscription.value)
+  submitting.value = true
+  const pending = isPendingSubscription(row)
   try {
-    await adminAPI.subscriptions.revoke(revokingSubscription.value.id)
+    if (row.kind === 'credit_pack') {
+      await manageCreditPack(row.id, { action: 'revoke' })
+    } else {
+      await adminAPI.subscriptions.revoke(row.id)
+    }
     appStore.showSuccess(
       pending
         ? t('admin.subscriptions.pendingSubscriptionCancelled')
@@ -1450,12 +1661,14 @@ const confirmRevoke = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.subscriptions.failedToRevoke'))
     console.error('Error revoking subscription:', error)
+  } finally {
+    submitting.value = false
   }
 }
 
 // handleRestore selects the subscription awaiting confirmation of a restoration
 // request.
-const handleRestore = (subscription: UserSubscription) => {
+const handleRestore = (subscription: SubscriptionRecord) => {
   restoringSubscription.value = subscription
   showRestoreDialog.value = true
 }
@@ -1464,10 +1677,16 @@ const handleRestore = (subscription: UserSubscription) => {
 // selection it returns immediately, while a failed request retains confirmation state
 // and reports the endpoint detail or translated error.
 const confirmRestore = async () => {
-  if (!restoringSubscription.value) return
+  const row = restoringSubscription.value
+  if (!row || submitting.value) return
 
+  submitting.value = true
   try {
-    await adminAPI.subscriptions.restore(restoringSubscription.value.id)
+    if (row.kind === 'credit_pack') {
+      await manageCreditPack(row.id, { action: 'restore' })
+    } else {
+      await adminAPI.subscriptions.restore(row.id)
+    }
     appStore.showSuccess(t('admin.subscriptions.subscriptionRestored'))
     showRestoreDialog.value = false
     restoringSubscription.value = null
@@ -1475,29 +1694,33 @@ const confirmRestore = async () => {
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.subscriptions.failedToRestore'))
     console.error('Error restoring subscription:', error)
+  } finally {
+    submitting.value = false
   }
 }
 
 // handleResetQuota selects a subscription and opens its quota-reset confirmation
 // dialog.
-const handleResetQuota = (subscription: UserSubscription) => {
+const handleResetQuota = (subscription: SubscriptionRecord) => {
+  resetTotal.value = false
   resettingSubscription.value = subscription
   showResetQuotaConfirm.value = true
 }
 
-// confirmResetQuota resets daily, weekly, and monthly quotas for the selected
-// subscription. Duplicate submissions are ignored while resettingQuota is set; success
-// clears confirmation and awaits a list refresh before releasing that flag.
+// confirmResetQuota resets regular quota windows or both pack calendar counters.
+// Lifetime usage requires a separate selection on each pack confirmation. A
+// pending reset blocks another submission through the subsequent list refresh.
 const confirmResetQuota = async () => {
-  if (!resettingSubscription.value) return
+  const row = resettingSubscription.value
+  if (!row) return
   if (resettingQuota.value) return
   resettingQuota.value = true
   try {
-    await adminAPI.subscriptions.resetQuota(resettingSubscription.value.id, {
-      daily: true,
-      weekly: true,
-      monthly: true,
-    })
+    if (row.kind === 'credit_pack') {
+      await manageCreditPack(row.id, { action: 'reset', reset_total: resetTotal.value })
+    } else {
+      await adminAPI.subscriptions.resetQuota(row.id, { daily: true, weekly: true, monthly: true })
+    }
     appStore.showSuccess(t('admin.subscriptions.quotaResetSuccess'))
     showResetQuotaConfirm.value = false
     resettingSubscription.value = null
@@ -1722,14 +1945,14 @@ const handleClickOutside = (event: MouseEvent) => {
 onMounted(() => {
   loadUserColumnMode()
   loadSavedColumns()
-  loadSubscriptions()
-  loadPlans()
+  refreshPage()
   document.addEventListener('click', handleClickOutside)
 })
 
-// Remove the document click listener and clear both queued user searches so those
-// callbacks do not run after this component unmounts.
+// Abort the active table request and remove the document listener and pending
+// debounce timers when navigation releases this page.
 onUnmounted(() => {
+  abortController?.abort()
   document.removeEventListener('click', handleClickOutside)
   if (filterUserSearchTimeout) {
     clearTimeout(filterUserSearchTimeout)

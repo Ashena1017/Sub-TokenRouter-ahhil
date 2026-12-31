@@ -23,6 +23,35 @@ import (
 // migration fixtures. A temporary table verifies that reapplying the usage
 // source migration preserves both known and unknown provenance.
 
+// TestCreditPackManagementMigration starts from the original wallet purchase
+// schema. Existing usage, price, balance and issuance must survive the upgrade
+// as paid purchases that predate any administrative reset.
+func TestCreditPackManagementMigration(t *testing.T) {
+	const filename = "361_credit_pack_management.sql"
+	tx := historicalTx(t, filename)
+	ctx := t.Context()
+	_, err := tx.ExecContext(ctx, `WITH buyer AS (
+		INSERT INTO users(email,password_hash) VALUES('pack@test.local','fixture') RETURNING id
+	), plan AS (
+		INSERT INTO credit_pack_plans(name,price,total,daily_limit,monthly_limit,validity_days,purchase_limit,group_ids,issuance_limit,issued)
+		VALUES ('Existing',2,10,0,0,7,1,'{}',1,1) RETURNING id
+	)
+	INSERT INTO credit_packs(user_id,plan_id,revision,purchase_id,name,price,balance_after,total,daily_limit,monthly_limit,
+		group_ids,starts_at,expires_at,day_start,month_start,used)
+	SELECT buyer.id,plan.id,1,'existing-purchase','Existing',2,5,10,0,0,'{}',now(),now()+interval '7 days',now(),now(),3
+	FROM buyer CROSS JOIN plan`)
+	require.NoError(t, err)
+	upgrade, err := migrations.FS.ReadFile(filename)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(upgrade))
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM credit_packs c JOIN credit_pack_plans p ON p.id=c.plan_id
+		WHERE c.assigned_by IS NULL AND c.revoked_at IS NULL AND c.reset_epoch=0 AND c.total_reset_epoch=0
+		AND c.price=2 AND c.balance_after=5 AND c.used=3 AND p.issued=1`).Scan(&count))
+	require.Equal(t, 1, count)
+}
+
 // TestMigrationsRunner_ConcurrentInstancesSerializeOnSessionLock calls the
 // runner from two goroutines sharing the migrated fixture pool. It waits for
 // both calls and requires each result to succeed within its own context budget.

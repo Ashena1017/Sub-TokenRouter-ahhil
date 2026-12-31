@@ -1,10 +1,83 @@
 import { apiClient } from '../client'
 import type { CreditPackPlan } from '../creditPacks'
+import {
+  executeIdempotent,
+  fingerprintIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+} from '../idempotency'
+import type { PaginatedResponse } from '../common.types'
+import type { UserSubscription } from '../subscriptions.types'
 
 // creditPacks.ts sends editable sales terms and the revision last read by the
-// administrator. Issued and purchased counts belong to the server.
+// administrator. The combined grant list identifies each record's source so the
+// page can route updates even when different tables reuse the same numeric ID.
+// The server controls issuance and purchase counts.
 
+// The administrator pack endpoints distinguish plan editing from individual grant commands.
 const endpoint = '/admin/subscriptions/credit-packs'
+
+// SubscriptionRecord identifies a grant from either subscription system in the admin table.
+export interface SubscriptionRecord extends UserSubscription {
+  kind: 'subscription' | 'credit_pack' // Grant and plan namespace.
+  plan_name: string // Issued pack or current subscription name.
+  email: string // Current recipient email.
+  username: string // Current recipient username.
+  assigned_by: number | null // Issuing administrator when recorded.
+  total: number // Lifetime pack credit.
+  used: number // Consumed lifetime credit.
+  available: number // Currently usable credit.
+}
+
+// PackChange pairs each action with the fields accepted by the pack endpoint.
+type PackChange =
+  | { action: 'reset'; reset_total: boolean }
+  | { action: 'validity'; days: number }
+  | { action: 'revoke' | 'restore' }
+
+// listSubscriptionRecords requests a single sorted page across both grant sources.
+// A plan filter always includes its namespace. The caller can abort this request
+// when a later filter or page selection supersedes it.
+export async function listSubscriptionRecords(
+  params: {
+    page: number
+    page_size: number
+    status?: string
+    user_id?: number
+    kind?: SubscriptionRecord['kind']
+    plan_id?: number
+    sort_by: string
+    sort_order: 'asc' | 'desc'
+  },
+  signal: AbortSignal,
+) {
+  const { data } = await apiClient.get<PaginatedResponse<SubscriptionRecord>>(
+    '/admin/subscriptions/records',
+    { params, signal },
+  )
+  return data
+}
+
+// assignCreditPack sends the selected revision and duration. Retrying an ambiguous
+// response reuses the same command key for that exact recipient and grant.
+export function assignCreditPack(userID: number, plan: CreditPackPlan, days: number) {
+  const body = { user_id: userID, plan_id: plan.id, revision: plan.revision, validity_days: days }
+  return submitPackCommand('assign', body)
+}
+
+// manageCreditPack sends the issued pack ID rather than the plan ID.
+export function manageCreditPack(id: number, change: PackChange) {
+  return submitPackCommand(`${id}/manage`, change)
+}
+
+// submitPackCommand includes the target path in the pending command identity.
+// Equal changes on different grants therefore receive independent retry keys.
+function submitPackCommand(path: string, body: object) {
+  return executeIdempotent(
+    { scope: 'admin:credit-pack', operationKey: fingerprintIdempotencyPayload({ path, body }) },
+    (key) =>
+      apiClient.post(`${endpoint}/${path}`, body, { headers: { [IDEMPOTENCY_KEY_HEADER]: key } }),
+  )
+}
 
 export async function listCreditPackPlans() {
   const { data } = await apiClient.get<CreditPackPlan[]>(endpoint)

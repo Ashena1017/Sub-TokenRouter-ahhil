@@ -1408,20 +1408,26 @@ func normalizeExpiredWindows(subs []UserSubscription, calendar timezone.Calendar
 	// Clear only local display fields for periods whose automatic reset
 	// predicates pass. Stored counters remain untouched, and a later admission
 	// path must perform persistence maintenance and reread.
-	for i := range subs {
-		sub := &subs[i]
-		if sub.NeedsDailyReset(calendar) {
-			sub.DailyWindowStart = nil
-			sub.DailyUsageUSD = 0
-		}
-		if sub.NeedsWeeklyReset() {
-			sub.WeeklyWindowStart = nil
-			sub.WeeklyUsageUSD = 0
-		}
-		if sub.NeedsMonthlyReset() {
-			sub.MonthlyWindowStart = nil
-			sub.MonthlyUsageUSD = 0
-		}
+	for index := range subs {
+		subs[index].normalizeExpiredWindows(calendar)
+	}
+}
+
+// normalizeExpiredWindows clears display counters on this regular grant when
+// the corresponding reset predicate allows it. Admission uses persisted usage
+// and must handle window advancement separately from this read-only view.
+func (sub *UserSubscription) normalizeExpiredWindows(calendar timezone.Calendar) {
+	if sub.NeedsDailyReset(calendar) {
+		sub.DailyWindowStart = nil
+		sub.DailyUsageUSD = 0
+	}
+	if sub.NeedsWeeklyReset() {
+		sub.WeeklyWindowStart = nil
+		sub.WeeklyUsageUSD = 0
+	}
+	if sub.NeedsMonthlyReset() {
+		sub.MonthlyWindowStart = nil
+		sub.MonthlyUsageUSD = 0
 	}
 }
 

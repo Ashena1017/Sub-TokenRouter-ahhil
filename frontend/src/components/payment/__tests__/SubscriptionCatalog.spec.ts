@@ -82,6 +82,36 @@ describe('SubscriptionCatalog', () => {
 
   afterEach(() => localStorage.removeItem('auth_user'))
 
+  // A revoked manual grant stays in the recipient's history. Its source and
+  // revocation must replace the paid price and ordinary expiry messages.
+  it('identifies a revoked administrator grant without displaying a purchase price', async () => {
+    get.mockResolvedValue({
+      data: {
+        plans: [],
+        packs: [
+          {
+            ...plan,
+            granted: true,
+            price: 0,
+            expires_at: '2020-03-01T00:00:00Z',
+            revoked_at: '2020-02-01T00:00:00Z',
+            used: 3,
+            daily_used: 0,
+            monthly_used: 0,
+            available: 0,
+          },
+        ],
+      },
+    })
+    const panel = mountPanel()
+    await flushPromises()
+    const grant = panel.get('article').text()
+    expect(grant).toContain('管理员分配')
+    expect(grant).toContain('已撤销')
+    expect(grant).not.toContain('购买价格')
+    expect(grant).not.toContain('已到期')
+  })
+
   it('shows stock and distinguishes sold out, personal limits and insufficient balance', async () => {
     get.mockResolvedValue({
       data: {

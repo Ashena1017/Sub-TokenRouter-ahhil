@@ -327,9 +327,12 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 <a id="credit_pack_api"></a>
 ### 额度套餐接口
 
-- 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans` 和本人已购份额 `packs`。每个计划包含已发行量 `issued` 和本人累计购买量 `purchased`。已购份额包含生效、到期时间和 `used`、`daily_used`、`monthly_used`、`available`。网关 `/v1/usage` 的 `source` 仍描述常规订阅或余额；套餐详情以此接口为准。
+- 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans` 和本人所有份额 `packs`。`issued` 包含购买和管理员分配，`purchased` 只计本人付费购买。份额包含生效、到期时间和 `used`、`daily_used`、`monthly_used`、`available`。手动分配返回 `granted=true` 和 `price=0`，撤销后返回 `revoked_at` 和 `available=0`。网关 `/v1/usage` 的 `source` 仍描述常规订阅或余额；套餐详情以此接口为准。
 - 用户 JWT：`POST /api/v1/subscriptions/credit-packs/purchase` 提交 `plan_id`、`revision` 和 `purchase_id`，成功返回 `{id}`，指向已购份额。`purchase_id` 为 8 至 128 个 ASCII 字母、数字或 `._:-`。重试同一次购买须复用相同的三个值；另购一份使用新标识。服务端从身份和锁定的计划读取付款人、价格与条款。
 - 管理员：`GET /api/v1/admin/subscriptions/credit-packs` 包含已下架计划。`POST` 同一路径创建计划，`PUT /api/v1/admin/subscriptions/credit-packs/:id` 携带最新 `revision` 替换条款，两者返回计划 `{id}`。
+- 管理员：`GET /api/v1/admin/subscriptions/records` 合并两种订阅后分页，支持 `page`、`page_size`、`user_id`、`status`、`sort_by`、`sort_order`、`kind` 和 `plan_id`。按套餐筛选时须传 `kind=subscription|credit_pack`。记录按 `(kind,id)` 定位；额度套餐的 `assigned_by` 为空表示用户购买，否则是发放管理员的编号。`total`、`used` 和 `available` 分别表示总额度、累计用量和当前可用量。原 `/api/v1/admin/subscriptions` 仍只列常规订阅。
+- 管理员：`POST /api/v1/admin/subscriptions/credit-packs/assign` 提交 `user_id`、`plan_id`、`revision` 和 `validity_days`（1 至 36500）。请求头 `Idempotency-Key` 使用与 `purchase_id` 相同的字符和长度限制，重试复用原键。成功返回份额 `{id}`，管理员身份取自认证上下文。
+- 管理员：`POST /api/v1/admin/subscriptions/credit-packs/:id/manage` 使用份额编号和 `Idempotency-Key`。`action=validity` 携带目标剩余天数 `days`（1 至 36500），`action=reset` 可携带 `reset_total=true` 同时清零累计用量，`action=revoke|restore` 撤销或恢复。成功返回份额 `{id}`。
 - 销售条款：`name`、`price`、`total`、`daily_limit`、`monthly_limit`、`validity_days`、`purchase_limit`、`issuance_limit`、`group_ids`、`enabled`。金额最多 8 位小数，有效期为 1 至 36500 天。限额和限购规则见[额度套餐](../domains/payments_and_entitlements.md#credit_packs)。
 - `400`：`CREDIT_PACK_INVALID` 参数无效、`CREDIT_PACK_GROUP` 分组无效、`INSUFFICIENT_BALANCE` 可用余额不足。`409`：`CREDIT_PACK_SOLD_OUT` 售罄、`CREDIT_PACK_LIMIT` 触及个人限购、`CREDIT_PACK_CHANGED` 版本或购买标识冲突、已下架、分组已失效或新上限低于已发行量。发生冲突后重新读取套餐。
 

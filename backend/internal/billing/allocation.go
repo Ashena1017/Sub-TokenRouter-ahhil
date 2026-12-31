@@ -36,8 +36,10 @@ type SubscriptionPlanSnapshot struct {
 type BillingAllocationType string
 
 // BillingAllocation retains a charge or hold. Pack anchors are Unix seconds at
-// local midnight, used to reverse only counters from the reserved windows.
+// local midnight. The reset epoch also distinguishes manual resets within a window.
 type BillingAllocation struct {
+	// PackEpoch defaults to zero for holds recorded before the first manual reset.
+	PackEpoch    int64                 `json:"pack_epoch,omitempty"`
 	CreditPackID int64                 `json:"credit_pack_id,omitempty"`
 	PackDay      int64                 `json:"pack_day,omitempty"`
 	PackMonth    int64                 `json:"pack_month,omitempty"`

@@ -1,4 +1,6 @@
-// creditPacks.ts supplies English labels for sales and usage of credit packs.
+// creditPacks.ts supplies English labels for credit pack sales, grants and usage.
+// The assignment dialog distinguishes the plan's issuance limit from the buyer's
+// personal allowance and explains when resets affect lifetime credit.
 
 export default {
   standard: 'Subscriptions',
@@ -6,9 +8,23 @@ export default {
   description:
     'Automatic billing uses eligible credit before other subscriptions and your balance. Balance-only keys and keys pinned to a subscription skip this credit.',
   windows:
-    'Each purchase has separate limits. Packs expiring soonest are used first. Daily and monthly limits reset at midnight each day and on the first of each month in the site time zone. Total credit does not reset.',
+    'Each pack has separate limits. Packs expiring soonest are used first. Daily and monthly limits reset at midnight each day and on the first of each month in the site time zone. Total credit does not reset automatically.',
   adminDescription:
-    'Purchases take effect immediately. Editing or unlisting a plan leaves existing packs unchanged. Expired packs still count toward issuance.',
+    'Purchases and administrator grants count toward issuance, even after expiry or revocation. Editing or unlisting a plan leaves existing packs unchanged.',
+  granted: 'Assigned by an administrator',
+  issuer: 'Assigned by admin #{id}',
+  paid: 'Balance purchase',
+  revoked: 'Revoked',
+  assignHint:
+    'Grants take effect immediately and use one issuance slot. The user keeps their balance and personal purchase allowance.',
+  used: 'Used',
+  resetConfirm:
+    'Reset daily and monthly usage for {user} on "{name}"? Lifetime usage stays unchanged by default.',
+  resetTotal: 'Also clear lifetime usage and restore the full credit amount',
+  revokeConfirm:
+    'Revoke "{name}" for {user}? This stops spending immediately. It does not refund a purchase or return issuance or purchase slots.',
+  restoreConfirm: 'Restore "{name}" for {user} with its existing expiration date and usage?',
+  loadFailed: 'Some plans could not load. Refresh to try again.',
   balance: 'Account balance',
   owned: 'Purchased plans',
   shop: 'Available plans',
@@ -24,12 +40,12 @@ export default {
   days: 'Valid for (days)',
   validity: 'Valid for {days} days',
   purchaseLimit: 'Purchases per user',
-  issuanceLimit: 'Total packs for sale',
+  issuanceLimit: 'Total issuance limit',
   issued: 'Issued {count} / {total}',
   remaining: '{count} left',
   purchased: 'Purchased {count} / {total}',
   limitsHint:
-    'Use 0 for unlimited daily or monthly spending, purchases per user or total issuance. Purchases per user count across the lifetime of this plan.',
+    'Use 0 for no limit. Administrator grants count toward total issuance and leave personal purchase limits unchanged.',
   groups: 'Eligible groups',
   groupsHintBuyer:
     'Check that you can use an eligible group. Buying a pack does not grant access to new groups.',
@@ -44,6 +60,7 @@ export default {
   totalRemaining: 'Remaining credit',
   today: 'Used today',
   month: 'Used this month',
+  starts: 'From {date}',
   expires: 'Expires {date}',
   expired: 'Expired',
   exhausted: 'Used up',

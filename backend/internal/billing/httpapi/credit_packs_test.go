@@ -16,13 +16,41 @@ import (
 
 // credit_packs_test.go verifies how authenticated HTTP requests select the
 // buyer, identify the plan and map purchase errors to client-facing reasons.
+// The store captures who issued a grant and which record the administrator
+// selected independently of any extra client-supplied identity fields.
 
 type packStoreStub struct {
 	billing.CreditPackRepository
-	plan  billing.CreditPackPlan
-	buyer int64
-	input billing.CreditPackPurchase
-	err   error
+	plan       billing.CreditPackPlan
+	buyer      int64
+	input      billing.CreditPackPurchase
+	err        error
+	issuer     int64
+	key        string
+	assignment billing.CreditPackAssignment
+	filter     billing.SubscriptionRecordFilter
+	managedID  int64
+}
+
+// Assign captures the administrator and request key for assertions about grant source.
+func (store *packStoreStub) Assign(_ context.Context, adminID int64, key string, input billing.CreditPackAssignment) (int64, error) {
+	store.issuer, store.key, store.assignment = adminID, key, input
+	return 23, nil
+}
+
+// Manage records the route-selected pack and returns its fixture recipient.
+func (store *packStoreStub) Manage(_ context.Context, id int64, _ billing.CreditPackChange) (int64, error) {
+	store.managedID = id
+	return 77, nil
+}
+
+// Records exposes a pack with usage fields and a private grant note.
+func (store *packStoreStub) Records(_ context.Context, filter billing.SubscriptionRecordFilter) ([]billing.SubscriptionRecord, int64, error) {
+	store.filter = filter
+	return []billing.SubscriptionRecord{{
+		Grant: billing.UserSubscription{ID: 23, UserID: 77, PlanID: 9, Notes: "not-for-list", DailyUsageUSD: 2},
+		Kind:  "credit_pack", PlanName: "Example", AssignedBy: &store.issuer, Total: 10, Used: 4, Available: 1,
+	}}, 1, nil
 }
 
 func (store *packStoreStub) Save(_ context.Context, plan billing.CreditPackPlan) (int64, error) {
@@ -95,4 +123,60 @@ func TestCreditPackAdminHTTP(t *testing.T) {
 	require.Equal(t, []int64{2, 4}, store.plan.GroupIDs)
 	require.Equal(t, 7, store.plan.IssuanceLimit)
 	require.Zero(t, store.plan.Issued)
+}
+
+// TestCreditPackManagementHTTP covers authenticated assignment and grant maintenance.
+// The issuer comes from the session, the ID comes from the path, and a
+// plan filter cannot accidentally match both numeric namespaces.
+func TestCreditPackManagementHTTP(t *testing.T) {
+	for _, operation := range []string{"subscriptions.credit_packs.assign", "subscriptions.credit_packs.manage"} {
+		require.True(t, ManagementOperations[operation].Idempotent)
+		require.True(t, ManagementOperations[operation].Sensitive)
+	}
+	store := &packStoreStub{}
+	handler := NewAdminSubscriptionHandler(&billing.SubscriptionService{CreditPacks: &billing.CreditPacks{Store: store}})
+	router := gin.New()
+	router.Use(func(ctx *gin.Context) {
+		if ctx.GetHeader("Idempotency-Key") != "anonymous" {
+			ctx.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: 11})
+		}
+	})
+	router.GET("/records", handler.SubscriptionRecords)
+	router.POST("/assign", handler.AssignCreditPack)
+	router.POST("/:id/manage", handler.ManageCreditPack)
+	request := func(method, path, key, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		input := httptest.NewRequest(method, path, strings.NewReader(body))
+		input.Header.Set("Idempotency-Key", key)
+		router.ServeHTTP(recorder, input)
+		return recorder
+	}
+	const body = `{"user_id":77,"plan_id":9,"revision":2,"validity_days":7,"assigned_by":99,"price":50}`
+	require.Equal(t, 401, request("POST", "/assign", "anonymous", body).Code)
+	require.Equal(t, 400, request("POST", "/assign", "", body).Code)
+	require.Equal(t, 400, request("POST", "/assign", "assign-1", strings.Replace(body, `"validity_days":7`, `"validity_days":0`, 1)).Code)
+	require.Zero(t, store.issuer)
+	require.Equal(t, 200, request("POST", "/assign", "assign-1", body).Code)
+	require.Equal(t, int64(11), store.issuer)
+	require.Equal(t, "assign-1", store.key)
+	require.Equal(t, billing.CreditPackAssignment{UserID: 77, PlanID: 9, Revision: 2, ValidityDays: 7}, store.assignment)
+	require.Zero(t, store.buyer)
+	require.Equal(t, 400, request("GET", "/records?plan_id=9", "", "").Code)
+	listed := request("GET", "/records?plan_id=9&kind=credit_pack&user_id=77&status=active&page=2&page_size=5", "", "")
+	require.Equal(t, 200, listed.Code, listed.Body.String())
+	require.Equal(t, 2, store.filter.Page)
+	require.Equal(t, 5, store.filter.PageSize)
+	require.Equal(t, int64(9), store.filter.PlanID)
+	require.Equal(t, int64(77), store.filter.UserID)
+	require.Equal(t, "credit_pack", store.filter.Kind)
+	for _, field := range []string{`"id":23`, `"assigned_by":11`, `"kind":"credit_pack"`, `"available":1`, `"daily_usage_usd":2`} {
+		require.Contains(t, listed.Body.String(), field)
+	}
+	require.NotContains(t, listed.Body.String(), "not-for-list")
+	for _, invalid := range []string{`{"action":"reset","days":1}`, `{"action":"validity"}`, `{"action":"restore","reset_total":true}`, `{"action":"charge"}`} {
+		require.Equal(t, 400, request("POST", "/23/manage", "manage-1", invalid).Code)
+	}
+	require.Zero(t, store.managedID)
+	require.Equal(t, 200, request("POST", "/23/manage", "manage-2", `{"id":99,"action":"reset","reset_total":true}`).Code)
+	require.Equal(t, int64(23), store.managedID)
 }

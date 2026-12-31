@@ -19,8 +19,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
 
-// credit_packs_integration_test.go exercises purchase, issuance and metering on
-// PostgreSQL. Each scenario isolates its buyers and plans in the shared database.
+// credit_packs_integration_test.go exercises purchase, assignment and metering
+// on PostgreSQL. Each scenario isolates its buyers and plans in the shared
+// database and checks the persisted balances and usage after the commands.
 
 func packBuyer(t *testing.T, balance float64) (int64, int64) {
 	t.Helper()
@@ -293,6 +294,187 @@ func TestCreditPackFundingOrder(t *testing.T) {
 	require.Equal(t, 2.0, result.BalanceAmountUSD)
 }
 
+// TestCreditPackManualAssignment issues a grant before and after a purchase.
+// Both use the same inventory but only the purchase debits the wallet and
+// consumes the buyer's remaining purchase allowance.
+func TestCreditPackManualAssignment(t *testing.T) {
+	ctx := t.Context()
+	store := billingpostgres.NewCreditPackStore(integrationDB, timezone.NewCalendar(time.UTC))
+	service := billing.CreditPacks{Store: store}
+	adminID, _ := packBuyer(t, 0)
+	userID, _ := packBuyer(t, 10)
+	plan := billing.CreditPackPlan{
+		CreditPackTerms: billing.CreditPackTerms{Name: "Shared stock", Price: 4, Total: 10},
+		ValidityDays:    30, PurchaseLimit: 1, IssuanceLimit: 3, Enabled: true,
+	}
+	planID, err := service.Save(ctx, plan)
+	require.NoError(t, err)
+	request := billing.CreditPackAssignment{UserID: userID, PlanID: planID, Revision: 1, ValidityDays: 8}
+	key := uuid.NewString()
+	first, err := service.Assign(ctx, adminID, key, request)
+	require.NoError(t, err)
+	replay, err := service.Assign(ctx, adminID, key, request)
+	require.NoError(t, err)
+	require.Equal(t, first, replay)
+	conflict := request
+	conflict.ValidityDays++
+	_, err = service.Assign(ctx, adminID, key, conflict)
+	require.ErrorIs(t, err, billing.ErrCreditPackChanged)
+	check := func(issued int64, purchased int, balance float64) {
+		t.Helper()
+		plans, err := store.Plans(ctx, userID)
+		require.NoError(t, err)
+		var actual float64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, userID).Scan(&actual))
+		require.Equal(t, balance, actual)
+		for _, candidate := range plans {
+			if candidate.ID == planID {
+				require.Equal(t, issued, candidate.Issued)
+				require.Equal(t, purchased, candidate.Purchased)
+				return
+			}
+		}
+		t.Fatal("missing credit pack plan")
+	}
+	check(1, 0, 10)
+	purchase := billing.CreditPackPurchase{PlanID: planID, Revision: 1, PurchaseID: key}
+	paid, err := service.Purchase(ctx, userID, purchase)
+	require.NoError(t, err)
+	require.NotEqual(t, first, paid)
+	check(2, 1, 6)
+	purchase.PurchaseID = uuid.NewString()
+	_, err = service.Purchase(ctx, userID, purchase)
+	require.ErrorIs(t, err, billing.ErrCreditPackLimit)
+	_, err = service.Assign(ctx, adminID, uuid.NewString(), request)
+	require.NoError(t, err)
+	require.NoError(t, service.Manage(ctx, first, billing.CreditPackChange{Action: "revoke"}))
+	require.NoError(t, service.Manage(ctx, paid, billing.CreditPackChange{Action: "revoke"}))
+	_, err = service.Assign(ctx, adminID, uuid.NewString(), request)
+	require.ErrorIs(t, err, billing.ErrCreditPackSoldOut)
+	check(3, 1, 6)
+}
+
+// TestCreditPackLastCopyRace overlaps a wallet purchase with a grant for a
+// different recipient. The shared plan lock must admit exactly one applicant.
+func TestCreditPackLastCopyRace(t *testing.T) {
+	ctx := t.Context()
+	service := billing.CreditPacks{Store: billingpostgres.NewCreditPackStore(integrationDB, timezone.NewCalendar(time.UTC))}
+	adminID, _ := packBuyer(t, 0)
+	buyer, _ := packBuyer(t, 10)
+	recipient, _ := packBuyer(t, 0)
+	planID, err := service.Save(ctx, billing.CreditPackPlan{
+		CreditPackTerms: billing.CreditPackTerms{Name: "Last copy", Price: 2, Total: 3},
+		ValidityDays:    1, IssuanceLimit: 1, Enabled: true,
+	})
+	require.NoError(t, err)
+	results := make(chan error, 2)
+	go func() {
+		_, err := service.Purchase(ctx, buyer, billing.CreditPackPurchase{PlanID: planID, Revision: 1, PurchaseID: uuid.NewString()})
+		results <- err
+	}()
+	go func() {
+		_, err := service.Assign(ctx, adminID, uuid.NewString(), billing.CreditPackAssignment{UserID: recipient, PlanID: planID, Revision: 1, ValidityDays: 1})
+		results <- err
+	}()
+	require.ElementsMatch(t, []error{nil, billing.ErrCreditPackSoldOut}, []error{<-results, <-results})
+	var issued, count int
+	var balance, paid float64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT p.issued,count(*),u.balance,sum(c.price)
+		FROM credit_pack_plans p JOIN credit_packs c ON c.plan_id=p.id JOIN users u ON u.id=$2
+		WHERE p.id=$1 GROUP BY p.issued,u.balance`, planID, buyer).Scan(&issued, &count, &balance, &paid))
+	require.Equal(t, 1, issued)
+	require.Equal(t, 1, count)
+	require.Equal(t, 10-paid, balance)
+}
+
+// TestCreditPackAdministration combines grants from both sources, including a
+// nonpublic plan. It checks paging, filtering, source attribution, quota usage,
+// revocation, restoration and renewal against the same persisted record.
+func TestCreditPackAdministration(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	calendar := timezone.NewCalendarWithClock(time.UTC, func() time.Time { return now })
+	store := billingpostgres.NewCreditPackStore(integrationDB, calendar)
+	service := billing.CreditPacks{Store: store}
+	userID, keyID := packBuyer(t, 0)
+	adminID, _ := packBuyer(t, 0)
+	plan := billing.CreditPackPlan{
+		CreditPackTerms: billing.CreditPackTerms{Name: "Private", Price: 3, Total: 12, DailyLimit: 4, MonthlyLimit: 8},
+		ValidityDays:    30,
+	}
+	planID, err := service.Save(ctx, plan)
+	require.NoError(t, err)
+	request := billing.CreditPackAssignment{UserID: userID, PlanID: planID, Revision: 1, ValidityDays: 7}
+	id, err := service.Assign(ctx, adminID, uuid.NewString(), request)
+	require.NoError(t, err)
+	client := testEntClient(t)
+	regular := mustCreatePlan(t, client, &billing.SubscriptionPlan{Name: uuid.NewString(), Price: 2, ValidityDays: 30, ValidityUnit: "day"})
+	mustCreateSubscription(t, client, &billing.UserSubscription{UserID: userID, PlanID: regular.ID})
+	groupID := int64(1)
+	_, err = newSettlementFixtureWithCalendar(integrationDB, calendar).Apply(ctx, &billing.UsageBillingCommand{
+		UserID: userID, APIKeyID: keyID, GroupID: &groupID, RequestID: uuid.NewString(), BillableAmountUSD: 2,
+	})
+	require.NoError(t, err)
+	filter := billing.SubscriptionRecordFilter{UserID: userID}
+	filter.PageSize = 1
+	var kinds []string
+	for page := 1; page <= 3; page++ {
+		filter.Page = page
+		records, total, err := store.Records(ctx, filter)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), total)
+		if page == 3 {
+			require.Empty(t, records)
+			break
+		}
+		require.Len(t, records, 1)
+		kinds = append(kinds, records[0].Kind)
+	}
+	require.ElementsMatch(t, []string{"subscription", "credit_pack"}, kinds)
+	filter = billing.SubscriptionRecordFilter{UserID: userID, PlanID: planID, Kind: "credit_pack", Status: "active"}
+	records, total, err := store.Records(ctx, filter)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, records, 1)
+	row := records[0]
+	require.Equal(t, id, row.Grant.ID)
+	require.Equal(t, &adminID, row.AssignedBy)
+	require.Equal(t, "Private", row.PlanName)
+	require.Equal(t, 12.0, row.Total)
+	require.Equal(t, 2.0, row.Used)
+	require.Equal(t, 2.0, row.Available)
+	require.Equal(t, 2.0, row.Grant.DailyUsageUSD)
+	require.Equal(t, 2.0, row.Grant.MonthlyUsageUSD)
+	require.True(t, now.AddDate(0, 0, 7).Equal(row.Grant.ExpiresAt))
+	require.NoError(t, service.Manage(ctx, id, billing.CreditPackChange{Action: "revoke"}))
+	available, err := store.AvailableCreditPacks(ctx, userID, groupID)
+	require.NoError(t, err)
+	require.Empty(t, available)
+	owned, err := store.Owned(ctx, userID)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	require.True(t, owned[0].Granted)
+	require.Zero(t, owned[0].Price)
+	require.NotNil(t, owned[0].RevokedAt)
+	require.Zero(t, owned[0].Available)
+	filter.Status = "revoked"
+	_, total, err = store.Records(ctx, filter)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.ErrorIs(t, service.Manage(ctx, id, billing.CreditPackChange{Action: "reset"}), billing.ErrCreditPackChanged)
+	require.NoError(t, service.Manage(ctx, id, billing.CreditPackChange{Action: "restore"}))
+	now = now.AddDate(0, 0, 8)
+	available, err = store.AvailableCreditPacks(ctx, userID, groupID)
+	require.NoError(t, err)
+	require.Empty(t, available)
+	require.NoError(t, service.Manage(ctx, id, billing.CreditPackChange{Action: "validity", Days: 2}))
+	available, err = store.AvailableCreditPacks(ctx, userID, groupID)
+	require.NoError(t, err)
+	require.Len(t, available, 1)
+	require.True(t, now.AddDate(0, 0, 2).Equal(available[0].ExpiresAt))
+	require.Equal(t, 4.0, available[0].Available)
+}
+
 func TestCreditPackTaskReleaseAcrossWindows(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2027, 1, 31, 23, 0, 0, 0, time.UTC)
@@ -343,4 +525,24 @@ func TestCreditPackTaskReleaseAcrossWindows(t *testing.T) {
 	require.Equal(t, 0.25, owned[0].Used)
 	require.Equal(t, 0.25, owned[0].DailyUsed)
 	require.Equal(t, 0.25, owned[0].MonthlyUsed)
+	for _, full := range []bool{false, true} {
+		prior := reserve()
+		require.NoError(t, service.Manage(ctx, owned[0].ID, billing.CreditPackChange{Action: "reset", ResetTotal: full}))
+		fresh := reserve()
+		prior.RequestID = creative.CreativeReleaseRequestID(prior.Task.ID)
+		_, err = store.Release(ctx, &prior)
+		require.NoError(t, err)
+		owned, err = service.Store.Owned(ctx, userID)
+		require.NoError(t, err)
+		require.Equal(t, 2.0, owned[0].DailyUsed)
+		require.Equal(t, 2.0, owned[0].MonthlyUsed)
+		if full {
+			require.Equal(t, 2.0, owned[0].Used)
+		} else {
+			require.Equal(t, 2.25, owned[0].Used)
+		}
+		fresh.RequestID = creative.CreativeReleaseRequestID(fresh.Task.ID)
+		_, err = store.Release(ctx, &fresh)
+		require.NoError(t, err)
+	}
 }

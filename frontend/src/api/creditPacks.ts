@@ -1,8 +1,10 @@
 import { apiClient } from './client'
 import { executeIdempotent } from './idempotency'
 
-// creditPacks.ts reads the buyer's catalog and submits a purchase against its
-// displayed revision. Ambiguous retries reuse the same actor-scoped purchase ID.
+// creditPacks.ts reads the buyer's offers and issued grants and submits a
+// purchase against its displayed revision. Ambiguous retries reuse the same
+// actor-scoped purchase ID. Manual grants identify their source without exposing
+// the administrator's account to recipients.
 
 interface CreditPackTerms {
   id: number
@@ -25,7 +27,10 @@ export interface CreditPackPlan extends CreditPackTerms {
   enabled: boolean
 }
 
+// CreditPack is one metered grant in the signed-in user's catalog.
 export interface CreditPack extends CreditPackTerms {
+  granted?: boolean // Issued by an administrator.
+  revoked_at?: string // Time of manual revocation.
   plan_id: number
   starts_at: string
   expires_at: string

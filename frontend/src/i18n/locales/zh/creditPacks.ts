@@ -1,4 +1,6 @@
-// creditPacks.ts supplies Simplified Chinese labels for sales and usage of credit packs.
+// creditPacks.ts supplies Simplified Chinese labels for credit pack sales, grants
+// and usage. The assignment dialog distinguishes the plan's issuance limit from
+// the buyer's personal allowance and explains when resets affect lifetime credit.
 
 export default {
   standard: '常规订阅',
@@ -6,9 +8,21 @@ export default {
   description:
     '自动结算时，匹配分组的专属额度优先于其他订阅和账户余额。仅使用余额或指定订阅的密钥不使用这份额度。',
   windows:
-    '每份套餐独立计量，优先使用先到期的套餐。日限额和月限额按站点时区在每天、每月首日零点重置，总额度不重置。',
+    '每份套餐独立计量，优先使用先到期的套餐。日限额和月限额按站点时区在每天、每月首日零点重置，总额度不自动重置。',
   adminDescription:
-    '每次购买立即生效，编辑或下架不影响已购套餐。已发行数量累计计算，套餐到期后不回补。',
+    '用户购买和管理员分配都占用发行总数，到期或撤销后不回补。编辑或下架不影响已发放的套餐。',
+  granted: '管理员分配',
+  issuer: '管理员 #{id} 分配',
+  paid: '余额购买',
+  revoked: '已撤销',
+  assignHint: '分配后立即生效，占用 1 份发行名额，不扣用户余额，不占个人限购次数。',
+  used: '已用',
+  resetConfirm: '重置 {user} 的「{name}」今日和本月已用额度？默认保留累计用量。',
+  resetTotal: '同时清零累计用量，恢复全部专属额度',
+  revokeConfirm:
+    '撤销 {user} 的「{name}」？该份额度将立即停用，不退款，也不返还发行名额或限购次数。',
+  restoreConfirm: '恢复 {user} 的「{name}」？到期时间和已用额度保持不变。',
+  loadFailed: '部分套餐加载失败，请刷新后重试。',
   balance: '账户余额',
   owned: '已购套餐',
   shop: '可购套餐',
@@ -28,8 +42,7 @@ export default {
   issued: '已发行 {count} / {total}',
   remaining: '剩余 {count} 份',
   purchased: '已购 {count} / {total}',
-  limitsHint:
-    '日限额、月限额、每人限购次数和全站发行总数填 0 表示不限。每人限购按此套餐的累计购买次数计算。',
+  limitsHint: '限额和次数填 0 表示不限。管理员分配占用发行总数，不占个人限购次数。',
   groups: '适用分组',
   allGroups: '全部有权使用的分组',
   groupsHint: '不选表示所有已授权分组。购买套餐不会授予新的分组权限。',
@@ -42,6 +55,7 @@ export default {
   totalRemaining: '总剩余',
   today: '今日已用',
   month: '本月已用',
+  starts: '{date} 起',
   expires: '{date} 到期',
   expired: '已到期',
   exhausted: '已用完',

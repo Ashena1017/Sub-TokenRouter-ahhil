@@ -42,7 +42,8 @@
           <footer class="space-y-1 text-xs text-gray-500 dark:text-dark-400">
             <p>{{ t('creditPacks.groups') }}: {{ groups(pack.group_names) }}</p>
             <p
-              >{{ t('creditPacks.price') }}: {{ amount(pack.price) }} ·
+              ><template v-if="pack.granted">{{ t('creditPacks.granted') }}</template>
+              <template v-else>{{ t('creditPacks.price') }}: {{ amount(pack.price) }}</template> ·
               {{ t('creditPacks.expires', { date: formatDateTimeToMinute(pack.expires_at) }) }}</p
             >
           </footer>
@@ -165,8 +166,10 @@ import { formatDateTimeToMinute } from '@/utils/format'
 // slot. Checkout supplies its own localized offers and handles online selections.
 // The catalog loads balance purchases independently of online payment settings.
 // The two catalogs can reuse numeric IDs, so only online plans emit selections.
-// A balance purchase refreshes the wallet and allowances even after an uncertain
-// response, before the buyer can confirm another purchase.
+//
+// Manual grants show their source and retain any revocation marker in the
+// recipient's history. A balance purchase refreshes the wallet and allowances
+// even after an uncertain response, before the buyer can confirm another purchase.
 
 const props = defineProps<{
   /** Checkout supplies even an empty list to skip fetching offers and displaying owned plans. */
@@ -243,8 +246,11 @@ function windows(pack: CreditPack) {
   ]
 }
 
-// status explains why an allowance has no spendable credit, checking expiry before exhaustion.
+// status explains why an allowance has no spendable credit. Revocation takes
+// precedence over expiry, and exhausted lifetime credit takes precedence over
+// a temporary calendar limit when both counters are empty.
 function status(pack: CreditPack) {
+  if (pack.revoked_at) return t('creditPacks.revoked')
   if (new Date(pack.expires_at).getTime() <= Date.now()) return t('creditPacks.expired')
   return t(pack.used >= pack.total ? 'creditPacks.exhausted' : 'creditPacks.capped')
 }

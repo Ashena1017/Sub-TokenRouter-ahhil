@@ -804,21 +804,20 @@ export default {
       "Cancel the pending subscription for '{user}'? Later pending subscriptions will move forward automatically. This action cannot be undone.",
     guide: {
       title: 'User Subscriptions Guide',
-      subtitle:
-        'Subscription mode lets you assign time-based usage quotas to users, with daily/weekly/monthly limits. Follow these steps to get started.',
+      subtitle: 'View subscriptions and credit packs together. Filter by user, plan or status.',
       showGuide: 'Usage Guide',
       step1: {
-        title: 'Create a Subscription Group',
-        line1: 'Go to "Group Management" page, click "Create Group"',
-        line2: 'Set billing type to "Subscription", configure daily/weekly/monthly quota limits',
-        line3: 'Save the group and ensure its status is "Active"',
-        link: 'Go to Group Management',
+        title: 'Create a plan',
+        line1: 'Open Subscription Plans under Subscription Management.',
+        line2: 'Choose a plan type and set its duration, eligible groups and quotas.',
+        line3: 'For credit packs, you can cap total issuance and purchases per user.',
+        link: 'Go to Subscription Plans',
       },
       step2: {
         title: 'Assign Subscription to User',
         line1: 'Click the "Assign Subscription" button in the top right',
         line2: 'Search for a user by email and select them',
-        line3: 'Choose a subscription group, set validity days, then click "Assign"',
+        line3: 'Select a plan, confirm the duration in days, then click "Assign".',
       },
       step3: {
         title: 'Manage Existing Subscriptions',
@@ -827,12 +826,13 @@ export default {
         adjust: 'Adjust',
         adjustDesc: 'Extend or shorten the subscription validity period',
         resetQuota: 'Reset Quota',
-        resetQuotaDesc: 'Reset daily/weekly/monthly usage to zero',
+        resetQuotaDesc:
+          'Clear periodic usage. For credit packs, you can also choose to clear lifetime usage.',
         revoke: 'Revoke',
         revokeDesc:
           'Terminate an active subscription or cancel a pending one (restorable from the revoked list)',
       },
-      tip: 'Tip: Only groups with billing type "Subscription" and status "Active" appear in the group dropdown. If no options are available, create one in Group Management first.',
+      tip: 'Manual grants use one issuance slot. The recipient keeps their balance and personal purchase allowance. Sold-out packs cannot be assigned.',
     },
   },
 }

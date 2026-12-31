@@ -14,9 +14,15 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
-// credit_packs.go defines wallet-funded plans and their independently metered
-// purchases. The plan revision binds a confirmation to the displayed terms,
-// while the purchase identifier distinguishes retries from another purchase.
+// credit_packs.go defines independently metered grants and their funding rules.
+// Buyers confirm a revision and a purchase identifier. Administrators supply a
+// separate assignment command so a buyer cannot opt out of wallet charging.
+// Both paths consume the plan's cumulative issuance allowance. Only completed
+// wallet purchases count against the recipient's personal purchase limit.
+//
+// Automatic billing can split a request across several grants. Each allocation
+// captures its grant's calendar windows and manual reset epoch so a late task
+// release can distinguish its own charges from spending after a reset.
 
 var (
 	creditPackPurchaseKey = regexp.MustCompile(`^[a-zA-Z0-9._:-]{8,128}$`)
@@ -38,8 +44,8 @@ type CreditPackTerms struct {
 	GroupIDs     []int64 `json:"group_ids"`
 }
 
-// CreditPackPlan describes terms for future purchases. Issued and Purchased
-// count completed sales across revisions, including expired packs.
+// CreditPackPlan describes terms for future grants. Issued counts every grant,
+// while Purchased counts only the buyer's paid purchases across all revisions.
 type CreditPackPlan struct {
 	CreditPackTerms
 	ID            int64    `json:"id"`
@@ -53,19 +59,22 @@ type CreditPackPlan struct {
 	GroupNames    []string `json:"group_names"`
 }
 
-// CreditPack is one purchased grant. Available is bounded by its remaining
-// lifetime, daily and monthly credit and becomes zero at expiry.
+// CreditPack is one issued grant. Available is bounded by lifetime, daily
+// and monthly credit and becomes zero upon revocation or expiry.
 type CreditPack struct {
 	CreditPackTerms
-	ID          int64     `json:"id"`
-	PlanID      int64     `json:"plan_id"`
-	StartsAt    time.Time `json:"starts_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
-	Used        float64   `json:"used"`
-	DailyUsed   float64   `json:"daily_used"`
-	MonthlyUsed float64   `json:"monthly_used"`
-	Available   float64   `json:"available"`
-	GroupNames  []string  `json:"group_names"`
+	Granted     bool       `json:"granted"`              // issued by an administrator
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"` // optional administrative revocation timestamp
+	ResetEpoch  int64      `json:"-"`                    // last manual reset sequence
+	ID          int64      `json:"id"`
+	PlanID      int64      `json:"plan_id"`
+	StartsAt    time.Time  `json:"starts_at"`
+	ExpiresAt   time.Time  `json:"expires_at"`
+	Used        float64    `json:"used"`
+	DailyUsed   float64    `json:"daily_used"`
+	MonthlyUsed float64    `json:"monthly_used"`
+	Available   float64    `json:"available"`
+	GroupNames  []string   `json:"group_names"`
 }
 
 // CreditPackPurchase identifies one confirmation for the authenticated payer.
@@ -80,7 +89,7 @@ type CreditPackReader interface {
 	AvailableCreditPacks(ctx context.Context, userID int64, groupIDs ...int64) ([]CreditPack, error)
 }
 
-// CreditPackRepository owns catalog snapshots and transactional purchases.
+// CreditPackRepository owns catalog snapshots and transactional grant operations.
 // Plans uses user ID zero for administrators who can see unlisted offers.
 type CreditPackRepository interface {
 	CreditPackReader
@@ -88,10 +97,17 @@ type CreditPackRepository interface {
 	Owned(ctx context.Context, userID int64) ([]CreditPack, error)
 	Save(ctx context.Context, plan CreditPackPlan) (int64, error)
 	Purchase(ctx context.Context, userID int64, input CreditPackPurchase) (int64, error)
+	// Assign consumes one issuance slot for the authenticated administrator's request.
+	Assign(ctx context.Context, adminID int64, key string, input CreditPackAssignment) (int64, error)
+	// Manage updates a specific grant and returns the recipient for cache invalidation.
+	Manage(ctx context.Context, packID int64, change CreditPackChange) (int64, error)
+	// Records returns a filtered page of both grant types with their usage details.
+	Records(ctx context.Context, filter SubscriptionRecordFilter) ([]SubscriptionRecord, int64, error)
 }
 
-// CreditPacks checks buyer and administrator inputs and refreshes cached
-// payer identity and balance after the repository confirms a purchase.
+// CreditPacks validates plan terms and grant commands. Purchases, assignments
+// and changes to issued packs refresh the recipient's cached billing state
+// once the repository confirms the write.
 type CreditPacks struct {
 	Store      CreditPackRepository
 	Invalidate func(context.Context, int64)
@@ -132,12 +148,18 @@ func (service *CreditPacks) Purchase(ctx context.Context, userID int64, input Cr
 	if err != nil {
 		return 0, err
 	}
+	service.invalidateUser(ctx, userID)
+	return packID, nil
+}
+
+// invalidateUser refreshes the payer after commit even when the browser has
+// disconnected. Fixtures without a cache do not need an invalidator.
+func (service *CreditPacks) invalidateUser(ctx context.Context, userID int64) {
 	if service.Invalidate != nil {
 		invalidateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		service.Invalidate(invalidateCtx, userID)
 	}
-	return packID, nil
 }
 
 // AllocateCreditPacks spends locked grants in expiry order at the group rate.
@@ -164,7 +186,7 @@ func AllocateCreditPacks(packs []CreditPack, amount, rate float64, day, month ti
 		allocations = append(allocations, BillingAllocation{
 			Type: BillingAllocationTypeCreditPack, CreditPackID: pack.ID,
 			AmountUSD: debit.InexactFloat64(), BaseAmountUSD: debit.Div(price).InexactFloat64(), RateMultiplier: rate,
-			PackDay: day.Unix(), PackMonth: month.Unix(),
+			PackDay: day.Unix(), PackMonth: month.Unix(), PackEpoch: pack.ResetEpoch,
 		})
 	}
 	return SubscriptionAllocationPlan{
