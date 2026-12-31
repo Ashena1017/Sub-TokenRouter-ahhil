@@ -52,6 +52,46 @@ func TestCreditPackManagementMigration(t *testing.T) {
 	require.Equal(t, 1, count)
 }
 
+// TestCreditPackWeeklyMigration upgrades a metered pack and two existing cards.
+// The pack keeps its usage and has no weekly cap. The cards retain their
+// lifetime permissions, deadlines and redemption history.
+func TestCreditPackWeeklyMigration(t *testing.T) {
+	const filename = "363_credit_pack_weekly_limits.sql"
+	tx := historicalTx(t, filename)
+	ctx := t.Context()
+	_, err := tx.ExecContext(ctx, `WITH recipient AS (
+		INSERT INTO users(email,password_hash) VALUES('weekly@test.local','fixture') RETURNING id
+	), plan AS (
+		INSERT INTO credit_pack_plans(name,price,total,daily_limit,monthly_limit,validity_days,purchase_limit,group_ids,issuance_limit,issued)
+		VALUES ('Existing',2,10,4,8,30,1,'{}',1,1) RETURNING id
+	), purchase AS (
+		INSERT INTO credit_packs(user_id,plan_id,revision,purchase_id,name,price,balance_after,total,daily_limit,monthly_limit,
+			group_ids,starts_at,expires_at,day_start,month_start,used,daily_used,monthly_used)
+		SELECT recipient.id,plan.id,1,'pre-weekly','Existing',2,5,10,4,8,'{}',now(),now()+interval '30 days',now(),now(),3,1,2
+		FROM recipient CROSS JOIN plan RETURNING user_id
+	)
+	INSERT INTO subscription_quota_cards(user_id,issued_by,issue_key,kind,reset_total,issued_at,expires_at,used_at)
+	SELECT user_id,user_id,'existing-' || number,'all',number=2,now(),now()+interval '1 month',
+		CASE WHEN number=2 THEN now() END FROM purchase CROSS JOIN generate_series(1,2) number`)
+	require.NoError(t, err)
+	upgrade, err := migrations.FS.ReadFile(filename)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(upgrade))
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM credit_packs c JOIN credit_pack_plans p ON p.id=c.plan_id
+		WHERE c.purchase_id='pre-weekly' AND p.weekly_limit=0 AND c.weekly_limit=0 AND c.weekly_used=0
+		AND c.used=3 AND c.daily_used=1 AND c.monthly_used=2 AND c.weekly_reset_epoch=0`).Scan(&count))
+	require.Equal(t, 1, count)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM subscription_quota_cards
+		WHERE card_type='full' AND kind='all' AND expires_at=now()+interval '1 month' AND issued_at=now()
+		AND ((issue_key='existing-1' AND NOT reset_total AND used_at IS NULL)
+		OR (issue_key='existing-2' AND reset_total AND used_at=now()))`).Scan(&count))
+	require.Equal(t, 2, count)
+	_, err = tx.ExecContext(ctx, `UPDATE subscription_quota_cards SET card_type='weekly' WHERE reset_total`)
+	require.ErrorContains(t, err, "weekly_card_no_lifetime")
+}
+
 // TestMigrationsRunner_ConcurrentInstancesSerializeOnSessionLock calls the
 // runner from two goroutines sharing the migrated fixture pool. It waits for
 // both calls and requires each result to succeed within its own context budget.

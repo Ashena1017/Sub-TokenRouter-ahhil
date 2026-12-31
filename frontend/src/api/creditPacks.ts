@@ -6,12 +6,15 @@ import { executeIdempotent } from './idempotency'
 // actor-scoped purchase ID. Manual grants identify their source without exposing
 // the administrator's account to recipients.
 
+// CreditPackTerms lists the sale terms copied to each issued pack. A zero
+// limit leaves that period uncapped, including the seven-day allowance.
 interface CreditPackTerms {
   id: number
   name: string
   price: number
   total: number
   daily_limit: number
+  weekly_limit: number
   monthly_limit: number
   group_ids: number[]
   group_names: string[]
@@ -27,7 +30,9 @@ export interface CreditPackPlan extends CreditPackTerms {
   enabled: boolean
 }
 
-// CreditPack is one metered grant in the signed-in user's catalog.
+// CreditPack is one metered grant in the signed-in user's catalog. The next
+// weekly reset appears when the grant has a weekly limit and the next period
+// starts before expiry.
 export interface CreditPack extends CreditPackTerms {
   granted?: boolean // Issued by an administrator.
   revoked_at?: string // Time of manual revocation.
@@ -36,13 +41,17 @@ export interface CreditPack extends CreditPackTerms {
   expires_at: string
   used: number
   daily_used: number
+  weekly_used: number
+  weekly_reset_at?: string
   monthly_used: number
   available: number
 }
 
-// ResetCard carries the target and deadline chosen when the administrator issued it.
+// ResetCard carries the target and deadline set at issuance. The card type
+// selects the counters, and the grant kind identifies the plans it covers.
 export interface ResetCard {
   id: number // Single-use card number.
+  card_type: 'weekly' | 'full'
   kind: 'all' | 'subscription' | 'credit_pack' // Scope of this card.
   grant_id: number // Zero for account-wide cards.
   plan_name: string // Displayed target label.

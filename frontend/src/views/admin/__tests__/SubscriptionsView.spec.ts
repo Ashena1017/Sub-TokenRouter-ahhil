@@ -37,6 +37,7 @@ const pack = {
   revision: 4,
   validity_days: 7,
   daily_limit: 2,
+  weekly_limit: 6,
   monthly_limit: 8,
   total: 10,
   issued: 2,
@@ -65,6 +66,8 @@ const records = [
     available: 1,
     daily_limit_usd: 2,
     daily_usage_usd: 1,
+    weekly_limit_usd: 6,
+    weekly_usage_usd: 3,
     monthly_limit_usd: 8,
     monthly_usage_usd: 4,
   },
@@ -148,10 +151,12 @@ describe('administrator subscription records', () => {
     const issued = page.get('[data-row="credit_pack:23"]').text()
     expect(issued).toContain('管理员 #11 分配')
     expect(issued).toContain('总剩余')
+    expect(issued).toContain('本周已用 $3.00 / $6.00')
     expect(issued).toContain('当前可用')
     expect(page.get('option[value="credit_pack:10"]').attributes('disabled')).toBeDefined()
     await page.get('select').setValue('credit_pack:9')
     expect(page.text()).toContain('不占个人限购次数')
+    expect(page.text()).toContain('周限额（7 天）: $6.00')
     expect(page.get<HTMLInputElement>('[type="number"]').element.value).toBe('7')
     post.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue({ data: { id: 24 } })
     await page.get('#assign-subscription-form').trigger('submit')
@@ -237,12 +242,12 @@ describe('administrator subscription records', () => {
     await toolbar.find((button) => button.text() === '全站发卡')!.trigger('click')
     expect(page.get('[role="dialog"]').text()).toContain('每人发一张')
     post.mockResolvedValueOnce({ data: { issued: 2 } })
-    await page.get('[role="dialog"] input').setValue(true)
+    await page.get('[role="dialog"] input[type=checkbox]').setValue(true)
     await page.get('[role="dialog"] .btn-danger').trigger('click')
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/admin/subscriptions/reset-cards',
-      { confirm: true, kind: 'all', reset_total: true },
+      { confirm: true, kind: 'all', card_type: 'full', reset_total: true },
       expect.any(Object),
     )
   })
@@ -264,13 +269,57 @@ describe('administrator subscription records', () => {
       const dialog = page.get('[role="dialog"]')
       expect(dialog.text()).toContain('buyer@example.test')
       expect(dialog.text()).toContain('#23')
-      expect(dialog.find('input').exists()).toBe(kind === 'credit_pack')
-      if (kind === 'credit_pack') await dialog.get('input').setValue(true)
+      expect(dialog.find('[type=checkbox]').exists()).toBe(kind === 'credit_pack')
+      expect(dialog.get<HTMLInputElement>('[value=weekly]').element.disabled).toBe(
+        kind === 'subscription',
+      )
+      if (kind === 'credit_pack') await dialog.get('[type=checkbox]').setValue(true)
       await dialog.get('.btn-primary').trigger('click')
       await flushPromises()
       expect(post).toHaveBeenLastCalledWith(
         '/admin/subscriptions/reset-cards',
-        { kind, confirm: true, grant_id: 23, reset_total: kind === 'credit_pack' },
+        {
+          kind,
+          confirm: true,
+          grant_id: 23,
+          card_type: 'full',
+          reset_total: kind === 'credit_pack',
+        },
+        expect.any(Object),
+      )
+    }
+  })
+
+  // Switching card types must clear lifetime permission for either scope.
+  // Opening the next issue starts with a full card and no extra permission.
+  it('issues weekly cards for a specific pack and for eligible accounts site-wide', async () => {
+    const page = mountPage()
+    await flushPromises()
+    post.mockResolvedValue({ data: { issued: 1 } })
+    const targeted = page.get('[data-row="credit_pack:23"]').findAll('button')[1]
+    const siteWide = page.findAll('button').find((button) => button.text() === '全站发卡')!
+    for (const action of [targeted, siteWide]) {
+      await action.trigger('click')
+      const dialog = page.get('[role="dialog"]')
+      expect(dialog.get<HTMLInputElement>('[value=full]').element.checked).toBe(true)
+      await dialog.get('[type=checkbox]').setValue(true)
+      await dialog.get('[value=weekly]').setValue()
+      expect(dialog.text()).toContain('只清零周用量')
+      expect(dialog.find('[type=checkbox]').exists()).toBe(false)
+      await dialog.get('[value=full]').setValue()
+      expect(dialog.get<HTMLInputElement>('[type=checkbox]').element.checked).toBe(false)
+      await dialog.get('[value=weekly]').setValue()
+      if (action === siteWide) expect(dialog.text()).toContain('每人发一张周限重置卡')
+      await dialog.get(action === siteWide ? '.btn-danger' : '.btn-primary').trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenLastCalledWith(
+        '/admin/subscriptions/reset-cards',
+        {
+          ...(action === siteWide ? { kind: 'all' } : { kind: 'credit_pack', grant_id: 23 }),
+          confirm: true,
+          card_type: 'weekly',
+          reset_total: false,
+        },
         expect.any(Object),
       )
     }

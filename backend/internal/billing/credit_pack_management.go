@@ -53,7 +53,7 @@ type SubscriptionRecord struct {
 	PlanName   string           `json:"plan_name"`   // displayed plan name
 	AssignedBy *int64           `json:"assigned_by"` // optional issuer identifier
 	// Total, Used and Available apply to packs. Available also accounts for
-	// expiry, revocation and the remaining daily and monthly allowances.
+	// expiry, revocation and the remaining daily, weekly and monthly allowances.
 	Total     float64 `json:"total"`     // issued lifetime credit
 	Used      float64 `json:"used"`      // consumed lifetime credit
 	Available float64 `json:"available"` // currently usable credit
@@ -76,7 +76,7 @@ func (service *CreditPacks) Assign(ctx context.Context, adminID int64, key strin
 }
 
 // Manage rejects commands with arguments belonging to other actions. A reset
-// always clears both calendar counters and requires separate consent to clear
+// clears daily, weekly and monthly usage and requires separate consent to clear
 // the lifetime counter. The store identifies the recipient from the grant.
 func (service *CreditPacks) Manage(ctx context.Context, packID int64, change CreditPackChange) error {
 	if packID <= 0 || (change.Action != "reset" && change.ResetTotal) || (change.Action != "validity" && change.Days != 0) {

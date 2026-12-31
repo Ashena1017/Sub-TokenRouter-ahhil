@@ -21,8 +21,10 @@ import (
 //
 // Usage reads issued terms independently of plan edits. A revoked grant remains
 // visible to its recipient and still counts toward issuance. Automatic funding
-// skips revoked rows and records the manual reset sequence on each allocation
-// so late refunds cannot erase spending that followed a reset.
+// skips revoked rows and records each window's start and reset sequence on the
+// allocation so late refunds cannot erase spending that followed a reset.
+// The week advances by 168 elapsed hours from activation or a manual reset,
+// independently of calendar changes and the time of the next request.
 
 const (
 	// These fragments share the same pack alias, request time and calendar
@@ -32,9 +34,13 @@ const (
 		LEFT JOIN groups g ON g.id=selected.id AND g.deleted_at IS NULL ORDER BY selected.position)`
 	packWindowUsage = `CROSS JOIN LATERAL (SELECT
 		CASE WHEN p.day_start >= $3 THEN p.daily_used ELSE 0 END AS daily,
+		date_bin(INTERVAL '168 hours', GREATEST($2, COALESCE(p.week_start,p.starts_at)),
+			COALESCE(p.week_start,p.starts_at)) AS week_start,
+		CASE WHEN p.week_start + INTERVAL '168 hours' > $2 THEN p.weekly_used ELSE 0 END AS weekly,
 		CASE WHEN p.month_start >= $4 THEN p.monthly_used ELSE 0 END AS monthly) w`
 	packAvailable = `CASE WHEN p.revoked_at IS NULL AND p.starts_at <= $2 AND p.expires_at > $2 THEN
-		LEAST(p.total-p.used,NULLIF(p.daily_limit,0)-w.daily,NULLIF(p.monthly_limit,0)-w.monthly) ELSE 0 END`
+		LEAST(p.total-p.used,NULLIF(p.daily_limit,0)-w.daily,NULLIF(p.weekly_limit,0)-w.weekly,
+			NULLIF(p.monthly_limit,0)-w.monthly) ELSE 0 END`
 )
 
 type CreditPackStore struct {
@@ -50,7 +56,7 @@ func NewCreditPackStore(db *sql.DB, calendar timezone.Calendar) *CreditPackStore
 // sold-out offers but cannot select plans that refer to deleted groups.
 func (store *CreditPackStore) Plans(ctx context.Context, userID int64) ([]billing.CreditPackPlan, error) {
 	rows, err := store.db.QueryContext(ctx, `
-		SELECT p.id,p.revision,p.name,p.price,p.total,p.daily_limit,p.monthly_limit,p.validity_days,
+		SELECT p.id,p.revision,p.name,p.price,p.total,p.daily_limit,p.weekly_limit,p.monthly_limit,p.validity_days,
 			p.purchase_limit,p.issuance_limit,p.issued,p.enabled,p.group_ids,`+packGroupNames+`,
 			(SELECT count(*) FROM credit_packs c WHERE c.plan_id=p.id AND c.user_id=$1 AND c.assigned_by IS NULL)
 		FROM credit_pack_plans p WHERE $1=0 OR (p.enabled AND cardinality(p.group_ids)=
@@ -63,7 +69,8 @@ func (store *CreditPackStore) Plans(ctx context.Context, userID int64) ([]billin
 	for rows.Next() {
 		var plan billing.CreditPackPlan
 		if err := rows.Scan(&plan.ID, &plan.Revision, &plan.Name, &plan.Price, &plan.Total,
-			&plan.DailyLimit, &plan.MonthlyLimit, &plan.ValidityDays, &plan.PurchaseLimit, &plan.IssuanceLimit, &plan.Issued, &plan.Enabled,
+			&plan.DailyLimit, &plan.WeeklyLimit, &plan.MonthlyLimit, &plan.ValidityDays,
+			&plan.PurchaseLimit, &plan.IssuanceLimit, &plan.Issued, &plan.Enabled,
 			pq.Array(&plan.GroupIDs), pq.Array(&plan.GroupNames), &plan.Purchased); err != nil {
 			return nil, err
 		}
@@ -76,16 +83,16 @@ func (store *CreditPackStore) Plans(ctx context.Context, userID int64) ([]billin
 // can retain a deleted group ID so it cannot silently widen the plan's scope.
 func (store *CreditPackStore) Save(ctx context.Context, plan billing.CreditPackPlan) (int64, error) {
 	validGroups := `cardinality($9::bigint[])=(SELECT count(*) FROM groups WHERE id=ANY($9) AND deleted_at IS NULL)`
-	query := `INSERT INTO credit_pack_plans (name,price,total,daily_limit,monthly_limit,validity_days,purchase_limit,enabled,group_ids,issuance_limit)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9::bigint[],$10 WHERE ` + validGroups
+	query := `INSERT INTO credit_pack_plans (name,price,total,daily_limit,monthly_limit,validity_days,purchase_limit,enabled,group_ids,issuance_limit,weekly_limit)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9::bigint[],$10,$11 WHERE ` + validGroups
 	args := []any{
 		plan.Name, plan.Price, plan.Total, plan.DailyLimit, plan.MonthlyLimit, plan.ValidityDays,
-		plan.PurchaseLimit, plan.Enabled, pq.Array(plan.GroupIDs), plan.IssuanceLimit,
+		plan.PurchaseLimit, plan.Enabled, pq.Array(plan.GroupIDs), plan.IssuanceLimit, plan.WeeklyLimit,
 	}
 	if plan.ID > 0 {
 		query = `UPDATE credit_pack_plans SET name=$1, price=$2, total=$3, daily_limit=$4, monthly_limit=$5,
 			validity_days=$6, purchase_limit=$7, enabled=$8, group_ids=$9, revision=revision+1, updated_at=now(),
-			issuance_limit=$10 WHERE id=$11 AND revision=$12 AND ($10=0 OR $10>=issued)
+			issuance_limit=$10, weekly_limit=$11 WHERE id=$12 AND revision=$13 AND ($10=0 OR $10>=issued)
 			AND ((NOT $8 AND group_ids=$9) OR ` + validGroups + `)`
 		args = append(args, plan.ID, plan.Revision)
 	}
@@ -183,9 +190,9 @@ func (store *CreditPackStore) issue(ctx context.Context, userID int64, input bil
 			RETURNING u.balance
 		)
 		INSERT INTO credit_packs(user_id,plan_id,revision,purchase_id,name,price,balance_after,total,daily_limit,
-			monthly_limit,group_ids,starts_at,expires_at,day_start,month_start,assigned_by,assignment_days)
+			weekly_limit,monthly_limit,group_ids,starts_at,expires_at,day_start,week_start,month_start,assigned_by,assignment_days)
 		SELECT $1,p.id,p.revision,$3,p.name,CASE WHEN $8=0 THEN p.price ELSE 0 END,(SELECT balance FROM charged),
-			p.total,p.daily_limit,p.monthly_limit,p.group_ids,$4,$5,$6,$7,NULLIF($8,0),NULLIF($9::integer,0)
+			p.total,p.daily_limit,p.weekly_limit,p.monthly_limit,p.group_ids,$4,$5,$6,$4,$7,NULLIF($8,0),NULLIF($9::integer,0)
 		FROM credit_pack_plans p WHERE p.id=$2 AND ($8<>0 OR EXISTS(SELECT 1 FROM charged)) RETURNING id`,
 		userID, input.PlanID, input.PurchaseID, now, now.AddDate(0, 0, days), day, month, adminID, overrideDays).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -244,8 +251,9 @@ func readCreditPacks(ctx context.Context, db postgresinfra.Queryer, userID int64
 		filter += ` FOR UPDATE OF p`
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT p.id,p.plan_id,p.starts_at,p.expires_at,p.total,p.used,p.daily_limit,p.monthly_limit,
-			w.daily,w.monthly,`+packAvailable+`,p.assigned_by IS NOT NULL,p.revoked_at,p.reset_epoch,
+		SELECT p.id,p.plan_id,p.starts_at,p.expires_at,p.total,p.used,p.daily_limit,p.weekly_limit,p.monthly_limit,
+			w.daily,w.weekly,w.monthly,w.week_start,p.weekly_reset_epoch,`+packAvailable+`,
+			p.assigned_by IS NOT NULL,p.revoked_at,p.reset_epoch,
 			`+columns+` FROM credit_packs p `+packWindowUsage+`
 		WHERE p.user_id=$1`+filter, args...)
 	if err != nil {
@@ -256,10 +264,15 @@ func readCreditPacks(ctx context.Context, db postgresinfra.Queryer, userID int64
 	for rows.Next() {
 		var pack billing.CreditPack
 		if err := rows.Scan(&pack.ID, &pack.PlanID, &pack.StartsAt, &pack.ExpiresAt, &pack.Total, &pack.Used,
-			&pack.DailyLimit, &pack.MonthlyLimit, &pack.DailyUsed, &pack.MonthlyUsed, &pack.Available,
+			&pack.DailyLimit, &pack.WeeklyLimit, &pack.MonthlyLimit, &pack.DailyUsed, &pack.WeeklyUsed, &pack.MonthlyUsed,
+			&pack.WeekStart, &pack.WeeklyResetEpoch, &pack.Available,
 			&pack.Granted, &pack.RevokedAt, &pack.ResetEpoch,
 			&pack.Name, &pack.Price, pq.Array(&pack.GroupIDs), pq.Array(&pack.GroupNames)); err != nil {
 			return nil, err
+		}
+		nextWeek := pack.WeekStart.Add(billing.SubscriptionWeeklyWindow)
+		if pack.WeeklyLimit > 0 && pack.RevokedAt == nil && nextWeek.Before(pack.ExpiresAt) {
+			pack.WeeklyResetAt = &nextWeek
 		}
 		if len(groupIDs) == 0 || pack.Available > 0 {
 			packs = append(packs, pack)
@@ -268,6 +281,14 @@ func readCreditPacks(ctx context.Context, db postgresinfra.Queryer, userID int64
 	return packs, rows.Err()
 }
 
+// allocateCreditPacks debits eligible grants in the caller's settlement transaction.
+// The plan returns any uncovered cost on its original pricing basis for the
+// remaining funding sources. A debit advances elapsed windows and includes its
+// own charge in each counter.
+//
+// Each pack has its own seven-day schedule. The allocation records the effective
+// week read under the row lock so both the debit and any subsequent release use
+// the same start, even when settlement follows several weeks of inactivity.
 func allocateCreditPacks(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBillingCommand, now time.Time, amount float64) (float64, float64, []billing.BillingAllocation, error) {
 	if cmd.APIKeyBillingMode != billing.APIKeyBillingModeAuto || cmd.UserID <= 0 || cmd.GroupID == nil || *cmd.GroupID <= 0 || amount <= 0 {
 		return amount, 0, nil, nil
@@ -291,9 +312,10 @@ func allocateCreditPacks(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBill
 	for _, allocation := range plan.Allocations {
 		_, err := tx.ExecContext(ctx, `UPDATE credit_packs SET used=used+$1,
 			daily_used=CASE WHEN day_start < $2 THEN 0 ELSE daily_used END + $1,
+			weekly_used=CASE WHEN week_start=$5 THEN weekly_used ELSE 0 END + $1,
 			monthly_used=CASE WHEN month_start < $3 THEN 0 ELSE monthly_used END + $1,
-			day_start=GREATEST(day_start,$2),month_start=GREATEST(month_start,$3) WHERE id=$4`,
-			allocation.AmountUSD, day, month, allocation.CreditPackID)
+			day_start=GREATEST(day_start,$2),week_start=$5,month_start=GREATEST(month_start,$3) WHERE id=$4`,
+			allocation.AmountUSD, day, month, allocation.CreditPackID, time.UnixMicro(allocation.PackWeek))
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -301,20 +323,24 @@ func allocateCreditPacks(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBill
 	return plan.Remaining, plan.SubscriptionAmount, plan.Allocations, nil
 }
 
-// releaseCreditPack refunds counters that still include the reservation. A
-// calendar reset leaves lifetime usage intact, whereas a full reset removes
-// every earlier debit. Comparing the allocation epoch with the latest full
-// reset handles any number of intervening calendar resets. Older allocations
-// have epoch zero and follow the same rule. Revocation prevents new spending
-// but does not stop an outstanding reservation from settling.
+// releaseCreditPack refunds counters that still include the reservation. Day
+// and month share a reset sequence. A weekly card advances a separate sequence
+// so the old reservation can still be released from the other periods, even
+// when the reset and reservation share a timestamp.
+//
+// The lifetime counter accepts releases until a reset restores the grant's
+// total credit. Revocation prevents new spending but still permits release of
+// an outstanding reservation.
 func releaseCreditPack(ctx context.Context, tx *sql.Tx, userID int64, allocation billing.BillingAllocation) error {
 	result, err := tx.ExecContext(ctx, `UPDATE credit_packs SET
 		used=used-CASE WHEN total_reset_epoch<=$6 THEN refund.amount ELSE 0 END,
 		daily_used=daily_used-CASE WHEN reset_epoch=$6 AND day_start=to_timestamp($2) THEN refund.amount ELSE 0 END,
+		weekly_used=weekly_used-CASE WHEN week_start=$7 AND weekly_reset_epoch=$8 THEN refund.amount ELSE 0 END,
 		monthly_used=monthly_used-CASE WHEN reset_epoch=$6 AND month_start=to_timestamp($3) THEN refund.amount ELSE 0 END
 		FROM (SELECT $1::numeric(22,10) AS amount) refund
 		WHERE id=$4 AND user_id=$5`, allocation.AmountUSD,
-		allocation.PackDay, allocation.PackMonth, allocation.CreditPackID, userID, allocation.PackEpoch)
+		allocation.PackDay, allocation.PackMonth, allocation.CreditPackID, userID, allocation.PackEpoch,
+		time.UnixMicro(allocation.PackWeek), allocation.PackWeekEpoch)
 	if err != nil {
 		return err
 	}

@@ -5,7 +5,7 @@
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <slot
           name="owned"
-          :has-reset-card="hasResetCard"
+          :card-deadlines="cardDeadlines"
           :open-reset="openReset"
           :reset-disabled="resetDisabled"
         />
@@ -20,7 +20,7 @@
             >
             <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
               <button
-                v-if="hasResetCard(pack)"
+                v-if="applicableCards(pack).length"
                 type="button"
                 class="btn btn-secondary btn-sm"
                 :disabled="resetDisabled"
@@ -34,6 +34,15 @@
               >
             </div>
           </header>
+          <div class="space-y-1 text-xs text-gray-600 empty:hidden dark:text-dark-300">
+            <time
+              v-for="card in cardDeadlines(pack)"
+              :key="card.id"
+              :datetime="card.expires_at"
+              class="block tabular-nums"
+              >{{ card.label }}</time
+            >
+          </div>
           <div class="space-y-1 text-sm">
             <div class="flex flex-wrap justify-between gap-1">
               <span>{{ t('creditPacks.cumulative') }}</span>
@@ -54,11 +63,20 @@
               />
             </div>
           </div>
-          <div class="grid gap-2 text-sm sm:grid-cols-2">
-            <div v-for="row in windows(pack)" :key="row.label">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ row.label }}</p>
-              <p class="tabular-nums">{{ quota(row.used) }} / {{ limit(row.limit, quota) }}</p>
+          <div class="space-y-1 text-sm">
+            <div
+              v-for="row in windows(pack)"
+              :key="row.label"
+              class="flex flex-wrap justify-between gap-1"
+            >
+              <span class="text-gray-500 dark:text-dark-400">{{ row.label }}</span>
+              <span class="tabular-nums"
+                >{{ quota(row.used) }} / {{ limit(row.limit, quota) }}</span
+              >
             </div>
+            <p v-if="pack.weekly_reset_at" class="text-xs text-gray-500 dark:text-dark-400">
+              {{ t('creditPacks.weeklyReset', { date: formatDateTime(pack.weekly_reset_at) }) }}
+            </p>
           </div>
           <footer class="space-y-1 text-xs text-gray-500 dark:text-dark-400">
             <p>{{ t('creditPacks.groups') }}: {{ groups(pack.group_names) }}</p>
@@ -135,6 +153,7 @@
       :message="
         selectedCard
           ? t('creditPacks.useCardConfirm', {
+              type: cardName(selectedCard),
               target: cardTarget(selectedCard),
               effect: cardEffect(selectedCard),
             })
@@ -158,17 +177,17 @@
         >
           <input v-model="selectedCard" type="radio" name="reset-card" :value="card" class="mt-1" />
           <span class="min-w-0 space-y-1 break-words">
-            <span class="block font-medium">{{ cardTarget(card) }}</span>
+            <span class="block font-medium">{{ cardName(card) }} · {{ cardTarget(card) }}</span>
             <span class="block text-xs">{{ cardEffect(card) }}</span>
             <span class="block text-xs text-gray-500 dark:text-dark-400">
               #{{ card.id }} ·
-              {{ t('creditPacks.expires', { date: formatDateTimeToMinute(card.expires_at) }) }}
+              {{ t('creditPacks.expires', { date: formatDateTime(card.expires_at) }) }}
             </span>
           </span>
         </label>
       </fieldset>
       <p v-else-if="selectedCard" class="text-xs text-gray-500 dark:text-dark-400">
-        {{ t('creditPacks.expires', { date: formatDateTimeToMinute(selectedCard.expires_at) }) }}
+        {{ t('creditPacks.expires', { date: formatDateTime(selectedCard.expires_at) }) }}
       </p>
     </ConfirmDialog>
     <ConfirmDialog
@@ -192,6 +211,7 @@
       <div v-if="target" class="space-y-2 text-sm text-gray-600 dark:text-dark-300">
         <p
           >{{ t('creditPacks.daily') }}: {{ limit(target.daily_limit) }} ·
+          {{ t('creditPacks.weekly') }}: {{ limit(target.weekly_limit) }} ·
           {{ t('creditPacks.monthly') }}: {{ limit(target.monthly_limit) }}</p
         >
         <p>{{ t('creditPacks.groups') }}: {{ groups(target.group_names) }}</p>
@@ -225,7 +245,7 @@ import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
 import { useCreditPackDisplay } from '@/components/payment/useCreditPackDisplay'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { formatDateTimeToMinute } from '@/utils/format'
+import { formatDateTime, formatDateTimeToMinute } from '@/utils/format'
 
 // SubscriptionCatalog.vue groups account entitlements and sale offers by what the
 // user can do with them. My Subscriptions supplies its plan chains in the owned
@@ -298,28 +318,48 @@ const cardsByGrant = computed(() => {
   return { shared, ...grants }
 })
 
-// targetedCards looks up the active record, since renewals share a plan ID.
-function targetedCards(grant: UserSubscription | CreditPack) {
+// applicableCards returns unexpired cards for an active grant. Reaching a
+// period limit can leave zero available credit while a reset is still useful.
+// Weekly cards require a weekly ceiling, including cards shared by the account.
+//
+// Both catalogs have their own ID sequences. Look up the grant in its own
+// catalog and place its cards first so the dialog defaults to a targeted card
+// before offering one that could reset other grants as well.
+function applicableCards(grant: UserSubscription | CreditPack) {
+  if (grant.revoked_at || ('status' in grant && grant.status !== 'active')) return []
+  const now = Date.now()
+  if (!(Date.parse(grant.starts_at) <= now && now < Date.parse(grant.expires_at))) return []
   const kind = 'status' in grant ? 'subscription' : 'credit_pack'
-  return cardsByGrant.value[kind].get(grant.id) ?? []
+  const weeklyLimit = 'status' in grant ? grant.weekly_limit_usd : grant.weekly_limit
+  const targeted = cardsByGrant.value[kind].get(grant.id) ?? []
+  return [...targeted, ...cardsByGrant.value.shared].filter(
+    (card) =>
+      now < Date.parse(card.expires_at) && (card.card_type !== 'weekly' || (weeklyLimit ?? 0) > 0),
+  )
 }
 
-// hasResetCard keeps the action visible at zero available credit. A grant
-// that has reached a period limit can still benefit from a reset while active.
-function hasResetCard(grant: UserSubscription | CreditPack) {
-  if (!cardsByGrant.value.shared.length && !targetedCards(grant).length) return false
-  if (grant.revoked_at || ('status' in grant && grant.status !== 'active')) return false
-  const now = Date.now()
-  return Date.parse(grant.starts_at) <= now && now < Date.parse(grant.expires_at)
+// cardDeadlines puts the earliest expiry first on both kinds of purchased plan.
+// Sorting this grant's copy leaves the dialog's preference for targeted cards intact.
+function cardDeadlines(grant: UserSubscription | CreditPack) {
+  return applicableCards(grant)
+    .sort(
+      (left, right) =>
+        Date.parse(left.expires_at) - Date.parse(right.expires_at) || left.id - right.id,
+    )
+    .map((card) => ({
+      id: card.id,
+      expires_at: card.expires_at,
+      label: `${cardName(card)} · ${t('creditPacks.expires', { date: formatDateTime(card.expires_at) })}`,
+    }))
 }
 
 // openReset offers the earliest expiring targeted card first. Account-wide
 // cards remain selectable, and their confirmation names the full scope even
 // when the user opens the dialog from an individual grant.
 function openReset(grant: UserSubscription | CreditPack) {
-  if (resetDisabled.value || !hasResetCard(grant)) return
-  cardChoices.value = [...targetedCards(grant), ...cardsByGrant.value.shared]
-  selectedCard.value = cardChoices.value[0]
+  if (resetDisabled.value) return
+  cardChoices.value = applicableCards(grant)
+  selectedCard.value = cardChoices.value[0] ?? null
 }
 
 // Each payment-setting or language change invalidates the previous offer request.
@@ -364,6 +404,7 @@ function refresh() {
 function windows(pack: CreditPack) {
   return [
     { label: t('creditPacks.today'), used: pack.daily_used, limit: pack.daily_limit },
+    { label: t('creditPacks.week'), used: pack.weekly_used, limit: pack.weekly_limit },
     { label: t('creditPacks.month'), used: pack.monthly_used, limit: pack.monthly_limit },
   ]
 }
@@ -403,8 +444,14 @@ async function load() {
   }
 }
 
+// cardName distinguishes the reset effect from the grant scope.
+function cardName(card: ResetCard) {
+  return t(card.card_type === 'weekly' ? 'creditPacks.weeklyCard' : 'creditPacks.fullCard')
+}
+
 // cardTarget identifies one issued grant or the account's active holdings.
 function cardTarget(card: ResetCard) {
+  if (card.kind === 'all' && card.card_type === 'weekly') return t('creditPacks.cardAllWeekly')
   if (card.kind === 'all') return t('creditPacks.cardAll')
   const type = t(card.kind === 'credit_pack' ? 'creditPacks.title' : 'creditPacks.standard')
   return `${type} · ${card.plan_name} #${card.grant_id}`
@@ -412,6 +459,7 @@ function cardTarget(card: ResetCard) {
 
 // cardEffect shows the server-issued lifetime permission before the user confirms consumption.
 function cardEffect(card: ResetCard) {
+  if (card.card_type === 'weekly') return t('creditPacks.weeklyEffect')
   if (card.kind === 'subscription') return t('creditPacks.cardRegular')
   return t(card.reset_total ? 'creditPacks.cardFull' : 'creditPacks.cardWindows')
 }

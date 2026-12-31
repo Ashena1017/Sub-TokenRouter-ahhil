@@ -77,6 +77,7 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	cards, err := store.ResetCards(ctx, owner)
 	require.NoError(t, err)
 	require.Len(t, cards, 1)
+	require.Equal(t, billing.ResetCardFull, cards[0].CardType)
 	deadline := time.Date(2299, 2, 28, 1, 5, 0, 0, zone)
 	require.True(t, deadline.Equal(cards[0].ExpiresAt))
 	_, err = store.UseResetCard(ctx, other, cards[0].ID)
@@ -139,4 +140,80 @@ func TestCreditPackQuotaResets(t *testing.T) {
 	cards, err = store.ResetCards(ctx, owner)
 	require.NoError(t, err)
 	require.Empty(t, cards)
+}
+
+// TestCreditPackWeeklyCards distinguishes card effects from grant scope. An
+// account with both grant kinds gets one weekly card, an uncapped owner none.
+func TestCreditPackWeeklyCards(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2301, 3, 16, 8, 0, 0, 0, time.UTC)
+	calendar := timezone.NewCalendarWithClock(time.UTC, func() time.Time { return now })
+	store := billingpostgres.NewCreditPackStore(integrationDB, calendar)
+	service := billing.CreditPacks{Store: store}
+	admin, _ := packBuyer(t, 0)
+	owner, _ := packBuyer(t, 20)
+	other, _ := packBuyer(t, 20)
+	issuePack := func(userID int64, weekly float64) int64 {
+		t.Helper()
+		planID, err := service.Save(ctx, billing.CreditPackPlan{
+			CreditPackTerms: billing.CreditPackTerms{Name: "Week", Price: 5, Total: 10, DailyLimit: 4, WeeklyLimit: weekly, MonthlyLimit: 8},
+			ValidityDays:    45, Enabled: true,
+		})
+		require.NoError(t, err)
+		packID, err := service.Purchase(ctx, userID, billing.CreditPackPurchase{PlanID: planID, Revision: 1, PurchaseID: uuid.NewString()})
+		require.NoError(t, err)
+		return packID
+	}
+	packID := issuePack(owner, 6)
+	uncapped := issuePack(other, 0)
+	client := testEntClient(t)
+	plan := mustCreatePlan(t, client, &billing.SubscriptionPlan{Name: uuid.NewString(), Price: 2, ValidityDays: 45, ValidityUnit: "day"})
+	day := calendar.StartOfDay(now)
+	regular := mustCreateSubscription(t, client, &billing.UserSubscription{
+		UserID: owner, PlanID: plan.ID, StartsAt: day, ExpiresAt: now.AddDate(0, 0, 45),
+		DailyLimitUSD: float64Ptr(5), DailyUsageUSD: 1, DailyWindowStart: &day,
+		WeeklyLimitUSD: float64Ptr(6), WeeklyUsageUSD: 2, WeeklyWindowStart: &day,
+		MonthlyLimitUSD: float64Ptr(8), MonthlyUsageUSD: 3, MonthlyWindowStart: &day,
+	})
+	_, err := integrationDB.ExecContext(ctx, `UPDATE credit_packs SET daily_used=1, weekly_used=2, monthly_used=3, used=4 WHERE id=$1`, packID)
+	require.NoError(t, err)
+	issued, err := store.IssueResetCards(ctx, admin, uuid.NewString(), billing.ResetCardIssue{
+		Confirm: true, Kind: "credit_pack", GrantID: uncapped, CardType: billing.ResetCardWeekly,
+	})
+	require.NoError(t, err)
+	require.Zero(t, issued)
+	issued, err = store.IssueResetCards(ctx, admin, uuid.NewString(), billing.ResetCardIssue{
+		Confirm: true, Kind: "all", CardType: billing.ResetCardWeekly,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), issued)
+	cards, err := store.ResetCards(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, cards, 1)
+	require.Equal(t, billing.ResetCardWeekly, cards[0].CardType)
+	now = now.Add(time.Hour)
+	result, err := store.UseResetCard(ctx, owner, cards[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1, CreditPacks: 1}, result)
+	var valid bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd=1 AND weekly_usage_usd=0 AND monthly_usage_usd=3
+		AND daily_window_start=$2 AND weekly_window_start=$3 AND monthly_window_start=$2 FROM user_subscriptions WHERE id=$1`, regular.ID, day, now).Scan(&valid))
+	require.True(t, valid)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_used=1 AND weekly_used=0 AND monthly_used=3 AND used=4
+		AND week_start=$2 AND weekly_reset_epoch=1 AND reset_epoch=0 FROM credit_packs WHERE id=$1`, packID, now).Scan(&valid))
+	require.True(t, valid)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE credit_packs SET weekly_used=1 WHERE id=$1`, packID)
+	require.NoError(t, err)
+	_, err = store.IssueResetCards(ctx, admin, uuid.NewString(), billing.ResetCardIssue{Confirm: true, Kind: "all"})
+	require.NoError(t, err)
+	cards, err = store.ResetCards(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, cards, 1)
+	require.Equal(t, billing.ResetCardFull, cards[0].CardType)
+	result, err = store.UseResetCard(ctx, owner, cards[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.QuotaResetResult{Subscriptions: 1, CreditPacks: 1}, result)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_used=0 AND weekly_used=0 AND monthly_used=0 AND used=4
+		AND weekly_reset_epoch=2 AND reset_epoch=1 FROM credit_packs WHERE id=$1`, packID).Scan(&valid))
+	require.True(t, valid)
 }

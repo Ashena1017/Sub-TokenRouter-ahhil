@@ -50,8 +50,9 @@ import { useI18n } from 'vue-i18n'
 import type { CreditPackPlan } from '@/api/creditPacks'
 import { useCreditPackDisplay } from './useCreditPackDisplay'
 
-// CreditPackPlanCard.vue shows shared terms and remaining stock. The buyer sees
-// personal purchase progress and the administrator sees sale status and limits.
+// CreditPackPlanCard.vue shows the same period limits and remaining stock in
+// both catalogs. Buyers see their personal purchase progress. Administrators
+// see the configured purchase limit and whether the plan is listed.
 
 const props = defineProps<{ plan: CreditPackPlan; admin?: boolean }>()
 const { t } = useI18n()
@@ -61,6 +62,7 @@ const rows = computed(() => {
   const plan = props.plan
   const values = [
     { label: t('creditPacks.daily'), value: limit(plan.daily_limit) },
+    { label: t('creditPacks.weekly'), value: limit(plan.weekly_limit) },
     { label: t('creditPacks.monthly'), value: limit(plan.monthly_limit) },
     { label: t('creditPacks.groups'), value: groups(plan.group_names) },
     {

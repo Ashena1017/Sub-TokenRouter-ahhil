@@ -14,28 +14,31 @@ import (
 
 // subscription_quota_reset.go resets active grants and issues optional resets
 // to their owners. The administrator's immediate command locks recipients in
-// account order. Card issuance reads the same eligible grants, but writes only
-// card records. Each recipient can wait until the next calendar month to use one.
+// account order. Card issuance writes only card records. Weekly cards require
+// a positive weekly limit. Each recipient has one calendar month to use a card.
 //
 // Redemption locks the payer before changing the card or its grants. The card
-// supplies the target and the lifetime permission. A failed or empty reset rolls
-// back the claim. Pack resets advance the same markers as individual maintenance
-// so refunds of earlier reservations respect the new counters.
+// supplies the target, period selection and lifetime permission. A failed or
+// empty reset rolls back the claim. A weekly card advances the pack's weekly
+// sequence alone, so outstanding reservations can still release other usage.
 
 const (
 	// These predicates take a common observation time in $1, including grants
 	// whose allowance is exhausted and queued subscriptions whose start has arrived.
 	activeRegularGrant = `deleted_at IS NULL AND refund_hold_operation_id IS NULL
 		AND status IN ('active','pending') AND starts_at <= $1 AND expires_at > $1`
-	activePackGrant   = `revoked_at IS NULL AND starts_at <= $1 AND expires_at > $1`
-	activeGrantOwners = `SELECT user_id FROM user_subscriptions WHERE ` + activeRegularGrant + `
-		UNION SELECT user_id FROM credit_packs WHERE ` + activePackGrant
+	activePackGrant     = `revoked_at IS NULL AND starts_at <= $1 AND expires_at > $1`
+	activeRegularOwners = `SELECT user_id FROM user_subscriptions WHERE ` + activeRegularGrant
+	activePackOwners    = `SELECT user_id FROM credit_packs WHERE ` + activePackGrant
+	activeGrantOwners   = activeRegularOwners + ` UNION ` + activePackOwners
 
-	// Regular windows restart at local midnight. Packs use the first of the
-	// month for $3 and advance the lifetime marker only with permission in $4.
+	// Pack weeks restart at the command time. Only full resets advance the
+	// day/month sequence, and only explicit permission advances the lifetime marker.
 	resetRegularUsage = `UPDATE user_subscriptions SET daily_usage_usd=0, weekly_usage_usd=0,
 		monthly_usage_usd=0, daily_window_start=$2, weekly_window_start=$2, monthly_window_start=$2, updated_at=$1`
-	resetPackUsage = `UPDATE credit_packs SET daily_used=0, monthly_used=0, day_start=$2, month_start=$3,
+	resetPackWeek  = `UPDATE credit_packs SET weekly_used=0, week_start=$1, weekly_reset_epoch=weekly_reset_epoch+1`
+	usedPackWeek   = `weekly_limit>0 AND week_start + INTERVAL '168 hours' > $1 AND weekly_used>0`
+	resetPackUsage = resetPackWeek + `, daily_used=0, monthly_used=0, day_start=$2, month_start=$3,
 		used=CASE WHEN $4 THEN 0 ELSE used END, reset_epoch=reset_epoch+1,
 		total_reset_epoch=CASE WHEN $4 THEN reset_epoch+1 ELSE total_reset_epoch END`
 )
@@ -64,31 +67,42 @@ func (store *CreditPackStore) ResetAllQuotas(ctx context.Context, resetTotal boo
 	})
 }
 
-// IssueResetCards records one card per owner at the instant of issuance.
+// IssueResetCards records one card per eligible owner at the instant of issuance.
 // A targeted command derives the owner from the specified table and row.
-// Site-wide issuance deduplicates accounts across tables. The command key also
-// protects recipients if the administrator retries after an interrupted reply.
+// Site-wide issuance deduplicates accounts across tables after excluding grants
+// with no weekly limit when issuing weekly cards. The command key protects
+// recipients if the administrator retries after an interrupted reply. Deadlines
+// keep the local time of issue on the corresponding day of the next month,
+// using its last day when the day of issue does not occur in that month.
 func (store *CreditPackStore) IssueResetCards(ctx context.Context, issuer int64, key string, input billing.ResetCardIssue) (int64, error) {
 	if issuer <= 0 || key == "" || !input.Valid() {
 		return 0, billing.ErrCreditPackInvalid
 	}
-	owners := activeGrantOwners
+	if input.CardType == "" {
+		input.CardType = billing.ResetCardFull
+	}
+	regular, packs := activeRegularOwners, activePackOwners
+	if input.CardType == billing.ResetCardWeekly {
+		regular += ` AND weekly_limit_usd>0`
+		packs += ` AND weekly_limit>0`
+	}
+	owners := regular + ` UNION ` + packs
 	switch input.Kind {
 	case "subscription":
-		owners = `SELECT user_id FROM user_subscriptions WHERE id=$3 AND ` + activeRegularGrant
+		owners = regular + ` AND id=$3`
 	case "credit_pack":
-		owners = `SELECT user_id FROM credit_packs WHERE id=$3 AND ` + activePackGrant
+		owners = packs + ` AND id=$3`
 	}
 	now := store.calendar.Now()
 	lastDay := time.Date(now.Year(), now.Month()+2, 0, 0, 0, 0, 0, now.Location()).Day()
 	expires := time.Date(now.Year(), now.Month()+1, min(now.Day(), lastDay),
 		now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), now.Location())
 	result, err := store.db.ExecContext(ctx, `
-		INSERT INTO subscription_quota_cards(user_id,kind,grant_id,issued_by,issue_key,reset_total,issued_at,expires_at)
-		SELECT id,$2,NULLIF($3::bigint,0),$4,$5,$6,$1,$7 FROM users
+		INSERT INTO subscription_quota_cards(user_id,kind,grant_id,issued_by,issue_key,reset_total,issued_at,expires_at,card_type)
+		SELECT id,$2,NULLIF($3::bigint,0),$4,$5,$6,$1,$7,$8 FROM users
 		WHERE deleted_at IS NULL AND id IN (`+owners+`)
 		ON CONFLICT (issued_by,issue_key,user_id) DO NOTHING`,
-		now, input.Kind, input.GrantID, issuer, key, input.ResetTotal, expires)
+		now, input.Kind, input.GrantID, issuer, key, input.ResetTotal, expires, input.CardType)
 	if err != nil {
 		return 0, err
 	}
@@ -101,7 +115,7 @@ func (store *CreditPackStore) IssueResetCards(ctx context.Context, issuer int64,
 func (store *CreditPackStore) ResetCards(ctx context.Context, userID int64) ([]billing.ResetCard, error) {
 	rows, err := store.db.QueryContext(ctx, `
 		SELECT card.id, card.kind, COALESCE(card.grant_id,0), COALESCE(pack.name,plan.name,''),
-			card.reset_total, card.issued_at, card.expires_at
+			card.card_type, card.reset_total, card.issued_at, card.expires_at
 		FROM subscription_quota_cards card
 		LEFT JOIN credit_packs pack ON card.kind='credit_pack' AND pack.id=card.grant_id AND pack.user_id=card.user_id
 		LEFT JOIN user_subscriptions sub ON card.kind='subscription' AND sub.id=card.grant_id AND sub.user_id=card.user_id
@@ -116,7 +130,7 @@ func (store *CreditPackStore) ResetCards(ctx context.Context, userID int64) ([]b
 	for rows.Next() {
 		var card billing.ResetCard
 		if err := rows.Scan(&card.ID, &card.Kind, &card.GrantID, &card.PlanName,
-			&card.ResetTotal, &card.IssuedAt, &card.ExpiresAt); err != nil {
+			&card.CardType, &card.ResetTotal, &card.IssuedAt, &card.ExpiresAt); err != nil {
 			return nil, err
 		}
 		cards = append(cards, card)
@@ -141,12 +155,11 @@ func (store *CreditPackStore) UseResetCard(ctx context.Context, userID, cardID i
 		return result, err
 	}
 	now := store.calendar.Now()
-	day, month := packWindows(now)
 	var card billing.ResetCard
 	err = tx.QueryRowContext(ctx, `UPDATE subscription_quota_cards SET used_at=$1
 		WHERE id=$2 AND user_id=$3 AND used_at IS NULL AND issued_at <= $1 AND expires_at > $1
-		RETURNING kind, COALESCE(grant_id,0), reset_total`, now, cardID, userID).
-		Scan(&card.Kind, &card.GrantID, &card.ResetTotal)
+		RETURNING kind, COALESCE(grant_id,0), card_type, reset_total`, now, cardID, userID).
+		Scan(&card.Kind, &card.GrantID, &card.CardType, &card.ResetTotal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, billing.ErrResetCardUnavailable
 	}
@@ -154,23 +167,13 @@ func (store *CreditPackStore) UseResetCard(ctx context.Context, userID, cardID i
 		return result, err
 	}
 	if card.Kind == "all" || card.Kind == "subscription" {
-		result.Subscriptions, err = resetUsedSubscriptions(ctx, tx, now, userID, card.GrantID)
+		result.Subscriptions, err = resetUsedSubscriptions(ctx, tx, now, userID, card)
 		if err != nil {
 			return billing.QuotaResetResult{}, err
 		}
 	}
 	if card.Kind == "all" || card.Kind == "credit_pack" {
-		updated, err := tx.ExecContext(ctx, resetPackUsage+` WHERE `+activePackGrant+`
-			AND user_id=$5 AND ($6::bigint=0 OR id=$6) AND (
-				($4 AND used>0) OR (used<total AND (
-					(daily_limit>0 AND day_start >= $2 AND daily_used>0) OR
-					(monthly_limit>0 AND month_start >= $3 AND monthly_used>0)
-				))
-			)`, now, day, month, card.ResetTotal, userID, card.GrantID)
-		if err != nil {
-			return billing.QuotaResetResult{}, err
-		}
-		result.CreditPacks, err = updated.RowsAffected()
+		result.CreditPacks, err = resetUsedPacks(ctx, tx, now, userID, card)
 		if err != nil {
 			return billing.QuotaResetResult{}, err
 		}
@@ -184,16 +187,46 @@ func (store *CreditPackStore) UseResetCard(ctx context.Context, userID, cardID i
 	return result, nil
 }
 
+// resetUsedPacks applies a claimed card to the owner's active credit packs.
+// A period reset requires current usage under a positive limit and remaining
+// lifetime credit. A card that restores lifetime credit can also recover a
+// depleted grant or one whose earlier usage falls outside the current periods.
+//
+// A weekly card restarts only the seven-day period. Retaining the other reset
+// markers lets outstanding reservations release their daily and monthly usage.
+func resetUsedPacks(ctx context.Context, tx *sql.Tx, now time.Time, userID int64, card billing.ResetCard) (int64, error) {
+	day, month := packWindows(now)
+	query := resetPackUsage + ` WHERE ` + activePackGrant + `
+		AND user_id=$5 AND ($6::bigint=0 OR id=$6) AND (
+			($4 AND used>0) OR (used<total AND (
+				(daily_limit>0 AND day_start >= $2 AND daily_used>0) OR
+				(` + usedPackWeek + `) OR
+				(monthly_limit>0 AND month_start >= $3 AND monthly_used>0)
+			))
+		)`
+	args := []any{now, day, month, card.ResetTotal, userID, card.GrantID}
+	if card.CardType == billing.ResetCardWeekly {
+		query = resetPackWeek + ` WHERE ` + activePackGrant + `
+			AND user_id=$2 AND ($3::bigint=0 OR id=$3) AND used<total AND ` + usedPackWeek
+		args = []any{now, userID, card.GrantID}
+	}
+	updated, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return updated.RowsAffected()
+}
+
 // resetUsedSubscriptions checks locked regular grants with the settlement
 // window rules. Persisted amounts can describe an earlier period, and expiry
 // can also prevent an automatic refresh. Only effective usage against a finite
 // allowance justifies spending a card. The caller owns the payer lock and transaction.
-func resetUsedSubscriptions(ctx context.Context, tx *sql.Tx, now time.Time, userID, grantID int64) (int64, error) {
+func resetUsedSubscriptions(ctx context.Context, tx *sql.Tx, now time.Time, userID int64, card billing.ResetCard) (int64, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, starts_at, expires_at,
 		daily_window_start, weekly_window_start, monthly_window_start,
 		daily_limit_usd, weekly_limit_usd, monthly_limit_usd, daily_usage_usd, weekly_usage_usd, monthly_usage_usd
 		FROM user_subscriptions WHERE `+activeRegularGrant+`
-		AND user_id=$2 AND ($3::bigint=0 OR id=$3) ORDER BY id FOR UPDATE`, now, userID, grantID)
+		AND user_id=$2 AND ($3::bigint=0 OR id=$3) ORDER BY id FOR UPDATE`, now, userID, card.GrantID)
 	if err != nil {
 		return 0, err
 	}
@@ -208,17 +241,23 @@ func resetUsedSubscriptions(ctx context.Context, tx *sql.Tx, now time.Time, user
 			return 0, err
 		}
 		grant = billing.NormalizeSettlementSubscription(grant, now)
-		if (billing.PositiveSubscriptionLimit(grant.DailyLimitUSD) && grant.DailyUsageUSD > 0) ||
-			(billing.PositiveSubscriptionLimit(grant.WeeklyLimitUSD) && grant.WeeklyUsageUSD > 0) ||
-			(billing.PositiveSubscriptionLimit(grant.MonthlyLimitUSD) && grant.MonthlyUsageUSD > 0) {
+		weekly := billing.PositiveSubscriptionLimit(grant.WeeklyLimitUSD) && grant.WeeklyUsageUSD > 0
+		other := (billing.PositiveSubscriptionLimit(grant.DailyLimitUSD) && grant.DailyUsageUSD > 0) ||
+			(billing.PositiveSubscriptionLimit(grant.MonthlyLimitUSD) && grant.MonthlyUsageUSD > 0)
+		if weekly || (card.CardType == billing.ResetCardFull && other) {
 			ids = append(ids, grant.ID)
 		}
 	}
 	if err := rows.Err(); err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	day, _ := packWindows(now)
-	updated, err := tx.ExecContext(ctx, resetRegularUsage+` WHERE user_id=$3 AND id=ANY($4)`, now, day, userID, pq.Array(ids))
+	windowStart, _ := packWindows(now)
+	query := resetRegularUsage
+	if card.CardType == billing.ResetCardWeekly {
+		query = `UPDATE user_subscriptions SET weekly_usage_usd=0, weekly_window_start=$2, updated_at=$1`
+		windowStart = now
+	}
+	updated, err := tx.ExecContext(ctx, query+` WHERE user_id=$3 AND id=ANY($4)`, now, windowStart, userID, pq.Array(ids))
 	if err != nil {
 		return 0, err
 	}

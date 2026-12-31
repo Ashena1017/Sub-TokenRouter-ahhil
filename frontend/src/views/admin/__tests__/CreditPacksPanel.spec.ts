@@ -5,7 +5,8 @@ import creditPacks from '@/i18n/locales/zh/creditPacks'
 import CreditPacksPanel from '../CreditPacksPanel.vue'
 
 // CreditPacksPanel.spec.ts verifies the administrator's issuance controls and
-// the editable fields sent by the API adapter for new and existing plans.
+// the editable fields sent by the API adapter for new and existing plans. The
+// tests distinguish an unlimited weekly allowance from a fractional ceiling.
 
 enableAutoUnmount(afterEach)
 
@@ -26,6 +27,7 @@ const plan = {
   price: 5,
   total: 12,
   daily_limit: 1,
+  weekly_limit: 5,
   monthly_limit: 8,
   purchase_limit: 2,
   purchased: 0,
@@ -68,12 +70,16 @@ describe('Admin credit packs', () => {
     get.mockResolvedValue({ data: [plan] })
   })
 
+  // The plan already has nine issued grants. The editor rejects a smaller issuance
+  // cap but permits clearing both the stock and weekly limits.
   it('blocks a cap below issued stock but permits unlimited issuance', async () => {
     const panel = mountPanel()
     await flushPromises()
     expect(panel.text()).toContain('已发行 9 / 10')
     expect(panel.text()).toContain('剩余 1 份')
     await panel.get('article button').trigger('click')
+    expect(panel.get<HTMLInputElement>('[name=weekly_limit]').element.value).toBe('5')
+    await panel.get('[name=weekly_limit]').setValue('0')
     await panel.get('[name=issuance_limit]').setValue('8')
     expect(panel.get('[role=alert]').text()).toContain('发行总数不能低于已发行数量')
     expect(panel.get('[type=submit]').attributes('disabled')).toBeDefined()
@@ -86,12 +92,14 @@ describe('Admin credit packs', () => {
     await flushPromises()
     expect(put).toHaveBeenCalledWith(
       '/admin/subscriptions/credit-packs/42',
-      expect.objectContaining({ issuance_limit: 0, revision: 2, group_ids: [] }),
+      expect.objectContaining({ issuance_limit: 0, revision: 2, group_ids: [], weekly_limit: 0 }),
     )
     expect(put.mock.calls[0][1]).not.toHaveProperty('issued')
     expect(showSuccess).toHaveBeenCalledOnce()
   })
 
+  // A new plan specifies a fractional weekly limit. The saved terms must also
+  // include the chosen stock, personal limit and group.
   it('publishes the chosen stock, personal limit and group for a new plan', async () => {
     const panel = mountPanel()
     await flushPromises()
@@ -100,6 +108,7 @@ describe('Admin credit packs', () => {
       name: '限量包',
       price: 6,
       total: 10,
+      weekly_limit: 4.5,
       issuance_limit: 20,
       purchase_limit: 3,
     })) {
@@ -115,6 +124,7 @@ describe('Admin credit packs', () => {
         name: '限量包',
         price: 6,
         total: 10,
+        weekly_limit: 4.5,
         issuance_limit: 20,
         purchase_limit: 3,
         group_ids: [11],

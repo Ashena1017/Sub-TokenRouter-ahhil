@@ -31,6 +31,7 @@ const plan = {
   price: 5,
   total: 12,
   daily_limit: 1,
+  weekly_limit: 5,
   monthly_limit: 8,
   purchase_limit: 2,
   purchased: 1,
@@ -97,6 +98,7 @@ describe('SubscriptionCatalog', () => {
             revoked_at: '2020-02-01T00:00:00Z',
             used: 3,
             daily_used: 0,
+            weekly_used: 0,
             monthly_used: 0,
             available: 0,
           },
@@ -151,6 +153,8 @@ describe('SubscriptionCatalog', () => {
     expect(panel.text()).toContain('剩余 1 份')
     await panel.get('article button').trigger('click')
     expect(panel.get('[role=dialog]').text()).toContain('测试分组')
+    expect(panel.get('[role=dialog]').text()).toContain('周限额（7 天）: $5.00')
+    expect(panel.get('[role=dialog]').text()).toContain('每满 7 天刷新')
     expect(post).not.toHaveBeenCalled()
     await panel.get('[role=dialog] .btn-primary').trigger('click')
     await flushPromises()
@@ -166,6 +170,7 @@ describe('SubscriptionCatalog', () => {
             available: 1,
             used: 0,
             daily_used: 0,
+            weekly_used: 0,
             monthly_used: 0,
             expires_at: '2028-01-01T00:00:00Z',
           },

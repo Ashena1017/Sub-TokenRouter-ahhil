@@ -21,8 +21,9 @@ import (
 // wallet purchases count against the recipient's personal purchase limit.
 //
 // Automatic billing can split a request across several grants. Each allocation
-// captures its grant's calendar windows and manual reset epoch so a late task
-// release can distinguish its own charges from spending after a reset.
+// captures its grant's window starts and reset sequences so a late task release
+// can distinguish its own charges from spending after a reset. Weekly resets
+// leave the day, month and lifetime charges available for release.
 
 var (
 	creditPackPurchaseKey = regexp.MustCompile(`^[a-zA-Z0-9._:-]{8,128}$`)
@@ -34,12 +35,14 @@ var (
 )
 
 // CreditPackTerms captures the price, independent spending ceilings and group
-// scope of a sale. Empty GroupIDs cover the buyer's authorized groups.
+// scope of a sale. Empty GroupIDs cover the buyer's authorized groups. Each
+// zero period limit leaves that period uncapped, including the seven-day limit.
 type CreditPackTerms struct {
 	Name         string  `json:"name"`
 	Price        float64 `json:"price"`
 	Total        float64 `json:"total"`
 	DailyLimit   float64 `json:"daily_limit"`
+	WeeklyLimit  float64 `json:"weekly_limit"`
 	MonthlyLimit float64 `json:"monthly_limit"`
 	GroupIDs     []int64 `json:"group_ids"`
 }
@@ -59,22 +62,28 @@ type CreditPackPlan struct {
 	GroupNames    []string `json:"group_names"`
 }
 
-// CreditPack is one issued grant. Available is bounded by lifetime, daily
-// and monthly credit and becomes zero upon revocation or expiry.
+// CreditPack is one issued grant. Available is bounded by lifetime, daily,
+// weekly and monthly credit and becomes zero upon revocation or expiry.
+// WeekStart and WeeklyResetEpoch identify the period charged by a reservation.
+// WeeklyResetAt is present when a capped week renews before the grant expires.
 type CreditPack struct {
 	CreditPackTerms
-	Granted     bool       `json:"granted"`              // issued by an administrator
-	RevokedAt   *time.Time `json:"revoked_at,omitempty"` // optional administrative revocation timestamp
-	ResetEpoch  int64      `json:"-"`                    // last manual reset sequence
-	ID          int64      `json:"id"`
-	PlanID      int64      `json:"plan_id"`
-	StartsAt    time.Time  `json:"starts_at"`
-	ExpiresAt   time.Time  `json:"expires_at"`
-	Used        float64    `json:"used"`
-	DailyUsed   float64    `json:"daily_used"`
-	MonthlyUsed float64    `json:"monthly_used"`
-	Available   float64    `json:"available"`
-	GroupNames  []string   `json:"group_names"`
+	WeekStart        time.Time  `json:"-"`
+	WeeklyResetEpoch int64      `json:"-"`
+	WeeklyResetAt    *time.Time `json:"weekly_reset_at,omitempty"`
+	Granted          bool       `json:"granted"`              // issued by an administrator
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"` // optional administrative revocation timestamp
+	ResetEpoch       int64      `json:"-"`                    // last manual reset sequence
+	ID               int64      `json:"id"`
+	PlanID           int64      `json:"plan_id"`
+	StartsAt         time.Time  `json:"starts_at"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	Used             float64    `json:"used"`
+	DailyUsed        float64    `json:"daily_used"`
+	WeeklyUsed       float64    `json:"weekly_used"`
+	MonthlyUsed      float64    `json:"monthly_used"`
+	Available        float64    `json:"available"`
+	GroupNames       []string   `json:"group_names"`
 }
 
 // CreditPackPurchase identifies one confirmation for the authenticated payer.
@@ -124,7 +133,7 @@ func (service *CreditPacks) Save(ctx context.Context, plan CreditPackPlan) (int6
 		plan.IssuanceLimit > math.MaxInt32 || plan.Price <= 0 || plan.Total <= plan.Price {
 		return 0, ErrCreditPackInvalid
 	}
-	for _, amount := range []float64{plan.Price, plan.Total, plan.DailyLimit, plan.MonthlyLimit} {
+	for _, amount := range []float64{plan.Price, plan.Total, plan.DailyLimit, plan.WeeklyLimit, plan.MonthlyLimit} {
 		if math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 || amount >= 1e12 || QuantizeUsageBillingAmount(amount) != amount {
 			return 0, ErrCreditPackInvalid
 		}
@@ -188,6 +197,7 @@ func AllocateCreditPacks(packs []CreditPack, amount, rate float64, day, month ti
 			Type: BillingAllocationTypeCreditPack, CreditPackID: pack.ID,
 			AmountUSD: debit.InexactFloat64(), BaseAmountUSD: debit.Div(price).InexactFloat64(), RateMultiplier: rate,
 			PackDay: day.Unix(), PackMonth: month.Unix(), PackEpoch: pack.ResetEpoch,
+			PackWeek: pack.WeekStart.UnixMicro(), PackWeekEpoch: pack.WeeklyResetEpoch,
 		})
 	}
 	return SubscriptionAllocationPlan{

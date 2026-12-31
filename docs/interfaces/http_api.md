@@ -327,16 +327,21 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 <a id="credit_pack_api"></a>
 ### 额度套餐接口
 
-- 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans` 和本人所有份额 `packs`。`issued` 包含购买和管理员分配，`purchased` 只计本人付费购买。份额包含生效、到期时间和 `used`、`daily_used`、`monthly_used`、`available`。手动分配返回 `granted=true` 和 `price=0`，撤销后返回 `revoked_at` 和 `available=0`。网关 `/v1/usage` 的 `source` 仍描述常规订阅或余额；套餐详情以此接口为准。
+- 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans`、本人所有份额 `packs` 和未使用的有效重置卡 `reset_cards`。`issued` 包含购买和管理员分配，`purchased` 只计本人付费购买。网关 `/v1/usage` 的 `source` 描述常规订阅或余额，套餐详情以此接口为准。
+- `packs` 每项包含生效、到期时间和 `used`、`daily_used`、`weekly_used`、`monthly_used`、`available`。有周限额的未撤销份额在下次周刷新早于到期时返回 `weekly_reset_at`。手动分配返回 `granted=true` 和 `price=0`，撤销后返回 `revoked_at` 和 `available=0`。
+- `reset_cards` 按到期时间升序排列，每项包含 `id`、`card_type`、`kind`、`grant_id`、`plan_name`、`issued_at`、`expires_at` 和 `reset_total`。
 - 用户 JWT：`POST /api/v1/subscriptions/credit-packs/purchase` 提交 `plan_id`、`revision` 和 `purchase_id`，成功返回 `{id}`，指向已购份额。`purchase_id` 为 8 至 128 个 ASCII 字母、数字或 `._:-`。重试同一次购买须复用相同的三个值；另购一份使用新标识。服务端从身份和锁定的计划读取付款人、价格与条款。
 - 管理员：`GET /api/v1/admin/subscriptions/credit-packs` 包含已下架计划。`POST` 同一路径创建计划，`PUT /api/v1/admin/subscriptions/credit-packs/:id` 携带最新 `revision` 替换条款，两者返回计划 `{id}`。
-- 管理员：`GET /api/v1/admin/subscriptions/records` 合并两种订阅后分页，支持 `page`、`page_size`、`user_id`、`status`、`sort_by`、`sort_order`、`kind` 和 `plan_id`。按套餐筛选时须传 `kind=subscription|credit_pack`。记录按 `(kind,id)` 定位；额度套餐的 `assigned_by` 为空表示用户购买，否则是发放管理员的编号。`total`、`used` 和 `available` 分别表示总额度、累计用量和当前可用量。原 `/api/v1/admin/subscriptions` 仍只列常规订阅。
+- 管理员：`GET /api/v1/admin/subscriptions/records` 合并两种订阅后分页，支持 `page`、`page_size`、`user_id`、`status`、`sort_by`、`sort_order`、`kind` 和 `plan_id`。按套餐筛选时须传 `kind=subscription|credit_pack`。`/api/v1/admin/subscriptions` 只列常规订阅。
+- 管理记录按 `(kind,id)` 定位。额度套餐的 `assigned_by` 为空表示用户购买，否则是发放管理员的编号。`total`、`used` 和 `available` 分别表示总额度、累计用量和当前可用量。两类记录都用 `weekly_limit_usd`、`weekly_usage_usd` 和 `weekly_window_start` 表示周限额、周用量和周期起点。
 - 管理员：`POST /api/v1/admin/subscriptions/credit-packs/assign` 提交 `user_id`、`plan_id`、`revision` 和 `validity_days`（1 至 36500）。请求头 `Idempotency-Key` 使用与 `purchase_id` 相同的字符和长度限制，重试复用原键。成功返回份额 `{id}`，管理员身份取自认证上下文。
 - 管理员：`POST /api/v1/admin/subscriptions/credit-packs/:id/manage` 使用份额编号和 `Idempotency-Key`。`action=validity` 携带目标剩余天数 `days`（1 至 36500），`action=reset` 可携带 `reset_total=true` 同时清零累计用量，`action=revoke|restore` 撤销或恢复。成功返回份额 `{id}`。
 - 管理员：`POST /api/v1/admin/subscriptions/reset-all-quotas` 立即重置全站生效套餐。请求体为 `{"confirm":true,"reset_total":false}`，返回更新份数 `{subscriptions,credit_packs}`。`reset_total=true` 同时清零额度套餐累计用量。
-- 管理员：`POST /api/v1/admin/subscriptions/reset-cards` 提交 `confirm=true`、`kind` 和可选的 `reset_total`，返回新增卡数 `{issued}`。`kind=all` 按持有人去重；`kind=subscription|credit_pack` 必须指定已发放份额的 `grant_id`，常规订阅不能设置 `reset_total=true`。发卡与全站重置均要求 `Idempotency-Key`，拒绝列表筛选参数，重试同一命令时复用原键。
-- 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 的 `reset_cards` 按到期时间列出本人的可用卡，包含 `id`、`kind`、`grant_id`、`plan_name`、`issued_at`、`expires_at` 和 `reset_total`。`POST /api/v1/subscriptions/reset-cards/:id/use` 提交 `{"confirm":true}`，返回 `{subscriptions,credit_packs}`。`409 RESET_CARD_UNAVAILABLE` 表示卡片不可用，`409 NO_RESETTABLE_USAGE` 表示没有可恢复的用量，卡片仍可保留。规则见[周期额度窗口](../domains/payments_and_entitlements.md#subscription_quota_windows)。
-- 销售条款：`name`、`price`、`total`、`daily_limit`、`monthly_limit`、`validity_days`、`purchase_limit`、`issuance_limit`、`group_ids`、`enabled`。金额最多 8 位小数，有效期为 1 至 36500 天。限额和限购规则见[额度套餐](../domains/payments_and_entitlements.md#credit_packs)。
+- 管理员：`POST /api/v1/admin/subscriptions/reset-cards` 提交 `confirm=true`、`kind` 和可选的 `card_type`、`reset_total`，返回新增卡数 `{issued}`。`kind=all` 按持有人去重；`kind=subscription|credit_pack` 必须指定已发放份额的 `grant_id`。
+- `card_type` 默认为 `full`（全套餐）。`weekly`（周限）只适用于设有周限额的生效套餐。周限卡和定向常规订阅卡均不允许 `reset_total=true`。发卡与全站重置均要求 `Idempotency-Key`，拒绝列表筛选参数，重试同一命令时复用原键。
+- 用户 JWT：`POST /api/v1/subscriptions/reset-cards/:id/use` 只提交 `{"confirm":true}`，返回 `{subscriptions,credit_packs}`。`409 RESET_CARD_UNAVAILABLE` 表示卡片不可用，`409 NO_RESETTABLE_USAGE` 表示没有可恢复的用量，卡片仍可保留。
+- 销售条款：`name`、`price`、`total`、`daily_limit`、`weekly_limit`、`monthly_limit`、`validity_days`、`purchase_limit`、`issuance_limit`、`group_ids`、`enabled`。金额最多 8 位小数，有效期为 1 至 36500 天。
+- `weekly_limit` 为每 168 小时的额度上限，`0` 表示不限。参见[额度套餐](../domains/payments_and_entitlements.md#credit_packs)和[周期额度窗口](../domains/payments_and_entitlements.md#subscription_quota_windows)。
 - `400`：`CREDIT_PACK_INVALID` 参数无效、`CREDIT_PACK_GROUP` 分组无效、`INSUFFICIENT_BALANCE` 可用余额不足。`409`：`CREDIT_PACK_SOLD_OUT` 售罄、`CREDIT_PACK_LIMIT` 触及个人限购、`CREDIT_PACK_CHANGED` 版本或购买标识冲突、已下架、分组已失效或新上限低于已发行量。发生冲突后重新读取套餐。
 
 <a id="subscription_self_revoke_api"></a>

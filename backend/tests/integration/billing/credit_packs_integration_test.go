@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,89 @@ func TestCreditPackSettlement(t *testing.T) {
 	var balance float64
 	require.NoError(t, integrationDB.QueryRow(`SELECT balance FROM users WHERE id=$1`, userID).Scan(&balance))
 	require.Equal(t, 13.0, balance)
+}
+
+// TestCreditPackWeeklySettlement crosses a month boundary and a seven-day
+// boundary independently. An edit to the offer cannot change the purchased cap.
+func TestCreditPackWeeklySettlement(t *testing.T) {
+	ctx := t.Context()
+	start := time.Date(2027, 1, 30, 18, 11, 13, 123456000, time.FixedZone("UTC+8", 8*3600))
+	now := start
+	calendar := timezone.NewCalendarWithClock(now.Location(), func() time.Time { return now })
+	store := billingpostgres.NewCreditPackStore(integrationDB, calendar)
+	service := billing.CreditPacks{Store: store}
+	owner, keyID := packBuyer(t, 50)
+	plan := billing.CreditPackPlan{
+		CreditPackTerms: billing.CreditPackTerms{Name: "Weekly", Price: 5, Total: 30, WeeklyLimit: 4},
+		ValidityDays:    30, Enabled: true,
+	}
+	id, err := service.Save(ctx, plan)
+	require.NoError(t, err)
+	packID, err := service.Purchase(ctx, owner, billing.CreditPackPurchase{PlanID: id, Revision: 1, PurchaseID: uuid.NewString()})
+	require.NoError(t, err)
+	plan.ID, plan.Revision, plan.WeeklyLimit = id, 1, 7
+	_, err = service.Save(ctx, plan)
+	require.NoError(t, err)
+	plans, err := store.Plans(ctx, owner)
+	require.NoError(t, err)
+	updated := slices.IndexFunc(plans, func(offer billing.CreditPackPlan) bool {
+		return offer.ID == id
+	})
+	require.NotEqual(t, -1, updated)
+	require.Equal(t, 7.0, plans[updated].WeeklyLimit)
+	settlement := newSettlementFixtureWithCalendar(integrationDB, calendar)
+	groupID := int64(1)
+	charge := func(cost, fromPack float64) {
+		t.Helper()
+		result, err := settlement.Apply(ctx, &billing.UsageBillingCommand{
+			UserID: owner, APIKeyID: keyID, RequestID: uuid.NewString(), GroupID: &groupID, BillableAmountUSD: cost,
+		})
+		require.NoError(t, err)
+		require.Equal(t, fromPack, result.SubscriptionAmountUSD)
+		require.Equal(t, cost-fromPack, result.BalanceAmountUSD)
+	}
+	charge(3, 3)
+	now = start.Add(48 * time.Hour)
+	charge(3, 1)
+	issued, err := store.IssueResetCards(ctx, owner, uuid.NewString(), billing.ResetCardIssue{
+		Confirm: true, Kind: "credit_pack", GrantID: packID, CardType: billing.ResetCardWeekly,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), issued)
+	cards, err := store.ResetCards(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, cards, 1)
+	now = start.Add(168*time.Hour - time.Microsecond)
+	charge(1, 0)
+	available, err := store.AvailableCreditPacks(ctx, owner, groupID)
+	require.NoError(t, err)
+	require.Empty(t, available)
+	now = now.Add(time.Microsecond)
+	_, err = store.UseResetCard(ctx, owner, cards[0].ID)
+	require.ErrorIs(t, err, billing.ErrNoResettableUsage)
+	available, err = store.AvailableCreditPacks(ctx, owner, groupID)
+	require.NoError(t, err)
+	require.Len(t, available, 1)
+	require.Equal(t, 4.0, available[0].Available)
+	require.Equal(t, 4.0, available[0].WeeklyLimit)
+	require.Zero(t, available[0].WeeklyUsed)
+	require.Equal(t, 1.0, available[0].MonthlyUsed)
+	require.True(t, available[0].WeeklyResetAt.Equal(start.Add(336*time.Hour)))
+	now = start.Add(16 * 24 * time.Hour)
+	charge(2, 2)
+	owned, err := store.Owned(ctx, owner)
+	require.NoError(t, err)
+	require.True(t, owned[0].WeeklyResetAt.Equal(start.Add(21*24*time.Hour)))
+	require.Equal(t, 2.0, owned[0].WeeklyUsed)
+	_, err = store.UseResetCard(ctx, owner, cards[0].ID)
+	require.NoError(t, err)
+	owned, err = store.Owned(ctx, owner)
+	require.NoError(t, err)
+	require.True(t, owned[0].WeeklyResetAt.Equal(now.Add(168*time.Hour)))
+	require.Zero(t, owned[0].WeeklyUsed)
+	require.Equal(t, 2.0, owned[0].DailyUsed)
+	require.Equal(t, 3.0, owned[0].MonthlyUsed)
+	require.Equal(t, 6.0, owned[0].Used)
 }
 
 func TestCreditPackConcurrentBuyer(t *testing.T) {
@@ -399,7 +483,7 @@ func TestCreditPackAdministration(t *testing.T) {
 	userID, keyID := packBuyer(t, 0)
 	adminID, _ := packBuyer(t, 0)
 	plan := billing.CreditPackPlan{
-		CreditPackTerms: billing.CreditPackTerms{Name: "Private", Price: 3, Total: 12, DailyLimit: 4, MonthlyLimit: 8},
+		CreditPackTerms: billing.CreditPackTerms{Name: "Private", Price: 3, Total: 12, DailyLimit: 4, WeeklyLimit: 6, MonthlyLimit: 8},
 		ValidityDays:    30,
 	}
 	planID, err := service.Save(ctx, plan)
@@ -444,6 +528,9 @@ func TestCreditPackAdministration(t *testing.T) {
 	require.Equal(t, 2.0, row.Used)
 	require.Equal(t, 2.0, row.Available)
 	require.Equal(t, 2.0, row.Grant.DailyUsageUSD)
+	require.Equal(t, 6.0, *row.Grant.WeeklyLimitUSD)
+	require.Equal(t, 2.0, row.Grant.WeeklyUsageUSD)
+	require.True(t, now.Equal(*row.Grant.WeeklyWindowStart))
 	require.Equal(t, 2.0, row.Grant.MonthlyUsageUSD)
 	require.True(t, now.AddDate(0, 0, 7).Equal(row.Grant.ExpiresAt))
 	require.NoError(t, service.Manage(ctx, id, billing.CreditPackChange{Action: "revoke"}))
@@ -456,6 +543,7 @@ func TestCreditPackAdministration(t *testing.T) {
 	require.True(t, owned[0].Granted)
 	require.Zero(t, owned[0].Price)
 	require.NotNil(t, owned[0].RevokedAt)
+	require.Nil(t, owned[0].WeeklyResetAt)
 	require.Zero(t, owned[0].Available)
 	filter.Status = "revoked"
 	_, total, err = store.Records(ctx, filter)
@@ -472,9 +560,13 @@ func TestCreditPackAdministration(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, available, 1)
 	require.True(t, now.AddDate(0, 0, 2).Equal(available[0].ExpiresAt))
+	require.Nil(t, available[0].WeeklyResetAt)
 	require.Equal(t, 4.0, available[0].Available)
 }
 
+// TestCreditPackTaskReleaseAcrossWindows releases reservations after calendar,
+// weekly and manual resets. Each release must leave fresh spending intact and
+// refund the original charge in every counter that still includes it.
 func TestCreditPackTaskReleaseAcrossWindows(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2027, 1, 31, 23, 0, 0, 0, time.UTC)
@@ -483,7 +575,7 @@ func TestCreditPackTaskReleaseAcrossWindows(t *testing.T) {
 	store := newSettlementFixtureWithCalendar(integrationDB, calendar)
 	userID, keyID := packBuyer(t, 10)
 	groupID := int64(5)
-	plan := billing.CreditPackPlan{CreditPackTerms: billing.CreditPackTerms{Name: "Reserved", Price: 3, Total: 6, DailyLimit: 3, MonthlyLimit: 4}, ValidityDays: 7, Enabled: true}
+	plan := billing.CreditPackPlan{CreditPackTerms: billing.CreditPackTerms{Name: "Reserved", Price: 3, Total: 6, DailyLimit: 5, WeeklyLimit: 4, MonthlyLimit: 6}, ValidityDays: 30, Enabled: true}
 	id, err := service.Save(ctx, plan)
 	require.NoError(t, err)
 	_, err = service.Purchase(ctx, userID, billing.CreditPackPurchase{PlanID: id, Revision: 1, PurchaseID: uuid.NewString()})
@@ -524,6 +616,7 @@ func TestCreditPackTaskReleaseAcrossWindows(t *testing.T) {
 	require.Len(t, owned, 1)
 	require.Equal(t, 0.25, owned[0].Used)
 	require.Equal(t, 0.25, owned[0].DailyUsed)
+	require.Equal(t, 0.25, owned[0].WeeklyUsed)
 	require.Equal(t, 0.25, owned[0].MonthlyUsed)
 	for _, full := range []bool{false, true} {
 		prior := reserve()
@@ -535,12 +628,42 @@ func TestCreditPackTaskReleaseAcrossWindows(t *testing.T) {
 		owned, err = service.Store.Owned(ctx, userID)
 		require.NoError(t, err)
 		require.Equal(t, 2.0, owned[0].DailyUsed)
+		require.Equal(t, 2.0, owned[0].WeeklyUsed)
 		require.Equal(t, 2.0, owned[0].MonthlyUsed)
 		if full {
 			require.Equal(t, 2.0, owned[0].Used)
 		} else {
 			require.Equal(t, 2.25, owned[0].Used)
 		}
+		fresh.RequestID = creative.CreativeReleaseRequestID(fresh.Task.ID)
+		_, err = store.Release(ctx, &fresh)
+		require.NoError(t, err)
+	}
+	for _, manual := range []bool{true, false} {
+		prior := reserve()
+		if manual {
+			_, err = service.Store.IssueResetCards(ctx, userID, uuid.NewString(), billing.ResetCardIssue{
+				Confirm: true, Kind: "credit_pack", GrantID: owned[0].ID, CardType: billing.ResetCardWeekly,
+			})
+			require.NoError(t, err)
+			cards, err := service.Store.ResetCards(ctx, userID)
+			require.NoError(t, err)
+			require.Len(t, cards, 1)
+			_, err = service.Store.UseResetCard(ctx, userID, cards[0].ID)
+			require.NoError(t, err)
+		} else {
+			now = now.Add(168 * time.Hour)
+		}
+		fresh := reserve()
+		prior.RequestID = creative.CreativeReleaseRequestID(prior.Task.ID)
+		_, err = store.Release(ctx, &prior)
+		require.NoError(t, err)
+		owned, err = service.Store.Owned(ctx, userID)
+		require.NoError(t, err)
+		require.Equal(t, 2.0, owned[0].WeeklyUsed)
+		require.Equal(t, 2.0, owned[0].DailyUsed)
+		require.Equal(t, 2.0, owned[0].MonthlyUsed)
+		require.Equal(t, 2.0, owned[0].Used)
 		fresh.RequestID = creative.CreativeReleaseRequestID(fresh.Task.ID)
 		_, err = store.Release(ctx, &fresh)
 		require.NoError(t, err)

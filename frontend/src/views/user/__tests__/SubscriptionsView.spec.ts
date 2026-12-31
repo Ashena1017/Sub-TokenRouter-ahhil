@@ -5,6 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import type { PublicSettings } from '@/api/settings.types'
 import { useAppStore } from '@/stores/app'
+import { formatDateTime } from '@/utils/format'
 import en from '@/i18n/locales/en'
 import SubscriptionsView from '../SubscriptionsView.vue'
 
@@ -49,9 +50,12 @@ const holding = {
   price: 5,
   total: 30,
   daily_limit: 5,
+  weekly_limit: 12,
   monthly_limit: 20,
   used: 7.12345678,
   daily_used: 1.0000789,
+  weekly_used: 4.123456,
+  weekly_reset_at: '2097-01-08T12:18:37Z',
   monthly_used: 6.7654321,
   available: 3.9999211,
   starts_at: '2020-01-01T00:00:00Z',
@@ -69,11 +73,12 @@ const regular = {
 }
 const targetedCard = {
   id: 105,
+  card_type: 'full',
   kind: 'credit_pack',
   grant_id: holding.id,
   plan_name: holding.name,
   reset_total: false,
-  expires_at: '2098-02-28T16:00:00Z',
+  expires_at: '2098-02-28T16:25:39Z',
 }
 
 // createTestI18n installs English labels for the subscription and confirmation
@@ -207,6 +212,11 @@ describe('SubscriptionsView', () => {
     const [subscription, pack, otherPack] = page.findAll('article')
     expect(subscription.text()).not.toContain('Use reset card')
     expect(otherPack.text()).not.toContain('Use reset card')
+    expect(otherPack.find('time').exists()).toBe(false)
+    expect(pack.get('time').text()).toBe(
+      `Full plan reset card · Expires ${formatDateTime(targetedCard.expires_at)}`,
+    )
+    expect(pack.get('time').attributes('datetime')).toBe(targetedCard.expires_at)
     const button = pack.get('header button')
     expect(button.text()).toBe('Use reset card')
     expect(button.element.nextElementSibling?.textContent).toContain('Available now $3.9999')
@@ -247,6 +257,10 @@ describe('SubscriptionsView', () => {
     const [subscription, pack] = page.findAll('article')
     expect(subscription.get('header button').text()).toBe('Use reset card')
     expect(pack.text()).toContain('Period limit reached')
+    expect(pack.findAll('time').map((entry) => entry.attributes('datetime'))).toEqual([
+      shared.expires_at,
+      targetedCard.expires_at,
+    ])
     await pack.get('header button').trigger('click')
     const choices = page.findAll<HTMLInputElement>('input[type="radio"]')
     expect(choices).toHaveLength(2)
@@ -262,6 +276,43 @@ describe('SubscriptionsView', () => {
     expect(useResetCard).toHaveBeenCalledWith(shared.id)
     expect(subscription.find('header button').exists()).toBe(false)
     expect(pack.get('header button').text()).toBe('Use reset card')
+  })
+
+  // A shared weekly card expires before the targeted full card. Both active
+  // catalogs show exact deadlines, while uncapped grants and expired cards stay out.
+  it('lists weekly deadlines on eligible plans before confirmation and explains the selected scope', async () => {
+    const weekly = {
+      ...targetedCard,
+      id: 106,
+      kind: 'all',
+      card_type: 'weekly',
+      grant_id: 0,
+      expires_at: '2097-01-10T04:05:23Z',
+    }
+    mockGetMySubscriptions.mockResolvedValue([{ ...regular, weekly_limit_usd: 8 }])
+    getCreditPacks.mockResolvedValue({
+      plans: [],
+      packs: [holding, { ...holding, id: 8, weekly_limit: 0, weekly_reset_at: undefined }],
+      reset_cards: [weekly, targetedCard, { ...weekly, id: 107, expires_at: holding.starts_at }],
+    })
+    const page = await mountView()
+    await flushPromises()
+    const [subscription, pack, uncapped] = page.findAll('article')
+    const deadline = `Weekly reset card · Expires ${formatDateTime(weekly.expires_at)}`
+    expect(subscription.get('time').text()).toBe(deadline)
+    expect(pack.findAll('time').map((entry) => entry.text())).toEqual([
+      deadline,
+      `Full plan reset card · Expires ${formatDateTime(targetedCard.expires_at)}`,
+    ])
+    expect(uncapped.find('time').exists()).toBe(false)
+    expect(uncapped.find('header button').exists()).toBe(false)
+    await subscription.get('header button').trigger('click')
+    const dialog = page.get('[data-testid="revoke-dialog"]')
+    expect(dialog.text()).toContain('Weekly reset card')
+    expect(dialog.text()).toContain('All my active plans with a weekly limit')
+    expect(dialog.text()).toContain('Daily, monthly and lifetime usage stay unchanged')
+    expect(dialog.text()).toContain(formatDateTime(weekly.expires_at))
+    expect(useResetCard).not.toHaveBeenCalled()
   })
 
   // A regular grant has the same ID as a credit pack. Its reset button follows
@@ -319,6 +370,8 @@ describe('SubscriptionsView', () => {
     expect(pack.text()).toContain('Lifetime quotaUsed $7.1235 / $30.00')
     expect(pack.text()).toContain('Remaining credit$22.8765')
     expect(pack.text()).toContain('$1.0001 / $5.00')
+    expect(pack.text()).toContain('$4.1235 / $12.00')
+    expect(pack.text()).toContain(`Weekly quota resets ${formatDateTime(holding.weekly_reset_at)}`)
     expect(pack.text()).toContain('$6.7654 / $20.00')
     expect(pack.text()).not.toMatch(/\$\d+\.\d{5}/)
     expect(offer.text()).toContain('$5.12345678')
@@ -342,6 +395,7 @@ describe('SubscriptionsView', () => {
       group_names: [],
       total: 30,
       daily_limit: 0,
+      weekly_limit: 0,
       monthly_limit: 0,
       purchase_limit: 0,
       issuance_limit: 0,
@@ -367,6 +421,7 @@ describe('SubscriptionsView', () => {
           available: 30,
           used: 0,
           daily_used: 0,
+          weekly_used: 0,
           monthly_used: 0,
           expires_at: '2027-12-01T00:00:00Z',
         },
@@ -431,6 +486,7 @@ describe('SubscriptionsView', () => {
           issued: 0,
           purchased: 0,
           daily_limit: 0,
+          weekly_limit: 0,
           monthly_limit: 0,
         },
       ],

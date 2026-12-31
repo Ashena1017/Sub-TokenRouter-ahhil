@@ -8,7 +8,7 @@ export default {
   description:
     'Automatic billing uses eligible credit before other subscriptions and your balance. Balance-only keys and keys pinned to a subscription skip this credit.',
   windows:
-    'Each pack has separate limits. Packs expiring soonest are used first. Daily and monthly limits reset at midnight each day and on the first of each month in the site time zone. Total credit does not reset automatically.',
+    'Each pack has separate limits. Packs expiring soonest are used first. Weekly usage resets every 7 days from activation or the last manual weekly reset. Daily and monthly limits reset at midnight each day and on the first of each month in the site time zone. Total credit does not reset automatically.',
   adminDescription:
     'Purchases and administrator grants count toward issuance, even after expiry or revocation. Editing or unlisting a plan leaves existing packs unchanged.',
   granted: 'Assigned by an administrator',
@@ -19,16 +19,22 @@ export default {
     'Grants take effect immediately and use one issuance slot. The user keeps their balance and personal purchase allowance.',
   used: 'Used',
   resetConfirm:
-    'Reset daily and monthly usage for {user} on "{name}"? Lifetime usage stays unchanged by default.',
+    'Reset daily, weekly and monthly usage for {user} on "{name}"? Lifetime usage stays unchanged by default.',
   resetTotal: 'Also clear lifetime usage and restore the full credit amount',
   chooseCard: 'Choose a reset card',
+  weeklyCard: 'Weekly reset card',
+  fullCard: 'Full plan reset card',
+  weeklyEffect:
+    'Reset weekly usage and start a new 7-day period. Daily, monthly and lifetime usage stay unchanged.',
+  cardAllWeekly: 'All my active plans with a weekly limit',
   cardAll: 'All my active plans',
   cardRegular: 'Reset daily, weekly and monthly usage on this subscription.',
-  cardWindows: 'Reset period usage and keep lifetime credit pack usage unchanged.',
-  cardFull: 'Reset period and lifetime usage and restore the full credit amount.',
+  cardWindows:
+    'Reset daily, weekly and monthly usage and keep lifetime credit pack usage unchanged.',
+  cardFull: 'Reset daily, weekly, monthly and lifetime usage and restore the full credit amount.',
   useCard: 'Use reset card',
   useCardConfirm:
-    'Use a reset card for "{target}"? {effect} This spends one card and cannot be undone.',
+    'Use "{type}" for "{target}"? {effect} This spends one card and cannot be undone.',
   noUsage: 'There is no usage to reset. You can keep this card for later.',
   cardUnavailable: 'This card has already been used or has expired.',
   cardFailed: 'Could not confirm the result. Refresh to check your cards and quotas.',
@@ -48,6 +54,7 @@ export default {
   price: 'Price',
   total: 'Total credit',
   daily: 'Daily limit',
+  weekly: 'Weekly limit (7 days)',
   monthly: 'Monthly limit',
   days: 'Valid for (days)',
   validity: 'Valid for {days} days',
@@ -72,6 +79,8 @@ export default {
   cumulative: 'Lifetime quota',
   totalRemaining: 'Remaining credit',
   today: 'Used today',
+  week: 'Used this week',
+  weeklyReset: 'Weekly quota resets {date}',
   month: 'Used this month',
   starts: 'From {date}',
   expires: 'Expires {date}',

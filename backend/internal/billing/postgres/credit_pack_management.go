@@ -39,7 +39,7 @@ const (
 			p.starts_at, p.starts_at, p.assigned_by, p.revoked_at,
 			CASE WHEN p.revoked_at IS NOT NULL THEN 'revoked' WHEN p.expires_at <= $2 THEN 'expired'
 				WHEN p.starts_at > $2 THEN 'pending' ELSE 'active' END,
-			p.daily_limit, NULL, p.monthly_limit, w.daily, 0, w.monthly, NULL, NULL, NULL,
+			p.daily_limit, p.weekly_limit, p.monthly_limit, w.daily, w.weekly, w.monthly, NULL, w.week_start, NULL,
 			p.name, p.total, p.used, ` + packAvailable + `
 		FROM credit_packs p ` + packWindowUsage + `
 	), matching AS (
@@ -114,9 +114,9 @@ func (store *CreditPackStore) Records(ctx context.Context, filter billing.Subscr
 // Manage applies one conditional update and returns the grant owner's ID.
 // Adjustments replace the remaining duration in local calendar days, including
 // on expired grants. Revocation keeps both the original expiry and issuance
-// count. A reset starts new daily and monthly counters in the current windows.
-// Advancing the full reset marker is optional because a window reset leaves
-// the original lifetime charges eligible for release.
+// count. A reset clears the calendar counters and starts a new seven-day
+// period at the command time. Lifetime charges remain eligible for release
+// unless the administrator also chooses to restore lifetime credit.
 func (store *CreditPackStore) Manage(ctx context.Context, packID int64, change billing.CreditPackChange) (int64, error) {
 	now := store.calendar.Now()
 	var query string

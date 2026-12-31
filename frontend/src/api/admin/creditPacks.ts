@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import type { CreditPackPlan, QuotaResetResult } from '../creditPacks'
+import type { CreditPackPlan, QuotaResetResult, ResetCard } from '../creditPacks'
 import {
   executeIdempotent,
   fingerprintIdempotencyPayload,
@@ -86,16 +86,18 @@ export function resetAllQuotas(resetTotal: boolean) {
 }
 
 // issueResetCards requires an explicit site-wide selection or a source-qualified
-// grant. Each target and lifetime permission has a distinct retry identity so an
-// interrupted submission cannot redirect a later grant.
+// grant. Each target, card type and lifetime permission has a distinct retry
+// identity so an interrupted submission cannot redirect a later grant.
 export function issueResetCards(
   target: 'all' | Pick<SubscriptionRecord, 'kind' | 'id'>,
+  cardType: ResetCard['card_type'],
   resetTotal: boolean,
 ) {
   const body = {
     confirm: true,
     ...(target === 'all' ? { kind: 'all' } : { kind: target.kind, grant_id: target.id }),
-    reset_total: resetTotal,
+    card_type: cardType,
+    reset_total: cardType === 'full' && resetTotal,
   }
   return executeIdempotent(
     { scope: 'admin:subscriptions:issue-cards', operationKey: fingerprintIdempotencyPayload(body) },
@@ -127,6 +129,9 @@ export async function listCreditPackPlans() {
   return data
 }
 
+// saveCreditPackPlan sends the editable terms of one revision. The server
+// maintains the issue and purchase counts and snapshots the period limits when
+// a buyer or administrator obtains a grant.
 export async function saveCreditPackPlan(plan: CreditPackPlan) {
   const body = {
     name: plan.name.trim(),
@@ -134,6 +139,7 @@ export async function saveCreditPackPlan(plan: CreditPackPlan) {
     price: plan.price,
     total: plan.total,
     daily_limit: plan.daily_limit,
+    weekly_limit: plan.weekly_limit,
     monthly_limit: plan.monthly_limit,
     validity_days: plan.validity_days,
     purchase_limit: plan.purchase_limit,

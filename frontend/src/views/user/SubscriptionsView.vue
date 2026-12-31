@@ -62,7 +62,7 @@
         @select="openCheckout($event.id)"
         @refresh="loadSubscriptions"
       >
-        <template v-if="planChains.length" #owned="{ hasResetCard, openReset, resetDisabled }">
+        <template v-if="planChains.length" #owned="{ cardDeadlines, openReset, resetDisabled }">
           <!-- Each plan card separates identity and actions, period and group metadata, and the quota-window usage summaries. -->
           <article
             v-for="chain in planChains"
@@ -76,7 +76,7 @@
                     {{ chain.plan?.name || `Plan #${chain.plan_id}` }}
                   </h3>
                   <button
-                    v-if="chain.active && hasResetCard(chain.active)"
+                    v-if="chain.active && cardDeadlines(chain.active).length"
                     type="button"
                     class="btn btn-secondary btn-sm"
                     :disabled="resetDisabled || revoking"
@@ -102,6 +102,18 @@
                     <Icon name="clock" size="xs" :animate-on-hover="false" />
                     {{ t('userSubscriptions.queuedPacks', { count: chain.pending_count }) }}
                   </span>
+                </div>
+                <div
+                  v-if="chain.active"
+                  class="mt-2 space-y-1 text-xs text-gray-600 empty:hidden dark:text-dark-300"
+                >
+                  <time
+                    v-for="card in cardDeadlines(chain.active)"
+                    :key="card.id"
+                    :datetime="card.expires_at"
+                    class="block tabular-nums"
+                    >{{ card.label }}</time
+                  >
                 </div>
                 <p
                   v-if="chain.plan?.description"

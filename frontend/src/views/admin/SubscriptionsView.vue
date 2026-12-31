@@ -270,6 +270,10 @@
                   {{ limit(row.daily_limit_usd, quota) }}</span
                 >
                 <span
+                  >{{ t('creditPacks.week') }} {{ quota(row.weekly_usage_usd) }} /
+                  {{ limit(row.weekly_limit_usd, quota) }}</span
+                >
+                <span
                   >{{ t('creditPacks.month') }} {{ quota(row.monthly_usage_usd) }} /
                   {{ limit(row.monthly_limit_usd, quota) }}</span
                 >
@@ -581,6 +585,7 @@
             >
             <p
               >{{ t('creditPacks.daily') }}: {{ limit(selectedPack.daily_limit) }} ·
+              {{ t('creditPacks.weekly') }}: {{ limit(selectedPack.weekly_limit) }} ·
               {{ t('creditPacks.monthly') }}: {{ limit(selectedPack.monthly_limit) }}</p
             >
             <p>{{ t('creditPacks.groups') }}: {{ groups(selectedPack.group_names) }}</p>
@@ -738,11 +743,42 @@
       @confirm="confirmQuotaCommand"
       @cancel="!resettingQuota && (quotaCommand = null)"
     >
-      <p v-if="quotaCommand !== 'resetAll'" class="text-sm text-gray-600 dark:text-dark-300">
-        {{ t('admin.subscriptions.cardValidity') }}
-      </p>
+      <fieldset
+        v-if="quotaCommand !== 'resetAll'"
+        class="space-y-2 text-sm"
+        :disabled="resettingQuota"
+      >
+        <legend class="font-medium">{{ t('admin.subscriptions.cardType') }}</legend>
+        <label class="flex items-center gap-2">
+          <input v-model="cardType" type="radio" name="card-type" value="full" />
+          {{ t('creditPacks.fullCard') }}
+        </label>
+        <label class="flex items-center gap-2">
+          <input
+            v-model="cardType"
+            type="radio"
+            name="card-type"
+            value="weekly"
+            :disabled="!canIssueWeekly"
+            @change="includeLifetime = false"
+          />
+          {{ t('creditPacks.weeklyCard') }}
+          <span v-if="!canIssueWeekly" class="text-xs text-gray-500 dark:text-dark-400">
+            {{ t('admin.subscriptions.noWeeklyLimit') }}
+          </span>
+        </label>
+        <p class="text-gray-600 dark:text-dark-300">
+          {{
+            t(cardType === 'weekly' ? 'creditPacks.weeklyEffect' : 'admin.subscriptions.fullEffect')
+          }}
+          {{ t('admin.subscriptions.cardValidity') }}
+        </p>
+      </fieldset>
       <label
-        v-if="typeof quotaCommand === 'string' || quotaCommand?.kind === 'credit_pack'"
+        v-if="
+          cardType === 'full' &&
+          (typeof quotaCommand === 'string' || quotaCommand?.kind === 'credit_pack')
+        "
         class="flex items-start gap-2 text-sm"
       >
         <input
@@ -915,7 +951,7 @@ import {
   resetAllQuotas,
   type SubscriptionRecord,
 } from '@/api/admin/creditPacks'
-import { creditPackError, type CreditPackPlan } from '@/api/creditPacks'
+import { creditPackError, type CreditPackPlan, type ResetCard } from '@/api/creditPacks'
 import { useCreditPackDisplay } from '@/components/payment/useCreditPackDisplay'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import type { UserSubscription } from '@/api/subscriptions.types'
@@ -1276,6 +1312,12 @@ type QuotaCommand = 'resetAll' | 'issueAll' | SubscriptionRecord
 
 // The toolbar and row card buttons share this draft. A closed dialog has no target.
 const quotaCommand = ref<QuotaCommand | null>(null)
+const cardType = ref<ResetCard['card_type']>('full')
+const canIssueWeekly = computed(() => {
+  const command = quotaCommand.value
+  if (!command || command === 'resetAll') return false
+  return command === 'issueAll' || (command.weekly_limit_usd ?? 0) > 0
+})
 const includeLifetime = ref(false)
 
 // quotaCommandTitle labels the pending action on both the heading and confirmation button.
@@ -1289,6 +1331,9 @@ const quotaCommandTitle = computed(() => {
 const quotaCommandMessage = computed(() => {
   const command = quotaCommand.value
   if (!command) return ''
+  if (command === 'issueAll' && cardType.value === 'weekly') {
+    return t('admin.subscriptions.issueAllWeeklyConfirm')
+  }
   if (typeof command === 'string') return t(`admin.subscriptions.${command}Confirm`)
   return t('admin.subscriptions.issueOneConfirm', {
     user: command.email || `#${command.user_id}`,
@@ -1780,7 +1825,9 @@ const confirmRestore = async () => {
 }
 
 // openQuotaCommand starts a new confirmation with lifetime restoration disabled.
+// Issuance defaults to a full card even if the previous recipient had a weekly limit.
 function openQuotaCommand(command: QuotaCommand) {
+  cardType.value = 'full'
   includeLifetime.value = false
   quotaCommand.value = command
 }
@@ -1801,6 +1848,7 @@ async function confirmQuotaCommand() {
     } else {
       const { issued } = await issueResetCards(
         command === 'issueAll' ? 'all' : command,
+        cardType.value,
         includeLifetime.value,
       )
       if (issued) appStore.showSuccess(t('admin.subscriptions.cardsIssued', { count: issued }))

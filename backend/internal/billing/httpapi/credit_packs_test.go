@@ -117,6 +117,8 @@ func TestCreditPackPurchaseHTTP(t *testing.T) {
 	require.Equal(t, billing.CreditPackPurchase{PlanID: 17, Revision: 3, PurchaseID: "credit-pack-7-17:3-abc"}, store.input)
 }
 
+// TestCreditPackAdminHTTP updates a plan with a weekly ceiling. Invalid amounts
+// must fail before saving, and the route determines which plan receives the terms.
 func TestCreditPackAdminHTTP(t *testing.T) {
 	store := &packStoreStub{}
 	handler := NewAdminSubscriptionHandler(&billing.SubscriptionService{CreditPacks: &billing.CreditPacks{Store: store}})
@@ -128,8 +130,10 @@ func TestCreditPackAdminHTTP(t *testing.T) {
 		handler.SaveCreditPackPlan(ctx)
 		return recorder.Code
 	}
-	const body = `{"id":999,"name":" Small ","revision":4,"price":5,"total":10,"validity_days":30,"issuance_limit":7,"issued":999,"group_ids":[4,2,4],"enabled":true}`
+	const body = `{"id":999,"name":" Small ","revision":4,"price":5,"total":10,"weekly_limit":6,"validity_days":30,"issuance_limit":7,"issued":999,"group_ids":[4,2,4],"enabled":true}`
 	for _, invalid := range []string{
+		strings.Replace(body, `"weekly_limit":6`, `"weekly_limit":-1`, 1),
+		strings.Replace(body, `"weekly_limit":6`, `"weekly_limit":0.000000001`, 1),
 		strings.Replace(body, `"issuance_limit":7`, `"issuance_limit":-1`, 1),
 		strings.Replace(body, `"price":5`, `"price":10`, 1),
 		strings.Replace(body, `"price":5`, `"price":0.000000001`, 1),
@@ -141,6 +145,7 @@ func TestCreditPackAdminHTTP(t *testing.T) {
 	require.Equal(t, http.StatusOK, request(body))
 	require.Equal(t, int64(17), store.plan.ID)
 	require.Equal(t, "Small", store.plan.Name)
+	require.Equal(t, 6.0, store.plan.WeeklyLimit)
 	require.Equal(t, []int64{2, 4}, store.plan.GroupIDs)
 	require.Equal(t, 7, store.plan.IssuanceLimit)
 	require.Zero(t, store.plan.Issued)
@@ -184,6 +189,8 @@ func TestCreditPackQuotaCommandsHTTP(t *testing.T) {
 	require.Equal(t, []bool{false}, store.resets)
 	for _, invalid := range []string{
 		`{"confirm":true,"kind":"all","grant_id":17}`,
+		`{"confirm":true,"kind":"all","card_type":"monthly"}`,
+		`{"confirm":true,"kind":"all","card_type":"weekly","reset_total":true}`,
 		`{"confirm":true,"kind":"subscription","grant_id":17,"reset_total":true}`,
 		`{"confirm":true,"kind":"credit_pack"}`,
 	} {
@@ -194,7 +201,10 @@ func TestCreditPackQuotaCommandsHTTP(t *testing.T) {
 	require.Equal(t, int64(11), store.issuer)
 	require.Equal(t, "issue", store.key)
 	require.Equal(t, int64(17), store.issue.GrantID)
+	require.Equal(t, 200, request(admin.IssueResetCards, 11, "weekly", `{"kind":"all","card_type":"weekly","confirm":true}`).Code)
+	require.Equal(t, billing.ResetCardWeekly, store.issue.CardType)
 	require.Equal(t, 401, request(user.UseResetCard, 0, "", confirmed).Code)
+	require.Equal(t, 400, request(user.UseResetCard, 77, "", `{"confirm":true,"card_type":"full"}`).Code)
 	require.Equal(t, 400, request(user.UseResetCard, 77, "", `{"confirm":true,"reset_total":true}`).Code)
 	require.Zero(t, store.cardID)
 	require.Equal(t, 200, request(user.UseResetCard, 77, "", confirmed).Code)

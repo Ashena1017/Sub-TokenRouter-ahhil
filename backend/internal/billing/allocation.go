@@ -35,16 +35,19 @@ type SubscriptionPlanSnapshot struct {
 // BillingAllocationType names the source consumed by one recorded funding allocation.
 type BillingAllocationType string
 
-// BillingAllocation retains a charge or hold. Pack anchors are Unix seconds at
-// local midnight. The reset epoch also distinguishes manual resets within a window.
+// BillingAllocation retains a charge or hold. Day and month use Unix seconds
+// at local midnight. The seven-day window uses PostgreSQL's microsecond precision
+// and its own reset sequence, since a weekly card leaves other counters intact.
 type BillingAllocation struct {
 	// PackEpoch defaults to zero for holds recorded before the first manual reset.
-	PackEpoch    int64                 `json:"pack_epoch,omitempty"`
-	CreditPackID int64                 `json:"credit_pack_id,omitempty"`
-	PackDay      int64                 `json:"pack_day,omitempty"`
-	PackMonth    int64                 `json:"pack_month,omitempty"`
-	Type         BillingAllocationType `json:"type"`       // recorded funding source
-	AmountUSD    float64               `json:"amount_usd"` // USD source charge
+	PackEpoch     int64                 `json:"pack_epoch,omitempty"`
+	CreditPackID  int64                 `json:"credit_pack_id,omitempty"`
+	PackDay       int64                 `json:"pack_day,omitempty"`
+	PackWeek      int64                 `json:"pack_week,omitempty"`
+	PackWeekEpoch int64                 `json:"pack_week_epoch,omitempty"`
+	PackMonth     int64                 `json:"pack_month,omitempty"`
+	Type          BillingAllocationType `json:"type"`       // recorded funding source
+	AmountUSD     float64               `json:"amount_usd"` // USD source charge
 	// BaseAmountUSD and RateMultiplier retain source-specific pricing
 	// details for task snapshots. AmountUSD is the charged or reserved
 	// quantity. Capture uses recorded rates when the command has snapshot

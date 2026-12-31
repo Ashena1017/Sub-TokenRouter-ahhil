@@ -9,13 +9,21 @@ import (
 
 // subscription_quota_reset.go defines immediate resets and cards that let a
 // recipient choose when to reset usage. An administrator selects a particular
-// grant by its source and row number, or issues a card to every current owner.
-// An account with several grants receives one card per site-wide issue.
+// grant by its source and row number, or issues a card to every eligible owner.
+// Weekly cards require a positive weekly limit. An account with several eligible
+// grants receives one card per site-wide issue.
 //
 // Card redemption takes its scope from storage. The recipient can select a
 // card but cannot choose a different grant or add permission to restore
 // lifetime credit. A direct administrator reset has a separate entry point
 // because it takes effect immediately for everyone.
+
+// ResetCardFull covers all period counters. ResetCardWeekly starts a fresh
+// seven-day window while leaving day, month and lifetime usage intact.
+const (
+	ResetCardFull   = "full"
+	ResetCardWeekly = "weekly"
+)
 
 var (
 	// These errors distinguish an unusable card from a valid card that the owner can save for later.
@@ -29,9 +37,11 @@ type QuotaResetResult struct {
 	CreditPacks   int64 `json:"credit_packs"`  // Credit packs reset.
 }
 
-// ResetCardIssue selects one active grant or every active grant owner.
+// ResetCardIssue selects one active grant or every eligible owner. An omitted
+// CardType requests a full card for callers that predate weekly resets.
 type ResetCardIssue struct {
-	Confirm bool `json:"confirm" binding:"required"` // Administrator confirmed issuance.
+	Confirm  bool   `json:"confirm" binding:"required"` // Administrator confirmed issuance.
+	CardType string `json:"card_type,omitempty"`
 	// Kind and GrantID identify an issued row in one catalog. Only the all scope omits the row identifier and deduplicates recipients.
 	Kind    string `json:"kind" binding:"required,oneof=all subscription credit_pack"` // Grant source or all.
 	GrantID int64  `json:"grant_id,omitempty"`                                         // Issued grant identifier.
@@ -39,9 +49,11 @@ type ResetCardIssue struct {
 	ResetTotal bool `json:"reset_total"`
 }
 
-// ResetCard describes one available card in the authenticated owner's catalog.
+// ResetCard describes an available card in the authenticated owner's catalog.
+// CardType selects the counters and Kind identifies the affected grants.
 type ResetCard struct {
-	ID         int64     `json:"id"`          // Individual card identifier.
+	ID         int64     `json:"id"` // Individual card identifier.
+	CardType   string    `json:"card_type"`
 	Kind       string    `json:"kind"`        // Grant source or all.
 	GrantID    int64     `json:"grant_id"`    // Zero for account-wide cards.
 	PlanName   string    `json:"plan_name"`   // Target grant label.
@@ -65,10 +77,11 @@ type QuotaResetRepository interface {
 }
 
 // Valid reports whether the administrator confirmed one unambiguous target.
-// A missing row number cannot widen a targeted issue to every user, and a
-// regular subscription has no lifetime credit to restore.
+// Weekly cards and regular subscription cards cannot restore lifetime credit.
+// A missing row number cannot widen a targeted issue to every user.
 func (input ResetCardIssue) Valid() bool {
-	if !input.Confirm {
+	if !input.Confirm || (input.CardType != "" && input.CardType != ResetCardFull && input.CardType != ResetCardWeekly) ||
+		(input.CardType == ResetCardWeekly && input.ResetTotal) {
 		return false
 	}
 	switch input.Kind {

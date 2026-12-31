@@ -124,6 +124,7 @@ import { useAppStore } from '@/stores/app'
 
 // CreditPacksPanel.vue edits sales terms against the revision shown to the administrator.
 // Issuance is cumulative, so lowering a cap also requires a fresh check when saving.
+// New plans start with no daily, weekly or monthly spending ceiling.
 
 const { t } = useI18n()
 const app = useAppStore()
@@ -138,6 +139,7 @@ const fields = [
   { key: 'price', label: 'price', min: money.step, ...money },
   { key: 'total', label: 'total', min: money.step, ...money },
   { key: 'daily_limit', label: 'daily', min: 0, ...money },
+  { key: 'weekly_limit', label: 'weekly', min: 0, ...money },
   { key: 'monthly_limit', label: 'monthly', min: 0, ...money },
   { key: 'validity_days', label: 'days', min: 1, max: 36500, step: 1 },
   { key: 'purchase_limit', label: 'purchaseLimit', min: 0, max: 2147483647, step: 1 },
@@ -187,6 +189,7 @@ function edit(plan?: CreditPackPlan) {
         price: 0,
         total: 0,
         daily_limit: 0,
+        weekly_limit: 0,
         monthly_limit: 0,
         validity_days: 30,
         purchase_limit: 0,
