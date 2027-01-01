@@ -1002,6 +1002,7 @@ func TestAPIContracts(t *testing.T) {
 					"total_tokens": 53,
 					"total_cost": 0.75,
 					"total_actual_cost": 0.75,
+					"total_balance_cost": null,
 					"average_duration_ms": 200
 				}
 			}`,
@@ -1048,6 +1049,7 @@ func TestAPIContracts(t *testing.T) {
 							"api_key_id": 100,
 							"provider_id": 200,
 								"request_id": "req_123",
+								"request_source": "user",
 							"platform": "",
 								"model": "claude-3",
 								"request_type": "stream",

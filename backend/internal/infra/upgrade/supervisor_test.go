@@ -18,6 +18,73 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// supervisor_test.go exercises actual disposable child processes and update files.
+// Scenarios observe startup ordering, compatible recovery, interrupted handoffs,
+// and capability-protected progress without touching the production executable.
+
+// TestSupervisorInitialCancellationKeepsIdle cancels a live child before readiness.
+// A normal stop must leave no interrupted update or recovery requirement, and
+// the next startup in the same runtime directory must reach its serving child.
+func TestSupervisorInitialCancellationKeepsIdle(t *testing.T) {
+	fixture := newFixtureEnvironment(t)
+	hold := filepath.Join(fixture.dir, "hold-ready")
+	require.NoError(t, os.WriteFile(hold, nil, 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Supervise(ctx, fixture.port) }()
+	// Cancellation is registered before assertions so an early failure still
+	// stops this test's child before the temporary runtime directory is removed.
+	t.Cleanup(cancel)
+	require.Eventually(t, func() bool {
+		raw, _ := os.ReadFile(fixture.trace)
+		return strings.Contains(string(raw), "start:")
+	}, 4*time.Second, 20*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(8 * time.Second):
+		t.Fatal("cancelled supervisor did not exit")
+	}
+	state, err := ReadState()
+	require.NoError(t, err)
+	require.Equal(t, "idle", state.Phase)
+	require.False(t, state.Active())
+	require.NoError(t, os.Remove(hold))
+	require.NoError(t, os.Remove(fixture.trace))
+	fixture.supervise(t)
+}
+
+// TestSupervisorInitialFailureReturns rejects the initial application startup.
+// The error must reach the service manager within the startup budget, retaining
+// idle update history so a corrected configuration can start normally.
+func TestSupervisorInitialFailureReturns(t *testing.T) {
+	fixture := newFixtureEnvironment(t)
+	marker := filepath.Join(fixture.dir, "start-failure-old")
+	require.NoError(t, os.WriteFile(marker, nil, 0o600))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := Supervise(ctx, fixture.port)
+	require.ErrorContains(t, err, "application exited before readiness")
+	require.NoError(t, ctx.Err())
+	state, err := ReadState()
+	require.NoError(t, err)
+	require.Equal(t, "idle", state.Phase)
+	require.NoError(t, os.Remove(marker))
+	fixture.supervise(t)
+}
+
+// TestSupervisorRestartsAfterUnscopedStartupFailure loads an early build's startup error.
+// Without an operation identity there are no saved update files to recover, so
+// the installed executable must get a normal startup attempt.
+func TestSupervisorRestartsAfterUnscopedStartupFailure(t *testing.T) {
+	fixture := newFixtureEnvironment(t)
+	dir := filepath.Join(fixture.dir, ".upgrade")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, writeState(filepath.Join(dir, "state.json"), &State{Phase: "needs_attention", Error: "readiness cancelled"}))
+	fixture.supervise(t)
+}
+
 // TestSupervisorParentDeathRetainsExclusiveDrain kills an isolated supervisor.
 // Its child must receive termination and retain the runtime lock until drainage
 // finishes, so a replacement supervisor cannot overlap the surviving process.
@@ -54,10 +121,6 @@ func TestSupervisorParentDeathRetainsExclusiveDrain(t *testing.T) {
 	require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_UN))
 	fixture.supervise(t)
 }
-
-// supervisor_test.go exercises actual disposable child processes and update files.
-// Scenarios observe startup ordering, compatible recovery, interrupted handoffs,
-// and capability-protected progress without touching the production executable.
 
 // TestSupervisorCompletesAfterReadiness switches distinct same-version fixtures.
 // It requires old-process exit before preparation and new startup, retained

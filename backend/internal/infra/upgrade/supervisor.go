@@ -55,6 +55,9 @@ type childProcess struct {
 // interrupted operations the predecessor must pass current schema inspection
 // before restoration, and a failure leaves the executable and database available
 // for operator recovery. The parent never restores a database backup.
+// Ordinary startup failures return to the service manager and cancellation drains
+// the child without creating an update operation. Only an identified recovery
+// retains a failed readiness result for operator intervention.
 func Supervise(ctx context.Context, port int) error {
 	exe, err := Executable()
 	if err != nil {
@@ -101,6 +104,14 @@ func Supervise(ctx context.Context, port int) error {
 	if err != nil {
 		return err
 	}
+	// Early builds stored ordinary startup failures without an update identity.
+	// Those records have no saved predecessor, so retry the installed executable.
+	if state.Phase == "needs_attention" && state.ID == "" {
+		state = &State{Phase: "idle"}
+		if err := publish(dir, state); err != nil {
+			return err
+		}
+	}
 	if state.Active() {
 		state.Error = "An interrupted update requires recovery of the saved compatible executable."
 		if err := recoverExecutable(ctx, exe, dir, state); err != nil {
@@ -117,6 +128,14 @@ func Supervise(ctx context.Context, port int) error {
 	}
 	defer func() { _ = child.stop() }()
 	if err := child.awaitReady(ctx, port); err != nil {
+		// A stop during initial readiness does not imply a failed update. Retain
+		// any existing operation so a later start can resume its actual recovery.
+		if ctx.Err() != nil {
+			return nil
+		}
+		if state.Phase != "recovering" {
+			return fmt.Errorf("initial application startup: %w", err)
+		}
 		state.Phase = "needs_attention"
 		state.Error = err.Error()
 		_ = publish(dir, state)

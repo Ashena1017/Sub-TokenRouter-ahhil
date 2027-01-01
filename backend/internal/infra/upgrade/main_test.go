@@ -66,6 +66,12 @@ func runFixtureServer() int {
 			http.NotFound(w, r)
 			return
 		}
+		// Holding readiness lets cancellation tests stop a live child before the
+		// supervisor can accept it, independently of polling and scheduler timing.
+		if _, err := os.Stat(filepath.Join(filepath.Dir(os.Getenv("TR_FIXTURE_TRACE")), "hold-ready")); err == nil {
+			http.Error(w, "readiness held", http.StatusServiceUnavailable)
+			return
+		}
 		var value Build
 		if json.Unmarshal([]byte(build), &value) != nil {
 			http.Error(w, "bad fixture", 500)
