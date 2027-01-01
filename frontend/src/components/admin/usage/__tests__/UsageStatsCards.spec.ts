@@ -3,9 +3,10 @@ import { mount } from '@vue/test-utils'
 
 import UsageStatsCards from '../UsageStatsCards.vue'
 
-// UsageStatsCards.spec.ts tests profit, cost visibility, cache totals and tooltip layout
-// on summary cards. Fixed usage totals and translation substitutes keep assertions
-// focused on displayed values rather than network retrieval.
+// UsageStatsCards.spec.ts tests separate charges, balance revenue, provider cost
+// visibility, cache totals and tooltip layout on summary cards. Fixed usage totals
+// and translation substitutes keep assertions focused on displayed amounts and
+// missing data across refreshed summaries.
 
 // messages supplies cache-total and cache-breakdown labels used to locate the actual
 // summary counts and tooltip content.
@@ -22,6 +23,7 @@ const messages: Record<string, string> = {
   'usage.totalCost': 'Total Cost',
   'usage.providerCost': 'Cost',
   'usage.profit': 'Profit',
+  'usage.balanceRevenue': 'Balance revenue',
   'usage.standardCost': 'Standard',
   'usage.avgDuration': 'Avg Duration',
   'usage.incompleteCosts': '{count} requests have incomplete costs',
@@ -83,25 +85,47 @@ describe('UsageStatsCards', () => {
     wrapper.unmount()
   })
 
-  // Actual charges can differ from standard rates. Refreshed summaries must show the
-  // signed difference from provider costs, including zero costs and break-even totals.
-  it('subtracts provider cost from actual charges for the selected range', async () => {
+  // Charges, cash revenue and provider costs can differ in a selected range.
+  // Refreshed summaries display each recorded amount and distinguish unknown
+  // revenue from a known zero, while keeping profit calculations absent.
+  it('shows recorded charges and provider costs separately from balance revenue', async () => {
     const wrapper = mount(UsageStatsCards, {
       props: {
-        stats: { ...stats, total_cost: 20, total_actual_cost: 8.75, total_provider_cost: 3.5 },
+        stats: {
+          ...stats,
+          total_cost: 20,
+          total_actual_cost: 8.75,
+          total_balance_cost: 6,
+          total_provider_cost: 3.5,
+        },
       },
       global: { stubs: { BalanceIcon: true, Icon: true } },
     })
-    expect(wrapper.text()).toContain('Profit $5.2500')
+    expect(wrapper.text()).toContain('Total Cost$8.7500')
+    expect(wrapper.text()).toContain('Balance revenue $6.0000')
+    expect(wrapper.text()).toContain('Cost $3.5000')
+    expect(wrapper.text()).not.toContain('Profit')
 
-    await wrapper.setProps({ stats: { ...stats, total_actual_cost: 0, total_provider_cost: 2 } })
-    expect(wrapper.text()).toContain('Profit $-2.0000')
+    await wrapper.setProps({
+      stats: { ...stats, total_actual_cost: 0, total_balance_cost: 0, total_provider_cost: 2 },
+    })
+    expect(wrapper.text()).toContain('Total Cost$0.0000')
+    expect(wrapper.text()).toContain('Balance revenue $0.0000')
+    expect(wrapper.text()).toContain('Cost $2.0000')
+    expect(wrapper.text()).not.toContain('Profit')
 
-    await wrapper.setProps({ stats: { ...stats, total_provider_cost: 0 } })
-    expect(wrapper.text()).toContain('Profit $0.0010')
+    await wrapper.setProps({
+      stats: { ...stats, total_balance_cost: null, total_provider_cost: 0 },
+    })
+    expect(wrapper.text()).toContain('Cost $0.0000')
+    expect(wrapper.text()).not.toContain('Balance revenue')
+    expect(wrapper.text()).not.toContain('Profit')
 
     await wrapper.setProps({ stats })
-    expect(wrapper.text()).toContain('Profit $0.0000')
+    expect(wrapper.text()).toContain('Total Cost$0.0010')
+    expect(wrapper.text()).toContain('Cost $0.0010')
+    expect(wrapper.text()).not.toContain('Balance revenue')
+    expect(wrapper.text()).not.toContain('Profit')
     wrapper.unmount()
   })
 
