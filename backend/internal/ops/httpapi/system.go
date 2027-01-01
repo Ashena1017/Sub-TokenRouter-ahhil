@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -14,9 +15,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/idempotency"
 	idemhttp "github.com/TokenFlux/TokenRouter/internal/idempotency/httpapi"
 	middleware2 "github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
+	"github.com/TokenFlux/TokenRouter/internal/infra/upgrade"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/ops/maintenance"
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // system.go serves release queries and submits update, rollback, and restart
@@ -48,6 +51,7 @@ type SystemHandler struct {
 	// operations executes update, rollback, and restart commands with its own
 	// lifecycle and lease handling. Callers supply it before serving writes.
 	operations *maintenance.Operations // retained maintenance command runtime
+	Revenue    RevenueRepair           // independent revenue repair controls
 }
 
 // systemUpdateService is the update query and executable-maintenance API
@@ -75,6 +79,20 @@ type systemUpdateService interface {
 	// supplied context. The HTTP adapter trims the target first and delegates this
 	// path through Operations, which supplies the accepted operation lifetime.
 	RollbackToVersion(ctx context.Context, version string) error
+}
+
+// RevenueRepair supplies independent repair progress and batch admission controls.
+type RevenueRepair interface {
+	// Status reads the durable fixed-window progress for authenticated display.
+	Status(context.Context) (*usage.RevenueBackfillState, error)
+	// SetPaused changes subsequent batch admission while preserving the committed cursor.
+	// An active transaction may finish first. Resumption retains the original window.
+	SetPaused(context.Context, bool) error
+}
+
+// RevenuePauseRequest selects admission for subsequent background repair batches.
+type RevenuePauseRequest struct {
+	Paused *bool `json:"paused" binding:"required"` // requested batch admission pause
 }
 
 // NewSystemRuntimeHandler retains the supplied update reader and maintenance
@@ -111,6 +129,43 @@ func (h *SystemHandler) CheckUpdates(c *gin.Context) {
 		return
 	}
 	response.Success(c, info)
+}
+
+// UpdateStatus returns durable update and revenue repair state to administrators.
+// The update capability allows the same browser to follow the supervisor during
+// the serving gap; financial repair progress is queried separately from readiness.
+func (h *SystemHandler) UpdateStatus(c *gin.Context) {
+	state, err := upgrade.ReadState()
+	if err != nil {
+		response.Error(c, 503, "Update state is unavailable")
+		return
+	}
+	payload := gin.H{"update": state, "process_id": os.Getpid()}
+	if h.Revenue != nil {
+		repair, err := h.Revenue.Status(c.Request.Context())
+		if err != nil {
+			response.Error(c, 503, "Revenue repair state is unavailable")
+			return
+		}
+		payload["revenue"] = repair
+	}
+	response.Success(c, payload)
+}
+
+// PauseRevenue controls subsequent revenue batches while retaining the fixed window.
+// Register behind administrator and step-up authentication. The active short
+// transaction can complete before the requested pause acquires its row lock.
+func (h *SystemHandler) PauseRevenue(c *gin.Context) {
+	var input RevenuePauseRequest
+	if c.ShouldBindJSON(&input) != nil || input.Paused == nil || h.Revenue == nil {
+		response.Error(c, 400, "paused is required")
+		return
+	}
+	if err := h.Revenue.SetPaused(c.Request.Context(), *input.Paused); err != nil {
+		response.Error(c, 503, "Revenue repair state could not be saved")
+		return
+	}
+	h.UpdateStatus(c)
 }
 
 // PerformUpdate builds an update identity and submits its operation_id payload

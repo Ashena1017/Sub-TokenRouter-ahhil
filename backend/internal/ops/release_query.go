@@ -134,7 +134,9 @@ type ReleaseInfo struct {
 // UpdateInfo combines running build identity, compared latest version,
 // metadata, and query diagnostics.
 type UpdateInfo struct {
-	CurrentVersion string `json:"current_version"` // supplied running version text
+	CurrentVersion string `json:"current_version"`          // supplied running version text
+	CurrentCommit  string `json:"current_commit,omitempty"` // running source commit
+	TargetCommit   string `json:"target_commit,omitempty"`  // published target commit
 	// LatestVersion uses cached or latest-API version text when available.
 	// CheckUpdate returns CurrentVersion here after a remote failure with no
 	// usable cache, making HasUpdate false.

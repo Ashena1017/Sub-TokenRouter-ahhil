@@ -63,6 +63,7 @@ const messages: Record<string, string> = {
   'usage.providerMultiplier': 'Provider rate',
   'usage.original': 'Original',
   'usage.userBilled': 'User billed',
+  'usage.fundingBalance': 'Balance',
   'usage.providerBilled': 'Provider billed',
   'admin.usage.requestSources.credit_pack_purchase': 'Package purchase',
   'usage.imageUnit': ' images',
@@ -310,15 +311,15 @@ describe('admin UsageTable request ID column', () => {
     })
     expect(wrapper.text()).toContain('Package purchase')
     expect(wrapper.get('.cost-cell').text()).toContain('$100.000000')
-    expect(wrapper.get('.cost-cell').text()).toContain('A $0.000000')
+    expect(wrapper.get('.cost-cell').text()).toBe('$100.000000$0.000000')
     wrapper.unmount()
   })
 
   // Prepaid consumption keeps provider expense separate from the zero customer
-  // fee. Rendering applies six-place rates and keeps a configured zero rate free.
+  // fee. Rendering applies four-place rates and keeps a configured zero rate free.
   it.each([
-    [0.123456, '$0.493824'],
-    [0.000001, '$0.000004'],
+    [0.1235, '$0.494000'],
+    [0.0001, '$0.000400'],
     [0, '$0.000000'],
   ])('renders prepaid expense at provider rate %s', (rate, expected) => {
     const wrapper = mount(UsageTable, {
@@ -341,7 +342,7 @@ describe('admin UsageTable request ID column', () => {
     })
     const cost = wrapper.get('.cost-cell').text()
     expect(cost).toContain('$0.000000')
-    expect(cost).toContain(`A ${expected}`)
+    expect(cost).toBe(`$0.000000${expected}`)
     wrapper.unmount()
   })
 
@@ -835,7 +836,7 @@ describe('admin UsageTable tooltip', () => {
       await wrapper.findAll('.group.relative').at(-1)!.trigger('mouseenter')
       await nextTick()
       const panel = wrapper.get('[data-testid="cost-detail-tooltip"]')
-      expect(panel.text()).toContain('User billed')
+      expect(panel.text()).toContain('Balance')
       expect(panel.text()).toContain('$0.400000')
       if (expected) {
         expect(panel.text()).toContain(expected)
@@ -891,7 +892,7 @@ describe('admin UsageTable tooltip', () => {
     expect(text).toContain('Rate')
     expect(text).toContain('1.00x')
     expect(text).toContain('Provider rate')
-    expect(text).toContain('User billed')
+    expect(text).toContain('Balance')
     expect(text).toContain('Provider billed')
     expect(text).toContain('$0.092883')
     expect(text).toContain('$5.0000 / 1M tokens')

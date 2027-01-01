@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/config"
@@ -27,6 +30,8 @@ import (
 // followed by application cleanup. First-attempt lifecycle results govern
 // later Cleanup calls and can report unfinished callbacks instead of complete
 // resource release.
+// Managed maintenance adds dependency-aware readiness and a separately tracked
+// revenue worker during assembly, before lifecycle registration is sealed.
 
 // BuildInfo carries build metadata from the process entry point to application modules.
 type BuildInfo struct {
@@ -93,9 +98,12 @@ func Initialize(ctx context.Context, cfg *config.Config, buildInfo BuildInfo, re
 func provideApplication(
 	server *http.Server,
 	manager *lifecycle.Manager,
+	db *sql.DB,
+	cache *redis.Client,
 	_ *runtimeReady,
 	_ *ops.ErrorLogQueue,
 ) *Application {
+	installManagedMaintenance(server, manager, db, cache)
 	lifecycle.TrackRequests(server, manager)
 	return &Application{Server: server, lifecycle: manager}
 }

@@ -5,6 +5,9 @@ After=network.target postgresql.service redis.service
 Wants=postgresql.service redis.service
 
 [Service]
+# The supervisor owns child drain and settlement before leaving the process group.
+KillMode=mixed
+TimeoutStopSec=180
 Type=simple
 User=tokenrouter
 Group=tokenrouter

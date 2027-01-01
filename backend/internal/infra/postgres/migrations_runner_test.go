@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
@@ -808,6 +809,36 @@ func TestApplyMigrationsFS_TransactionalMigration(t *testing.T) {
 	err = ApplyMigrations(context.Background(), db, fsys)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestApplyMigrationsRetiredHistory distinguishes missing steps from recorded history.
+// A retired missing migration must perform no SQL or ledger insertion, while
+// an edited already-applied migration must still fail the checksum check.
+func TestApplyMigrationsRetiredHistory(t *testing.T) {
+	for _, name := range []string{"365_credit_pack_usage_revenue.sql", "366_provider_multiplier_precision.sql", "367_usage_balance_revenue.sql"} {
+		for _, applied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/applied=%t", name, applied), func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				defer func() { _ = db.Close() }()
+				prepareMigrationsBootstrapExpectations(mock)
+				query := mock.ExpectQuery("SELECT checksum FROM schema_migrations").WithArgs(name)
+				if applied {
+					query.WillReturnRows(sqlmock.NewRows([]string{"checksum"}).AddRow("changed"))
+				} else {
+					query.WillReturnError(sql.ErrNoRows)
+				}
+				mock.ExpectExec("SELECT pg_advisory_unlock").WithArgs(migrationsAdvisoryLockID).WillReturnResult(sqlmock.NewResult(0, 1))
+				err = ApplyMigrations(t.Context(), db, fstest.MapFS{name: &fstest.MapFile{Data: []byte("SELECT 'must not execute';")}})
+				if applied {
+					require.ErrorContains(t, err, "checksum mismatch")
+				} else {
+					require.NoError(t, err)
+				}
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		}
+	}
 }
 
 // applyEmbeddedMigrations supplies the release's embedded SQL filesystem to

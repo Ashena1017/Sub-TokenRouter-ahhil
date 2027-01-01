@@ -53,6 +53,10 @@ var (
 	// A grant must be consumed by that exact file. Avoid granting the same
 	// import through a broader rule: the neighboring-file tests check this.
 	filePermissions = map[string]string{
+		// Readiness fixtures use isolated storage responses without starting application workers.
+		"internal/app/maintenance_readiness_test.go": "github.com/DATA-DOG/go-sqlmock github.com/alicebob/miniredis/v2",
+		// Recovery preparation uses the same file selection rules as application startup.
+		"internal/infra/upgrade/state.go": "internal/config",
 		// Only the setup entry point may start the minimal bootstrap process.
 		"internal/setup/setup.go": "internal/app/bootstrap",
 		// The logging bridge alone redirects legacy standard log output.

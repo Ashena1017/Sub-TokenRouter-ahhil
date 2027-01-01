@@ -7,10 +7,16 @@ import {
 } from '../idempotency'
 
 /**
- * system.ts requests server version checks, updates and rollback operations.
- * Binary replacement requests use a fifteen-minute timeout, and rollback
- * distinguishes a supplied release version from restoring the local backup;
- * restart is a separate API operation.
+ * system.ts requests release metadata and supervised maintenance operations.
+ * Update preparation uses a fifteen-minute download budget while the serving
+ * process remains available. Accepted operations return persistent identities
+ * and narrow status capabilities for observation through process replacement.
+ *
+ * The authenticated API provides program and revenue-repair state. A separate
+ * proxy route can reach the supervisor during the business serving gap, and its
+ * capability grants read access to one operation. Callers report completion
+ * from readiness state, keep data repair progress separate, and retain failures
+ * for the administrator instead of converting lost connections into success.
  */
 
 /**
@@ -30,6 +36,8 @@ export interface ReleaseInfo {
  */
 export interface VersionInfo {
   current_version: string // Recorded current version.
+  current_commit?: string // Running source commit.
+  target_commit?: string // Published source commit.
   latest_version: string // Recorded latest version.
   has_update: boolean // Recorded has update.
   release_info?: ReleaseInfo // Recorded release info.
@@ -52,11 +60,74 @@ export async function checkUpdates(force = false): Promise<VersionInfo> {
 
 /**
  * UpdateResult reports the server's binary-update message and whether a service
- * restart is required.
+ * restart is required. Managed handoffs carry their durable update state.
  */
 export interface UpdateResult {
   message: string // Server-provided result message.
   need_restart: boolean // Recorded need restart.
+  update?: ManagedUpdate // Durable supervisor handoff.
+}
+
+/** ManagedUpdate describes one durable operation and its read-only status capability. */
+export interface ManagedUpdate {
+  id: string // Durable operation identity.
+  phase: string // Current supervisor phase.
+  started_at: string // Original acceptance timestamp.
+  updated_at: string // Last transition timestamp.
+  token?: string // Read-only operation capability.
+  error?: string // Recorded failure description.
+  target: { version: string; commit: string } // Selected build identity.
+  sha256: string // Fixed executable digest.
+}
+
+/** RevenueRepair describes the independent fixed-window historical repair job. */
+export interface RevenueRepair {
+  phase: string // Durable processing phase.
+  paused: boolean // Subsequent batches paused.
+  processed: number // Committed source rows.
+  start_at: string // Inclusive repair endpoint.
+  end_at: string // Exclusive repair endpoint.
+  last_error: string // Most recent failure.
+}
+
+/** MaintenanceStatus combines independent program and historical-data progress. */
+export interface MaintenanceStatus {
+  update: ManagedUpdate // Durable program operation.
+  revenue?: RevenueRepair // Independent historical repair.
+  process_id: number // Current serving process.
+}
+
+/** getMaintenanceStatus reads durable state through the authenticated administrator API. */
+export async function getMaintenanceStatus(): Promise<MaintenanceStatus> {
+  const { data } = await apiClient.get<MaintenanceStatus>('/admin/system/update-status', {
+    timeout: 5000,
+  })
+  return data
+}
+
+/** getSupervisorStatus reads the independent updater during the business serving gap.
+ * Supply the capability obtained through administrator authentication. The proxy
+ * endpoint returns only this operation's redacted state and accepts no commands.
+ */
+export async function getSupervisorStatus(token: string): Promise<ManagedUpdate> {
+  const response = await fetch(buildGatewayUrl('/__tokenrouter/update-status'), {
+    headers: { 'X-Update-Token': token },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(5000),
+  })
+  if (!response.ok) throw new Error('Update status is temporarily unavailable')
+  return response.json()
+}
+
+/** pauseRevenueRepair changes admission for subsequent batches of the fixed repair window.
+ * The active short batch may finish before pause takes effect. Resuming retains
+ * the existing cursor and never expands the historical repair window.
+ */
+export async function pauseRevenueRepair(paused: boolean): Promise<MaintenanceStatus> {
+  const { data } = await apiClient.put<MaintenanceStatus>('/admin/system/revenue-backfill', {
+    paused,
+  })
+  return data
 }
 
 /**

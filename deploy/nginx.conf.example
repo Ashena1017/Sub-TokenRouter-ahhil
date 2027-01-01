@@ -1,3 +1,8 @@
+# nginx.conf.example proxies business traffic and independent update progress.
+# Share the application's persistent data directory with this proxy so the
+# supervisor socket stays reachable while the serving child is restarting.
+# Update status requires the operation capability supplied by the admin API.
+
 map $http_upgrade $tokenrouter_connection {
     default upgrade;
     ''      '';
@@ -9,6 +14,15 @@ server {
 
     client_header_timeout 10s;
     client_max_body_size 100M;
+
+    # The host path must match the application's persistent runtime directory.
+    location = /__tokenrouter/update-status {
+        proxy_pass http://unix:/opt/tokenrouter/data/runtime/.upgrade/status.sock:;
+        proxy_set_header X-Update-Token $http_x_update_token;
+        proxy_buffering off;
+        proxy_read_timeout 5s;
+        add_header Cache-Control no-store always;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:18080;

@@ -47,7 +47,7 @@
 | 领域 | 新部署默认行为 | 旧命名（`sub2api`）兼容规则 |
 | --- | --- | --- |
 | 目录、服务与镜像 | 产物、目录、systemd 服务、容器用户与 Compose 服务使用 `tokenrouter` | 镜像保留 `/app/sub2api` 软链，UID/GID 保持 `1000`；安装器检测到 `/opt/sub2api` 及旧 unit 时原地复用，新旧共存则停止 |
-| 归档与在线更新 | 归档 `tokenrouter_<版本>_<系统>_<架构>` 含 `tokenrouter` 并写入 `checksums.txt` | 当前更新器优先 `tokenrouter_`，兼容历史 `sub2api_` 并原地替换当前可执行路径；仅识 `sub2api_` 的旧更新器需手动升级 |
+| 归档与在线更新 | 归档 `tokenrouter_<版本>_<系统>_<架构>` 含 `tokenrouter` 并写入 `checksums.txt` | 当前更新器优先 `tokenrouter_`，兼容历史 `sub2api_`；验证后交给独立 supervisor 排空、切换和确认就绪 |
 | 价格补充与离线目录 | 内嵌于二进制，随版本自动切换，安装器不写外部补充文件 | `model_catalog.supplement_file` 默认为空；手动文件优先于内嵌，旧打包路径按[配置兼容规则](../interfaces/configuration.md#configuration_sources)处理 |
 | Compose 升级 | 新模板空卷变量按项目前缀生成新卷 | 旧部署仅升镜像即可；切新模板前记录实际卷名并设 `TOKENROUTER_DATA_VOLUME`、`TOKENROUTER_POSTGRES_VOLUME`、`TOKENROUTER_REDIS_VOLUME`，保留库名/用户/密钥，停旧栈再启新栈（禁 `down -v`） |
 | Apple Container | 新栈标记 `org.tokenrouter.stack` | `sub2api-apple*` 按 `org.sub2api.stack` 核对归属原地复用，混用或归属不符即停；新旧脚本共用互斥锁；`TOKENROUTER_ENV_FILE` 与 `APPLE_CONTAINER_TOKENROUTER_IMAGE` 兼容旧变量 |
@@ -71,7 +71,9 @@ Linux 发布模式提供 amd64 归档及 checksums.txt，归档包含 Web 界面
 <a id="migration_execution"></a>
 ## 迁移执行
 
-`backend/migrations/*.sql` 经 `go:embed` 编入二进制，文件名即身份，通过固定 PostgreSQL advisory lock 按字典序串行执行。`366_provider_multiplier_precision.sql` 已停用：未执行的数据库跳过它且不补写记录，已执行的数据库继续核对其原始校验和。其他迁移按文件名顺序执行。`schema_migrations` 记录去首尾空白的 SHA-256 与执行时间；校验和不匹配即拒启动（runner 显式历史兼容项除外）。
+`backend/migrations/*.sql` 经 `go:embed` 编入二进制，文件名即身份，通过固定 PostgreSQL advisory lock 按字典序串行执行。365、366、367 已停用整段执行：未执行的数据库跳过且不补写记录，已执行的数据库继续核对原始校验和。368 提供短时结构替代和独立的 24 小时后台任务。
+
+其他迁移按文件名顺序执行。`schema_migrations` 记录去首尾空白的 SHA-256 与执行时间；校验和不匹配即拒启动（runner 显式历史兼容项除外）。
 
 | 模式 | 文件命名 | 执行与约束 |
 | --- | --- | --- |
@@ -101,7 +103,7 @@ Linux 发布模式提供 amd64 归档及 checksums.txt，归档包含 Web 界面
 
 API 地址末尾的数字 ID 只用于请求附件。前端会显示访问失败的警告。旧版更新器缺少私有附件下载支持时，需先通过已鉴权的下载工具安装支持该流程的版本。
 
-入口记录镜像内程序的 SHA-256。镜像内程序变化时，启动前用镜像版本替换运行目录中的程序，并保留上一份程序为 `.backup`；使用新镜像或回退镜像都属于这种切换。网页更新不会修改镜像记录，因此普通重启不会覆盖网页安装的版本。容器需要 `restart: unless-stopped` 或等价策略，供网页重启请求结束进程后自动恢复服务。共享同一程序目录的多个容器不受支持。
+入口记录镜像内程序的 SHA-256。镜像内程序变化时，启动前用镜像版本替换运行目录中的程序，并保留上一份程序为 `.backup`；使用新镜像或回退镜像都属于这种切换。网页更新不会修改镜像记录，因此普通重启不会覆盖网页安装的版本。包含控制器的新构建由父进程管理业务子进程的网页重启与更新。容器使用 `restart: unless-stopped` 或等价策略管理父进程，并设置至少 180 秒停止宽限期。共享同一程序目录的多个容器不受支持。
 
 ### 通用规则
 
@@ -113,9 +115,9 @@ API 地址末尾的数字 ID 只用于请求附件。前端会显示访问失败
 <a id="maintenance_execution"></a>
 ### 备份与维护执行
 
-备份编排（配置、记录、定时、恢复）归 `backup`，`pg_dump`/`psql`、压缩分卷和本地/S3 传输归 `backup/provider`；系统更新与回退归 `ops/maintenance`，在可执行文件目录下载替换。
+备份编排（配置、记录、定时、恢复）归 `backup`，`pg_dump`/`psql`、压缩分卷和本地/S3 传输归 `backup/provider`；系统更新准备归 `ops/maintenance`，独立父进程 `infra/upgrade` 管理持久状态、排空、切换和兼容恢复，见[更新流程](../decisions/update_lifecycle.md)。
 
-- 更新临界区：浏览器断开不中止更新；应用退出时取消下载等准备阶段；一旦进入二进制替换临界区，必须完成替换或恢复原文件。
+- 更新交接：浏览器断开不中止已接受的准备；交接记录写入后由父进程完成操作。源、目标提交及摘要保存在 .upgrade/，就绪通过才报告成功。网页独立进度需将 /__tokenrouter/update-status 代理到 .upgrade/status.sock。
 - 备份停止语义：立即拒绝新任务，取消启动恢复、cron 与在途任务，在应用剩余后台预算内等待子进程与清理完成；超时保留未完成状态，不算排空成功。
 - 恢复安全性：使用开启 `ON_ERROR_STOP` 的单事务 `psql`；输入流损坏时先取消进程再关 stdin，防止截断 EOF 被当成提交。异步恢复仅在 `running` 记录保存成功后启动；若数据库已提交但最终状态记录写入失败，数据库变更不回滚，不可误判恢复未发生。
 - 维护锁机制：基于幂等表的 `scope` 与 `key`，`processing` 记录在 `response_body` 存放独立所有者令牌，续租与释放同时比对业务操作 ID 与令牌。旧的无令牌记录在锁窗口内仍阻断认领，过期后可接管；普通 HTTP 幂等记录不走该路径。回退旧二进制前须停止并等待维护操作完成，避免在恢复或替换中途切换实现。

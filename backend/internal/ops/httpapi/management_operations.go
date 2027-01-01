@@ -793,6 +793,18 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		BrowserPath: "/admin/settings",
 		Input:       adminapi.Arguments("/api/v1/admin/system/check-updates", []string{"force"}, nil),
 	}),
+	"system.update_status.list": adminapi.Define(adminapi.Operation{
+		ID: "system.update_status.list", Module: "system", Title: "Read Update Progress",
+		Description: "Read durable program update and independent revenue repair progress. The response contains the read-only capability for this operation's independent status endpoint.",
+		Method:      "GET", Path: "/api/v1/admin/system/update-status", Sensitive: true, Response: "json", BrowserPath: "/admin/settings",
+		Input: adminapi.Arguments("/api/v1/admin/system/update-status", []string{}, nil),
+	}),
+	"system.revenue_backfill.update": adminapi.Define(adminapi.Operation{
+		ID: "system.revenue_backfill.update", Module: "system", Title: "Pause Or Resume Revenue Repair",
+		Description: "Pause or resume subsequent revenue repair batches while retaining the original time window and committed cursor. The active batch can finish before the change takes effect.",
+		Method:      "PUT", Path: "/api/v1/admin/system/revenue-backfill", Sensitive: true, StepUp: true, Response: "json", BrowserPath: "/admin/settings",
+		Input: adminapi.Arguments("/api/v1/admin/system/revenue-backfill", []string{}, (*RevenuePauseRequest)(nil)),
+	}),
 	"system.restart.create": adminapi.Define(adminapi.Operation{
 		ID:     "system.restart.create",
 		Module: "system",

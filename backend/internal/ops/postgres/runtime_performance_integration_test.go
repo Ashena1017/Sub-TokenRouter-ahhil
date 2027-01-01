@@ -16,6 +16,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 )
 
+// runtime_performance_integration_test.go checks bounded runtime-history reads
+// against an operator-supplied disposable PostgreSQL database. The fixture owns
+// its connection pool and creates a temporary metrics table, so cleanup closes
+// the session after all assertions and reports any close failure.
+
 // TestRuntimeHistoryOfflinePostgres validates the migration and real bounded SQL query.
 // It requires an explicitly named disposable database, creates only a temporary table,
 // and measures one full history read without accessing production configuration or data.
@@ -28,7 +33,7 @@ func TestRuntimeHistoryOfflinePostgres(t *testing.T) {
 	require.Contains(t, dsn, "host=/tmp/tokenrouter-perf-")
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	defer db.Close()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

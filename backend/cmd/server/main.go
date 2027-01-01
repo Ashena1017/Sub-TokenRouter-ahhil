@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/infra/upgrade"
 	appserver "github.com/TokenFlux/TokenRouter/internal/server"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpconfig"
 	"github.com/TokenFlux/TokenRouter/internal/server/middleware"
@@ -43,6 +45,10 @@ import (
 // restarter share the same serving context; closing the restarter retires
 // pending work before the deferred signal-stop call runs. main decides the
 // process exit status after these return paths finish their cleanup attempts.
+// Installed Linux deployments run an outer supervisor before entering this
+// application path. Metadata and maintenance flags bypass application startup;
+// the supervisor launches a child for serving and retains update state across
+// that child's shutdown, bounded schema preparation, and readiness observation.
 
 var (
 	// embeddedVersion stores the build-time VERSION contents used when the
@@ -102,6 +108,7 @@ func main() {
 // and restarts stop the same serving context; restarter cleanup finishes before
 // the deferred signal-stop call runs at this entry's return.
 func run() (err error) {
+	upgrade.Running = upgrade.Build{Version: Version, Commit: Commit, Protocol: 1, DataEpoch: 1}
 	syncOnReturn := true
 	// Keep early-return diagnostics flushable before a server manager exists.
 	// Joining the flush result retains both the selected-path error and cleanup failure.
@@ -112,10 +119,19 @@ func run() (err error) {
 	}()
 	setupMode := flag.Bool("setup", false, "Run setup wizard in CLI mode")
 	showVersion := flag.Bool("version", false, "Show version information")
+	buildInfo := flag.Bool("build-info", false, "Print managed build identity")
+	updatePreflight := flag.Bool("update-preflight", false, "Inspect managed update compatibility")
+	updatePrepare := flag.Bool("update-prepare", false, "Apply bounded managed schema preparation")
 	migrateConfig := flag.Bool("migrate-config", false, "Write an upgraded configuration copy")
 	configSource := flag.String("config", "", "Source configuration for -migrate-config")
 	configOutput := flag.String("out", "", "Migration output path, or - for stdout")
 	flag.Parse()
+	if *buildInfo {
+		return json.NewEncoder(os.Stdout).Encode(upgrade.Running)
+	}
+	if *updatePreflight || *updatePrepare {
+		return runManagedDatabase(*updatePrepare)
+	}
 	if *showVersion {
 		log.Printf("TokenRouter %s (commit: %s, built: %s)\n", Version, Commit, Date)
 		return nil
@@ -148,6 +164,13 @@ func run() (err error) {
 	}
 	// runMainServer flushes early initialization failures and hands later cleanup
 	// to Application, keeping each return path under its selected log owner.
+	if runtime.GOOS == "linux" && os.Getenv("TOKENROUTER_CHILD") != "1" {
+		cfg, err := config.LoadReadOnlyForBootstrap()
+		if err != nil {
+			return err
+		}
+		return upgrade.Supervise(ctx, cfg.Server.Port)
+	}
 	syncOnReturn = false
 	return runMainServer(ctx, restarter)
 }

@@ -1033,7 +1033,7 @@
               >
                 <span class="text-gray-400">{{ t('usage.providerMultiplier') }}</span>
                 <span class="font-semibold text-blue-400"
-                  >{{ formatMultiplier(tooltipData?.provider_rate_multiplier ?? 1, 6) }}x</span
+                  >{{ formatMultiplier(tooltipData?.provider_rate_multiplier ?? 1) }}x</span
                 >
               </div>
               <div class="flex items-center justify-between gap-6">

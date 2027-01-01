@@ -346,7 +346,7 @@ func TestSystemHandlerRollbackWithVersionCallsRollbackToVersion(t *testing.T) {
 	var body systemUpdateResponseEnvelope
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Equal(t, 0, body.Code)
-	require.Equal(t, "Rollback completed. Please restart the service.", body.Data.Message)
+	require.Equal(t, "Recovery prepared; the supervisor is switching the service.", body.Data.Message)
 }
 
 // TestSystemHandlerRollbackWithChunkedVersionBody marks a target body with

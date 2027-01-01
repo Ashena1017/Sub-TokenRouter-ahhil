@@ -23,6 +23,8 @@ services:
     # replaced by an older locally cached image.
     pull_policy: always
     container_name: tokenrouter
+    # Allow HTTP drain and settlement cleanup before the supervisor is stopped.
+    stop_grace_period: 180s
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/idempotency"
+	"github.com/TokenFlux/TokenRouter/internal/infra/upgrade"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
@@ -41,19 +42,19 @@ type (
 		// Successful results are nonnil so Update can expose current and latest
 		// versions when PerformUpdate reports that no installation is needed.
 		CheckUpdate(context.Context, bool) (*ops.UpdateInfo, error)
-		// PerformUpdate installs the selected release under the supplied operation context.
+		// PerformUpdate prepares the selected release under the supplied operation context.
 		// ErrNoUpdateAvailable allows the wrapper to fetch display information and return
 		// a successful already-current result instead of requiring a restart.
 		PerformUpdate(context.Context) error
-		// Rollback restores the locally retained previous executable without a context parameter.
-		// The wrapper checks accepted-work cancellation before invoking it; an already
-		// started replacement then follows the underlying installer's completion behavior.
+		// Rollback prepares the saved previous executable without a context parameter.
+		// The wrapper checks accepted-work cancellation before invoking it; durable
+		// supervisor state reports the later compatibility-checked switch and readiness.
 		Rollback() error
 		// ListRollbackVersions returns display information for eligible downloadable previous versions.
 		// The shared update service owns selection, allowing callers to present the
 		// choices subsequently validated by RollbackToVersion.
 		ListRollbackVersions(context.Context) ([]ops.RollbackVersion, error)
-		// RollbackToVersion installs a requested allowed release using the supplied context.
+		// RollbackToVersion prepares a requested allowed release using the supplied context.
 		// The wrapper gives downloaded rollback its lease-derived lifetime and timeout,
 		// independently of the HTTP caller that initiated the accepted action.
 		RollbackToVersion(context.Context, string) error
@@ -198,7 +199,8 @@ func (s *Operations) acquire(ctx context.Context, id string) (*SystemOperationLo
 // HTTP disconnects until service stop, ownership loss, or its work timeout. The
 // completion callback runs for every result with its success flag and failure
 // reason; its lease finalization error is suppressed independently of the business
-// result, so success describes installation or eligibility rather than stored release confirmation.
+// result. The returned update object describes a prepared handoff; its durable
+// state determines when readiness or recovery actually completes.
 func (s *Operations) Update(ctx context.Context, operationID string) (any, error) {
 	lock, release, err := s.acquire(ctx, operationID)
 	if err != nil {
@@ -214,7 +216,7 @@ func (s *Operations) Update(ctx context.Context, operationID string) (any, error
 	defer cancel()
 
 	if err := s.update.PerformUpdate(updateCtx); err != nil {
-		if errors.Is(err, ErrNoUpdateAvailable) {
+		if errors.Is(err, ErrNoUpdateAvailable) || errors.Is(err, upgrade.ErrAlreadyCurrent) {
 			// A current installation needs display information rather than another apply
 			// attempt; fetch that view and release this accepted operation as success when the query completes.
 			info, checkErr := s.update.CheckUpdate(updateCtx, false)
@@ -236,21 +238,26 @@ func (s *Operations) Update(ctx context.Context, operationID string) (any, error
 	}
 	succeeded = true
 
+	state, err := upgrade.ReadState()
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"message":      "Update completed. Please restart the service.",
-		"need_restart": true,
+		"message":      "Update prepared; the supervisor is switching the service.",
+		"need_restart": false,
 		"operation_id": lock.OperationID(),
+		"update":       state,
 	}, nil
 }
 
 // Rollback restores the local previous executable when targetVersion is empty,
 // or installs an allowed selected release under the accepted work context. It
-// checks cancellation before either path and returns restart-needed result data
-// after the selected installation operation succeeds.
+// checks cancellation before either path and returns the durable prepared
+// operation after the selected compatibility preflight succeeds.
 //
 // Downloaded rollback uses the work timeout independently of HTTP cancellation.
-// Local rollback has no context parameter once called, leaving its replacement
-// completion to the installer. Deferred completion attempts lease release for
+// Local rollback has no context parameter once called; its queue prepares a
+// saved compatible artifact for independent supervisor execution. Deferred completion attempts lease release for
 // both paths and suppresses its error, preserving the underlying installation
 // result while shutdown accounting remains active until that release attempt returns.
 func (s *Operations) Rollback(ctx context.Context, operationID, targetVersion string) (any, error) {
@@ -282,11 +289,16 @@ func (s *Operations) Rollback(ctx context.Context, operationID, targetVersion st
 	}
 	succeeded = true
 
+	state, err := upgrade.ReadState()
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"message":      "Rollback completed. Please restart the service.",
-		"need_restart": true,
+		"message":      "Recovery prepared; the supervisor is switching the service.",
+		"need_restart": false,
 		"version":      targetVersion,
 		"operation_id": lock.OperationID(),
+		"update":       state,
 	}, nil
 }
 
@@ -296,6 +308,13 @@ func (s *Operations) Rollback(ctx context.Context, operationID, targetVersion st
 // Completion always attempts release and retains operation accounting through
 // that attempt, while its finalization error is suppressed by the shared callback.
 func (s *Operations) Restart(ctx context.Context, operationID string) (any, error) {
+	state, stateErr := upgrade.ReadState()
+	if stateErr != nil {
+		return nil, stateErr
+	}
+	if state.Active() {
+		return nil, apperror.Conflict("UPDATE_IN_PROGRESS", "A managed update already owns service restart")
+	}
 	lock, release, err := s.acquire(ctx, operationID)
 	if err != nil {
 		return nil, err

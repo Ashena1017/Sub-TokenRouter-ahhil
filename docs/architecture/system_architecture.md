@@ -14,7 +14,9 @@
 
 ## 运行组件
 
-TokenRouter 部署为一个 Go 后端进程和一个 Vue 前端实例，前后端同版本整体升级。后端提供面板 API、AI 网关、支付回调、健康检查和后台任务；使用 `embed` 构建标签时同时托管 Vue SPA。外部强依赖为 PostgreSQL 和 Redis，大对象和导出文件按功能存放于本地数据目录或 S3 兼容存储。
+TokenRouter 部署为一个 Go 业务进程和一个 Vue 前端实例，前后端同版本整体升级。Linux 受控更新构建由独立父进程管理该业务进程，更新状态在业务停机期间仍可查询；实现与部署状态见[更新流程](../decisions/update_lifecycle.md)。
+
+后端提供面板 API、AI 网关、支付回调、健康检查和后台任务；使用 `embed` 构建标签时同时托管 Vue SPA。外部强依赖为 PostgreSQL 和 Redis，大对象和导出文件按功能存放于本地数据目录或 S3 兼容存储。
 
 ```text
 浏览器 / AI 客户端 / 支付回调
@@ -69,12 +71,12 @@ TokenRouter 部署为一个 Go 后端进程和一个 Vue 前端实例，前后�
 
 ### 启动顺序
 
-主入口优先处理 `-version`、`-migrate-config` 和 `-setup`。正常启动时，尚未安装走 `AUTO_SETUP` 或独立 setup server，已安装则构造完整应用；setup 迁移使用精简 bootstrap，不构造业务 worker。
+主入口优先处理版本、构建身份、更新预检、结构准备、配置迁移和 CLI setup 参数。正常启动时，尚未安装走 `AUTO_SETUP` 或独立 setup server；Linux 已安装实例先进入 supervisor，再由子进程构造完整应用。setup 迁移使用精简 bootstrap，不构造业务 worker。
 
 完整应用初始化顺序：
 
 1. 初始化日志。
-2. bootstrap 初始化时区（默认上海，生产代码仅 `app/bootstrap.InitTimezone` 写 `time.Local`）和 PostgreSQL，在 10 分钟总预算内执行迁移并重试瞬时错误。
+2. bootstrap 初始化时区（默认上海）和 PostgreSQL。受控业务子进程在 25 秒内执行一次迁移及密钥准备；在线更新已提前准备必要结构。其他初始化入口保留 10 分钟预算及瞬时错误重试。365 至 367 的历史处理改为后台任务，见[迁移执行](../operations/deployment_and_migrations.md#migration_execution)。
 3. 补齐持久 JWT secret 并完整校验配置。首次创建的管理员默认并发为 5（已有管理员保持不变），默认分组由管理员自行创建。
 4. Ent 与底层 `*sql.DB` 共用连接池，由单一所有者负责关闭。
 5. 固定进程级共享 `Calendar`（供用量、聚合、仪表盘按日缓存、团队日统计、资金结算、Key 按日计数和站点时区展示共用；用户自定义时区与无效值回退由各入口处理，团队查询使用服务端时区）。
@@ -99,7 +101,7 @@ TokenRouter 部署为一个 Go 后端进程和一个 Vue 前端实例，前后�
 
 ### 关闭顺序
 
-SIGINT、SIGTERM、监听失败和 Linux 手动重启共用同一关闭流程。HTTP 优雅关闭预算 5 秒，之后的后台清理总预算 30 秒，两个预算分开计算。
+SIGINT、SIGTERM、监听失败和 Linux 手动重启共用同一关闭流程。受控业务子进程的 HTTP 优雅关闭预算为 120 秒，其他入口为 5 秒；之后的后台清理总预算 30 秒，两个预算分开计算。父进程等待至多 170 秒；仍未退出时保留故障状态，停止切换。
 
 后台清理顺序：
 
@@ -168,7 +170,7 @@ Vite 按 Excel 导出、画布、认证动画、裁剪、Markdown、二维码、
 分组管理直接读取 ProviderStore 和 KeyStore，容量查询读取提供商的轻量数据。身份、Key 和 billing 用到的分组策略和价格配置，直接绑定 routing 的读取接口。平台目录、动态设置和调度数据源由 app 按职责组合，执行环节共用已经装配好的规则和缓存实例。`provider_groups` 表、代理联动和提供商的资金重置通过同连接参与能力协作，共用一个事务；配置更新只写配置字段，独立的消费字段和运行字段保持原值。
 
 详细约定见[路由与结算](../domains/routing_and_billing.md)、[提供商维护](../operations/provider_maintenance.md)和[上游传输安全](../operations/upstream_transport_security.md)。
-- 停机升级流程：升级时停止接收新流量，按关闭流程停止旧后端并确认在途请求和后台任务结束，前后端一起切换版本，再启动后端执行迁移和初始化，验证后恢复流量。备份和回退见[部署与数据库迁移](../operations/deployment_and_migrations.md#升级与恢复)。
+- 受控升级流程：旧服务运行时下载并预检，父进程确认排空后执行有限结构准备，切换包含前端的程序并检查依赖就绪；历史补齐在服务启动后执行。首次接入和恢复限制见[更新流程](../decisions/update_lifecycle.md)。
 - 迁移与 Redis 兼容：数据库迁移使用 PostgreSQL advisory lock 保证串行互斥。调整调度快照、缓存失效、限流、并发槽或任务锁的 Redis key、TTL、Lua 逻辑时，须兼顾持久状态、在途任务和升级恢复。
 - 缓存与回源：存储缓存命中后仍执行运行时资格检查；调度缓存未就绪或不可信时按对应服务设计回源。
 - 初始化降级边界：数据库、迁移、最终配置校验和 HTTP server 构造失败直接终止启动；远程定价初始化失败记录警告并降级使用本地数据。新增降级逻辑须确认不放宽认证、计费或 SSRF 防护。

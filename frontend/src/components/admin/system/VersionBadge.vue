@@ -125,6 +125,8 @@
                 <p class="mt-2">{{ t('version.checkFailedHint') }}</p>
               </div>
 
+              <ManagedUpdateStatus ref="managedUpdate" />
+
               <!-- Priority 1: Update error (must check before hasUpdate) -->
               <div v-if="updateError" class="space-y-2">
                 <div
@@ -151,7 +153,11 @@
                 </div>
 
                 <!-- Retry button -->
-                <button @click="handleUpdate" :disabled="updating" class="btn btn-danger w-full">
+                <button
+                  @click="handleUpdate"
+                  :disabled="updating || managedUpdate?.busy"
+                  class="btn btn-danger w-full"
+                >
                   {{ t('version.retry') }}
                 </button>
               </div>
@@ -201,9 +207,6 @@
                   <Icon name="refresh" size="sm" v-else class="h-4 w-4" />
                   <template v-if="restarting">
                     <span>{{ t('version.restarting') }}</span>
-                    <span v-if="restartCountdown > 0" class="tabular-nums"
-                      >({{ restartCountdown }}s)</span
-                    >
                   </template>
                   <span v-else>{{ t('version.restartNow') }}</span>
                 </button>
@@ -285,7 +288,11 @@
                 </div>
 
                 <!-- The update action uses the shared primary button recipe. -->
-                <button @click="handleUpdate" :disabled="updating" class="btn btn-primary w-full">
+                <button
+                  @click="handleUpdate"
+                  :disabled="updating || managedUpdate?.busy"
+                  class="btn btn-primary w-full"
+                >
                   <Icon
                     name="loader"
                     size="sm"
@@ -662,6 +669,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ContentSkeleton from '@/components/common/ContentSkeleton.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Collapse from '@/components/common/Collapse.vue'
+import ManagedUpdateStatus from './ManagedUpdateStatus.vue'
 
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
@@ -672,7 +680,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import {
   performUpdate,
-  probeServiceHealth,
+  getMaintenanceStatus,
   restartService,
   getRollbackVersions,
   rollback as rollbackAPI,
@@ -694,8 +702,8 @@ import { sanitizeUrl } from '@/utils/url'
 // details blocks while passing through DOMPurify and strict HTTP(S) URL checks.
 // Update and rollback responses determine whether a restart prompt is required,
 // and successful binary changes invalidate version metadata before another
-// check. Restart runs an eight-second countdown and health probes before
-// reloading the page, while manual rollback commands render v-prefixed script
+// check. Managed status follows the supervisor through readiness, and manual
+// restart waits for a changed process identity. Rollback commands render v-prefixed script
 // tags and unprefixed container image tags.
 
 // Release repository and container image coordinates build the manual rollback
@@ -741,13 +749,16 @@ const versionWarning = computed(() => appStore.versionWarning)
 const buildType = computed(() => appStore.buildType)
 
 // Update and restart state drive operation feedback, prevent duplicate requests,
-// and show the countdown before service health checks.
+// and keep durable update observation separate from manual restart requests.
 const updating = ref(false)
+// The status panel owns durable progress after a prepared operation is handed off.
+const managedUpdate = ref<InstanceType<typeof ManagedUpdateStatus> | null>(null)
 const restarting = ref(false)
 const needRestart = ref(false)
 const updateError = ref('')
 const updateSuccess = ref(false)
-const restartCountdown = ref(0)
+// Unmount terminates the manual restart observation loop.
+let restartDisposed = false
 // successKind selects the completion message shown before the requested restart.
 const successKind = ref<'update' | 'rollback'>('update')
 
@@ -939,7 +950,7 @@ async function refreshVersion(force = true) {
 // requests restart. Concurrent invocations return immediately; success clears
 // version metadata, while failures remain in the local update error state.
 async function handleUpdate() {
-  if (updating.value) return
+  if (updating.value || managedUpdate.value?.busy) return
 
   updating.value = true
   updateError.value = ''
@@ -947,6 +958,10 @@ async function handleUpdate() {
 
   try {
     const result = await performUpdate()
+    if (result.update) {
+      managedUpdate.value?.follow(result.update)
+      return
+    }
     successKind.value = 'update'
     updateSuccess.value = true
     needRestart.value = result.need_restart
@@ -1056,6 +1071,11 @@ async function handleRollback() {
 
   try {
     const result = await rollbackAPI(selectedRollbackVersion.value)
+    if (result.update) {
+      managedUpdate.value?.follow(result.update)
+      rollbackPanelOpen.value = false
+      return
+    }
     successKind.value = 'rollback'
     updateSuccess.value = true
     needRestart.value = result.need_restart
@@ -1078,71 +1098,38 @@ async function handleRollback() {
   }
 }
 
-// handleRestart requests a service restart and begins an eight-second countdown
-// before health checks. Duplicate calls return while restart is active. A
-// rejected request is logged and the countdown still proceeds because the
-// restarting service can disconnect its request. Once the timer reaches zero it
-// releases the interval and delegates health probing and page reload to
-// checkServiceAndReload, which reloads even when the service remains
-// unavailable.
+// handleRestart requests restart and waits for a different serving process.
+// Failed polling retains the page and an explicit pending state. The observed
+// process identity prevents an immediate response from the old process being
+// mistaken for completion, and unmount stops further polling.
 async function handleRestart() {
-  if (restarting.value) return
-
+  if (restarting.value || managedUpdate.value?.busy) return
   restarting.value = true
-  // Leave eight seconds for shutdown and initial service startup.
-  restartCountdown.value = 8
-
+  updateError.value = ''
   try {
+    const before = await getMaintenanceStatus()
     await restartService()
-    // Service will restart, page will reload automatically or show disconnected
-  } catch {
-    // A restart can disconnect its own request; continue the countdown so the
-    // browser still probes health and reloads.
-    console.log('Service restarting...')
-  }
-
-  // The interval remains active until zero, then releases itself before handing
-  // recovery to the health probe loop.
-  const countdownInterval = setInterval(() => {
-    restartCountdown.value--
-    if (restartCountdown.value <= 0) {
-      clearInterval(countdownInterval)
-      // Try to check if service is back before reload
-      checkServiceAndReload()
-    }
-  }, 1000)
-}
-
-// checkServiceAndReload probes service health up to five times and then reloads
-// the current page. Successful responses reload immediately; failed requests and
-// unsuccessful status codes allow another attempt with a one-second pause
-// between attempts.
-async function checkServiceAndReload() {
-  // Bound health probing before reloading the page for reconnection.
-  const maxRetries = 5
-  // Space readiness probes by one second during service startup.
-  const retryDelay = 1000
-
-  for (let i = 0; i < maxRetries; i++) {
-    try {
-      if (await probeServiceHealth()) {
-        // Service is back, reload page
-        window.location.reload()
-        return
+    // Bound observation, not service lifetime. An elapsed observation window
+    // reports pending status and does not trigger another restart or reload.
+    const deadline = Date.now() + 180000
+    while (!restartDisposed && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      try {
+        const after = await getMaintenanceStatus()
+        if (!restartDisposed && after.process_id !== before.process_id) {
+          window.location.reload()
+          return
+        }
+      } catch {
+        /* The application can be unavailable while the previous process drains. */
       }
-    } catch {
-      // A failed health request leaves the countdown recovery loop running so a
-      // service that is still starting receives another attempt.
     }
-
-    if (i < maxRetries - 1) {
-      await new Promise((resolve) => setTimeout(resolve, retryDelay))
-    }
+    if (!restartDisposed) updateError.value = '服务仍在重启，请查看更新状态。'
+  } catch (error) {
+    updateError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    restarting.value = false
   }
-
-  // Reload after all attempts so the browser can reconnect even when health
-  // probes could not observe a successful response.
-  window.location.reload()
 }
 
 // handleClickOutside closes the version menu for clicks outside its content and
@@ -1171,6 +1158,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  restartDisposed = true
   document.removeEventListener('click', handleClickOutside)
 })
 </script>

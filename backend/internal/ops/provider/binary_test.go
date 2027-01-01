@@ -21,6 +21,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 )
 
+// binary_test.go verifies artifact selection, required checksums, and extraction
+// before handing a candidate to managed switching. The handoff fixture observes
+// executable bytes while the current installed path remains unchanged.
+
 // binaryFixtureClient redirects trusted asset metadata to an HTTP fixture
 // server.
 type binaryFixtureClient struct {
@@ -78,10 +82,9 @@ func (c binaryFixtureClient) FetchChecksumFile(ctx context.Context, url string) 
 	return io.ReadAll(res.Body)
 }
 
-// TestBinaryInstallAndRollback serves a current-name archive containing a
-// legacy binary and matching checksums. It checks current asset preference,
-// install/rollback bytes, restoration after a failed second rename, checksum
-// rejection, and installation of a legacy-name release.
+// TestBinaryInstallAndRollback verifies current and legacy artifact selection.
+// Checksum and queue failures must retain the serving bytes, while successful
+// preparation hands extracted content to the supervisor without replacing it.
 func TestBinaryInstallAndRollback(t *testing.T) {
 	var buffer bytes.Buffer
 	gz := gzip.NewWriter(&buffer)
@@ -113,33 +116,32 @@ func TestBinaryInstallAndRollback(t *testing.T) {
 	require.NoError(t, os.WriteFile(exe, []byte("old"), 0o755))
 	var downloads []string
 	installer := NewBinaryInstaller(binaryFixtureClient{url: server.URL, downloads: &downloads}, func() (string, error) { return exe, nil })
+	var candidate []byte
+	installer.queue = func(ctx context.Context, path string) error {
+		var err error
+		candidate, err = os.ReadFile(path)
+		return err
+	}
+
 	legacyName := "sub2api_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 	assets = append(assets, ops.Asset{Name: legacyName, DownloadURL: "https://github.com/fixture/" + legacyName})
 	require.NoError(t, installer.Apply(context.Background(), assets))
 	require.Equal(t, "https://github.com/fixture/"+name, downloads[0])
 	data, err := os.ReadFile(exe)
 	require.NoError(t, err)
-	require.Equal(t, "new", string(data))
-	require.NoError(t, installer.Rollback())
+	require.Equal(t, "old", string(data))
+	require.Equal(t, "new", string(candidate))
+	installer.queue = func(context.Context, string) error { return errors.New("planned queue failure") }
+	require.ErrorContains(t, installer.Apply(context.Background(), assets), "planned queue failure")
 	data, err = os.ReadFile(exe)
 	require.NoError(t, err)
 	require.Equal(t, "old", string(data))
-	// Fail the replacement move after the original executable reached its backup.
-	// Allow the subsequent restoration move so the assertion observes the
-	// successful compensation path.
-	calls := 0
-	installer.rename = func(a, b string) error {
-		calls++
-		if calls == 2 {
-			return errors.New("planned replace failure")
-		}
-		return os.Rename(a, b)
+	installer.queue = func(ctx context.Context, path string) error {
+		var err error
+		candidate, err = os.ReadFile(path)
+		return err
 	}
-	require.ErrorContains(t, installer.Apply(context.Background(), assets), "restored backup")
-	data, err = os.ReadFile(exe)
-	require.NoError(t, err)
-	require.Equal(t, "old", string(data))
-	installer.rename = os.Rename
+
 	sum = "bad  " + name + "\n"
 	require.ErrorContains(t, installer.Apply(context.Background(), assets), "checksum mismatch")
 	data, err = os.ReadFile(exe)
@@ -151,12 +153,13 @@ func TestBinaryInstallAndRollback(t *testing.T) {
 	sum = fmt.Sprintf("%x  %s\n", sha256.Sum256(buffer.Bytes()), legacyName)
 	require.NoError(t, installer.Apply(context.Background(), assets[1:]))
 	require.Equal(t, "https://github.com/fixture/"+legacyName, downloads[len(downloads)-1])
-	require.NoError(t, installer.Rollback())
+	require.Equal(t, "new", string(candidate))
 }
 
 // TestBinaryInstallAssetFilename serves compressed releases through URLs whose
 // paths differ from their asset names. Installation must verify and extract the
-// named archive, retain the previous executable, and reject a mismatched digest.
+// named archive, retain the serving executable, and reject missing or mismatched
+// checksums before handing the candidate to its supervisor.
 func TestBinaryInstallAssetFilename(t *testing.T) {
 	var buffer bytes.Buffer
 	gz := gzip.NewWriter(&buffer)
@@ -206,7 +209,19 @@ func TestBinaryInstallAssetFilename(t *testing.T) {
 			require.NoError(t, os.WriteFile(exe, []byte("old"), 0o755))
 			var downloads []string
 			installer := NewBinaryInstaller(binaryFixtureClient{url: server.URL, downloads: &downloads}, func() (string, error) { return exe, nil })
+			var candidate []byte
+			installer.queue = func(ctx context.Context, path string) error {
+				var err error
+				candidate, err = os.ReadFile(path)
+				return err
+			}
+
 			err := installer.Apply(context.Background(), assets)
+			if !tt.checksum {
+				require.ErrorContains(t, err, "checksums.txt is required")
+				require.Empty(t, downloads)
+				return
+			}
 			if tt.badChecksum {
 				require.ErrorContains(t, err, "checksum mismatch")
 				data, readErr := os.ReadFile(exe)
@@ -217,10 +232,9 @@ func TestBinaryInstallAssetFilename(t *testing.T) {
 				require.NoError(t, err)
 				data, readErr := os.ReadFile(exe)
 				require.NoError(t, readErr)
-				require.Equal(t, "new", string(data))
-				backup, readErr := os.ReadFile(exe + ".backup")
-				require.NoError(t, readErr)
-				require.Equal(t, "old", string(backup))
+				require.Equal(t, "old", string(data))
+				require.Equal(t, "new", string(candidate))
+				require.NoFileExists(t, exe+".backup")
 			}
 			require.Equal(t, []string{tt.url}, downloads)
 		})

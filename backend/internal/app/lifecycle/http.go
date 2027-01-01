@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -16,21 +17,25 @@ import (
 // buffered result channel lets the serving goroutine publish its final error
 // while the caller is shutting down the server after cancellation.
 //
-// Cancellation starts a fresh five-second shutdown budget independent of the
+// Cancellation starts a fresh shutdown budget independent of the
 // cancelled context. A failed graceful shutdown invokes Close, then the caller
 // waits for Serve to return before combining errors. ErrServerClosed is the
 // expected HTTP termination result. Background service draining belongs to the
 // application after this HTTP phase, with its own budget.
+// Supervised serving children allow active requests up to two minutes to drain.
+// Expiry remains an error and prevents the updater from installing a candidate
+// after an incomplete shutdown. Other entry points use the five-second budget.
 
 // Serve listens at server.Addr and runs HTTP until serving ends or ctx is
 // cancelled. Listener acquisition errors return before any serving goroutine
 // starts, and ErrServerClosed is treated as expected termination.
 //
-// Cancellation invokes Shutdown with a separate five-second context, then
+// Cancellation invokes Shutdown with a separate bounded context, then
 // falls back to Close if graceful shutdown fails. It waits for the serving
 // result and joins unexpected serve or close errors with shutdown failure.
 // Successful cancellation-driven shutdown returns nil; callers perform their
-// background drain after this function returns.
+// background drain after this function returns. Supervised children allow two
+// minutes for active requests; other entry points retain five seconds.
 func Serve(ctx context.Context, server *http.Server) error {
 	var lc net.ListenConfig
 	listener, err := lc.Listen(ctx, "tcp", server.Addr)
@@ -55,7 +60,11 @@ func Serve(ctx context.Context, server *http.Server) error {
 		slog.Info("Shutting down server...")
 		// The application context is already cancelled. A fresh budget lets active
 		// HTTP requests finish before background dependencies begin their separate drain.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		budget := 5 * time.Second
+		if os.Getenv("TOKENROUTER_CHILD") == "1" {
+			budget = 120 * time.Second
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), budget)
 		defer cancel()
 		err = server.Shutdown(shutdownCtx)
 		if err != nil {

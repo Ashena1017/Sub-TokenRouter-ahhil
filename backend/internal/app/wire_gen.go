@@ -449,7 +449,7 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	updateService := provideUpdateMaintenance(releaseQuery, releaseClient)
 	systemOperationLockService := provideSystemLock(db, cfg)
 	operations := provideSystemOperations(updateService, systemOperationLockService, restarter, manager)
-	systemHandler := provideSystemHTTP(updateService, operations)
+	systemHandler := provideSystemHTTP(updateService, operations, db)
 	adminRedeemHandler := httpapi2.NewAdminRedeemHandler(redeemAdmin, redeemService)
 	backupService := provideBackup(store, cfg, secretEncryptor, db, manager)
 	backupHandler := provideBackupHTTP(backupService, userService)
@@ -613,6 +613,6 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	appPluginRuntimeReady := providePluginRuntime(cfg, pluginManager, kv, catalogService, manager)
 	appIdempotencyHTTPReady := provideIdempotencyHTTP(idempotencyCoordinator, managementHandler, archiveHandler, codexImportHandler, apiKeyHandler, adminRedeemHandler, adminSubscriptionHandler, proxyHandler, adminUserHandler, groupHandler, systemHandler, adminUsageHandler, usageHandler, paymentHandler, httpapiAdminHandler, userHandler)
 	appRuntimeReady := provideRuntime(appBstatsRuntimeReady, appModelCatalogRuntimeReady, appSettingsRuntimeReady, appAuthRuntimeReady, appMaintenanceRuntimeReady, appOpsRuntimeReady, appQueuesRuntimeReady, appJobsRuntimeReady, appCoreRuntimeReady, appPluginRuntimeReady, appIdempotencyHTTPReady, promptpolicyService)
-	application := provideApplication(httpServer, manager, appRuntimeReady, errorLogQueue)
+	application := provideApplication(httpServer, manager, db, redisClient, appRuntimeReady, errorLogQueue)
 	return application, nil
 }

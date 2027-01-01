@@ -30,8 +30,8 @@ import (
 // Completed previous files remain applied after later failure; cleanup
 // attempts session unlock under an independent budget before returning the
 // reserved connection.
-// Retired provider-precision SQL remains available for checksum comparison
-// on upgraded databases; pending copies are omitted from execution.
+// Retired precision and historical repair SQL remains checksum-addressable.
+// Pending copies yield to forward structure preparation and background jobs.
 
 // Tracking DDL, stable session-lock identity, and paired migration/index names
 // govern startup serialization, ledger recording, and targeted retry preparation.
@@ -237,9 +237,9 @@ func ApplyMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		}
 
 		// Expanding the provider rate scale rewrites the entire usage table.
-		// Billing uses four decimals, so an unapplied precision expansion is
-		// retired without claiming it ran; applied copies retain checksum checks.
-		if name == "366_provider_multiplier_precision.sql" {
+		// Released historical repairs remain checksum-addressable. Pending copies
+		// yield to bounded structure preparation and resumable background work.
+		if retiredMigration(name) {
 			continue
 		}
 

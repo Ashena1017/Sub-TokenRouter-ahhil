@@ -329,7 +329,9 @@ Key 自身的配额和滚动限额字段不受这些展示规则影响。
 
 付费购买成功后会产生 `request_source=credit_pack_purchase` 的使用记录，`model` 为套餐名称，`actual_cost` 为实付价格，成本为 0，`api_key_id` 和 `provider_id` 为 `null`。用户和管理员的使用记录均返回 `request_source`；`user` 来源筛选包含购买事件，购买事件可单独筛选。
 
-使用记录通过 `billing_allocations` 返回各份额度套餐、常规订阅和余额的实际扣额，`balance_amount_usd` 与 `subscription_amount_usd` 提供资金分类合计。界面费用从这些字段显示六位小数的来源明细：有正数套餐扣额时，用户端显示余额、套餐两行；没有套餐扣款时，只显示一行不标注种类的费用金额。管理员端追加一行提供商成本金额；`actual_cost` 仍排除额度套餐消费。统计响应的 `total_balance_cost` 为余额收入合计，包含已记录的套餐购买收入，与 `total_provider_cost` 分别展示。历史预聚合缺少完整资金明细时，`total_balance_cost` 为 `null`，不得用 `total_actual_cost` 替代。
+使用记录通过 `billing_allocations` 返回各份额度套餐、常规订阅和余额的实际扣额，`balance_amount_usd` 与 `subscription_amount_usd` 提供资金分类合计。界面费用从这些字段显示六位小数的来源明细：有正数套餐扣额时，用户端显示余额、套餐两行；没有套餐扣款时，只显示一行不标注种类的费用金额。管理员端追加一行提供商成本金额；`actual_cost` 仍排除额度套餐消费。
+
+统计响应的 `total_balance_cost` 为余额收入合计，包含已记录的套餐购买收入，与 `total_provider_cost` 分别展示。历史预聚合缺少完整资金明细时，`total_balance_cost` 为 `null`，不得用 `total_actual_cost` 替代。
 
 - 用户 JWT：`GET /api/v1/subscriptions/credit-packs` 返回上架计划 `plans`、本人所有份额 `packs` 和未使用的有效重置卡 `reset_cards`。`issued` 包含购买和管理员分配，`purchased` 只计本人付费购买。网关 `/v1/usage` 的 `source` 描述常规订阅或余额，套餐详情以此接口为准。
 - `packs` 每项包含生效、到期时间和 `used`、`daily_used`、`weekly_used`、`monthly_used`、`available`。有周限额的未撤销份额在下次周刷新早于到期时返回 `weekly_reset_at`。手动分配返回 `granted=true` 和 `price=0`，撤销后返回 `revoked_at` 和 `available=0`。

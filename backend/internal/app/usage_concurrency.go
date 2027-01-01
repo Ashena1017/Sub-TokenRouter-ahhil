@@ -101,6 +101,9 @@ func providerSlotLabel(ctx context.Context) string {
 // Redis can sum them without returning members. Other selections require one
 // label to satisfy every predicate. Unlabelled slots cannot prove a match.
 // The per-sample map reuses each group and model price lookup across slots.
+// The system source selector accepts every recorded source except user traffic.
+// Callers evaluate the returned matcher serially because its price cache is
+// shared across evaluations and has no synchronization.
 func providerSlotMatcher(ctx context.Context, filters usage.UsageLogFilters, prices *billing.PriceResolver) func(string) bool {
 	source := filters.RequestSource
 	if source == "all" {
@@ -121,7 +124,7 @@ func providerSlotMatcher(ctx context.Context, filters usage.UsageLogFilters, pri
 		if label == "" || json.Unmarshal([]byte(label), &request) != nil || request.Source == "" {
 			return false
 		}
-		if source != "" && source != request.Source && !(source == "system" && request.Source != usage.SourceUser) {
+		if source != "" && source != request.Source && (source != "system" || request.Source == usage.SourceUser) {
 			return false
 		}
 		stream, _ := usage.ApplyLegacyRequestFields(request.RequestType, false, false)

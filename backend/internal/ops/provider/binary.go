@@ -15,25 +15,23 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/upgrade"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 )
 
-// binary.go downloads release archives, selects executable entries, and
-// replaces or rolls back the installed binary.
-// Release archives use current tokenrouter names and historical sub2api names
-// for the same runtime platform. Installation prefers a current-name archive,
-// checks its initial download host, and verifies an archive hash only when
-// checksums.txt is supplied. Asset names identify staged files for checksum
-// matching and format detection; download URLs may identify GitHub API records.
-// Extraction similarly keeps a historical binary while looking for a
-// current-name entry.
+// binary.go downloads release archives and stages their executable for the
+// independent update supervisor. Linux amd64 archives include the frontend;
+// the binary and embedded assets therefore switch as one artifact. Asset names
+// identify checksum entries and archive formats, while download URLs can use
+// GitHub's authenticated numeric asset API.
 //
-// Preparation takes place beside the symlink-resolved executable. Replacement
-// moves the current binary to an adjacent backup before installing the staged
-// one, so the executable path is temporarily absent and a failed second move
-// needs restoration. Cancellation is checked before that sequence and is no
-// longer consulted during its filesystem moves. A successful update retains the
-// preceding executable, and local rollback consumes that backup.
+// Downloads and required checksum validation finish while the current service
+// runs. Extraction writes a fixed local filename, and the supervisor queue
+// checks executable capabilities and database compatibility before accepting
+// the candidate. The supervisor owns process drain, bounded schema preparation,
+// atomic executable replacement, readiness observation, and compatible recovery.
+// A successful Apply result describes a prepared handoff; durable state reports
+// when the new service is actually ready.
 
 // Release downloads accept the listed HTTPS host spellings and pass one archive
 // byte cap to the bound downloader.
@@ -56,58 +54,47 @@ type BinaryDownload interface {
 	FetchChecksumFile(context.Context, string) ([]byte, error)
 }
 
-// BinaryInstaller stages a release executable and replaces its resolved
-// installed path.
+// BinaryInstaller downloads verified artifacts and delegates managed executable switching.
 type BinaryInstaller struct {
-	// rename performs replacement and restoration moves. NewBinaryInstaller uses
-	// os.Rename, while fixtures replace it to reproduce specific failure
-	// positions.
-	rename func(string, string) error
+	// queue publishes a prepared candidate after download and extraction. Production
+	// binds the durable supervisor queue; fixtures can observe that handoff separately.
+	queue func(context.Context, string) error
 
-	// githubClient is the supplied downloader used for archives and optional
+	// githubClient is the supplied downloader used for archives and required
 	// checksums. It remains borrowed; callers provide a usable implementation
 	// before Apply.
 	githubClient BinaryDownload
 	// executable identifies the installed program path before symlink resolution.
-	// A nil constructor argument selects os.Executable; Apply and Rollback resolve
-	// that path separately on each call.
+	// A nil constructor argument selects the stable supervised executable path;
+	// Apply resolves it before creating temporary download storage.
 	executable func() (string, error)
 }
 
 // NewBinaryInstaller retains the downloader and executable-path callback,
-// selecting os.Executable when the callback is nil. It performs no installation
+// selecting the supervised executable path when the callback is nil. It performs no installation
 // or download. Callers provide a nonnil downloader for Apply and serialize
 // operations that target the same executable.
 func NewBinaryInstaller(client BinaryDownload, executable func() (string, error)) *BinaryInstaller {
 	if executable == nil {
-		executable = os.Executable
+		executable = upgrade.Executable
 	}
-	return &BinaryInstaller{githubClient: client, executable: executable, rename: os.Rename}
+	return &BinaryInstaller{githubClient: client, executable: executable, queue: upgrade.Queue}
 }
 
-// Apply installs the first platform-matching tokenrouter archive, considering
-// sub2api names only when no current-name URL was selected. It uses the last
-// checksums.txt URL when present and permits installation without that asset.
-// Supply a nonnil context/downloader and serialize maintenance of the same
-// executable and backup paths.
+// Apply downloads and stages a verified Linux amd64 release for managed switching.
+// The caller serializes accepted maintenance and supplies its operation context.
+// Downloads complete while the current service remains available, and a
+// successful return means the supervisor accepted a durable handoff.
 //
-// The selected asset name supplies the staged filename, checksum identity, and
-// archive format. Names containing directory separators are rejected before
-// staging. The download URL is passed unchanged to the downloader, including
-// numeric API paths or query parameters.
-//
-// The executable path is resolved through symlinks, and staging beside that
-// resolved file keeps rename moves on its filesystem. Downloads, optional hash
-// checking, extraction, and permission changes precede the cancellation check.
-// Once replacement begins, context is no longer consulted: the old file moves
-// to .backup, then the staged file moves into place.
-//
-// The pair of renames leaves a gap at the executable path. Failure of the
-// second move attempts restoration; restoration failure leaves the caller to
-// inspect the combined error and remaining backup. Successful installation
-// retains the backup for Rollback, while a later update attempts to remove it
-// before creating another.
+// Checksum verification precedes extraction and candidate compatibility checks.
+// The supervisor retains the previous executable, drains the serving child,
+// prepares bounded schema changes, and observes the new child's readiness.
+// Installation success is reported through persistent state after those phases;
+// this method never treats a downloaded archive as a running update.
 func (s *BinaryInstaller) Apply(ctx context.Context, releaseAssets []ops.Asset) error {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		return fmt.Errorf("managed updates require Linux amd64")
+	}
 	archiveName := s.getArchiveName()
 	var archiveAsset ops.Asset
 	var checksumURL string
@@ -145,6 +132,9 @@ func (s *BinaryInstaller) Apply(ctx context.Context, releaseAssets []ops.Asset) 
 	if err := validateDownloadURL(archiveAsset.DownloadURL); err != nil {
 		return fmt.Errorf("invalid download URL: %w", err)
 	}
+	if checksumURL == "" {
+		return fmt.Errorf("release checksums.txt is required")
+	}
 	if checksumURL != "" {
 		if err := validateDownloadURL(checksumURL); err != nil {
 			return fmt.Errorf("invalid checksum URL: %w", err)
@@ -162,9 +152,8 @@ func (s *BinaryInstaller) Apply(ctx context.Context, releaseAssets []ops.Asset) 
 
 	exeDir := filepath.Dir(exePath)
 
-	// Staging beside the symlink-resolved executable gives both replacement moves
-	// that directory filesystem. Deferred removal is best effort and does not
-	// change the install result.
+	// Staging beside the resolved executable keeps preparation on its filesystem.
+	// The queue copies accepted files before this temporary directory is removed.
 	tempDir, err := os.MkdirTemp(exeDir, ".tokenrouter-update-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
@@ -178,9 +167,8 @@ func (s *BinaryInstaller) Apply(ctx context.Context, releaseAssets []ops.Asset) 
 		return fmt.Errorf("download failed: %w", err)
 	}
 
-	// A nonempty selected checksums.txt URL enables filename-specific hash
-	// verification. Releases without this asset proceed directly to extraction and
-	// carry no verified archive hash from this path.
+	// Required checksum metadata binds the downloaded archive to its published
+	// filename before executable extraction or database compatibility inspection.
 	if checksumURL != "" {
 		if err := s.verifyChecksum(ctx, archivePath, checksumURL); err != nil {
 			return fmt.Errorf("checksum verification failed: %w", err)
@@ -196,73 +184,16 @@ func (s *BinaryInstaller) Apply(ctx context.Context, releaseAssets []ops.Asset) 
 		return fmt.Errorf("chmod failed: %w", err)
 	}
 
-	// Move the installed file to .backup before moving the staged binary into
-	// place. These separate moves temporarily remove the executable path; a
-	// second-move failure requires compensation.
-	backupPath := exePath + ".backup"
-
-	// Honor cancellation after preparation and before any backup removal. After
-	// this check, replacement and restoration use filesystem moves without another
-	// context check.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// A later update replaces the prior rollback candidate. Ignore failure
-	// removing that older backup and let the subsequent rename report any
-	// inability to create its new backup.
-	_ = os.Remove(backupPath)
-
-	if err := s.rename(exePath, backupPath); err != nil {
-		return fmt.Errorf("backup failed: %w", err)
-	}
-
-	if err := s.rename(newBinaryPath, exePath); err != nil {
-		// The first move already removed the installed path. Attempt to restore it
-		// from the new backup, retaining both failure descriptions if compensation
-		// also fails.
-		if restoreErr := s.rename(backupPath, exePath); restoreErr != nil {
-			return fmt.Errorf("replace failed and restore failed: %w (restore error: %v)", err, restoreErr)
-		}
-		return fmt.Errorf("replace failed (restored backup): %w", err)
-	}
-
-	// The completed update leaves its immediately preceding executable in the
-	// backup path. Rollback consumes it, and the next update attempts to replace
-	// it with that update predecessor.
-	return nil
+	// Queue copies the candidate and predecessor before publishing a handoff.
+	// Durable supervisor state records later switching and readiness outcomes.
+	return s.queue(ctx, newBinaryPath)
 }
 
-// Rollback resolves the current executable and replaces it with its adjacent
-// .backup through rename. Callers serialize it with installation and handle its
-// error before restart. A missing backup fails; success consumes that backup,
-// and no replacement backup of the current binary is retained. Resolving the
-// current path happens first, so its absence fails even when a backup remains.
+// Rollback stages the managed predecessor after inspecting current database compatibility.
+// It retains the saved executable and rejects unsupported old programs. Completion
+// is reported by supervisor state after restart, just like a normal update.
 func (s *BinaryInstaller) Rollback() error {
-	exePath, err := s.executable()
-	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return fmt.Errorf("failed to resolve symlinks: %w", err)
-	}
-
-	backupFile := exePath + ".backup"
-	// Only recognized backup absence stops at Stat. Other stat errors proceed to
-	// rename, whose result decides whether the saved executable can replace the
-	// current path.
-	if _, err := os.Stat(backupFile); os.IsNotExist(err) {
-		return fmt.Errorf("no backup found")
-	}
-
-	// A successful rename consumes the saved executable and replaces the installed
-	// path. It does not save the displaced current binary as another rollback
-	// candidate.
-	if err := s.rename(backupFile, exePath); err != nil {
-		return fmt.Errorf("rollback failed: %w", err)
-	}
-
-	return nil
+	return upgrade.QueueRollback(context.Background())
 }
 
 // downloadFile delegates the asset URL and destination to the borrowed

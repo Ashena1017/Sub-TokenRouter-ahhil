@@ -116,6 +116,8 @@ func RegisterOpsRoutes(admin *gin.RouterGroup, endpoint *OpsHandler) {
 func RegisterSystemRoutes(admin *gin.RouterGroup, endpoint *SystemHandler, stepUpAuth gin.HandlerFunc) {
 	system := admin.Group("/system")
 	{
+		adminapi.Register(system, ManagementOperations["system.update_status.list"], endpoint.UpdateStatus)
+		adminapi.Register(system, ManagementOperations["system.revenue_backfill.update"], stepUpAuth, endpoint.PauseRevenue)
 		adminapi.Register(system, ManagementOperations["system.version.list"], endpoint.GetVersion)
 		adminapi.Register(system, ManagementOperations["system.check_updates.list"], endpoint.CheckUpdates)
 		adminapi.Register(system, ManagementOperations["system.rollback_versions.list"], endpoint.GetRollbackVersions)

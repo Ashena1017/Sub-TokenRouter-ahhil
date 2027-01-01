@@ -7,7 +7,9 @@ import (
 )
 
 // aggregation_state.go merges usage-aggregation progress changes while
-// detecting superseded manual backfill work.
+// detecting superseded manual backfill work. RevenueBackfillState separately
+// describes the fixed-window revenue repair; it does not imply ordinary
+// analytics coverage or completion.
 // Live aggregation and administrator backfill requests can update the same
 // progress row between reads. Each change kind owns a subset of fields, so a
 // live watermark update keeps the current manual target and a manual request
@@ -51,6 +53,20 @@ type AnalyticsStateChange struct {
 	// read by the worker. AnalyticsManualProgress compares both with the locked
 	// row before publishing or clearing its progress.
 	ExpectedManualStart, ExpectedManualCursor *time.Time // observed manual request timestamp pair
+}
+
+// RevenueBackfillState exposes progress independently of generic analytics coverage.
+type RevenueBackfillState struct {
+	StartAt   time.Time `json:"start_at"`   // inclusive repair window
+	EndAt     time.Time `json:"end_at"`     // exclusive fixed endpoint
+	Phase     string    `json:"phase"`      // durable processing phase
+	Paused    bool      `json:"paused"`     // operator or error pause
+	CursorAt  time.Time `json:"cursor_at"`  // last committed source timestamp
+	CursorID  int64     `json:"cursor_id"`  // last committed source identifier
+	PublishAt time.Time `json:"publish_at"` // next aggregate bucket
+	Processed int64     `json:"processed"`  // committed source rows examined
+	LastError string    `json:"last_error"` // pause cause when present
+	UpdatedAt time.Time `json:"updated_at"` // last committed progress time
 }
 
 // ApplyAnalyticsStateChange merges the fields owned by change.Kind into current

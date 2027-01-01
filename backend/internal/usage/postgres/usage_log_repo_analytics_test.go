@@ -627,8 +627,8 @@ func TestTodayWindowReReadsWatermarkBeforeTodayQuery(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"total_requests", "input_tokens", "output_tokens", "cache_tokens",
 			"cache_creation_tokens", "cache_read_tokens", "total_cost", "actual_cost",
-			"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests",
-		}).AddRow(int64(1), int64(10), int64(5), int64(0), int64(0), int64(0), 1.0, 1.0, 1.0, int64(100), int64(1), int64(0)))
+			"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests", "balance_cost",
+		}).AddRow(int64(1), int64(10), int64(5), int64(0), int64(0), int64(0), 1.0, 1.0, 1.0, int64(100), int64(1), int64(0), 1.0))
 	mock.ExpectQuery("(?s)FROM usage_logs.*created_at >= \\$3").
 		WillReturnRows(sqlmock.NewRows([]string{"requests", "tokens"}).AddRow(int64(5), int64(75)))
 
@@ -954,8 +954,8 @@ func TestUserDashboardAnalyticsRetriesAcrossLocalMidnightRollover(t *testing.T) 
 			WillReturnRows(sqlmock.NewRows([]string{
 				"total_requests", "input_tokens", "output_tokens", "cache_tokens",
 				"cache_creation_tokens", "cache_read_tokens", "total_cost", "actual_cost",
-				"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests",
-			}).AddRow(int64(1), int64(10), int64(5), int64(0), int64(0), int64(0), 1.0, 1.0, 1.0, int64(100), int64(1), int64(0)))
+				"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests", "balance_cost",
+			}).AddRow(int64(1), int64(10), int64(5), int64(0), int64(0), int64(0), 1.0, 1.0, 1.0, int64(100), int64(1), int64(0), 1.0))
 		mock.ExpectQuery("(?s)FROM usage_logs.*created_at >= \\$3").
 			WithArgs(int64(7), int64(0), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"requests", "tokens"}).AddRow(int64(5), int64(75)))
@@ -1034,8 +1034,8 @@ func TestUserDashboardAnalyticsRetriesAcrossLocalMidnightRollover(t *testing.T) 
 			WillReturnRows(sqlmock.NewRows([]string{
 				"total_requests", "input_tokens", "output_tokens", "cache_tokens",
 				"cache_creation_tokens", "cache_read_tokens", "total_cost", "actual_cost",
-				"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests",
-			}).AddRow(int64(1), int64(10), int64(5), int64(0), int64(0), int64(0), 1.0, 1.0, 1.0, int64(100), int64(1), int64(0)))
+				"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests", "balance_cost",
+			}).AddRow(int64(1), int64(10), int64(5), int64(0), int64(0), int64(0), 1.0, 1.0, 1.0, int64(100), int64(1), int64(0), 1.0))
 		mock.ExpectQuery("(?s)FROM usage_logs.*created_at >= \\$3").
 			WithArgs(int64(7), int64(9), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"requests", "tokens"}).AddRow(int64(5), int64(75)))
@@ -1115,8 +1115,8 @@ func TestUserDashboardAnalyticsRetriesAcrossLocalMidnightRollover(t *testing.T) 
 			WillReturnRows(sqlmock.NewRows([]string{
 				"total_requests", "input_tokens", "output_tokens", "cache_tokens",
 				"cache_creation_tokens", "cache_read_tokens", "total_cost", "actual_cost",
-				"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests",
-			}).AddRow(int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), 0.0, 0.0, 0.0, int64(0), int64(0), int64(0)))
+				"provider_cost", "total_duration_ms", "duration_count", "incomplete_cost_requests", "balance_cost",
+			}).AddRow(int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), 0.0, 0.0, 0.0, int64(0), int64(0), int64(0), 0.0))
 		mock.ExpectQuery("(?s)FROM usage_logs.*created_at >= \\$3").
 			WithArgs(int64(7), int64(0), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"requests", "tokens"}).AddRow(int64(0), int64(0)))

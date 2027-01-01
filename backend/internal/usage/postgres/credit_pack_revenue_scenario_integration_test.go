@@ -26,7 +26,7 @@ import (
 // and reports compare live rows with rebuilt buckets for the same user.
 
 // TestCreditPackRevenueReports exercises two paid grants, an idempotent retry,
-// and mixed consumption with six-place provider rates. Purchase events add
+// and mixed consumption with four-place provider rates. Purchase events add
 // revenue but no model requests, and zero-rate observations add no provider cost.
 func TestCreditPackRevenueReports(t *testing.T) {
 	client := testEntClient(t)
@@ -37,7 +37,7 @@ func TestCreditPackRevenueReports(t *testing.T) {
 	calendar := timezone.NewCalendarWithClock(time.UTC, func() time.Time { return now })
 	user := mustCreateUser(t, client, &identity.User{Balance: 500})
 	key := mustCreateApiKey(t, client, &apikey.APIKey{UserID: user.ID})
-	rate := 0.123456
+	rate := 0.1235
 	upstream := mustCreateProvider(t, client, &provider.Record{Name: uuid.NewString(), RateMultiplier: &rate})
 	packs := billing.CreditPacks{Store: billingpostgres.NewCreditPackStore(integrationDB, calendar)}
 	plan, err := packs.Save(ctx, billing.CreditPackPlan{
@@ -132,8 +132,8 @@ SET live_watermark=$1,coverage_start=$2,source_oldest_at=$2 WHERE id=1`, end, st
 			fee      float64 // reported customer revenue
 			cost     float64 // reported provider expense
 		}{
-			{"all", 8, 207, 2.962944},
-			{usage.SourceUser, 7, 207, 2.962944},
+			{"all", 8, 207, 2.964},
+			{usage.SourceUser, 7, 207, 2.964},
 			{usage.SourceCreditPackPurchase, 0, 200, 0},
 			{"system", 1, 0, 0},
 		} {

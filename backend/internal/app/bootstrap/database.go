@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -21,21 +22,25 @@ import (
 // Database initialization fixes the process timezone before constructing the
 // shared PostgreSQL pool. Migrations run before persistent system secrets are
 // loaded, and complete configuration validation runs after those secrets have
-// populated cfg. A ten-minute context bounds migration retries and secret
-// initialization while retaining the caller's cancellation signal.
+// populated cfg. Unsupervised initialization uses a ten-minute retry budget; supervised children
+// apply pending schema once within twenty-five seconds before loading secrets.
 //
 // Ent and direct SQL consumers use the same pool, so successful construction
 // transfers closing responsibility to the returned Ent client. Failed
 // initialization closes the acquired pool and joins any close error with the
 // original failure. This prevents a migration or secret failure from leaving
 // an application connection pool open during aborted startup.
+// Supervised children apply pending files once under a short startup budget.
+// Online updates prepare their schema before the child is launched, and retired
+// historical repairs are handled by the revenue worker after serving begins.
 
 // InitEnt initializes the timezone and database, then returns an Ent client and
 // its shared SQL pool. Migrations complete before secret loading updates cfg,
 // and full configuration validation follows that update.
 //
-// Migration retries and secret initialization share a ten-minute budget derived
-// from ctx. The caller closes the Ent client on success, which also closes the
+// Migration work and secret initialization share the caller-derived budget.
+// Supervised children apply once within twenty-five seconds; other callers
+// retain ten minutes with transient retries. The caller closes the Ent client on success, which also closes the
 // pool used by direct SQL consumers. Failure closes an acquired pool before
 // returning and retains cleanup errors in the returned error chain.
 func InitEnt(ctx context.Context, cfg *config.Config) (_ *ent.Client, _ *sql.DB, resultErr error) {
@@ -54,11 +59,19 @@ func InitEnt(ctx context.Context, cfg *config.Config) (_ *ent.Client, _ *sql.DB,
 
 	// Bound retries and secret initialization together so repeated migration
 	// failures cannot consume a fresh full deadline before secret loading starts.
-	migrationCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	budget := 10 * time.Minute
+	if os.Getenv("TOKENROUTER_CHILD") == "1" {
+		budget = 25 * time.Second
+	}
+	migrationCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	if err := postgresinfra.InitializeWithRetry(migrationCtx, func(ctx context.Context) error {
-		return postgresinfra.ApplyMigrations(ctx, db, migrations.FS)
-	}); err != nil {
+	apply := func(ctx context.Context) error { return postgresinfra.ApplyMigrations(ctx, db, migrations.FS) }
+	if os.Getenv("TOKENROUTER_CHILD") == "1" {
+		err = apply(migrationCtx)
+	} else {
+		err = postgresinfra.InitializeWithRetry(migrationCtx, apply)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
 

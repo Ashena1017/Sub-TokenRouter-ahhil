@@ -3,11 +3,13 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/upgrade"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	opsadapter "github.com/TokenFlux/TokenRouter/internal/ops/provider"
 )
@@ -41,6 +43,35 @@ type updateQueriesFixture struct {
 // updateInstallerRecorder captures installation metadata for eligibility tests.
 type updateInstallerRecorder struct {
 	assets []ops.Asset // assets accepted by Apply
+}
+
+// TestCheckUpdateSameVersionBuildIdentity compares two builds under one release tag.
+// Cached and fresh metadata must discover a differing commit, while the same
+// commit and releases lacking an identity keep the installation current.
+func TestCheckUpdateSameVersionBuildIdentity(t *testing.T) {
+	previous := upgrade.Running
+	upgrade.Running = upgrade.Build{Version: "0.6.7", Commit: strings.Repeat("a", 40), Protocol: 1, DataEpoch: 1}
+	t.Cleanup(func() { upgrade.Running = previous })
+	for _, scenario := range []struct {
+		name   string // build comparison case
+		body   string // release identity marker
+		update bool   // expected update availability
+	}{
+		{"different commit", "<!-- tokenrouter-build: " + strings.Repeat("b", 40) + " -->", true},
+		{"same commit", "<!-- tokenrouter-build: " + strings.Repeat("a", 40) + " -->", false},
+		{"no marker", "Release notes", false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			service := newMaintenanceUpdateForTest(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{release: &ops.GitHubRelease{TagName: "v0.6.7", Body: scenario.body}}, "0.6.7", "release")
+			for _, force := range []bool{true, false} {
+				info, err := service.CheckUpdate(t.Context(), force)
+				require.NoError(t, err)
+				require.Equal(t, scenario.update, info.HasUpdate)
+				require.Equal(t, upgrade.Running.Commit, info.CurrentCommit)
+				require.Equal(t, !force, info.Cached)
+			}
+		})
+	}
 }
 
 // CheckUpdate returns the supplied fixture result for installation admission checks.

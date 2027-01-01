@@ -18,6 +18,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/ops/maintenance"
 	opspostgres "github.com/TokenFlux/TokenRouter/internal/ops/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
+	usagepostgres "github.com/TokenFlux/TokenRouter/internal/usage/postgres"
 )
 
 // maintenance.go assembles backup and system maintenance services and registers
@@ -114,6 +115,8 @@ func databaseHeavyMaintenanceLock(db *sql.DB) func(context.Context) (func(), boo
 
 // provideSystemHTTP combines release updates and maintenance operations for
 // system administration.
-func provideSystemHTTP(update *maintenance.UpdateService, core *maintenance.Operations) *oh.SystemHandler {
-	return oh.NewSystemRuntimeHandler(update, core)
+func provideSystemHTTP(update *maintenance.UpdateService, core *maintenance.Operations, db *sql.DB) *oh.SystemHandler {
+	handler := oh.NewSystemRuntimeHandler(update, core)
+	handler.Revenue = usagepostgres.NewRevenueBackfill(db)
+	return handler
 }

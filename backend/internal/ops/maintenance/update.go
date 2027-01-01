@@ -2,17 +2,22 @@ package maintenance
 
 import (
 	"context"
+	"strings"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/upgrade"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
 // update.go selects release assets for updates and requested rollbacks, then
 // delegates binary installation.
-// Installing a selected version depends on available update or rollback candidates.
+// Preparing a selected version depends on available update or rollback candidates.
 // The service delegates release selection to the shared query object, then passes
 // only the selected asset metadata to its installer. Local previous-binary rollback
 // is a separate installer operation that performs no release-candidate lookup.
+// Managed release metadata includes a commit marker so replacement builds under
+// one version tag remain discoverable. The installer checks the downloaded
+// executable's capabilities before it publishes an update handoff.
 
 // Update eligibility errors distinguish confirmed current versions, failed
 // checks, missing installation metadata, and rejected rollback selections before
@@ -43,14 +48,10 @@ type ReleaseQueries interface {
 
 // Installer applies selected binary assets or restores the locally retained previous executable.
 type Installer interface {
-	// Apply installs an appropriate binary from the supplied release assets under ctx.
-	// The technical installer owns download, optional checksum verification, extraction,
-	// replacement, and compensation; errors return before maintenance reports completion.
-	//
-	// The binary adapter checks cancellation before replacing the executable, then
-	// completes replacement or attempts restoration of its backup on failure. Success
-	// means the selected binary is in place, while an error can include a failed
-	// compensation outcome that the caller must inspect before requesting restart.
+	// Apply prepares a verified candidate for supervised switching under ctx.
+	// The adapter checks capabilities and current database compatibility before
+	// durable handoff. Success means prepared; persistent supervisor state reports
+	// later readiness or recovery after the serving process exits.
 	Apply(context.Context, []ops.Asset) error
 	// Rollback restores the installer-held previous executable and returns any failure.
 	// It has no context parameter, so maintenance checks cancellation before invoking
@@ -71,6 +72,57 @@ type UpdateService struct {
 // so callers also use that instance for update and rollback display information.
 func NewUpdateService(query ReleaseQueries, installer Installer) *UpdateService {
 	return &UpdateService{query, installer}
+}
+
+// CheckUpdate combines release ordering with the identity of same-version rebuilds.
+// The release body supplies a commit marker written by publication tooling.
+// Missing markers retain ordinary version ordering and never invent a target identity.
+func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*ops.UpdateInfo, error) {
+	info, err := s.ReleaseQueries.CheckUpdate(ctx, force)
+	if err != nil || info == nil {
+		return info, err
+	}
+	info.CurrentCommit = upgrade.Running.Commit
+	if info.ReleaseInfo != nil {
+		_, tail, ok := strings.Cut(info.ReleaseInfo.Body, "<!-- tokenrouter-build: ")
+		if ok {
+			commit, _, closed := strings.Cut(tail, " -->")
+			if closed && len(commit) == 40 {
+				info.TargetCommit = commit
+				if strings.TrimPrefix(info.CurrentVersion, "v") == strings.TrimPrefix(info.LatestVersion, "v") && commit != info.CurrentCommit {
+					info.HasUpdate = true
+				}
+			}
+		}
+	}
+	return info, nil
+}
+
+// ListRollbackVersions offers releases declaring managed build metadata.
+// Downloaded candidates still undergo capability and database inspection before
+// switching. Releases predating that protocol are omitted from the web choices.
+func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]ops.RollbackVersion, error) {
+	versions, err := s.ReleaseQueries.ListRollbackVersions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := s.FetchRollbackCandidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool)
+	for _, candidate := range candidates {
+		if strings.Contains(candidate.Body, "<!-- tokenrouter-build: ") {
+			allowed[strings.TrimPrefix(candidate.TagName, "v")] = true
+		}
+	}
+	result := make([]ops.RollbackVersion, 0)
+	for _, version := range versions {
+		if allowed[strings.TrimPrefix(version.Version, "v")] {
+			result = append(result, version)
+		}
+	}
+	return result, nil
 }
 
 // Rollback delegates previous-executable restoration to the retained installer.
