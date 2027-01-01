@@ -109,10 +109,10 @@ func (Provider) Fields() []ent.Field {
 
 		// rate_multiplier scales provider costs and quota accounting. Zero is
 		// a valid free-cost multiplier; Record.BillingRateMultiplier treats absent
-		// or negative values as one. Six fractional digits survive storage and
+		// or negative values as one. Four fractional digits survive storage and
 		// calculation; user charges use their own funding multipliers.
 		field.Float("rate_multiplier").
-			SchemaType(map[string]string{dialect.Postgres: "decimal(12,6)"}).
+			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(1.0),
 
 		// Stored provider activation state.

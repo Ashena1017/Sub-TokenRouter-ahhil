@@ -53,7 +53,7 @@
 | Apple Container | 新栈标记 `org.tokenrouter.stack` | `sub2api-apple*` 按 `org.sub2api.stack` 核对归属原地复用，混用或归属不符即停；新旧脚本共用互斥锁；`TOKENROUTER_ENV_FILE` 与 `APPLE_CONTAINER_TOKENROUTER_IMAGE` 兼容旧变量 |
 | 数据库与品牌名 | 历史 SQL、校验和、库名、卷与安装锁不改名 | 迁移 283 仅更新恰好等于旧品牌名的展示设置；回退二进制不自动改回旧品牌名 |
 
-Linux 发布模式提供 amd64、arm64 两个归档及 checksums.txt，归档包含 Web 界面；模式选择见[发布流程](development_workflow.md#发布)。
+Linux 发布模式提供 amd64 归档及 checksums.txt，归档包含 Web 界面；模式选择见[发布流程](development_workflow.md#发布)。
 
 安装器的 `--help` 和 `-h` 在检测已有安装之前显示帮助，新旧部署目录共存时也可使用。安装、升级及卸载命令仍会检测目录冲突并停止操作。
 
@@ -71,7 +71,7 @@ Linux 发布模式提供 amd64、arm64 两个归档及 checksums.txt，归档包
 <a id="migration_execution"></a>
 ## 迁移执行
 
-`backend/migrations/*.sql` 经 `go:embed` 编入二进制，文件名即身份，通过固定 PostgreSQL advisory lock 按字典序串行执行。`schema_migrations` 记录去首尾空白的 SHA-256 与执行时间；校验和不匹配即拒启动（runner 显式历史兼容项除外）。
+`backend/migrations/*.sql` 经 `go:embed` 编入二进制，文件名即身份，通过固定 PostgreSQL advisory lock 按字典序串行执行。`366_provider_multiplier_precision.sql` 已停用：未执行的数据库跳过它且不补写记录，已执行的数据库继续核对其原始校验和。其他迁移按文件名顺序执行。`schema_migrations` 记录去首尾空白的 SHA-256 与执行时间；校验和不匹配即拒启动（runner 显式历史兼容项除外）。
 
 | 模式 | 文件命名 | 执行与约束 |
 | --- | --- | --- |

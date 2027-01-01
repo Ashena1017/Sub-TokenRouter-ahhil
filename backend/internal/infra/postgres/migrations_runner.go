@@ -30,6 +30,8 @@ import (
 // Completed previous files remain applied after later failure; cleanup
 // attempts session unlock under an independent budget before returning the
 // reserved connection.
+// Retired provider-precision SQL remains available for checksum comparison
+// on upgraded databases; pending copies are omitted from execution.
 
 // Tracking DDL, stable session-lock identity, and paired migration/index names
 // govern startup serialization, ledger recording, and targeted retry preparation.
@@ -147,6 +149,8 @@ type advisoryLockConnection interface {
 // reserved session, rejecting nil db. Nonempty files are trimmed and hashed;
 // an already recorded filename is skipped only when its checksum matches or
 // both checksums belong to that named compatibility rule.
+// The retired provider-precision migration is checked when already recorded
+// and skipped without a tracking row when it has never been applied.
 //
 // Ordinary SQL and its record use one transaction, with rollback attempted
 // after execution or commit failure. Nontransactional files execute
@@ -230,6 +234,13 @@ func ApplyMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		}
 		if !errors.Is(rowErr, sql.ErrNoRows) {
 			return fmt.Errorf("check migration %s: %w", name, rowErr)
+		}
+
+		// Expanding the provider rate scale rewrites the entire usage table.
+		// Billing uses four decimals, so an unapplied precision expansion is
+		// retired without claiming it ran; applied copies retain checksum checks.
+		if name == "366_provider_multiplier_precision.sql" {
+			continue
 		}
 
 		nonTx, err := validateMigrationExecutionMode(name, content)

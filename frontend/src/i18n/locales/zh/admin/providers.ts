@@ -1361,7 +1361,7 @@ export default {
     priority: '优先级',
     priorityHint: '优先级越小的提供商优先使用',
     billingRateMultiplier: '提供商计费倍率',
-    billingRateMultiplierHint: '最多 6 位小数；0 表示提供商成本为 0，仅影响提供商计费',
+    billingRateMultiplierHint: '最多 4 位小数；0 表示提供商成本为 0，仅影响提供商计费',
     expiresAt: '过期时间',
     expiresAtHint: '留空表示不过期',
     expiresAtTimezoneHint: '输入按浏览器本地时区（{timezone}）解释。',

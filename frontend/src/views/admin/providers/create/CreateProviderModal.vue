@@ -982,7 +982,7 @@
                   v-model.number="form.rate_multiplier"
                   type="number"
                   min="0"
-                  step="0.000001"
+                  step="0.0001"
                   class="input"
                 />
                 <p class="input-hint">{{ t('admin.providers.billingRateMultiplierHint') }}</p>

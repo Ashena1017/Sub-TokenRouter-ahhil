@@ -479,7 +479,7 @@
             </template>
             <template #cell-rate_multiplier="{ row }">
               <span class="text-sm font-mono text-gray-700 dark:text-gray-300">
-                {{ formatMultiplier(row.rate_multiplier ?? 1, 6) }}x
+                {{ formatMultiplier(row.rate_multiplier ?? 1) }}x
               </span>
             </template>
             <template #cell-priority="{ row }">

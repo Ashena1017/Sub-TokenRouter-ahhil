@@ -10,8 +10,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/migrations"
 )
 
-// credit_pack_revenue_scenario_integration_test.go exercises migrations 365 and
-// 366 against PostgreSQL fixtures. Historical purchases and consumption straddle
+// credit_pack_revenue_scenario_integration_test.go exercises migration 365
+// against PostgreSQL fixtures. Historical purchases and consumption straddle
 // the repair window, while balance snapshots and independent provider expenses
 // establish which financial observations the upgrade may change.
 
@@ -112,46 +112,4 @@ FROM usage_logs WHERE request_source='credit_pack_purchase'`).Scan(&purchases, &
 	require.NoError(t, err)
 	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE request_source='credit_pack_purchase'`).Scan(&purchases))
 	require.Equal(t, 2, purchases)
-}
-
-// TestProviderMultiplierPrecisionMigration starts with four-place configuration
-// and upgrades its storage. Six-place inputs survive database rounding and
-// arithmetic, including a zero rate producing exactly zero provider expense.
-func TestProviderMultiplierPrecisionMigration(t *testing.T) {
-	const filename = "366_provider_multiplier_precision.sql"
-	tx := historicalTx(t, filename)
-	ctx := t.Context()
-	_, err := tx.ExecContext(ctx, `INSERT INTO providers(id,name,platform,type,credentials,rate_multiplier)
-VALUES(501,'precision','openai','apikey','{}',0.1234)`)
-	require.NoError(t, err)
-	upgrade, err := migrations.FS.ReadFile(filename)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, string(upgrade))
-	require.NoError(t, err)
-	var rate float64
-	require.NoError(t, tx.QueryRowContext(ctx, `SELECT rate_multiplier FROM providers WHERE id=501`).Scan(&rate))
-	require.Equal(t, 0.1234, rate)
-	for _, test := range []struct {
-		input string  // submitted numeric rate
-		want  float64 // persisted six-place rate
-		cost  float64 // two-unit provider expense
-	}{
-		{"0.123456", 0.123456, 0.246912},
-		{"0.000001", 0.000001, 0.000002},
-		{"0.1234565", 0.123457, 0.246914},
-		{"0", 0, 0},
-	} {
-		_, err = tx.ExecContext(ctx, `UPDATE providers SET rate_multiplier=$1 WHERE id=501`, test.input)
-		require.NoError(t, err)
-		var cost float64
-		require.NoError(t, tx.QueryRowContext(ctx, `SELECT rate_multiplier,2*rate_multiplier FROM providers WHERE id=501`).Scan(&rate, &cost))
-		require.Equal(t, test.want, rate)
-		require.Equal(t, test.cost, cost)
-	}
-	var sixPlaceColumns int
-	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM information_schema.columns
-WHERE table_schema='public' AND numeric_precision=12 AND numeric_scale=6
-AND ((table_name='providers' AND column_name='rate_multiplier')
-OR (table_name='usage_logs' AND column_name='provider_rate_multiplier'))`).Scan(&sixPlaceColumns))
-	require.Equal(t, 2, sixPlaceColumns)
 }

@@ -214,12 +214,12 @@ func (UsageLog) Fields() []ent.Field {
 
 		// provider_rate_multiplier snapshots the provider cost multiplier. Usage
 		// statistics treat historical null values as one, independently of the
-		// user-side amounts recorded in the funding fields. Six fractional digits
+		// user-side amounts recorded in the funding fields. Four fractional digits
 		// match the provider configuration used for quota accounting.
 		field.Float("provider_rate_multiplier").
 			Optional().
 			Nillable().
-			SchemaType(map[string]string{dialect.Postgres: "decimal(12,6)"}),
+			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}),
 
 		// Legacy funding category: zero for balance, one for subscription.
 		field.Int8("billing_type").

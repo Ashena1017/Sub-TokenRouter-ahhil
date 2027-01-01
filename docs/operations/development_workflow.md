@@ -474,7 +474,7 @@ make security
 
 ### Release Workflow 与公告
 
-只发布 Linux 安装包时，手动运行 workflow 并启用 `linux_only`，或在推送版本 tag 前将仓库变量 `LINUX_ONLY_RELEASE` 设为 `true`。该模式优先于 simple release，构建 Linux amd64 和 arm64，并通过 `.goreleaser.linux.yaml` 发布两个包含 Web 界面的归档和 `checksums.txt`；容器镜像及其他系统的构建步骤跳过。
+默认发布 Linux amd64 安装包，手动运行 workflow 的 `linux_only` 默认为 `true`。该模式优先于 simple release，通过 `.goreleaser.linux.yaml` 发布包含 Web 界面的 amd64 归档和 `checksums.txt`；容器镜像及其他架构、系统的构建步骤跳过。显式将 `linux_only` 或仓库变量 `LINUX_ONLY_RELEASE` 设为 `false` 才会恢复其他发布模式。
 
 仓库变量影响后续 tag 发布，单次发布使用后应恢复之前的值。
 

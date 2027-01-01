@@ -55,6 +55,8 @@ func (r *ProviderStore) Create(ctx context.Context, record *provider.Record) err
 // uses the supplied client's transaction ownership and performs no group or
 // event write. The caller therefore coordinates associations and publication
 // around this mutable record result.
+// Supplied rates use BillingRateMultiplier so expanded database columns also
+// store the four-place value used by cost and quota calculations.
 func CreateRecord(ctx context.Context, client *dbent.Client, record *provider.Record) error {
 	if record == nil {
 		return provider.ErrProviderNilInput
@@ -78,7 +80,7 @@ func CreateRecord(ctx context.Context, client *dbent.Client, record *provider.Re
 		SetAutoPauseOnExpired(record.AutoPauseOnExpired)
 
 	if record.RateMultiplier != nil {
-		builder.SetRateMultiplier(*record.RateMultiplier)
+		builder.SetRateMultiplier(record.BillingRateMultiplier())
 	}
 	if record.LoadFactor != nil {
 		builder.SetLoadFactor(*record.LoadFactor)

@@ -110,6 +110,8 @@ func (r *ProviderStore) updateProvider(ctx context.Context, provider *acctcore.R
 // values because this builder omits them. The supplied record receives the
 // merged values before Save completes, and the caller owns the surrounding
 // transaction and event write.
+// Rate writes use BillingRateMultiplier to keep storage and published costs
+// at four-place precision even when the column supports a wider scale.
 func (r *ProviderStore) updateLockedProvider(ctx context.Context, client *dbent.Client, provider *acctcore.Record, change *acctcore.ConfigurationChange) (*dbent.Provider, error) {
 	if change != nil {
 		current, err := r.lockConfigurationRecord(ctx, client, provider.ID)
@@ -152,7 +154,7 @@ func (r *ProviderStore) updateLockedProvider(ctx context.Context, client *dbent.
 		AddVersion(1)
 
 	if provider.RateMultiplier != nil {
-		builder.SetRateMultiplier(*provider.RateMultiplier)
+		builder.SetRateMultiplier(provider.BillingRateMultiplier())
 	}
 	if provider.LoadFactor != nil {
 		builder.SetLoadFactor(*provider.LoadFactor)

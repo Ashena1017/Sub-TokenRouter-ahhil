@@ -1,6 +1,6 @@
 # release.yml builds and publishes versioned TokenRouter artifacts from annotated
 # tags. The selected release mode determines the binary matrix and packaging
-# configuration together, so Linux archive releases build their two architectures
+# configuration together, so Linux archive releases build the amd64 target
 # and publish installation instructions matching those downloadable packages.
 name: Release
 
@@ -20,16 +20,16 @@ on:
         type: boolean
         default: false
       linux_only:
-        description: 'Publish Linux amd64 and arm64 archives with checksums'
+        description: 'Publish the Linux amd64 archive with checksums'
         required: false
         type: boolean
-        default: false
+        default: true
 
 # Release selectors accept manual inputs or repository variables for tag pushes.
-# Metadata resolves their precedence before selecting compilation and packaging.
+# Linux amd64 is the default; an explicit false restores the other release modes.
 env:
   SIMPLE_RELEASE: ${{ github.event.inputs.simple_release == 'true' || vars.SIMPLE_RELEASE == 'true' }}
-  LINUX_ONLY_RELEASE: ${{ github.event.inputs.linux_only == 'true' || vars.LINUX_ONLY_RELEASE == 'true' }}
+  LINUX_ONLY_RELEASE: ${{ github.event.inputs.linux_only != 'false' && vars.LINUX_ONLY_RELEASE != 'false' }}
   DOCKERHUB_ENABLED: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
 
 permissions:
@@ -139,7 +139,7 @@ jobs:
       fail-fast: false
       matrix:
         goos: ${{ fromJSON(needs.update-version.outputs.linux-only == 'true' && '["linux"]' || '["linux","windows","darwin"]') }}
-        goarch: [amd64, arm64]
+        goarch: ${{ fromJSON(needs.update-version.outputs.linux-only == 'true' && '["amd64"]' || '["amd64","arm64"]') }}
         exclude:
           - goos: windows
             goarch: arm64

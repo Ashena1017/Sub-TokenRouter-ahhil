@@ -1,6 +1,6 @@
-# .goreleaser.linux.yaml publishes Linux amd64 and arm64 archives with SHA-256
+# .goreleaser.linux.yaml publishes a Linux amd64 archive with SHA-256
 # checksums. The release workflow supplies compiled binaries and annotated tag
-# notes; local runs can compile the same targets. Installation text refers to
+# notes; local runs can compile the same target. Installation text refers to
 # the archives included in this release.
 version: 2
 
@@ -20,7 +20,6 @@ builds:
       - linux
     goarch:
       - amd64
-      - arm64
     ldflags:
       - -s -w
       - -X main.Commit={{.Commit}}
@@ -55,7 +54,7 @@ release:
   footer: |
     ## Downloads and installation
 
-    Download the Linux amd64 or Linux arm64 archive and `checksums.txt` from the assets below. Both archives include the web interface.
+    Download the Linux amd64 archive and `checksums.txt` from the assets below. The archive includes the web interface.
 
     Verify the downloaded archive, then extract the package for your architecture. For Linux amd64:
 

@@ -251,8 +251,8 @@ func (r *Record) IsActive() bool {
 // BillingRateMultiplier returns the multiplier used for provider-side costs.
 // Nil records, missing multipliers, and negative values select one; a
 // configured zero remains valid and produces zero provider charges. Rounding
-// to six fractional digits matches database precision, including a pending
-// configuration edit that has not yet been reloaded from storage.
+// to four fractional digits gives pending edits and databases with expanded
+// numeric columns the same effective cost and quota precision.
 func (r *Record) BillingRateMultiplier() float64 {
 	if r == nil || r.RateMultiplier == nil {
 		return 1.0
@@ -260,8 +260,8 @@ func (r *Record) BillingRateMultiplier() float64 {
 	if *r.RateMultiplier < 0 {
 		return 1.0
 	}
-	// Match NUMERIC(12,6) before publishing cost and quota snapshots.
-	return math.Round(*r.RateMultiplier*1_000_000) / 1_000_000
+	// Publish four-place cost and quota snapshots on either supported schema.
+	return math.Round(*r.RateMultiplier*10_000) / 10_000
 }
 
 // EffectiveLoadFactor returns the scheduling load divisor for this provider.

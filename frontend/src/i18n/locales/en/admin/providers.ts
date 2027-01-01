@@ -1342,7 +1342,7 @@ export default {
     priorityHint: 'Lower value providers are used first',
     billingRateMultiplier: 'Billing Rate Multiplier',
     billingRateMultiplierHint:
-      'Up to 6 decimal places; 0 means zero provider cost. Applies to provider billing.',
+      'Up to 4 decimal places; 0 means zero provider cost. Applies to provider billing.',
     expiresAt: 'Expires At',
     expiresAtHint: 'Leave empty for no expiration',
     expiresAtTimezoneHint: 'Input is interpreted in your browser time zone ({timezone}).',
